@@ -1,0 +1,100 @@
+"""Audit log writer (05 §9, 09). Append-only; called explicitly by services.
+
+Rows are written in the caller's transaction, so an audited state change and its audit row commit
+or roll back together. ``details`` pass through the same redaction as logs: never put secrets here.
+Denied attempts on sensitive actions are recorded with ``outcome="denied"``.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, Literal
+from uuid import UUID
+
+from sqlalchemy import BigInteger, DateTime, Identity, Text, text
+from sqlalchemy.dialects.postgresql import INET, JSONB
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Mapped, mapped_column
+
+from aifp.core.db import Base
+from aifp.core.logging import redaction_processor
+
+ActorType = Literal["user", "api_token", "system", "agent"]
+Outcome = Literal["success", "denied", "failure"]
+
+
+class AuditLog(Base):
+    """Read mapping (audit UI, tests). Writes go through :func:`record` only."""
+
+    __tablename__ = "audit_logs"
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    organization_id: Mapped[UUID | None] = mapped_column()
+    project_id: Mapped[UUID | None] = mapped_column()
+    actor_type: Mapped[str] = mapped_column(Text)
+    actor_id: Mapped[str | None] = mapped_column(Text)
+    action: Mapped[str] = mapped_column(Text)
+    target_type: Mapped[str | None] = mapped_column(Text)
+    target_id: Mapped[str | None] = mapped_column(Text)
+    outcome: Mapped[str] = mapped_column(Text)
+    ip: Mapped[str | None] = mapped_column(INET)
+    user_agent: Mapped[str | None] = mapped_column(Text)
+    request_id: Mapped[str | None] = mapped_column(Text)
+    details: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default="now()")
+
+
+_INSERT = text(
+    "INSERT INTO audit_logs (organization_id, project_id, actor_type, actor_id, action, "
+    "target_type, target_id, outcome, ip, user_agent, request_id, details) VALUES ("
+    ":organization_id, :project_id, :actor_type, :actor_id, :action, :target_type, :target_id, "
+    ":outcome, CAST(:ip AS inet), :user_agent, :request_id, CAST(:details AS jsonb))"
+)
+
+
+@dataclass(frozen=True, slots=True)
+class RequestMeta:
+    """Request facts recorded with audit rows; built by the HTTP layer."""
+
+    ip: str | None = None
+    user_agent: str | None = None
+    request_id: str | None = None
+
+
+async def record(
+    session: AsyncSession,
+    *,
+    action: str,
+    meta: RequestMeta,
+    actor_id: UUID | str | None,
+    actor_type: ActorType = "user",
+    organization_id: UUID | None = None,
+    project_id: UUID | None = None,
+    target_type: str | None = None,
+    target_id: UUID | str | None = None,
+    outcome: Outcome = "success",
+    details: dict[str, Any] | None = None,
+) -> None:
+    safe_details = redaction_processor(None, "audit", dict(details or {}))
+    # A plain INSERT with no RETURNING and no client-side id. Rows with organization_id IS NULL
+    # (auth events before any org context) are insertable but unreadable by tenants, and RETURNING
+    # would require read access under RLS; `id` is GENERATED ALWAYS.
+    await session.execute(
+        _INSERT,
+        {
+            "organization_id": organization_id,
+            "project_id": project_id,
+            "actor_type": actor_type,
+            "actor_id": str(actor_id) if actor_id is not None else None,
+            "action": action,
+            "target_type": target_type,
+            "target_id": str(target_id) if target_id is not None else None,
+            "outcome": outcome,
+            "ip": meta.ip,
+            "user_agent": meta.user_agent[:512] if meta.user_agent else None,
+            "request_id": meta.request_id,
+            "details": json.dumps(safe_details, default=str),
+        },
+    )

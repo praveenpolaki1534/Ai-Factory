@@ -1,0 +1,113 @@
+# AI Factory Platform task runner (docs/AI_FACTORY/10 E0.4). Run from platform/: `just <recipe>`.
+# Recipes use one command per line and no shell operators, so they behave the same in
+# PowerShell (Windows) and sh (Linux, macOS, CI).
+
+# Bypass applies only to these child processes; it lets npm.ps1 run under the default policy.
+set windows-shell := ["powershell.exe", "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command"]
+
+compose := "docker compose -f deploy/docker-compose.dev.yml"
+
+# List recipes
+default:
+    @just --list --unsorted
+
+# Install dependencies for every package (uv + npm)
+setup:
+    uv sync --directory backend
+    uv sync --directory sandbox-runner
+    npm --prefix frontend ci --no-fund --no-audit
+    npm --prefix preview-gateway ci --no-fund --no-audit
+
+# Build and start the dev stack (postgres, MinIO, migrate, api, sandbox-runner, preview-gateway, web)
+dev: dev-secrets
+    {{compose}} up -d --build
+    {{compose}} ps
+
+# Create deploy/secrets.dev.env (git-ignored) with fresh local secrets, keeping existing values
+dev-secrets:
+    uv run --no-project python deploy/scripts/dev_secrets.py
+
+# Probe every service's health endpoint on the running stack (M0 demo)
+status:
+    uv run --no-project python deploy/scripts/dev_status.py
+
+# Stop the dev stack (data volumes are kept; add `-v` manually to wipe them)
+down:
+    {{compose}} down
+
+# Follow logs, optionally for specific services: `just logs api web`
+logs *services:
+    {{compose}} logs -f {{services}}
+
+# Apply database migrations in the dev stack
+migrate:
+    {{compose}} run --rm migrate
+
+# Unit tests for every package
+test:
+    uv run --directory backend pytest -m unit -q
+    uv run --directory sandbox-runner pytest -q
+    npm --prefix frontend test
+    npm --prefix preview-gateway test
+
+# Without Docker: one-time install of PostgreSQL 16 + pgvector (conda-forge) into platform/.local
+db-local-setup:
+    uv run --no-project --python 3.12 python deploy/scripts/local_postgres.py setup
+
+# Without Docker: start the local PostgreSQL (port 54329) and print connection URLs
+db-local:
+    uv run --no-project --python 3.12 python deploy/scripts/local_postgres.py up
+
+# Without Docker: stop the local PostgreSQL
+db-local-down:
+    uv run --no-project --python 3.12 python deploy/scripts/local_postgres.py down
+
+# Without Docker: backend integration tests against the local PostgreSQL
+test-integration-local:
+    uv run --no-project --python 3.12 python deploy/scripts/local_postgres.py test
+
+# Backend integration tests against the dev stack's PostgreSQL (run `just dev` first)
+test-integration $AIFP_TEST_DATABASE_URL="postgresql+asyncpg://aifp_app:aifp_app_dev@localhost:5432/aifp" $AIFP_TEST_DATABASE_MIGRATION_URL="postgresql+asyncpg://aifp_owner:aifp_owner_dev@localhost:5432/aifp" $AIFP_REQUIRE_INTEGRATION="1":
+    uv run --directory backend pytest -m integration -q
+
+# Static checks for every package, then the contract checks
+lint:
+    uv run --directory backend ruff check .
+    uv run --directory backend ruff format --check .
+    uv run --directory backend mypy
+    uv run --directory backend lint-imports
+    uv run --directory sandbox-runner ruff check .
+    uv run --directory sandbox-runner ruff format --check .
+    uv run --directory sandbox-runner mypy
+    npm --prefix frontend run lint
+    npm --prefix frontend run typecheck
+    npm --prefix frontend run format:check
+    npm --prefix preview-gateway run lint
+    npm --prefix preview-gateway run typecheck
+    npm --prefix preview-gateway run format:check
+    just check
+
+# Contract checks: playbooks manifest, .env.example coverage, OpenAPI document freshness
+check:
+    uv run playbooks/check_manifest.py
+    uv run --no-project python deploy/scripts/check_env_example.py
+    uv run --directory backend python scripts/export_openapi.py --check
+
+# Auto-format and auto-fix every package
+fmt:
+    uv run --directory backend ruff check --fix .
+    uv run --directory backend ruff format .
+    uv run --directory sandbox-runner ruff check --fix .
+    uv run --directory sandbox-runner ruff format .
+    npm --prefix frontend run format
+    npm --prefix preview-gateway run format
+
+# Regenerate backend/openapi.json and the frontend's typed API schema
+openapi:
+    uv run --directory backend python scripts/export_openapi.py
+    npm --prefix frontend run gen:api
+
+# Confirm the existing CLI still builds and lints (ADR-001)
+cli-check:
+    npm --prefix .. run build
+    npm --prefix .. run lint

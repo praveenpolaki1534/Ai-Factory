@@ -1,0 +1,13 @@
+# Code owners for the AI Factory Platform (docs/AI_FACTORY/10 E0.7, §6 "reviewed by >= 1 engineer").
+# Replace the placeholders with real GitHub users or teams, then uncomment. Later rules win.
+# Do not invent handles: GitHub notifies whoever is named here.
+#
+# /platform/                         @<org>/aifp-engineers
+# /platform/backend/                 @<org>/aifp-backend
+# /platform/frontend/                @<org>/aifp-frontend
+# /platform/sandbox-runner/          @<org>/aifp-platform
+# /platform/preview-gateway/         @<org>/aifp-platform
+# /platform/deploy/                  @<org>/aifp-platform
+# /platform/playbooks/               @<org>/aifp-ai
+# /docs/AI_FACTORY/                  @<org>/aifp-architects
+# /.github/workflows/platform-*.yml  @<org>/aifp-platform

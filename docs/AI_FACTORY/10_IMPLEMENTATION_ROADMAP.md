@@ -1,0 +1,500 @@
+# 10 — Implementation Roadmap
+
+> **Status:** Approved baseline for development · **Owner:** Technical Product Manager + Principal Architect · **Last updated:** 2026-11-03
+> Phases, weeks, milestones, AS/TS mappings and limits follow [00_INDEX.md §3](00_INDEX.md#3-shared-conventions-normative-for-all-documents). Requirements IDs refer to [02_PRODUCT_REQUIREMENTS.md](02_PRODUCT_REQUIREMENTS.md).
+
+---
+
+## 1. Strategy
+
+### 1.1 Principles
+1. **Vertical slice first.** By M1 (W10), one thin path works end to end with real execution: prompt → plan → agent writes code → code runs in a sandbox → a real test passes → checkpoint. Everything after that widens the slice. Nothing is built "for later" without a consumer.
+2. **Dependency-aware ordering.** Phases follow the master prompt's 1–10 numbering, with two deliberate deviations (00 §3.2):
+   - **Sandbox MVP pulled into P3.** Testing and debugging agents, and every evidence-based gate, need real execution. Without it, P3–P4 would produce unverifiable output.
+   - **P7 runs in parallel (W13–W16)** on the platform/DevOps track. It depends only on the P3 sandbox MVP and the P4 basic preview, so it does not block P5/P6.
+   A *basic* preview and a *basic* ZIP export are also pulled into P4 so the MVP (M2) can demonstrate AS-01 and AS-09.
+3. **Evidence-based "done".** A task, epic or phase is done only when its exit criteria are shown by automated evidence: CI runs, scenario suites (TS-*), gate result v2 records, or a recorded demo. "Code written" is not done.
+4. **Working software at all times.** `main` always builds, and `make dev` always starts the platform. Feature flags hide incomplete features. Fake buttons, hardcoded statuses and simulated success are prohibited (FR-UI-12).
+5. **Deterministic CI, real-model nightly.** All CI suites use the ReplayProvider ($0 LLM cost). Real-model evaluations run nightly with a hard budget (§11).
+6. **Docs move with code.** Any PR that changes architecture, schema, API or agent behaviour updates `docs/AI_FACTORY/*` in the same PR (00 §3.8).
+
+### 1.2 Calendar assumption
+W1 starts **Monday 2026-11-09**. Week numbers are *working weeks*. If the team takes a year-end break (W7–W8 fall on 2026-12-21 → 2027-01-03), shift W7 onwards by the length of the break. Team: 6 engineers + part-time PM/designer; estimates ±30% (00 §3.2).
+
+## 2. Timeline
+
+```mermaid
+gantt
+    title AI Factory Platform — W1–W28 (W1 = 2026-11-09)
+    dateFormat  YYYY-MM-DD
+    axisFormat  W%V
+    section Foundations
+    P0 Setup & foundations              :p0, 2026-11-09, 1w
+    P1 Foundation                       :p1, 2026-11-16, 3w
+    P2 AI Core                          :p2, 2026-11-30, 3w
+    section Core engine
+    P3 Agents + Sandbox MVP             :p3, 2026-12-21, 4w
+    P4 Build from scratch               :p4, 2027-01-18, 4w
+    section Existing code
+    P5 Repository intelligence          :p5, 2027-02-01, 3w
+    P6 Modernization & migration        :p6, 2027-02-22, 6w
+    section Platform track
+    P7 Execution & preview (full)       :p7, 2027-02-01, 4w
+    section Hardening & delivery
+    P8 Quality & security               :p8, 2027-03-15, 4w
+    P9 Delivery                         :p9, 2027-04-05, 3w
+    P10 Optimization & scale            :p10, 2027-04-26, 4w
+    section Milestones
+    M0 Dev env & CI green               :milestone, m0, 2026-11-13, 0d
+    M1 Walking skeleton                 :milestone, m1, 2027-01-15, 0d
+    M2 MVP internal alpha               :milestone, m2, 2027-02-12, 0d
+    M3 Modernize/migrate alpha          :milestone, m3, 2027-04-02, 0d
+    M4 Beta                             :milestone, m4, 2027-04-23, 0d
+    M5 GA candidate                     :milestone, m5, 2027-05-21, 0d
+```
+
+ASCII fallback:
+
+```
+Week:  1  2  3  4  5  6  7  8  9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28
+P0    ██
+P1       ████████
+P2             ████████
+P3                      ███████████
+P4                                  ███████████
+P5                                        ████████
+P7                                        ███████████      (platform/DevOps track)
+P6                                                 ████████████████
+P8                                                          ███████████
+P9                                                                   ████████
+P10                                                                           ███████████
+       M0                         M1          M2                    M3       M4          M5
+```
+
+## 3. Critical path and parallel tracks
+
+**Critical path:** P0 → P1 (DB, IAM, projects, jobs/events) → P2 (LLM gateway, budgets) → P3 (orchestrator, agent runtime, workspace, sandbox MVP) → P4 (ingestion, generation, gates) → P5 (import, index) → P6 (AppModel, equivalence) → P8 (gate completion, security) → P9 (delivery) → **M4**.
+
+Slack: P7 has about 2 weeks of slack against M4. P10 is post-Beta and absorbs schedule risk.
+
+| Track | Owner (role) | P0–P2 | P3–P4 | P5–P7 | P8–P10 |
+|---|---|---|---|---|---|
+| Backend platform | Backend #1 (tech lead), Backend #2 | Core, IAM, projects, uploads, jobs/events, ledger | Orchestrator, workspace, ingestion, requirements | Repo import, analysers, migration engine | Gates, delivery, scale |
+| AI / agents | AI engineer | Adapters, router, caching, budgets | Agent runtime, playbooks, role quality | Migration agents, AppModel extraction | Token reduction, routing calibration |
+| Frontend | Frontend engineer | Shell, auth, dashboard, new project, admin | Workspace, monitor, explorer, cost, delivery | Mode B/C screens, preview UI, terminal | Version control, delivery full, A11Y |
+| Platform / DevOps + security | Platform engineer | Env, CI, Compose, secrets crypto | sandbox-runner, egress proxy, basic gateway | gVisor, full preview, images | Security hardening, staging, scale |
+| QA / SDET | QA engineer | Test harness, ReplayProvider fixtures, TS-Q | TS-N/O/A/B/C/I/J/K/M | TS-D/E/F/G/H/L | Security & chaos tests, nightly evals |
+
+## 4. Phases
+
+Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2.
+
+---
+
+### P0 — Setup & engineering foundations · W1 · exit **M0**
+
+**Objective:** every engineer can run, test and ship platform code from day one, without disturbing the existing CLI.
+
+| Epic | Tasks |
+|---|---|
+| **E0.1** Workstation & environment | Python 3.14.6 exists only behind the `py` launcher (01 §7): disable the Store `python`/`python3` aliases, install `uv`, and pin 3.12 with `uv python install 3.12`; start Docker Desktop with the WSL2 backend and confirm `docker info` succeeds; **move the working copy out of OneDrive** to `C:\dev\ai-factory` (01 §7); `git config core.longpaths true`; confirm Node ≥ 22 (v24.18 present); add `.gitattributes` rule `*.sh text eol=lf` for new platform scripts (if not already covered); verify Docker Engine ≥ 26 (`volume-subpath` mounts) and Git ≥ 2.48 (`worktree --relative-paths`) needed by 08/12; create the platform default branch (e.g. `platform/main`) separate from upstream `2.x`, with upstream merges flowing one way |
+| **E0.2** Existing CLI baseline | `npm ci && npm run build && npm run lint && npm test` on the CLI; record results in 01 §8; never modify CLI files in platform PRs (ADR-001) |
+| **E0.3** Monorepo scaffolding under `platform/` | `platform/backend` (`pyproject.toml` managed by `uv`; FastAPI, SQLAlchemy 2 async, Alembic, Pydantic v2, structlog; dev: pytest, pytest-asyncio, hypothesis, ruff, mypy `--strict`, import-linter); `platform/frontend` (Vite + React + TS strict, TanStack Query, Tailwind, shadcn/ui, Vitest, Playwright, ESLint, Prettier); `platform/sandbox-runner` (Python, minimal deps); `platform/preview-gateway` (Node TS); `platform/sandbox-images/`, `platform/playbooks/`, `platform/fixtures/`, `platform/deploy/` per 03 §6 |
+| **E0.4** Dev runtime | `platform/deploy/docker-compose.dev.yml` with `postgres` (16 + pgvector) and MinIO; `api` hello (`/healthz`) and `web` hello page; task runner (`justfile` or `Makefile`) with `dev`, `test`, `lint`, `fmt`, `migrate`; `.env.example` with `AIFP_*` keys |
+| **E0.5** Quality tooling | `pre-commit` hooks: ruff (lint + format), mypy, eslint, prettier, gitleaks, end-of-file/trailing whitespace; `import-linter` contracts from 03 §6 (initially trivial) |
+| **E0.6** CI | New workflow `.github/workflows/platform-ci.yml` **alongside** the existing `ci.yml` (unchanged), path-filtered to `platform/**` and `docs/AI_FACTORY/**`: backend lint/type/test with a Postgres service container, frontend lint/type/test/build, gitleaks, Trivy filesystem scan; required status checks on `main` |
+| **E0.7** Governance | ADR template `docs/AI_FACTORY/adr/0000-template.md` (detailed ADRs; summary table stays in 03 §3); `.github/pull_request_template.md` with checkboxes "Docs in `docs/AI_FACTORY` updated", "No fake functionality", "Tests added"; `CODEOWNERS` for `platform/` and `docs/AI_FACTORY/`; GitHub Projects board and labels (§9) |
+| **E0.8** Playbooks manifest | `platform/playbooks/manifest.yaml` pinning the skills commit SHA (audited revision `f91c705`) and mapping each `agent_role` → skill files/sections; a check script that fails CI if a referenced file or section is missing |
+
+- **Deliverables:** runnable skeleton, CI, governance files, manifest.
+- **Dependencies:** none.
+- **Exit criteria (M0):** (1) `just dev` starts postgres, MinIO, `api` (`/healthz` 200) and `web`. (2) A sample PR passes `platform-ci` and the existing `ci.yml`. (3) pre-commit passes on a clean checkout. (4) Manifest check passes. (5) CLI baseline results recorded.
+- **FR coverage:** NFR-MAINT-01, -03, -05 (tooling).
+- **Team:** all; platform engineer leads E0.4/E0.6.
+- **Risks:** Windows tooling friction → provide a dev container (`.devcontainer/`) as a fallback by end of W1.
+
+---
+
+### P1 — Foundation · W2–W4
+
+**Objective:** a secure, multi-tenant base: users, orgs, projects, uploads, live events, provider credentials and the UI shell.
+
+| Epic | Tasks |
+|---|---|
+| **E1.1** Backend core | `core/`: `pydantic-settings` (`AIFP_` prefix), async DB session, UUIDv7 IDs, structlog with correlation IDs and redaction processor, RFC 9457 problem+json errors, `/healthz` `/readyz`, OpenTelemetry wiring (no-op exporter by default) |
+| **E1.2** Migrations | `0001_iam`: `users`, `organizations`, `organization_members`, `user_sessions`, `api_tokens` · `0002_projects`: `projects`, `project_members`, `project_sources`, `project_versions` · `0003_documents`: `project_documents`, `document_chunks` · `0004_platform`: `jobs`, `run_events` (+ `NOTIFY` trigger), `audit_logs` · `0005_llm_config`: `model_providers`, `provider_credentials`, `model_configurations` · RLS policies on every tenant table using `current_setting('app.org_id')` set per transaction (05, 09) |
+| **E1.3** IAM | Sign-up/login/logout (argon2id), server-side sessions (HttpOnly/Secure/SameSite=Lax), CSRF double-submit, password reset (console mailer), org creation, invites (single-use, 7-day), org roles + project roles, RBAC policy layer used by every router, rate limiting on auth/upload endpoints, API tokens (flagged for Beta) |
+| **E1.4** Projects | CRUD, list/search/filter/cursor pagination, soft delete + restore, settings validation against the §5.4 matrix (02), `WorkspaceService.init()` creating a git repo per project (local volume in dev) |
+| **E1.5** Uploads | Streaming multipart → `ObjectStore` (local FS / MinIO), magic-byte type detection, size limits (100 MB/file, 500 MB/project), archive safety (entry count, ratio, nesting, symlinks, `..` paths), `project_documents.status` transitions, `ingest_document` job enqueued (P1 stops after validation and storage; extraction is P4) |
+| **E1.6** Jobs & events | PG job queue: `enqueue`, `claim` (`FOR UPDATE SKIP LOCKED`), heartbeat, retry with backoff, dead-letter state; `run_events` writer in the same transaction + `NOTIFY project_events`; SSE endpoint `GET /api/v1/projects/{id}/events` with `Last-Event-ID` backfill |
+| **E1.7** Provider credentials | Envelope encryption (AES-256-GCM data keys, master key from `AIFP_MASTER_KEY`), write-only CRUD, connection test for Anthropic (models list call), status values `connected` / `invalid_key` / `unreachable` / `not_configured` |
+| **E1.8** Frontend shell | Routing, auth screens, layout, light/dark theme, dashboard shell (real counts only), project list, New Project screen (Mode A card + uploads with live status; B/C cards disabled with "Available at M3"), admin providers page, SSE hook with connection indicator, typed API client generated from OpenAPI (`openapi-typescript`) |
+| **E1.9** Audit | `audit_logs` writes for auth, membership, role, credential and upload events |
+| **E1.10** Tests | Cross-tenant suite TS-Q (API level), RBAC matrix tests, upload security fixtures (zip-slip, zip-bomb, polyglot files), OpenAPI contract tests (schemathesis smoke) |
+
+- **Deliverables:** IAM, projects, uploads, events, credentials, UI shell, OpenAPI v1 draft.
+- **Dependencies:** P0.
+- **Exit criteria:** (1) A user signs up, creates an org and a project, uploads three files and sees live status changes via SSE. (2) **TS-Q (API level)** passes 100%. (3) RLS is enabled on 100% of tenant tables (automated catalog check). (4) Coverage ≥ 80% in `core`, `iam`, `projects`. (5) Upload security fixtures rejected.
+- **FR coverage:** FR-IAM-01…09, FR-PRJ-01…05/12/13, FR-DOC-01…03/14/15, FR-SEC-01…04/11 (record), FR-LLM-02, FR-UI-01 (shell)/02/11/12.
+- **Team:** Backend ×2 (E1.1–E1.7), Frontend (E1.8), Platform (E1.7 crypto, compose), QA (E1.10).
+- **Risks:** RLS + async session handling complexity → spike in W2 day 1–2; fallback is app-level checks with RLS enabled in P8.
+- **Status (2026-11-04), slice 1 of P1, "identity, organizations, projects":**
+  - **Done.** E1.1 core: tenant transactions, ORM base, cursor pagination, ETags. E1.2 migrations `0001`–`0004` with the numbering of 05 §7, which this roadmap's earlier names (`0001_iam` …) now follow; forced RLS is applied on every tenant table, not as a P8 fallback. E1.3 IAM without invitations, password reset and API tokens: register, login with lockout, sessions, CSRF + Origin, orgs, members, the SC-07 policy. E1.4 projects without `WorkspaceService.init()`: CRUD, visibility-aware listing, soft delete and restore, project members. E1.9 audit for auth, org, member and project events. E1.10 for the routes that exist: TS-Q (API level), the RLS catalog check, raw-SQL RLS tests and the role matrix.
+  - **Exit criteria met:** (2) TS-Q (API level) for every existing route; (3) RLS catalog check; (4) coverage in `core`, `iam` and `projects` is 82–98% per module, 94% total.
+  - **Open in P1:** invitations, password reset and email verification (mailer); API tokens; E1.5 uploads + `ObjectStore`; E1.6 job queue, worker, `run_events` writer and SSE; E1.7 credential envelope encryption (0005); `WorkspaceService.init()`; E1.8 frontend shell; Schemathesis contract smoke; the full breached-password list (09 SC-01). Exit criteria (1) and (5) depend on these.
+
+---
+
+### P2 — AI Core · W4–W6
+
+**Objective:** a cost-efficient, provider-agnostic LLM gateway with routing, caching, budgets and a usage ledger, plus the memory foundation.
+
+| Epic | Tasks |
+|---|---|
+| **E2.1** LLM interface | `llm/types.py`: normalized `LLMRequest` / `LLMResponse`, streaming events, tool definitions/calls, structured output, normalized usage (`input_tokens`, `output_tokens`, `cache_read_input_tokens`, `cache_write_input_tokens`, `reasoning_tokens`) (06) |
+| **E2.2** Adapters | Anthropic (cache breakpoints, adaptive thinking + effort, strict tools / structured output instead of forced tool choice, refusal handling, token counting), OpenAI, Gemini, OpenAI-compatible (Ollama, vLLM, OpenRouter); adapter conformance suite |
+| **E2.3** Deterministic test providers | **ReplayProvider** with request-hash fixtures (normalized request → fixture file); record mode behind `AIFP_LLM_RECORD=1` with secret redaction; **ScriptedProvider** for agent-loop tests; fault injection (429 + `retry-after`, 5xx, timeout, refusal, malformed tool JSON) |
+| **E2.4** Registry & ledger schema | `0006_llm_usage`: `routing_policies`, `budgets`, `model_usage`, `cost_records`, `token_usage`; seed YAML per 00 §3.6 with `pricing_verified_at` + source URL; admin API + UI to enable/disable models and edit pricing |
+| **E2.5** Router | task-type → tier table, capability filter (tools, structured output, vision), context-size filter, health/circuit breaker, effort selection, fallback chain, budget-aware downgrade, stored routing reason |
+| **E2.6** Budget manager | Hierarchical scopes (org, project, run, task, agent execution), reserve-before-call (estimated input + `max_tokens` × output price) and settle-after-call in one transaction, policies `stop` / `pause_for_approval` / `downgrade_tier`, warn at 80% (`budget.warning` event), retry budget ≤ 30% of task budget |
+| **E2.7** Retry policy | 429 honours `retry-after`; 5xx/network exponential backoff with jitter, max 3; circuit breaker opens after 5 consecutive failures per model for 60 s |
+| **E2.8** Prompt caching | Prompt assembler with stable prefix order (tools → L1 → L2 → L3 → breakpoint → volatile); provider-specific breakpoint placement; cache metrics; documented live smoke (2 calls, second shows `cache_read_input_tokens > 0`) |
+| **E2.9** Memory foundation | `0007_memory`: `project_memory`; `MemoryService` (versioned entries); `ContextBuilder` skeleton with layers L1–L6 and a **context manifest** per call (14, 07) |
+| **E2.10** Usage analytics | Daily `token_usage` rollup job; `GET /usage`, `GET /cost` endpoints; admin model page shows usage |
+
+- **Deliverables:** LLM gateway usable by any job; ledger; registry; deterministic providers.
+- **Dependencies:** P1 (credentials, jobs, schema conventions).
+- **Exit criteria:** (1) A single-shot job (document classification) runs router → budget → adapter → ledger end to end. (2) **TS-O (unit)** and **TS-P** pass. (3) Budget overspend test: 0 overspend beyond one in-flight reservation under 20 concurrent calls. (4) Registry seeded with verified dates. (5) Anthropic live smoke confirms cache reads (recorded in the PR).
+- **FR coverage:** FR-LLM-01…10, FR-TOK-01/02/05/06/07/10, FR-MEM-01.
+- **Team:** AI engineer (E2.1, E2.2, E2.5, E2.8), Backend #2 (E2.4, E2.6, E2.10), Backend #1 (E2.9), QA (E2.3), Frontend (admin models/budgets UI).
+- **Risks:** provider API drift → adapters isolated behind conformance tests; fixtures re-recorded on change.
+
+---
+
+### P3 — Agent orchestration + Sandbox MVP · W7–W10 · exit **M1**
+
+**Objective:** a durable orchestrator running role-based agents that edit a git workspace and validate work with real execution in sandboxes.
+
+| Epic | Tasks |
+|---|---|
+| **E3.1** Orchestration schema | `0008_orchestration`: `execution_runs`, `execution_tasks`, `task_dependencies`, `agent_definitions`, `agent_executions`, `agent_messages`, `task_artifacts`, `approvals`, `file_leases`, `quality_gate_results`, `test_runs`, `test_results`, `sandbox_environments` |
+| **E3.2** Scheduler | Run state machine (`run_status`), task state machine (`task_status`), DAG validation (acyclic; overlapping ownership → implicit dependency), ready set with priority (critical path → priority → age), per-org/project concurrency limits, leases + heartbeats (lease 60 s), retries (max 3, one tier escalation), stagnation fingerprinting, timeouts, cancel/pause/resume, conditional tasks (`skipped`), approvals (`waiting_approval`), recovery on restart; property-based tests (hypothesis) for scheduling invariants |
+| **E3.3** Agent runtime | Loop: `ContextBuilder.build` → `ModelRouter.select` → `BudgetManager.reserve` → provider call → tool calls → `settle` → persist `agent_messages`/`model_usage` → events; max 40 tool turns; `task.report` validated against per-role JSON schema; `human.ask`; `task.request_change` (04) |
+| **E3.4** ToolGateway & tools | Canonical tools (00 §3.3): `fs.*` through `WorkspaceService` (path policy, leases), `git.diff`/`git.log`, `code.search_symbols` (basic), `context.*`, `exec.*` via `SandboxClient`, `task.*`, `human.ask`; per-role allowlists; argument validation; audit of denials |
+| **E3.5** Workspace service | Git repo per project, run branch per run, worktree per parallel task, commit per completed task, merge at integration checkpoints, conflict → `integrator` task, checkpoints = annotated tag + `project_versions` row |
+| **E3.6** Playbooks & roles | `PlaybookLoader`: render selected skill sections + `references/` with template variables, strip host-specific instructions, sha256 provenance per `agent_execution`, token measurement per playbook (≤ 6k tokens target); seed `agent_definitions` for all 16 roles with tool allowlists and output schemas |
+| **E3.7** Sandbox MVP | `sandbox-runner`: `POST /sandboxes`, `POST /sandboxes/{id}/exec` (argv, cwd, env allowlist, timeout), log streaming, `stop`, `destroy`, reaper; HMAC-signed requests; hardening flags per 09; limits per 00 §3.5; allowlisted egress proxy for installs; images `python312`, `node22`; `SandboxClient` in worker |
+| **E3.8** Gates v0 | `install`, `compile`, `unit_tests`, `backend_start` runners producing gate result v2 strictly from evidence; v1 `aif-gate-result` parser retained |
+| **E3.9** Self-correction v0 | Gate failure → `debugging` task with error evidence + owning module context → fix → gate rerun; max 3 cycles; stagnation → `blocked` / `needs_human_input` |
+| **E3.10** FastAPI adapter v0 + planner | `TechnologyAdapter` interface; FastAPI adapter (detect/init/install/test/dev); LLM planner emitting a validated task DAG for small backend projects |
+| **E3.11** UI | Execution Workspace v0 (tasks left, events centre, logs right), Agent Monitor, approvals inbox, Pause/Resume/Cancel, project status badge |
+| **E3.12** Memory projection v0 | Write `.ai-factory/DESCRIPTION.md`, `ARCHITECTURE.md`, `plans/<run>.md` (CLI plan format with immutable `## Original Request`) to the workspace |
+
+- **Deliverables:** orchestrator, agent runtime, tool gateway, workspace, sandbox MVP, gates v0, UI v0.
+- **Dependencies:** P2 (gateway, budgets, memory), P1 (jobs/events).
+- **Exit criteria (M1):** (1) Demo prompt "Create a FastAPI service with /health and an in-memory /items CRUD, with tests" → plan → tasks → code → `pytest` passes in a sandbox (`unit_tests` gate `pass` with stored exit code and log) → checkpoint tag. (2) **TS-N**, **TS-O (run-level)**, **TS-K (basic)** green in CI. (3) **AS-06, AS-07, AS-08** first demonstrable. (4) **TS-Q** extended to workspaces and sandboxes passes. (5) Hardening flags verified by an automated container-inspect test.
+- **FR coverage:** FR-AGT-01…15, FR-PRJ-04/06/07/08/11, FR-EXE-01…05/11, FR-QG-01 (core)/02/04/10, FR-TOK-03/04/08/09/12, FR-MEM-02/03/04/06/07, FR-PLG-01/02, FR-SEC-06/07/09, FR-UI-03/04/10.
+- **Team:** Backend #1 (E3.2, E3.5), Backend #2 (E3.1, E3.8, E3.9), AI (E3.3, E3.6, E3.10), Platform (E3.7), Frontend (E3.11), QA (suites).
+- **Risks:** largest phase on the critical path. Mitigation: E3.7 starts in W5 on the platform track; scheduler invariants are property-tested early; scope of the planner is limited to backend-only projects until P4.
+
+---
+
+### P4 — Build from scratch · W11–W14 · exit **M2 (MVP)**
+
+**Objective:** prompts and PRD packs become running, tested full-stack applications for the Tier A matrix, with basic preview and export.
+
+| Epic | Tasks |
+|---|---|
+| **E4.1** Ingestion pipeline | Extractors: `pypdf` + `pdfplumber`, `python-docx`, `openpyxl`, CSV, Markdown, JSON/YAML, OpenAPI validation, SQL DDL parsing (`sqlglot`), images → vision description; chunking with source locations; `t1_light` metadata/classification; `security-scan.py` wrapped as a module for injection flags; exact-duplicate detection |
+| **E4.2** Requirements & unified spec | `0009_requirements`: `project_requirements`, `requirement_links`, `project_architectures`, `project_modules`; requirements analyst outputs (FR/NFR, stories, acceptance criteria, modules); cross-document findings (conflicts, duplicates, missing specs, version differences, API/DB inconsistencies); questions and assumptions; traceability matrix; `impl_status` computation from evidence |
+| **E4.3** Design tasks | Architect (architecture artifact + `ARCHITECTURE.md`), database (schema, migrations, seeds, ORM: SQLAlchemy + Alembic for FastAPI; Prisma for Express/NestJS), contract-first OpenAPI, frontend API client generation from the same spec |
+| **E4.4** Stack adapters | React + Vite + TS, Next.js, FastAPI (full), Express (TS), NestJS, PostgreSQL sidecar, SQLite; app-type templates (§5.3 of 02) as a Should |
+| **E4.5** Role playbooks for generation | `uiux`, `frontend_dev`, `backend_dev`, `integrator`, `testing` (unit/API/frontend), `code_review`, `security` (basic: dependency audit, gitleaks, SAST-lite), `devops` (Dockerfile, Compose, `.env.example`, GitHub Actions), `documentation` |
+| **E4.6** Gates | `db_migration` (apply on fresh DB + downgrade one step), `frontend_start`, `build`, `api_tests`, `integration_tests` (basic), `code_review`, `security` (basic), `requirements_coverage`, `runtime` (basic health + log patterns) |
+| **E4.7** Basic preview | `preview-gateway` v0: single service, signed token, dev domain `*.preview.localhost:8200`; `preview_sessions`; start/stop; idle stop (30 min); iframe in the right panel |
+| **E4.8** Basic export | `0010_delivery`: `export_jobs`; `git archive` of a checkpoint → gitleaks secret scan → exclusions (`.env*`, keys, internal `.ai-factory/` files) → README/`.env.example` presence check → ZIP → signed URL |
+| **E4.9** Code index v0 | `0011_index`: `codebase_indexes`, `code_files`, `code_symbols`, `code_edges`; tree-sitter for Python, TS/JS/TSX; incremental by content hash; retrieval used by `ContextBuilder` |
+| **E4.10** UI | Full Mode A New Project flow; requirements & traceability view; file explorer (Monaco read-only, search, G/M indicators) + diff; cost dashboard; delivery screen (basic); pre-run cost estimate |
+| **E4.11** Add-feature on generated projects | `feature` run kind with impact analysis for projects created in Mode A (FR-MOD-09) |
+| **E4.12** Scenario suites & nightly eval | Replay fixtures and CI suites **TS-A, TS-B, TS-C, TS-I, TS-J, TS-K, TS-L (basic), TS-M (basic)**; nightly real-model eval workflow with budget cap (§11) |
+
+- **Deliverables:** MVP: build from prompt/PRD; basic preview and export; analytics.
+- **Dependencies:** P3.
+- **Exit criteria (M2):** (1) **AS-01** (basic preview) and **AS-02** demonstrable; **AS-06/07/08** complete; **AS-09** basic; **AS-10** first demonstrable. (2) **TS-A, B, C, I, J, K, M (basic)** green in CI. (3) Nightly eval: SM-01 ≥ 70% on TS-A/B/C for 5 consecutive nights; SM-02 ≤ 20 min; SM-04 ≤ USD 3; SM-05 ≥ 60%. (4) Internal alpha users onboarded with a feedback channel.
+- **FR coverage:** FR-DOC-04…13, FR-REQ-01…07, FR-BLD-01…12, FR-QG-03/05…09/11, FR-PRV-01/02/04/06, FR-EXE-06/07, FR-DEL-01…03/07, FR-TOK-10/11, FR-MEM-08 (generated), FR-MOD-09, FR-SEC-08/10, FR-UI-05…08.
+- **Team:** Backend ×2 (E4.1, E4.2, E4.8, E4.9), AI (E4.3, E4.5), Platform (E4.4 images, E4.7), Frontend (E4.10), QA (E4.12).
+- **Risks:** generation quality below SM-01 → prioritize templates (E4.4) and contract-first design; narrow AS-01 scope to the defined fixture expectations.
+
+---
+
+### P5 — Repository intelligence · W13–W15
+
+**Objective:** understand existing repositories safely and thoroughly, without modifying them.
+
+| Epic | Tasks |
+|---|---|
+| **E5.1** Import | Git URL validation (https only, DNS-resolved private-range blocking, no redirects to private IPs), one-time token handling, clone **inside a sandbox** with egress allowlist, 1 GiB limit, shallow depth, submodules/LFS off by default, immutable baseline commit; ZIP import through the same pipeline |
+| **E5.2** Detection | `TechnologyAdapter.detect()` ordering per `aif-build-automation` §2; source analysers for Laravel, plain PHP, Express, Flask, Django, ASP.NET Core, Spring Boot (detection + inventory); `ai-factory commands --json` executed inside Node/PHP images for script discovery |
+| **E5.3** Full indexer | tree-sitter grammars: Python, TS/JS/TSX, PHP, C#, Java (+ Vue SFC script blocks); routes (Laravel, Express, FastAPI, ASP.NET attributes/minimal APIs, Spring annotations), DB models/migrations, tests; dependency graph; incremental re-index |
+| **E5.4** Analysis reports | Architecture, dependency inventory (versions, outdated, OSV vulnerabilities), API inventory, DB inventory, feature inventory, business-logic summary, technical debt, security, code quality, performance hotspots, modernization recommendations; produced by `research`/`architect`/`security` roles with `t1_light`/`t2_balanced` |
+| **E5.5** Baseline run | Install/build/test of the imported repo in a sandbox; baseline gate results stored and displayed |
+| **E5.6** Untrusted instruction files | Scan `AGENTS.md`, `CLAUDE.md`, `.cursorrules`, READMEs; never loaded as instructions; flagged in the UI |
+| **E5.7** UI | Mode B/C import screens (enabled behind a flag until M3), reports viewer, imported git history |
+| **E5.8** Suites | **TS-D** with fixtures `laravel-mini`, `express-mini`, `flask-mini`, `dotnet-mini`, `spring-mini`; SSRF and malicious-repo fixtures (postinstall script, symlink escape, huge file) |
+
+- **Deliverables:** repository import, index, analysis reports, baseline results.
+- **Dependencies:** P3 (sandbox, workspace), P4 (index v0, report rendering).
+- **Exit criteria:** (1) **TS-D** green. (2) API inventory for `laravel-mini` matches `php artisan route:list` 100%. (3) A 1-file change re-indexes only that file's entries. (4) SSRF and malicious-repo fixtures are contained. (5) Baseline SHA is unchanged after a full analysis run.
+- **FR coverage:** FR-REPO-01…09, FR-PRJ-14, FR-MEM-08 (imported), FR-SEC-05.
+- **Team:** Backend #2 (E5.1, E5.5), Backend #1 (E5.3), AI (E5.4), Platform (E5.1 sandbox egress, images), Frontend (E5.7), QA (E5.8).
+- **Risks:** grammar coverage gaps → fall back to file-level indexing with regex route extraction, flagged as lower confidence.
+
+---
+
+### P7 — Execution & live preview (full) · W13–W16 · parallel platform track
+
+**Objective:** production-grade isolation and a complete preview and terminal experience.
+
+| Epic | Tasks |
+|---|---|
+| **E7.1** gVisor | Install `runsc` on the staging sandbox host; Docker runtime config; compatibility matrix for images (node, python, php, dotnet, jdk); performance comparison vs `runc` recorded; **spike (W13):** confirm `userns-remap` works with the pinned `runsc` version (09/12 open issue) |
+| **E7.2** preview-gateway full | Multi-port routing, WebSocket/HMR, token refresh, partitioned preview-domain cookie `aifp_pv` (09 SC-35), route lookups via `sandbox-runner` (08 D3), SC-36 response policy, per-session rate limits, idle timeout, separate registrable domain in staging (ADR-006); **validate Safari/ITP behaviour with partitioned cookies** (fallback: open in new tab) |
+| **E7.3** Preview UI | Desktop/tablet/mobile frames, refresh, fullscreen, open in new tab, runtime status, server logs panel |
+| **E7.4** Terminal | WebSocket relay `api` ↔ `sandbox-runner` exec TTY; `maintainer`/`editor` only; audit; idle timeout |
+| **E7.5** Env & secrets | Per-project env vars and sandbox-scoped secrets (encrypted, injected only into that project's sandbox); log redaction |
+| **E7.6** Runtime error detection | Log pattern library per adapter, health probes, `browser.check` (Playwright in sandbox) console-error capture feeding the `runtime` gate |
+| **E7.7** Resource controls | Disk quotas via the `aifp-quotad` host helper (XFS project quotas, 12), PID limits, max lifetime 4 h, reaper, sandbox metrics and alerts |
+| **E7.8** Images | `php83-composer`, `php74-legacy` (characterization runs of older PHP/Laravel sources, 15), `dotnet8` (+ `aifp-dotnet-extract`), `jdk21`, `polyglot`; image build + Trivy scan in CI; offline OSV database snapshot with a scheduled refresh for `osv-scanner` in sandboxes |
+
+- **Deliverables:** gVisor isolation, full preview, terminal, env/secrets, runtime detection.
+- **Dependencies:** P3 sandbox MVP, P4 basic preview.
+- **Exit criteria:** (1) **TS-L** green. (2) Vite HMR works through the gateway. (3) Sandbox escape suite v1 (09) passes under gVisor. (4) Preview parts of **AS-09** complete. (5) Terminal denied for `viewer` (test).
+- **FR coverage:** FR-EXE-02 (gVisor)/03/08/09/10, FR-PRV-03/05/07.
+- **Team:** Platform engineer (lead), Frontend (E7.3, E7.4 UI), QA.
+- **Risks:** gVisor incompatibilities (e.g. some .NET/JVM syscalls) → per-image runtime override documented with risk acceptance; never in production without security sign-off.
+
+---
+
+### P6 — Modernization & migration · W16–W21 · exit **M3**
+
+**Objective:** safe modernization with regression evidence, and semantic migration for the M3 pairs (02 §5.4), with M4 pairs started.
+
+| Epic | Tasks |
+|---|---|
+| **E6.1** AppModel IR | Versioned JSON schema (15); extractors for Laravel, plain PHP, Express, Flask (W16–W18); ASP.NET Core (Roslyn-based `aifp-dotnet-extract` CLI shipped in the `dotnet8` image) and Spring Boot (W19–W21); provenance (file:line) and confidence per element |
+| **E6.2** Mapping catalogues | Per-pair construct mappings and a compatibility report (construct → target, confidence, gaps); approval gate before generation |
+| **E6.3** Characterization recording | Run the source app in a sandbox with seed data; HTTP recorder; cases generated from AppModel endpoints; static contract tests when the source cannot run |
+| **E6.4** Target generation | `migration` role + target adapter; DB schema conversion (`sqlglot`), data migration scripts (`pgloader` for MySQL → PostgreSQL), verification (row counts, checksums) |
+| **E6.5** Equivalence gate | Replay on target with normalization rules (timestamps, IDs, ordering); diff report; failures route to `debugging` |
+| **E6.6** Auth migration | Password hash compatibility (Laravel bcrypt; ASP.NET Identity v2/v3 PBKDF2); session/token semantics mapped |
+| **E6.7** Modernization operations | Baseline comparison, `regression_tests` gate, refactoring / framework & dependency upgrade flows (major upgrades need `dependency_major_upgrade` approval), change report |
+| **E6.8** Feature impact analysis (imported repos) | Impact set computed from index + dependency graph; approval before writes; automated check that changed files ⊆ impact set ∪ new files |
+| **E6.9** Frontend migrations | React JS → TS and JS → TS (M3); Vue → React, Angular → React, React → Next.js started (complete in E6.13) |
+| **E6.10** Reports | Migration report and change report generation (Markdown + PDF) |
+| **E6.11** Incremental migration | Strangler routing config (reverse proxy per path) and module-by-module plans (Should, Beta) |
+| **E6.12** Suites | **TS-E, TS-F, TS-G** green; **TS-H** running (gating at M4); fixture `netfx-legacy` for static-only path |
+| **E6.13** Beta pairs completion (W22–W24, overlaps P9) | ASP.NET Core → FastAPI and Spring Boot → FastAPI hardened; Vue → React, Angular → React, React → Next.js, Laravel → Django, MongoDB → PostgreSQL. Cut order if late: Laravel → Django, then Angular → React (moved to GA) |
+
+- **Deliverables:** modernization engine, migration engine for M3 pairs, reports.
+- **Dependencies:** P5 (index, analysers, baseline), P3/P4 (agents, gates), P7 images (`php83-composer`, `dotnet8`, `jdk21`).
+- **Exit criteria (M3):** (1) **AS-03** and **AS-05** demonstrable. (2) **TS-E, TS-F, TS-G** green; **TS-H** executing nightly. (3) SM-08 = 100% on fixtures; SM-09 ≥ 95% on `laravel-mini`. (4) Seeded users log in on the migrated target. (5) Every unmapped construct appears in the migration report.
+- **FR coverage:** FR-MOD-01…08, FR-MIG-01…12, FR-QG-01 (regression, equivalence).
+- **Team:** AI (E6.1, E6.2, E6.4), Backend #1 (E6.3, E6.5), Backend #2 (E6.6, E6.7, E6.8, E6.10), Frontend (Mode B/C UI, reports), QA (E6.12).
+- **Risks:** fidelity on real-world legacy code → equivalence gate thresholds, explicit `best_effort`, incremental strategy; scope pressure → E6.13 cut order above.
+
+---
+
+### P8 — Quality & security hardening · W19–W22
+
+**Objective:** complete, trustworthy gates; hardened security; proven recovery.
+
+| Epic | Tasks |
+|---|---|
+| **E8.1** Full gate catalogue | All 16 `gate_type`s with evidence: `e2e_tests` (Playwright in sandbox), `regression_tests`, `integration_tests` (full), `security` (Semgrep rulesets, dependency audit, gitleaks, Trivy for generated images, `security` role review on `t3_reasoning`), `code_review` (full) |
+| **E8.2** Self-correction hardening | Error fingerprinting, owner attribution, debugging context packs, reflex-loop stop precedence implementation (threshold → no_major_issues → user_stop → stagnation → budget → iteration_limit), loop metrics |
+| **E8.3** Security hardening | Threat-model review (09); ZAP baseline on the web/API; sandbox escape suite; fuzzing of uploads, archive handling and Git URLs; RLS verification; quotas per org (FR-SEC-12); audit log UI; key rotation procedure; internal or external penetration test covering **AS-10** |
+| **E8.4** Recovery & chaos | Kill `worker`, `api`, `sandbox-runner`; restart Postgres; verify idempotency (no duplicate commits, no double-charged ledger entries) |
+| **E8.5** Quality metrics | SM-07 false-pass audit query in CI; gate pass-rate dashboard |
+| **E8.6** Accessibility | axe-core in Playwright for all screens; manual WCAG 2.2 AA audit; fixes |
+
+- **Dependencies:** P4–P7.
+- **Exit criteria:** (1) All 16 gate types produce gate result v2 with evidence. (2) **TS-Q** penetration tests pass; **AS-10** complete. (3) 0 open critical/high vulnerabilities (NFR-SEC-02). (4) Chaos suite passes; SM-10 = 100%. (5) SM-07 = 0. (6) A11Y audit has no open AA violations.
+- **FR coverage:** FR-QG-01 (all)/04/05 (e2e, regression)/08 (full), FR-SEC-11 (UI)/12, NFR-SEC-01…05, NFR-REL-01/05, NFR-A11Y-01.
+- **Team:** Platform (lead on E8.3), QA (E8.4–E8.6), Backend ×2 (E8.1, E8.2), AI (security/code-review playbooks), Frontend (A11Y fixes, audit UI).
+- **Risks:** pen-test findings late in the schedule → schedule an internal red-team pass in W19 so fixes land before W22.
+
+---
+
+### P9 — Delivery · W22–W24 · exit **M4 (Beta)**
+
+**Objective:** a complete user-facing delivery experience and a Beta-ready platform in staging.
+
+| Epic | Tasks |
+|---|---|
+| **E9.1** Full export | Separate downloads (documentation, test reports, migration report, change report, traceability matrix); automated **export-rebuild check** (clean sandbox installs and starts from the ZIP) |
+| **E9.2** Git export | Push to a new repository/branch with a user-provided token; token discarded after push |
+| **E9.3** Configuration export | Stack, settings and unified spec as JSON; re-import |
+| **E9.4** Version control | Restore checkpoint (new branch), compare original/generated/previous/latest, memory revisions tied to checkpoints (FR-MEM-05) |
+| **E9.5** Deployment configs | DevOps templates from `skills/aif-dockerize/templates` (deploy, health-check, rollback, logs, update, backup); Nginx; CI workflows; rootless BuildKit builder sandbox to validate generated Dockerfiles by actually building the image (`build` gate for the production image) |
+| **E9.6** Final delivery screen | All sections of 02 §8.8; **Production-ready** badge logic (FR-QG-03) |
+| **E9.7** Staging & Beta onboarding | Platform deployed to staging per 12 (separate sandbox VM, gVisor, preview domain); user guide; design-partner onboarding checklist |
+| **E9.8** Lifecycle jobs | Archive and purge (30-day soft delete), object lifecycle rules |
+
+- **Dependencies:** P4, P6, P7, P8.
+- **Exit criteria (M4):** (1) **AS-01…AS-10** demonstrable per the 00 §3.2 table (AS-04 first demonstrable). (2) **TS-M (full)** green; all TS-A…TS-Q green in CI (TS-H gating). (3) Staging passes NFR-PERF-01/02 load tests at v1 sizing. (4) Beta go/no-go (§5) approved.
+- **FR coverage:** FR-DEL-01…07, FR-PRJ-09/10, FR-MEM-05, FR-REQ-08, FR-UI-06/08 (full).
+- **Team:** Backend ×2 (E9.1–E9.4, E9.8), AI (E9.5, E6.13), Frontend (E9.4 UI, E9.6), Platform (E9.7), QA (regression, export-rebuild), PM (onboarding).
+
+---
+
+### P10 — Optimization & scale · W25–W28 · exit **M5 (GA candidate)**
+
+**Objective:** meet GA cost, performance and reliability targets; extensibility.
+
+| Epic | Tasks |
+|---|---|
+| **E10.1** Parallelism | Scheduler fairness across orgs, worker slot tuning, throughput load tests at 10 concurrent runs |
+| **E10.2** Token reduction | Playbook trimming measured per role, context-builder tuning, template reuse, summary quality, cache TTL tuning, Batch API for indexing summaries and evals (FR-LLM-11) |
+| **E10.3** Indexing & retrieval | Incremental indexing performance (20k files), optional embeddings (pgvector) with recall eval (FR-MEM-09) |
+| **E10.4** Routing calibration | Eval harness comparing "top model at lower effort" vs tier cascade per task type; update routing table; SM-03/04/05 GA targets |
+| **E10.5** Performance | API p95, SSE fan-out; Redis decision against the ADR-003 trigger, recorded as an ADR |
+| **E10.6** Scale-out | Multiple sandbox hosts (sandbox-runner pool, host selection), Kubernetes readiness notes in 12 |
+| **E10.7** Plugins | Plugin manifest (modelled on `schemas/extension.schema.json`), custom tools, MCP client, org playbooks scanned before activation (FR-PLG-03…05) |
+| **E10.8** GA hardening | **AS-04** complete; SLO dashboards; runbooks; on-call rota |
+
+- **Exit criteria (M5):** (1) SM targets for GA met in nightly evals for 2 consecutive weeks. (2) NFR-PERF/SCAL load tests pass. (3) AS-04 complete. (4) GA go/no-go approved.
+- **FR coverage:** FR-LLM-11, FR-MEM-09, FR-PLG-03…05, NFR-SCAL-01…03, NFR-COST-01…03.
+- **Team:** all; AI engineer leads E10.2/E10.4; platform engineer leads E10.5/E10.6.
+
+## 5. Milestones
+
+| Milestone | Week | Demo script | Go / no-go criteria |
+|---|---|---|---|
+| **M0** Dev env & CI green | W1 | 1. Fresh clone outside OneDrive → `just dev`. 2. Open `web`, call `/healthz`. 3. Open a PR; show `platform-ci` + `ci.yml` green | All P0 exit criteria; every engineer has run the stack locally |
+| **M1** Walking skeleton | W10 | 1. Create project, enter the FastAPI demo prompt. 2. Show plan and DAG. 3. Watch agents commit code. 4. Show `unit_tests` gate evidence (exit code, log). 5. Kill worker → resume (AS-07). 6. Inject a compile error → debugging fix (AS-06). 7. Set USD 0.50 budget → pause for approval (AS-08) | TS-N, TS-O, TS-K (basic) green; 0 fake statuses; hardening test green |
+| **M2** MVP (internal alpha) | W14 | 1. AS-01 e-commerce prompt → full run. 2. Requirements + traceability view. 3. Basic preview of the storefront. 4. Cost dashboard per agent. 5. Download ZIP; show secret scan result. 6. AS-02 PRD pack with planted conflicts detected | P4 exit criteria; SM-01 ≥ 70% (5 nights); no Sev-1 bugs open |
+| **M3** Modernize/migrate alpha | W21 | 1. Import `laravel-mini` → reports. 2. Migrate to FastAPI → equivalence report. 3. Log in as a seeded user on the target. 4. AS-05 RBAC feature on an imported repo with impact analysis | P6 exit criteria; SM-08 = 100%, SM-09 ≥ 95% on fixtures |
+| **M4** Beta | W24 | Full AS-01…AS-10 walkthrough on staging, including preview frames, terminal, Git export, restore and compare | P8 + P9 exit criteria; security sign-off; runbooks for staging; design partners ready |
+| **M5** GA candidate | W28 | AS-04 complete; cost and performance dashboards against GA targets | P10 exit criteria; 2 weeks of stable nightly metrics; GA sign-off by PM + architect + security |
+
+## 6. Definition of Done
+
+| Level | Done when |
+|---|---|
+| **Task / PR** | Code + tests merged via PR; `mypy --strict` / `tsc --strict`, lint and `import-linter` clean; coverage thresholds met; no fake functionality (FR-UI-12); docs in `docs/AI_FACTORY/` updated if architecture/schema/API/agent behaviour changed; reviewed by ≥ 1 engineer (CODEOWNERS); CI green |
+| **Epic** | All tasks done; acceptance criteria of linked FRs verified by automated tests; feature flag removed or documented; demo recorded in the weekly demo |
+| **Phase** | All exit criteria met with linked evidence (CI run URLs, gate records, eval reports); FR coverage table updated; risk register updated; next-phase dependencies confirmed; retrospective held |
+| **Milestone** | Demo script executed live; go/no-go signed by PM + tech lead (+ security lead from M4) |
+
+## 7. RACI per workstream
+
+R = Responsible, A = Accountable, C = Consulted, I = Informed.
+
+| Workstream | PM | Tech lead (Backend #1) | Backend #2 | AI engineer | Frontend | Platform/DevOps+Sec | QA/SDET |
+|---|---|---|---|---|---|---|---|
+| Product scope, PRD, priorities | A/R | C | I | C | C | I | C |
+| Architecture & ADRs | C | A/R | C | C | C | C | I |
+| Database & migrations | I | A | R | C | I | C | C |
+| API & SSE | I | A | R | I | C | I | C |
+| Orchestrator & workspace | I | A/R | C | C | I | C | C |
+| LLM gateway, routing, budgets | C | A | C | R | I | I | C |
+| Agents & playbooks | C | A | I | R | I | I | C |
+| Ingestion & requirements | C | A | R | R | I | I | C |
+| Sandbox, preview, images | I | C | I | I | C | A/R | C |
+| Security & compliance | I | C | C | C | C | A/R | R |
+| Frontend & UX | C | C | I | I | A/R | I | C |
+| Testing, fixtures, evals | I | C | C | C | C | C | A/R |
+| CI/CD & environments | I | C | I | I | I | A/R | C |
+| Documentation (`docs/AI_FACTORY`) | R | A | R | R | R | R | R |
+| Beta onboarding | A/R | C | I | I | C | C | C |
+
+## 8. Risk register
+
+| ID | Risk | Likelihood | Impact | Mitigation | Owner | Trigger |
+|---|---|---|---|---|---|---|
+| RR-01 | Generated apps fail gates too often (SM-01 below target) | High | High | Templates, contract-first API, playbook tuning, routing calibration, narrow fixtures | AI engineer | SM-01 < target for 5 consecutive nights |
+| RR-02 | P3 slips (largest critical-path phase) | Medium | High | Start sandbox MVP in W5; property tests early; limit planner scope; daily standup on critical path | Tech lead | Any P3 epic > 3 days late |
+| RR-03 | LLM costs above SM-04 | Medium | High | Caching audit, retrieval tuning, tier policy, budgets | AI engineer | Nightly TS-A cost > USD 3 twice in a week |
+| RR-04 | Sandbox escape or abuse | Low | Critical | gVisor, separate host, limits, egress proxy, quotas, monitoring, patch cadence | Platform | Any escape-suite failure; anomaly alert |
+| RR-05 | Prompt injection leads to tool misuse | Medium | High | Untrusted delimiting, scanner, least privilege, approvals, red-team fixtures | Platform | Injection fixture causes a denied-tool event spike |
+| RR-06 | Migration fidelity insufficient on real legacy code | High | High | Equivalence gate, `best_effort` labelling, incremental strategy, E6.13 cut order | AI engineer | SM-09 < 90% on any fixture |
+| RR-07 | gVisor incompatibility with some runtimes (.NET, JVM) | Medium | Medium | Early compatibility matrix (E7.1); documented risk acceptance | Platform | Image fails under `runsc` |
+| RR-08 | Provider API or pricing changes | Medium | Medium | Adapter conformance tests; `pricing_verified_at`; monthly price review | AI engineer | Conformance suite failure; provider notice |
+| RR-09 | Upstream CLI changes break playbook references | Medium | Medium | Pinned SHA in manifest; manifest check in CI | Tech lead | Manifest check fails on SHA bump |
+| RR-10 | Windows/OneDrive environment issues slow the team | High | Low | P0 checklist, dev container fallback | Platform | > 1 engineer blocked > 0.5 day |
+| RR-11 | Estimate error / team availability (holidays W7–W8) | Medium | High | Calendar shift rule (§1.2), P10 buffer, Could-items first to cut | PM | Velocity < 80% of plan for 2 weeks |
+| RR-12 | RLS + async session complexity | Medium | Medium | W2 spike; automated RLS catalog check | Backend #2 | Spike not concluded by W2 day 3 |
+| RR-13 | Preview HMR/multi-port problems | Medium | Medium | Basic preview in P4; Node gateway; separate domain | Platform | TS-L flaky > 5% |
+| RR-14 | Brand conflict with upstream "AI Factory" name | Medium | Medium | PM decision OQ-09 (02 §14) before external Beta | PM | Before W20 |
+
+## 9. Tracking and governance
+
+- **Board:** GitHub Projects "AI Factory Platform". Fields: Phase (P0–P10), Epic (`E{phase}.{n}`), Area, Estimate (S/M/L = ≤ 1 / ≤ 3 / ≤ 5 days), Milestone (M0–M5), Status (Backlog → Ready → In progress → In review → Done).
+- **Labels:** `phase:P0` … `phase:P10`; `area:backend`, `area:ai`, `area:frontend`, `area:platform`, `area:security`, `area:qa`, `area:docs`; `type:feature`, `type:bug`, `type:chore`, `type:spike`; `fr:FR-XXX-nn` for traceability; `blocked`, `needs-decision`.
+- **Issue templates:** feature (linked FR IDs, acceptance criteria), bug (steps, evidence), spike (question, timebox, outcome).
+- **Cadence:** daily 15-minute standup; weekly demo (Friday) of merged work only; phase-exit review with evidence; retrospective per phase.
+- **Decisions:** architecture decisions as ADRs (`docs/AI_FACTORY/adr/NNNN-*.md`, summarized in 03 §3); product decisions recorded against 02 §14 open questions.
+- **Docs rule:** PR template checkbox + CODEOWNERS review on `docs/AI_FACTORY/`; reviewers reject PRs that change architecture, schema, API or agent behaviour without doc updates.
+- **Scope change:** new requirements enter the backlog with an FR ID; anything added to a phase in flight needs PM + tech-lead approval and a matching cut.
+- **Metrics review:** weekly review of nightly eval dashboards (SM-01…SM-12) from P4 onward.
+
+## 10. First two weeks — day by day
+
+Roles: TL = tech lead (Backend #1), BE2 = Backend #2, AI = AI engineer, FE = frontend, PL = platform/DevOps+security, QA = QA/SDET, PM.
+
+| Day | Date | Tasks |
+|---|---|---|
+| D1 (Mon) | 2026-11-09 | **All:** E0.1 workstation checklist (Python 3.12 + `uv`, Docker Desktop WSL2, move repo to `C:\dev\ai-factory`, `core.longpaths`). **TL:** kickoff walkthrough of 00–03, 10. **PL:** run CLI baseline (E0.2), record in 01 §8. **PM:** create GitHub Project, labels, issue templates |
+| D2 (Tue) | 2026-11-10 | **TL/BE2:** `platform/backend` scaffold (`uv init`, FastAPI app factory, settings, structlog, `/healthz`). **FE:** `platform/frontend` scaffold (Vite React TS, Tailwind, shadcn init, ESLint/Prettier/Vitest). **PL:** `docker-compose.dev.yml` (postgres+pgvector, MinIO). **AI:** `platform/playbooks/manifest.yaml` draft mapping 16 roles → skills. **QA:** test layout (`tests/unit`, `tests/integration`, `tests/scenario`), pytest config |
+| D3 (Wed) | 2026-11-11 | **TL:** Alembic setup, async session, UUIDv7, problem+json errors. **BE2:** `import-linter` contracts, mypy strict config. **PL:** `platform-ci.yml` (backend + frontend jobs, Postgres service), gitleaks, Trivy fs. **FE:** app shell + theme + API client generation pipeline. **AI:** manifest check script. **QA:** pre-commit config |
+| D4 (Thu) | 2026-11-12 | **PL:** `justfile` targets (`dev`, `test`, `lint`, `fmt`, `migrate`), `.env.example`, dev container fallback. **TL:** PR template, CODEOWNERS, ADR template. **BE2:** sandbox-runner and preview-gateway empty services with health endpoints. **FE:** hello page reading `/healthz`. **AI:** spike: Anthropic SDK streaming + usage fields in a throwaway script (not merged). **QA:** CI dry-run PR |
+| D5 (Fri) | 2026-11-13 | **All:** fix CI, verify `just dev` on every machine. **M0 demo & go/no-go.** **PM:** groom P1 backlog (E1.1–E1.10) with estimates |
+| D6 (Mon) | 2026-11-16 | **TL:** E1.1 core (redaction processor, correlation IDs, OTel no-op). **BE2:** RLS spike (async session + `SET LOCAL app.org_id`), decision by D8. **FE:** auth screens (sign-up, login, reset). **PL:** E1.7 envelope encryption module + tests. **AI:** E2.1 interface draft (types only, reviewed early). **QA:** TS-Q test plan + fixtures for two orgs |
+| D7 (Tue) | 2026-11-17 | **TL:** migration `0001_iam`. **BE2:** RLS policies template + catalog check test. **FE:** layout, navigation, dashboard shell. **PL:** object store abstraction (local FS + MinIO). **AI:** ReplayProvider design doc (request normalization rules). **QA:** upload security fixtures (zip-slip, zip-bomb, symlink, polyglot) |
+| D8 (Wed) | 2026-11-18 | **TL:** sign-up/login/logout, argon2id, sessions, CSRF. **BE2:** migration `0002_projects`; RLS decision recorded (ADR). **FE:** project list page against real API. **PL:** rate-limit middleware. **AI:** model registry seed YAML (00 §3.6) with verification fields. **QA:** RBAC matrix tests skeleton |
+| D9 (Thu) | 2026-11-19 | **TL:** org creation, invites, org/project roles, RBAC policy layer. **BE2:** projects CRUD + cursor pagination + soft delete + `WorkspaceService.init()`. **FE:** New Project screen (Mode A card; B/C disabled with reason). **PL:** migration `0004_platform` (`jobs`, `run_events`, `audit_logs`) + NOTIFY trigger. **AI:** begin Anthropic adapter skeleton behind interface. **QA:** TS-Q API cases for projects |
+| D10 (Fri) | 2026-11-20 | **TL/BE2:** integration tests green for IAM + projects. **FE:** end-to-end sign-up → create project (Playwright). **PL:** job queue claim/heartbeat prototype. **QA:** CI includes TS-Q (partial). **All:** weekly demo; update risk register; adjust P1 plan |
+
+## 11. Estimated LLM spend during development
+
+**Rules:** CI uses the ReplayProvider only, so **CI LLM cost = USD 0**. Real-model usage is limited to (a) fixture recording, (b) nightly evaluations, (c) developer smoke tests. Each environment has its own org budget with policy `stop`. The nightly job has a hard cap.
+
+**Formula (monthly):**
+
+```
+nightly_cost   = Σ_scenarios ( runs_per_night × avg_cost_per_run )
+monthly_eval   = nightly_cost × eval_nights_per_month
+monthly_record = fixture_rerecord_sessions × avg_cost_per_session
+monthly_dev    = engineers_using_live_models × per_engineer_cap
+monthly_total  = monthly_eval + monthly_record + monthly_dev
+```
+
+**Example — ESTIMATE ONLY** (prices from 00 §3.6, which must be re-verified; per-run costs are targets from 02 §4, not measurements):
+
+| Period | Nightly scenarios (avg cost/run) | Nightly cost | Eval nights | Eval / month | Recording / month | Dev smoke / month | **Estimated total / month** |
+|---|---|---|---|---|---|---|---|
+| P2–P3 (W4–W10) | none (adapter smoke only) | — | — | — | USD 50 | 3 × USD 30 = USD 90 | **≈ USD 140** |
+| P4–P5 (W11–W15) | TS-A (3), TS-B (4), TS-C (5) | USD 12 | 22 | USD 264 | USD 150 | 6 × USD 50 = USD 300 | **≈ USD 715** |
+| P6–P10 (W16–W28) | + TS-E, TS-F, TS-G, TS-H (≈ 4 each) | USD 28 | 22 | USD 616 | USD 200 | 6 × USD 50 = USD 300 | **≈ USD 1,115** |
+
+Controls: nightly job cap **USD 50/night** (`stop` policy); per-engineer dev org budget USD 50/month; monthly review against actual `cost_records`; if actual per-run costs exceed the SM-04 target, reduce nightly frequency for expensive suites (e.g. TS-C every other night) before raising caps.
+
+## 12. Post-GA backlog
+
+| Item | Notes |
+|---|---|
+| OIDC SSO (Google Workspace, Entra ID) | FR-IAM-10 |
+| Deployment jobs to customer clouds behind `deployment` approval | FR-DEL-08 |
+| Figma API / MCP ingestion | FR-DOC-16 |
+| Additional migration pairs (PHP → NestJS/Django, .NET → Node/Spring, Java → Node, Django → NestJS) to "supported" | Requires AppModel extractors + equivalence suites |
+| Redis / Kubernetes scale-out per ADR-003/ADR-005 triggers | 12 scalability path |
+| Package caching proxy for registries | Faster, more reliable installs |
+| Light in-browser editing with agent-aware conflict handling | Out of v1 scope |
+| Platform-paid LLM keys with billing | OQ-03 |
+| Playbook learning loop (adapt `aif-evolve` patch-driven evolution to platform run outcomes) | Builds on existing CLI skill |
+| Localization of UI and artifacts | `language.*` concepts exist in the CLI config |
+| Data residency options and per-org retention controls | OQ-06 |
+| IDE integration (continue a platform project in VS Code via exported `.ai-factory/`) | ADR-015 already enables manual continuation |
+
+---
+**Related:** [00 Index](00_INDEX.md) · [01 Audit](01_EXISTING_SYSTEM_AUDIT.md) · [02 PRD](02_PRODUCT_REQUIREMENTS.md) · [03 Architecture](03_SYSTEM_ARCHITECTURE.md) · [08 Execution Engine](08_EXECUTION_ENGINE.md) · [11 Testing Strategy](11_TESTING_STRATEGY.md) · [12 Deployment](12_DEPLOYMENT_ARCHITECTURE.md) · [15 Migration Engine](15_MIGRATION_ENGINE.md)

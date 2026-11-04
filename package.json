@@ -91,6 +91,7 @@
     ],
     "ignore": [
       "examples/**",
+      "platform/**",
       "skills/aif-quality-setup/tests/fixtures/**",
       "skills/aif/references/update-config.mjs",
       "skills/aif-review/references/pr-source.mjs"

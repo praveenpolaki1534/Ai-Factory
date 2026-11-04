@@ -1,0 +1,210 @@
+# AI Factory Platform CI (docs/AI_FACTORY/10 E0.6, 12 §13). Runs alongside the CLI's ci.yml,
+# which stays unchanged (ADR-001). Path-filtered so CLI-only changes do not trigger it.
+# Actions are pinned to release tags; pin to commit SHAs before external Beta (09).
+name: Platform CI
+
+on:
+  pull_request:
+    paths:
+      - "platform/**"
+      - "docs/AI_FACTORY/**"
+      - ".github/workflows/platform-*.yml"
+      - ".pre-commit-config.yaml"
+      - "package.json"
+  push:
+    branches: ["platform/main"]
+    paths:
+      - "platform/**"
+      - "docs/AI_FACTORY/**"
+      - ".github/workflows/platform-*.yml"
+      - ".pre-commit-config.yaml"
+      - "package.json"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: platform-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FORCE_COLOR: "1"
+  UV_LINK_MODE: copy
+
+jobs:
+  backend:
+    name: backend · lint, types, unit
+    runs-on: ubuntu-24.04
+    defaults: { run: { working-directory: platform/backend } }
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.3.3
+      - run: uv sync --frozen
+      - run: uv run ruff check --output-format=github .
+      - run: uv run ruff format --check .
+      - run: uv run mypy
+      - run: uv run lint-imports
+      - run: uv run pytest -m unit --cov --cov-report=term-missing
+      - name: openapi.json is current
+        run: uv run python scripts/export_openapi.py --check
+
+  backend-integration:
+    name: backend · integration (PostgreSQL 16 + pgvector)
+    runs-on: ubuntu-24.04
+    defaults: { run: { working-directory: platform/backend } }
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_DB: aifp
+          POSTGRES_USER: aifp_owner
+          POSTGRES_PASSWORD: aifp_owner_dev
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U aifp_owner -d aifp"
+          --health-interval 5s --health-timeout 3s --health-retries 20
+    env:
+      AIFP_ENV: ci
+      AIFP_DATABASE_MIGRATION_URL: postgresql+asyncpg://aifp_owner:aifp_owner_dev@localhost:5432/aifp
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.3.3
+      - run: uv sync --frozen
+      - name: Create database roles (same script as the dev stack)
+        run: psql -v ON_ERROR_STOP=1 -f ../deploy/postgres/init/01-roles.sql
+        env:
+          PGHOST: localhost
+          PGUSER: aifp_owner
+          PGPASSWORD: aifp_owner_dev
+          PGDATABASE: aifp
+      - name: Migrations upgrade -> downgrade one step -> upgrade (12 §10.1)
+        run: |
+          uv run alembic upgrade head
+          uv run alembic downgrade -1
+          uv run alembic upgrade head
+      - name: Integration tests
+        run: uv run pytest -m integration
+        env:
+          AIFP_TEST_DATABASE_URL: postgresql+asyncpg://aifp_app:aifp_app_dev@localhost:5432/aifp
+          AIFP_TEST_DATABASE_MIGRATION_URL: postgresql+asyncpg://aifp_owner:aifp_owner_dev@localhost:5432/aifp
+          AIFP_REQUIRE_INTEGRATION: "1"
+
+  sandbox-runner:
+    name: sandbox-runner · lint, types, tests
+    runs-on: ubuntu-24.04
+    defaults: { run: { working-directory: platform/sandbox-runner } }
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.3.3
+      - run: uv sync --frozen
+      - run: uv run ruff check --output-format=github .
+      - run: uv run ruff format --check .
+      - run: uv run mypy
+      - run: uv run pytest --cov --cov-report=term-missing
+
+  frontend:
+    name: frontend · lint, types, tests, build
+    runs-on: ubuntu-24.04
+    defaults: { run: { working-directory: platform/frontend } }
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: platform/frontend/package-lock.json
+      - run: npm ci --no-fund --no-audit
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm run format:check
+      - run: npm run test:coverage
+      - run: npm run build
+      - name: Generated API schema matches backend/openapi.json
+        run: |
+          npm run gen:api
+          git diff --exit-code -- src/api/schema.gen.ts
+
+  preview-gateway:
+    name: preview-gateway · lint, types, tests, build
+    runs-on: ubuntu-24.04
+    defaults: { run: { working-directory: platform/preview-gateway } }
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: platform/preview-gateway/package-lock.json
+      - run: npm ci --no-fund --no-audit
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm run format:check
+      - run: npm run test:coverage
+      - run: npm run build
+
+  contracts:
+    name: contracts · playbooks manifest, .env.example
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0 # the manifest's pinned skills commit must be resolvable
+      - uses: astral-sh/setup-uv@v10.3.3
+      - run: uv run platform/playbooks/check_manifest.py
+      - run: uv run --no-project --python 3.12 python platform/deploy/scripts/check_env_example.py
+
+  security:
+    name: security · gitleaks, trivy
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: gitleaks (platform and spec documents)
+        run: |
+          for target in platform docs/AI_FACTORY; do
+            docker run --rm -v "$PWD:/repo:ro" zricethezav/gitleaks:v8.30.0 \
+              dir "/repo/$target" --redact --no-banner --exit-code 1
+          done
+      - name: trivy filesystem scan (lockfiles, Dockerfiles, secrets)
+        run: |
+          docker run --rm -v "$PWD:/repo:ro" aquasec/trivy:0.76.1 fs \
+            --scanners vuln,secret,misconfig --severity HIGH,CRITICAL --ignore-unfixed \
+            --exit-code 1 --no-progress /repo/platform
+
+  compose-stack:
+    name: compose · dev stack starts and reports healthy (M0)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Validate compose file
+        run: docker compose -f platform/deploy/docker-compose.dev.yml config --quiet
+      - name: Build and start
+        run: docker compose -f platform/deploy/docker-compose.dev.yml up -d --build
+      - name: Wait for every health endpoint
+        run: |
+          for attempt in $(seq 1 60); do
+            if python3 platform/deploy/scripts/dev_status.py; then exit 0; fi
+            sleep 5
+          done
+          exit 1
+      - name: Service logs on failure
+        if: failure()
+        run: docker compose -f platform/deploy/docker-compose.dev.yml logs --no-color
+      - name: Tear down
+        if: always()
+        run: docker compose -f platform/deploy/docker-compose.dev.yml down -v
+
+  cli-guard:
+    # The CLI's own ci.yml only runs for 2.x. This job proves platform changes keep the CLI's
+    # TypeScript build and lint (tsc + knip over the whole repo) green (ADR-001).
+    name: cli · build and lint unaffected (ADR-001)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci --no-fund --no-audit
+      - run: npm run build
+      - run: npm run lint

@@ -1,0 +1,132 @@
+[project]
+name = "aifp"
+version = "0.1.0"
+description = "AI Factory Platform backend: api and worker share this package (docs/AI_FACTORY/03 §6)."
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "alembic>=1.20.1",
+    "argon2-cffi>=25.1.0",
+    "asyncpg>=0.32.0",
+    "fastapi>=0.162.0",
+    "pydantic>=2.14.2",
+    "pydantic-settings>=2.16.2",
+    "sqlalchemy[asyncio]>=2.1.8",
+    "structlog>=26.1.0",
+    "uvicorn[standard]>=0.54.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["aifp"]
+
+[dependency-groups]
+dev = [
+    "httpx>=0.28.1",
+    "hypothesis>=6.170.14",
+    "import-linter>=2.15",
+    "mypy>=2.4.1",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.4.1.post1",
+    "pytest-cov>=7.1.0",
+    "pytest-xdist>=3.8.0",
+    "ruff>=0.17.3",
+]
+
+# ---------------------------------------------------------------------------
+# Tooling (docs/AI_FACTORY/10 E0.3/E0.5, 11 §2.1)
+# ---------------------------------------------------------------------------
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["."]
+
+[tool.ruff.lint]
+select = [
+  "E", "W", "F", "I", "B", "UP", "N", "S", "C4", "SIM", "RUF", "ASYNC", "PTH", "PT", "T20", "DTZ", "ERA",
+]
+ignore = [
+  "S101", # assert is fine in tests; production code uses explicit checks
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["aifp", "tests"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S", "PLR2004"]
+"migrations/**" = ["ERA001", "E501"]  # SQL DDL reads better unwrapped
+
+[tool.ruff.format]
+quote-style = "double"
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+warn_unreachable = true
+plugins = ["pydantic.mypy"]
+files = ["aifp", "tests", "migrations", "scripts"]
+mypy_path = "."
+explicit_package_bases = true
+
+[tool.pydantic-mypy]
+init_forbid_extra = true
+init_typed = true
+warn_required_dynamic_aliases = true
+
+[tool.pytest.ini_options]
+minversion = "9.0"
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = ["-ra", "--strict-markers", "--strict-config"]
+xfail_strict = true
+filterwarnings = ["error"]
+markers = [
+  "unit: no I/O beyond tmp files (default in PR)",
+  "integration: needs PostgreSQL (+ object store, git)",
+  "contract: schemathesis contract tests (needs api)",
+  "docker: requires a Docker engine",
+  "scenario: full-stack TS-* scenario suites",
+  "security: malicious-input tests",
+  "real_model: spends money; requires AIFP_LLM_PROVIDER_MODE=real and AIFP_EVAL_BUDGET_USD",
+  "slow: takes longer than 60 s",
+  "quarantine(ticket, until): known flaky, tracked (11 §14)",
+]
+
+[tool.coverage.run]
+source = ["aifp"]
+# SQLAlchemy async runs ORM work inside greenlets; trace them or lines are missed.
+concurrency = ["greenlet", "thread"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+exclude_also = ["if TYPE_CHECKING:", "raise NotImplementedError", "@overload"]
+
+# Dependency rule (03 §6): api -> domain packages -> core. No domain package imports api.
+# Domain packages sit between api and core, higher-level domains above the ones they use.
+[tool.importlinter]
+root_package = "aifp"
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "Layering: entrypoints -> api -> domains -> core"
+type = "layers"
+layers = [
+  "aifp.main_api",
+  "aifp.api",
+  "aifp.projects",
+  "aifp.iam",
+  "aifp.core",
+]
+
+[[tool.importlinter.contracts]]
+name = "Domains and core stay framework-agnostic (no FastAPI/Starlette)"
+type = "forbidden"
+source_modules = ["aifp.core", "aifp.iam", "aifp.projects"]
+forbidden_modules = ["fastapi", "starlette", "uvicorn"]

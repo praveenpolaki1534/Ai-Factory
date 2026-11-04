@@ -1,0 +1,2 @@
+# Local, machine-specific state (embedded dev database, caches)
+.local/

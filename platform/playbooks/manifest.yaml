@@ -1,0 +1,245 @@
+# Playbook source manifest (docs/AI_FACTORY/04 §4.3, §6.4; roadmap E0.8).
+#
+# Pins the CLI skills revision that agent playbooks are rendered from, and maps every
+# `agent_role` (03 §7.2) to the skill files and sections it may use. The PlaybookLoader (P3, E3.6)
+# renders only what is listed here; it never loads a skill whole.
+#
+# `sections` are exact ATX heading texts in the file (the heading and its subtree are selected).
+# A source without `sections` means the whole file. Paths are relative to the repository root.
+#
+# CI: `uv run --no-project python platform/playbooks/check_manifest.py` fails when a file or
+# section is missing, a role is missing or unknown, or a file's sha256 differs from `files:`.
+# Bumping `skills_commit`: update the skills, run `check_manifest.py --update`, review the diff,
+# re-render the playbook goldens (from P3) and bump the affected agent definition versions.
+
+schema_version: 1
+skills_commit: f91c705   # audited revision (01_EXISTING_SYSTEM_AUDIT.md)
+
+roles:
+  orchestrator:
+    sources:
+      - path: skills/aif-plan/SKILL.md
+        sections: ["Step 2: Analyze Requirements", "Step 3: Explore Codebase"]
+      - path: skills/aif-plan/references/TASK-FORMAT.md
+      - path: skills/aif-improve/SKILL.md
+        sections: ["Step 3: Deep Codebase Analysis", "Step 4: Identify Improvements"]
+      # Reference for the scheduler implemented as code in 08; not rendered into prompts.
+      - path: subagents/claude/agents/implement-coordinator.md
+        sections: ["Execution algorithm"]
+        render: false
+
+  requirements_analyst:
+    sources:
+      - path: skills/aif-explore/SKILL.md
+        sections:
+          - "The Stance"
+          - "What You Might Do"
+          # Holds the RESEARCH.md template, including its "Active Summary" block.
+          - "Regular mode: optional single-file snapshot (`paths.research`)"
+      - path: skills/aif-grounded/SKILL.md
+        sections:
+          - "Step 1: Classify the request"
+          - "Step 2: Define evidence and unknowns"
+          - "Step 3: Mandatory verification for changeable facts"
+          - "Step 4: Confidence gate"
+          - "Step 5: Output format (strict)"
+
+  research:
+    sources:
+      - path: skills/aif-explore/references/ULTRA-RESEARCH-FORMAT.md
+      - path: skills/aif-reference/SKILL.md
+        sections: ["Step 2: Synthesize the Reference"]
+      - path: skills/aif-grounded/SKILL.md
+        sections: ["Step 2: Define evidence and unknowns", "Step 4: Confidence gate"]
+
+  architect:
+    sources:
+      - path: skills/aif-architecture/SKILL.md
+        sections:
+          - "Step 1: Recommend Architecture"
+          - "Step 1.5: Codebase Alignment Check"
+          - "Step 2: Generate the Architecture Artifact"
+      - path: skills/aif-architecture/references/architecture.md
+        priority: optional
+      - path: docs/research.md
+        sections: ["Adaptive Artifacts"]
+
+  database:
+    sources:
+      - path: skills/aif-best-practices/SKILL.md
+        sections: ["Naming Conventions"]
+      - path: skills/aif-build-automation/SKILL.md
+        sections: ["2.6 Database & Migrations"]
+
+  uiux:
+    sources:
+      - path: skills/aif-best-practices/SKILL.md
+        sections: ["Code Structure"]
+
+  frontend_dev:
+    sources: &implementer_sources
+      - path: skills/aif-implement/references/IMPLEMENT-TASK.md
+      - path: skills/aif-implement/references/IMPLEMENTATION-GUIDE.md
+      - path: skills/aif-implement/references/LOGGING-GUIDE.md
+      - path: skills/aif-best-practices/SKILL.md
+        sections: ["Code Structure", "Error Handling", "Testing Practices"]
+        priority: optional
+
+  backend_dev:
+    sources: *implementer_sources
+
+  integrator:
+    sources:
+      - path: skills/aif-implement/references/IMPLEMENT-TASK.md
+      - path: skills/aif-verify/SKILL.md
+        sections: ["Code and context consistency"]
+
+  migration:
+    sources:
+      - path: skills/aif-review/references/API-COMPATIBILITY.md
+
+  testing:
+    sources:
+      - path: skills/aif-qa/SKILL.md
+        sections: ["Principles"]
+      - path: skills/aif-qa/references/TEST-PLAN.md
+      - path: skills/aif-qa/references/TEST-CASES.md
+      - path: skills/aif-qa-check/SKILL.md
+        sections: ["Step 3: Agent Mode"]
+      - path: skills/aif-best-practices/SKILL.md
+        sections: ["Testing Practices"]
+        priority: optional
+
+  debugging:
+    sources:
+      - path: skills/aif-fix/SKILL.md
+        sections: ["Canonical Regression-First Policy"]
+      - path: skills/aif-fix/references/FIX-INVESTIGATION.md
+      - path: skills/aif-fix/references/FIX-IMPLEMENTATION.md
+      - path: skills/aif-fix/references/FIX-LOGGING.md
+
+  code_review:
+    sources:
+      - path: skills/aif-review/SKILL.md
+        sections:
+          - "Finding stage: coverage over filtering"
+          - "Findings taxonomy and the validation boundary"
+          - "Confidence markers"
+          - "Review Checklist"
+      - path: skills/aif-review/references/SEVERITY.md
+      - path: skills/aif-review/references/VALIDATOR.md
+      - path: skills/aif-review/references/API-COMPATIBILITY.md
+        priority: optional
+      - path: skills/aif-review/references/COUPLING-REVIEW.md
+        priority: optional
+      - path: skills/aif-best-practices/SKILL.md
+        sections: ["Code Review Checklist"]
+      - path: skills/aif-verify/references/VERIFY-AUDIT.md
+      - path: skills/aif-verify/references/VERIFY-CONSISTENCY.md
+      - path: skills/aif-rules-check/SKILL.md
+        sections: ["Step 3: Evaluate Rules"]
+
+  devops:
+    sources:
+      - path: skills/aif-dockerize/SKILL.md
+        sections: ["Step 2: Deep Project Analysis"]
+      - path: skills/aif-dockerize/references/BEST-PRACTICES.md
+      - path: skills/aif-dockerize/references/SECURITY-CHECKLIST.md
+      - path: skills/aif-dockerize/references/COMPOSE-PATTERNS.md
+      - path: skills/aif-ci/SKILL.md
+        sections: ["Step 2: Deep Project Analysis", "Step 3: Read Best Practices & Templates"]
+      - path: skills/aif-ci/references/BEST-PRACTICES.md
+        priority: optional
+      - path: skills/aif-ci/references/TOOL-COMMANDS.md
+      - path: skills/aif-ci/references/SERVICE-CONTAINERS.md
+      - path: skills/aif-build-automation/SKILL.md
+        sections: ["Step 2: Analyze Project"]
+        priority: optional
+      # Templates are copied into generated projects as files, not rendered into prompts.
+      - path: skills/aif-dockerize/templates/backup.sh
+        render: false
+      - path: skills/aif-dockerize/templates/deploy.sh
+        render: false
+      - path: skills/aif-dockerize/templates/health-check.sh
+        render: false
+      - path: skills/aif-dockerize/templates/logs.sh
+        render: false
+      - path: skills/aif-dockerize/templates/rollback.sh
+        render: false
+      - path: skills/aif-dockerize/templates/update.sh
+        render: false
+
+  documentation:
+    sources:
+      - path: skills/aif-docs/SKILL.md
+        sections: ["Core Principles", "Step 2 (State A): Generate from Scratch"]
+      - path: skills/aif-docs/references/REVIEW-CHECKLISTS.md
+
+  security:
+    sources:
+      - path: skills/aif-security-checklist/SKILL.md
+        sections:
+          - "Quick Reference"
+          - "🔴 Critical: Pre-Deployment Checklist"
+          - "Authentication & Sessions"
+          - "Injection Prevention"
+          - "Prompt Injection (LLM Security)"
+      - path: skills/aif-security-checklist/references/AUTH-PATTERNS.md
+      - path: skills/aif-security-checklist/references/PROMPT-INJECTION.md
+      - path: skills/aif-security-checklist/references/RACE-CONDITIONS.md
+
+# --- files (generated by check_manifest.py --update; do not edit by hand) ---
+files:
+  docs/research.md: 019d19ebdc41a81e3d36d528cf81e49f6fefc2cc42e5a477ee06db00753110bd  # gitleaks:allow
+  skills/aif-architecture/SKILL.md: ee5e2b490ea398da57ff633efdb5bfef0f6077c687d82d2af1353bfc39770d43  # gitleaks:allow
+  skills/aif-architecture/references/architecture.md: 7293e3a417edddd04f6e1f640c9a42d73fabc7631b5a56d6637da3733bdc6639  # gitleaks:allow
+  skills/aif-best-practices/SKILL.md: 62fbecfcfbe73cea2b576e91a1b9f4444eb351ef3a6b74d534e68fe9d10374c6  # gitleaks:allow
+  skills/aif-build-automation/SKILL.md: a38308820b89ad91e6edad950533b2a8486ba76100aa35b4b1845c47b4c77135  # gitleaks:allow
+  skills/aif-ci/SKILL.md: 4c1888da46ab359619ba87d371d05e1b21ed8a4a2d8ffcfa968979a7d8bcc180  # gitleaks:allow
+  skills/aif-ci/references/BEST-PRACTICES.md: bb5e250b169bf59ffebaa41e065ff339a6bc9d3c4d915f82cf7b22dacbbf9d4a  # gitleaks:allow
+  skills/aif-ci/references/SERVICE-CONTAINERS.md: 992b3afeadbebefadc7ff2d9c2010557213dba006472c562bc3592da88eea5f6  # gitleaks:allow
+  skills/aif-ci/references/TOOL-COMMANDS.md: 53cda94c51f1612c09bb3ae1df51565c39f3130af9e95cfb568b94a9be082bf7  # gitleaks:allow
+  skills/aif-dockerize/SKILL.md: 0f98681addb1b6e2c15c8449d2ed9febdcf85b462d98f5c26c77f5832e6fcfd1  # gitleaks:allow
+  skills/aif-dockerize/references/BEST-PRACTICES.md: d9d3e586895f12ecad6a801ea02bc5ff9e90db7c89f0f1771d98c4a287c514ca  # gitleaks:allow
+  skills/aif-dockerize/references/COMPOSE-PATTERNS.md: 49951c6620773a91b2538a813da71479e6a51fb1a990dac0f3ef3520ffcf120c  # gitleaks:allow
+  skills/aif-dockerize/references/SECURITY-CHECKLIST.md: bc3d64427053e6850896927e119dca6221f84c0027a1d34989e8d26ae93b3028  # gitleaks:allow
+  skills/aif-dockerize/templates/backup.sh: e824ad0cd5c3023372f4c7e3a94352427bfd95580a5cf62d2c0ef9eef07b661c  # gitleaks:allow
+  skills/aif-dockerize/templates/deploy.sh: 6ae6b34dee85149a54e79d36015acfb0ffd3a17a0e10d4f669f47e1963305404  # gitleaks:allow
+  skills/aif-dockerize/templates/health-check.sh: 416a379e0217bff64ce0261917d05cc00d3c39e9ca9f9481df0323d137a42571  # gitleaks:allow
+  skills/aif-dockerize/templates/logs.sh: 1da654f568bd716a150b20fffba42402679ba4125bdd9637fe8c949ecd810bf8  # gitleaks:allow
+  skills/aif-dockerize/templates/rollback.sh: 4e233f65889e598734fa7cebbd70386da386f8ede826ab0e823f3086097e85c8  # gitleaks:allow
+  skills/aif-dockerize/templates/update.sh: 1cc4d87349fe631ce22cdef51364f7da8e908b7646622596ba3da9d122f1937c  # gitleaks:allow
+  skills/aif-docs/SKILL.md: 83842d6c1c8544a285fe8f9d4427e7b2fc838ccd46f9e3370bdf3d10311bab94  # gitleaks:allow
+  skills/aif-docs/references/REVIEW-CHECKLISTS.md: b85a380a1a0577e279fd3827563806fe5c4011c5e5c322c002594e6f4582a893  # gitleaks:allow
+  skills/aif-explore/SKILL.md: 8bdc7a47ceb6e783c2207410e888c30393d2f2c2934085c1fc262efd058a87ff  # gitleaks:allow
+  skills/aif-explore/references/ULTRA-RESEARCH-FORMAT.md: 678473a69849bb7d6ff00462a27fb3347ff03245395c8f0f522020ba1a9eb2e6  # gitleaks:allow
+  skills/aif-fix/SKILL.md: f5143293a7374f8321394c4e490cdd064d4db6cdf68a486e756a09630bef7044  # gitleaks:allow
+  skills/aif-fix/references/FIX-IMPLEMENTATION.md: ed783d527456ac686c422a5049924a098198502990040bab94fa7eac8d8b4507  # gitleaks:allow
+  skills/aif-fix/references/FIX-INVESTIGATION.md: 60f8d8e164254e24759929237144a79af8c3786d951daab5521c22fa3a8dbdd7  # gitleaks:allow
+  skills/aif-fix/references/FIX-LOGGING.md: ec51ca7dd0eb3f548ed4ad8d46209be4450add8ad68e329cd373dcb80cd997a0  # gitleaks:allow
+  skills/aif-grounded/SKILL.md: 778094987b8f21d271f1a78a27c350d934add94907abb28ce34d2fc42d0f96df  # gitleaks:allow
+  skills/aif-implement/references/IMPLEMENT-TASK.md: 69ff94a0862d82290a0da9af379f7cfaf55394ca1f93f8e899699d4f6ef842b0  # gitleaks:allow
+  skills/aif-implement/references/IMPLEMENTATION-GUIDE.md: 1baa92a349b46c919fa2596ae301aefed85193aaeaba5c4199e1864d9a687f07  # gitleaks:allow
+  skills/aif-implement/references/LOGGING-GUIDE.md: 6aeb19768553af0aeac768e24b135b161d844a617914a5e7ff717e683c8765ff  # gitleaks:allow
+  skills/aif-improve/SKILL.md: a4716e4c23e02362c50bcdb01c2aa291dcb1b1a157e9019d3e0a56639a7c35f9  # gitleaks:allow
+  skills/aif-plan/SKILL.md: ad96a55ac7900fd7bdeb16d141dc48eba13c36ab7ee56c26040aecb2bf22beb5  # gitleaks:allow
+  skills/aif-plan/references/TASK-FORMAT.md: a2e60754ab42a04f20d4decfcf3c27f3f38c7ebb813713160fff138afa6293d0  # gitleaks:allow
+  skills/aif-qa-check/SKILL.md: c0c6055653c518b6683efaff8b964ffeff6aa7d66d5e6d9f79c9dda5cc0fd6c3  # gitleaks:allow
+  skills/aif-qa/SKILL.md: 43b3f7c64ca5691918c81674c2b276f210ff8aead739db19e2b0be82925405a5  # gitleaks:allow
+  skills/aif-qa/references/TEST-CASES.md: 433cd052f52cb60dc3426cefccf6d0db31ba7e8c9f06626b64894ace047a6dab  # gitleaks:allow
+  skills/aif-qa/references/TEST-PLAN.md: 0385f72aed3be822bfd448ae7beb298b428ea59667700fda2c548cec316ea178  # gitleaks:allow
+  skills/aif-reference/SKILL.md: d3588d0a4bc2356ffe23d9a47490da735505e649f68b1bb0ebd5665da6d8cf5d  # gitleaks:allow
+  skills/aif-review/SKILL.md: f42683ca8462dcee846ddd1b0b7fa1c9f2c30f3ca7ffdce0d5a25af5382d1003  # gitleaks:allow
+  skills/aif-review/references/API-COMPATIBILITY.md: 6f965642ed9b78ba72f3ca55c59735006e9db0c8ee689add1e875e14ad94ac4f  # gitleaks:allow
+  skills/aif-review/references/COUPLING-REVIEW.md: 293413c030176ddd1f092f8a799fc2e790d5225d501f60255bffa60cd133345b  # gitleaks:allow
+  skills/aif-review/references/SEVERITY.md: 3eafe6ba374f47146d131e164af32ec0cec3d774f7347c5b9ef0bedcc382aef1  # gitleaks:allow
+  skills/aif-review/references/VALIDATOR.md: ffeb92846035026125d9595e99938ff0d86cdba8a309ce9765bbe7c28c3c0cca  # gitleaks:allow
+  skills/aif-rules-check/SKILL.md: 030031eb55c78235adf6b726e4d49ce69e048f60f98b68fcc0a6291b814d7acf  # gitleaks:allow
+  skills/aif-security-checklist/SKILL.md: 90b22b137f3c1ad5582a17f6f6d3b6ef250a88124c419b349f8c6285f2b443e9  # gitleaks:allow
+  skills/aif-security-checklist/references/AUTH-PATTERNS.md: 6eacd244b12a9e9788def6b52b8dca6a4d6d42c0b370eb76563651d8dbf2fa12  # gitleaks:allow
+  skills/aif-security-checklist/references/PROMPT-INJECTION.md: 62a40338af54dc72be10270c3109a6a7b699b05e650b984d9ced2f86c9346bcb  # gitleaks:allow
+  skills/aif-security-checklist/references/RACE-CONDITIONS.md: db379ace02e4a775c81e8d0adf293ff41897a1f5d42e0fae943d8aa1a13d72c5  # gitleaks:allow
+  skills/aif-verify/SKILL.md: f45ca55a39eeea567b4f54ca30c6218a4775b73c69ad30a949951cf3d39fca98  # gitleaks:allow
+  skills/aif-verify/references/VERIFY-AUDIT.md: 47bccb934b449a32e535aa781607b62b025c706ff55470a5fa31b90d8e425f61  # gitleaks:allow
+  skills/aif-verify/references/VERIFY-CONSISTENCY.md: de3e008424f170cfe124642099eb7e7f0295c6dd7a283f966f7c2d24b87ccc86  # gitleaks:allow
+  subagents/claude/agents/implement-coordinator.md: 8f7275031e520e828ee094646cd1a1952507565594cb61d038ec2fc203514cb6  # gitleaks:allow

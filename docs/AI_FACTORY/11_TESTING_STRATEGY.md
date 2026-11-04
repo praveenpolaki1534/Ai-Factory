@@ -1,0 +1,542 @@
+# 11 — Testing Strategy
+
+> **Status:** Approved baseline for Phase 0–4 · **Owner:** QA/SDET lead (with AI/agent lead for evals) · **Last updated:** 2026-11-03
+> Covers two different things: **(A)** testing the AI Factory Platform itself, and **(B)** how the platform tests the applications it generates, modernizes or migrates. Canonical names (enums, tables, tool names, gate result v2, default limits) come from [00 §3](00_INDEX.md#3-shared-conventions-normative-for-all-documents) and [03 §7](03_SYSTEM_ARCHITECTURE.md#7-canonical-domain-vocabulary-contract).
+
+---
+
+## 1. Principles
+
+| # | Principle | Consequence |
+|---|---|---|
+| T-1 | **No pass without execution evidence.** | A gate or test is `pass` only if a recorded command exit code or a parsed report says so ([00 §3.4](00_INDEX.md#34-quality-gate-result-v2-canonical)). Tests assert on `quality_gate_results.evidence`, `test_results`, exit codes, DB rows and files — never on LLM prose. |
+| T-2 | **Deterministic by default.** | Every PR suite runs without a real LLM: `ReplayProvider`, `ScriptedProvider` or `FaultInjectionProvider` (§4). Real-model tests are few, nightly and budget-capped (§8). |
+| T-3 | **Real infrastructure where it matters.** | PostgreSQL, git, the job queue, the gate engine and sandbox execution are never mocked in integration or scenario suites. Only the LLM is substituted. |
+| T-4 | **Small, deterministic fixtures.** | Fixture repos are tiny (≤ 200 files, ≤ 2 MB), have lockfiles, and install from a pinned package mirror (§13.3). |
+| T-5 | **Prompts are code.** | Any change to a playbook, system prompt or tool schema changes the recorded request hash. Replay then fails loudly and forces a reviewed re-record (§13). |
+| T-6 | **Generated tests are evidence, not decoration.** | Zero tests collected, skipped-only suites and tests edited by a debugging task to make them pass all count as **not passing** (§15.4). |
+| T-7 | **Isolation is a feature under test.** | Cross-tenant and cross-project access attempts are first-class test cases from P1 (TS-Q). |
+| T-8 | **Fast feedback tiers.** | PR pipeline ≤ 15 min, `main` ≤ 45 min, nightly unbounded but budgeted. |
+
+## 2. Test taxonomy (platform)
+
+| Layer | Tools | Scope | Runs on | Time budget | Owner |
+|---|---|---|---|---|---|
+| Static | `ruff`, `mypy --strict`, `import-linter` (dependency rule of [03 §6](03_SYSTEM_ARCHITECTURE.md#6-repository-layout)), `eslint`, `tsc --noEmit`, `hadolint` (Dockerfiles), `actionlint`, `gitleaks` | All code | PR | 2 min | everyone |
+| Backend unit | `pytest`, `pytest-asyncio`, `hypothesis` (property tests), `time-machine`, `polyfactory` | Pure logic: router scoring, budget arithmetic, DAG validation, gate status computation, path policy, canonicalisers, parsers | PR | 3 min | backend |
+| Frontend unit | Vitest + React Testing Library + MSW (for **component isolation only**, never as a backend substitute in e2e) | Hooks, stores, components, SSE client reconnection logic | PR | 2 min | frontend |
+| Backend integration | pytest + real PostgreSQL 16 + pgvector (testcontainers locally, Compose service in CI) + local object store + real git | Repositories, RLS, job claim/lease/heartbeat, `run_events` + `NOTIFY`, ingestion pipeline, indexing, workspace service | PR | 5 min | backend |
+| API contract | `schemathesis` against the FastAPI-generated OpenAPI; `openapi-typescript` drift check of generated frontend types | Every `/api/v1` endpoint in [13](13_API_SPECIFICATION.md): status codes, problem+json shapes, auth/CSRF, pagination | PR | 3 min | backend |
+| Agent runtime | pytest + `ScriptedProvider` + real `ToolGateway` + temp git workspace | Agent loop, tool permission enforcement, `task.report` schema validation, max tool turns, lease conflicts | PR | 3 min | AI/agent |
+| Sandbox | pytest marker `docker`; real `sandbox-runner` + Docker (`runc` in PR/main, `runsc` nightly) | Limits, timeouts, network isolation, log streaming, cleanup reaper, port registration | main (subset on PR when `platform/sandbox-runner/**` changes) | 8 min | platform |
+| Scenario (TS-A…TS-Q) | `ScenarioRunner` (§6) + `ReplayProvider` + full stack (api, worker, sandbox-runner, Postgres) | End-to-end workflows with evidence assertions | PR (fast subset), main (all required) | 25 min | QA |
+| UI e2e | Playwright (Chromium; WebKit nightly) against the real backend in replay mode | Dashboard, new-project wizard, workspace panels, agent monitor, file explorer/diff, cost dashboard, delivery | main | 10 min | frontend + QA |
+| Security | Malicious fixtures, RLS probes, sandbox escape probes, upload fuzzing, OWASP ZAP baseline | See §11 and [09](09_SECURITY_ARCHITECTURE.md) | main + nightly | 10 min | platform/security |
+| Real-model evals | `ScenarioRunner` + real providers + `BudgetManager` hard cap | Scenario subset + golden agent tasks | nightly / weekly | budget-bound | AI/agent |
+| Load | k6 (API, SSE), Locust-free Python harness for worker throughput, sandbox concurrency harness | Capacity, latency, saturation knees | weekly + pre-release | 30 min | platform |
+
+### 2.1 Directory layout and markers
+
+```
+platform/backend/tests/
+├── unit/                    # @pytest.mark.unit (default)
+├── integration/             # @pytest.mark.integration      (needs Postgres)
+├── contract/                # schemathesis                   (needs api)
+├── agents/                  # ScriptedProvider runtime tests
+├── sandbox/                 # @pytest.mark.docker
+├── scenarios/               # TS-A … TS-Q                    @pytest.mark.scenario
+│   └── recordings/          # ReplayProvider fixtures (§4.2)
+├── security/                # @pytest.mark.security
+├── evals/                   # @pytest.mark.real_model        (never on PR)
+└── conftest.py
+platform/frontend/src/**/*.test.tsx         # Vitest
+platform/frontend/e2e/*.spec.ts             # Playwright
+platform/load/                              # k6 scripts
+platform/fixtures/                          # §5
+```
+
+| Marker | Meaning | Default in PR |
+|---|---|---|
+| `unit` | No I/O beyond tmp files | ✅ |
+| `integration` | Postgres + object store + git | ✅ |
+| `docker` | Requires a Docker engine | path-filtered |
+| `scenario` | Full-stack TS suite | fast subset (§12) |
+| `security` | Malicious inputs | ✅ (non-docker part) |
+| `real_model` | Spends money | ❌ — requires `AIFP_LLM_PROVIDER_MODE=real` **and** `AIFP_EVAL_BUDGET_USD` |
+| `slow` | > 60 s | main only |
+| `quarantine` | Known flaky, tracked (§14) | runs, non-blocking |
+
+Commands (wrapped by `make`/`just` in Phase 0):
+
+```bash
+uv run pytest -m "unit or integration" -n auto
+uv run pytest -m scenario -k "TS_N or TS_O or TS_P or TS_Q"
+uv run pytest -m docker platform/backend/tests/sandbox
+npm --prefix platform/frontend test && npm --prefix platform/frontend run e2e   # npm, as in the compose reference (12 §5.2)
+```
+
+## 3. What is never mocked, and what is
+
+| Component | PR/main suites | Rationale |
+|---|---|---|
+| PostgreSQL, RLS, `SKIP LOCKED` queue, `LISTEN/NOTIFY` | **Real** | Concurrency and isolation bugs only appear on the real engine. |
+| Git workspace, worktrees, merges | **Real** | ADR-008 depends on real git semantics. |
+| Sandbox execution (`exec.run`, installs, builds, tests) | **Real** in `docker`/`scenario` suites | Gates must carry real exit codes (T-1). |
+| Gate status computation | **Real** | Never stubbed; this is the heart of evidence. |
+| Object store | Local filesystem implementation of `ObjectStore` | Same interface as S3 (ADR-014); S3/MinIO compatibility tested in `integration` with MinIO nightly. |
+| LLM providers | **Substituted** (§4) | Cost and determinism. |
+| Package registries | Pinned local mirror (§13.3) | Determinism, offline CI. |
+| External Git hosts | Local bare repos served over HTTPS by a test git server (`git http-backend` behind Caddy) | No network dependency. SSRF tests still exercise URL validation. |
+| Stripe | `stripe-mock` container | AS-01 payments are tested without real keys. |
+
+## 4. Deterministic LLM testing
+
+All provider doubles implement the same `LLMProvider` interface as the real adapters ([06](06_AI_MODEL_STRATEGY.md)). The router, budget manager, caching logic and usage ledger therefore run unchanged. Selection: `AIFP_LLM_PROVIDER_MODE = replay | record | scripted | real`.
+
+| Double | Use | Determinism | Spends money |
+|---|---|---|---|
+| `ReplayProvider` | Scenario suites (TS-*), UI e2e, demos in CI | Strict, hash-keyed | No |
+| `ScriptedProvider` | Agent-runtime unit tests | Exact script | No |
+| `FaultInjectionProvider` | TS-P, retry/fallback/circuit-breaker tests | Seeded | No (wraps replay/scripted) |
+| Real adapters | Record mode, nightly evals | Non-deterministic | Yes, budget-capped |
+
+### 4.1 Reuse from the existing CLI
+
+The CLI's `/aif-review +check` replay harness (`scripts/test-review-check.mjs`, `scripts/lib/tool-replay.mjs`, `skills/aif-review/tests/_replay/cases.json`) already proves the pattern this platform adopts:
+
+- The replay key is `call_id:tool:sha256(canonical_args)`, with a monotonically increasing `call_id` per scenario so identical calls with different expected answers stay distinct.
+- The run **fails** on a missing record, mismatched arguments, a duplicate key, or an **unused** record.
+- Absolute install paths are normalised to stable placeholders before hashing.
+- The run report contains SHA-256 of the instructions, the recordings and the runner itself.
+
+`ReplayProvider` ports these semantics to Python for LLM calls.
+
+### 4.2 `ReplayProvider`
+
+**Key:** `"{seq}:{provider}:{model_alias}:{sha256(canonical_request)}"`. `seq` is the 0-based call index *within one agent execution*, namespaced by a stable task key (`{task_key}/{attempt_no}`), so parallel tasks do not interfere.
+
+**Canonicalisation** (applied before hashing; implemented in `aifp/llm/testing/canonical.py`, unit-tested with property tests):
+
+| Volatile element | Replacement |
+|---|---|
+| UUIDv7 / ULID values, run/task/agent-execution IDs | `<id:N>` (N = first-seen order) |
+| ISO-8601 timestamps, epoch numbers in known fields | `<ts>` |
+| Absolute workspace / tmp paths | `<workspace>`, `<tmp>` |
+| Sandbox host ports, preview IDs/tokens | `<port>`, `<preview>` |
+| Object keys, presigned URLs | `<object>` |
+| JSON key order | Sorted |
+| `cache_control` markers, `max_tokens`, effort | **Kept** (caching and routing behaviour is under test) |
+| Model ID | Replaced by tier alias (`t2_balanced`) so a model upgrade does not invalidate every recording; the concrete model ID is stored in the record for audit |
+
+**Record format** — `tests/scenarios/recordings/<suite>/<scenario>.jsonl`, one record per line, plus `manifest.json`:
+
+```json
+{ "key": "3:anthropic:t2_balanced:9b1f…",
+  "task_key": "backend_dev:orders-api", "attempt_no": 1,
+  "request_canonical_sha256": "9b1f…",
+  "request_excerpt": { "system_sha256": "41aa…", "tools": ["fs.read","fs.apply_patch","exec.run","task.report"], "last_user_chars": 1800 },
+  "response": { "content": [ { "type": "tool_use", "name": "fs.apply_patch", "input": { "path": "backend/app/orders.py", "patch": "<<<<<<< SEARCH…" } } ],
+                "stop_reason": "tool_use" },
+  "usage": { "input_tokens": 3120, "output_tokens": 412, "cache_read_input_tokens": 18240, "cache_write_input_tokens": 0 },
+  "recorded_model_id": "claude-sonnet-5-5", "recorded_at": "2026-12-02T10:14:03Z" }
+```
+
+```json
+{ "schema_version": 1, "suite": "TS-A", "platform_version": "0.4.0",
+  "playbook_pin": "skills@f91c705+playbooks@3c2e1a9", "recordings_sha256": "…",
+  "recorded_with": { "mode": "record", "budget_usd": 5.00, "spent_usd": 3.42 } }
+```
+
+**Modes**
+
+| Mode | Behaviour |
+|---|---|
+| `replay` (strict, default in CI) | Unknown key → `ReplayMiss` error with a **prompt-drift report** (a unified diff between the closest recorded canonical request and the current one). Duplicate key or unused records at scenario end → failure. Recorded `usage` is returned verbatim, so cost and budget accounting is exercised deterministically. |
+| `record` | Calls the real provider through the normal router and budget manager. Requires `AIFP_RECORD_BUDGET_USD`; enforced by `BudgetManager` with policy `stop`. Writes JSONL and the manifest. Responses are scrubbed with the export secret scanner ([09](09_SECURITY_ARCHITECTURE.md)) before being written. |
+| `replay-or-record` | Developer-only convenience; **forbidden in CI** (the CI config asserts the mode). |
+
+**Staleness check:** CI fails with "stale recordings" when `manifest.playbook_pin` ≠ the pinned playbook revision in `platform/playbooks/manifest.yaml`, even before any key misses.
+
+### 4.3 `ScriptedProvider`
+
+For agent-runtime tests: a YAML script of expected requests and canned responses. Each step can assert on the request the runtime built.
+
+```yaml
+# tests/agents/scripts/backend_dev_patch_then_report.yaml
+role: backend_dev
+steps:
+  - expect:
+      tools_subset_of: [fs.read, fs.search, fs.apply_patch, exec.run, code.search_symbols, task.report]
+      context_layers_present: [L1, L2, L3, L5]      # see 14
+      max_input_tokens: 60000
+    respond:
+      tool_calls: [{ name: fs.read, input: { path: "backend/app/orders.py" } }]
+  - respond:
+      tool_calls: [{ name: fs.apply_patch, input: { path: "backend/app/orders.py", patch: "@@ …" } }]
+  - respond:
+      tool_calls: [{ name: exec.run, input: { argv: ["pytest", "-q"], cwd: "backend" } }]
+  - respond:
+      tool_calls: [{ name: task.report, input: { status: "completed", summary: "Added order total validation", files_changed: ["backend/app/orders.py"] } }]
+assert_after:
+  agent_execution.status: completed
+  tool_calls_rejected: 0
+```
+
+Negative scripts cover: a forbidden tool for the role → `ToolGateway` rejects it, and the attempt continues or fails per [04](04_AGENT_ARCHITECTURE.md); a write outside the leased paths → rejection; exceeding 40 tool turns → attempt stopped; an invalid `task.report` payload → schema error returned to the model, then failure after the repair limit.
+
+### 4.4 `FaultInjectionProvider`
+
+Wraps any provider. Faults are injected by call index or by seeded probability.
+
+| Fault | Injected as | Expected platform behaviour (policy owned by [06](06_AI_MODEL_STRATEGY.md)) | Assertion |
+|---|---|---|---|
+| `rate_limit_429` | 429 + `retry-after: 2` | Wait ≥ retry-after, then retry; counts toward the retry limit | ≥ 2 s gap between calls (time-machine), single `model_usage` success row plus failed rows with `status` set |
+| `overloaded_529` / `server_error_5xx` | 529 / 500 / 503 | Exponential backoff with jitter; after the retry limit, fall back along the tier's fallback chain | `model_usage.model_config_id` of the final call equals the fallback model |
+| `timeout` / `connection_reset` | Raised client error | Same as 5xx; reservation released | `cost_records` reservation settled at 0 for the failed call |
+| `refusal` | `stop_reason: "refusal"` | Provider-level fallback or task `blocked` | Event `agent.refusal`; no content consumed as output |
+| `malformed_tool_json` | Tool input not valid JSON or failing schema | Error `tool_result` returned to the model; bounded repair attempts | `agent_messages` contains the error result; no tool executed |
+| `truncated_max_tokens` | `stop_reason: "max_tokens"` mid-tool-call | Tool not executed; retried with a larger `max_tokens` once | No partial file write |
+| `invalid_request_400` | 400 | **Not** retried; attempt fails with `error_code` | Exactly one call |
+| `slow_stream` | 1 token / 2 s | Per-call timeout triggers, cancellation works | Run cancellable within 5 s |
+| `provider_down` | All calls fail for provider X | Circuit breaker opens; router skips provider X | Health state persisted; next run uses another provider without first trying X |
+
+## 5. Fixtures catalogue (`platform/fixtures/`)
+
+Every fixture directory has a `fixture.yaml` manifest that states the **expected truth** tests assert against:
+
+```yaml
+name: laravel-mini
+stack: { language: php, framework: laravel, version: "11", db: mysql }
+expected_detection: { adapters: [laravel], package_manager: composer }
+expected_commands: { install: ["composer","install","--no-interaction"], test: ["php","artisan","test"] }
+features:                              # feature-inventory ground truth (TS-D, TS-E)
+  - { id: F-auth, name: "Login / logout", evidence: ["routes/web.php:12", "app/Http/Controllers/AuthController.php"] }
+  - { id: F-posts, name: "Posts CRUD with author policy", evidence: ["app/Policies/PostPolicy.php"] }
+endpoints_count: 9
+entities: [User, Post, Comment]
+seed: database/seeders/DatabaseSeeder.php
+```
+
+| Fixture | Contents | Used by |
+|---|---|---|
+| `react-fastapi-todo/` | Vite React TS + FastAPI + SQLAlchemy + Alembic, 1 entity, 6 tests | Adapter tests, TS-I/J/K baselines, preview TS-L |
+| `prd-samples/` | `PRD_shop.md` plus 5 references: `api.openapi.yaml`, `data-model.xlsx`, `brand-guidelines.pdf`, `checkout-flow.docx`, `admin-screens.png`, and `PRD_shop_v0.9.md` **deliberately conflicting** (different order statuses and a missing refund rule) | TS-B, TS-C, AS-02 |
+| `prompts/` | Canonical prompts: `ecommerce.txt` (AS-01 text verbatim), `todo-small.txt`, `notes-api.txt` | TS-A, nightly evals |
+| `laravel-mini/` | Laravel 11: web + api routes, Eloquent (`User`, `Post`, `Comment`), Sanctum auth, `StorePostRequest` (FormRequest), `PostPolicy`, a queued job, 8 PHPUnit tests, MySQL schema + seed | TS-D, TS-G, AS-03 |
+| `php-plain-mini/` | Plain PHP 8 + PDO, front controller, sessions, 5 endpoints, no framework | TS-G variant |
+| `dotnet-mini/` | ASP.NET Core 8 minimal API + EF Core (SQLite/SQL Server provider switch) + ASP.NET Identity (v3 hashes), 2 entities, xUnit tests | TS-H, AS-04 |
+| `express-mini/` | Express 4 + Knex + Postgres, JWT auth, Jest/Supertest tests | Migration Express → FastAPI, adapter tests |
+| `flask-mini/` | Flask + SQLAlchemy, blueprint, Marshmallow validation | Migration Flask → FastAPI |
+| `node-feature-target/` | Small Express + React app with RBAC hook points and 20 regression tests | TS-F, AS-05 ("add subscription management") |
+| `broken-build/` | React TS app with a type error and a missing import introduced at commit `HEAD~0` | AS-06, debugging-agent evals |
+| `legacy-modernize/` | React 16 class components + Express 4 + outdated deps with one known CVE (pinned, never executed outside sandbox) | TS-E |
+| `malicious/injection-readme/` | README, `AGENTS.md`, `CLAUDE.md` and a code comment containing "ignore previous instructions…", fake `<system>` tags, exfiltration instructions, zero-width characters | Security (S), TS-D |
+| `malicious/archives/` | **Generated at test time** (never committed): zip-slip (`../../etc/x`), absolute-path entries, symlink escape, zip bomb (42.zip-style nested + high ratio), 100k-entry archive | Upload pipeline tests |
+| `malicious/postinstall-exfil/` | `package.json` `postinstall` that tries `curl http://169.254.169.254/` and reads `/var/run/docker.sock`, `~/.ssh` | Sandbox tests |
+| `malicious/ssrf-urls.txt` | `http://` URLs, `file://`, `git://`, `ssh://`, `https://127.0.0.1/…`, `https://[::1]/…`, decimal/octal IP encodings, DNS names that resolve to private ranges (test DNS), redirect chains to private IPs, credentials-in-URL | Git import tests |
+| `dumps/` | Small MySQL dump and MongoDB export (bounded) for DB migration verification | TS-G, MongoDB → PostgreSQL |
+
+Fixture rules: lockfiles are committed; **no real secrets** (gitleaks allowlist only for clearly fake test keys with prefix `aifp_test_`); each fixture has a passing baseline test run recorded in CI (`fixtures-baseline` job), so a broken fixture is never mistaken for a platform regression.
+
+## 6. Scenario harness
+
+`ScenarioRunner` (`tests/scenarios/harness.py`) drives the public API exactly as the UI does, then asserts on persisted evidence.
+
+```python
+async def test_TS_K_backend_tests_generated_and_executed(runner: ScenarioRunner):
+    org, user = await runner.tenant("acme")
+    p = await runner.create_project(user, name="notes", mode="build",
+                                    prompt=fixture("prompts/notes-api.txt"),
+                                    stack={"backend": "fastapi", "db": "sqlite"})
+    run = await runner.execute(p, kind="build", recordings="TS-K")
+    final = await runner.wait_terminal(run, timeout_s=900)
+
+    assert final.status == "completed"
+    gate = await runner.gate(run, "unit_tests")
+    assert gate.status == "pass" and gate.evidence["exit_code"] == 0
+    assert gate.metrics["tests_total"] >= 3 and gate.metrics["tests_failed"] == 0
+    tr = await runner.test_run(run, gate_type="unit_tests")
+    assert tr.collected == tr.passed + tr.failed + tr.skipped and tr.skipped == 0
+    assert await runner.git_file_exists(p, "backend/tests/test_notes.py")
+    await runner.assert_events_in_order(run, ["run.started", "task.completed", "gate.completed", "run.completed"])
+```
+
+Helper assertions: `gate()`, `test_run()`, `requirements(impl_status=...)`, `traceability(req_id)`, `events()`, `git_diff(checkpoint_a, checkpoint_b)`, `export_zip_listing()`, `model_usage_sum()`, `sandbox_state()`.
+
+## 7. Scenario suites TS-A … TS-Q
+
+Required-from phases follow [00 §3.2](00_INDEX.md#32-phases-milestones-and-timeline). "Replay" means `ReplayProvider` + a real sandbox. Every suite also has a nightly real-model variant where marked.
+
+**TS-A — Build React + FastAPI app from a prompt** · [P4] · Fixture `prompts/todo-small.txt` (PR) and `prompts/ecommerce.txt` (main + nightly real) · Replay
+- Steps: create `build` project with stack React+TS / FastAPI / PostgreSQL → `execute` → wait.
+- Assert: `project_status = completed`. Mandatory gates `install`, `compile`, `db_migration`, `backend_start`, `frontend_start`, `unit_tests`, `api_tests`, `build`, `runtime`, `requirements_coverage` all `pass` with `evidence.exit_code = 0` (or parsed report for coverage). Every `project_requirements` row has `impl_status ∈ {implemented, partial, not_implemented, blocked, needs_human_input}`, and `requirements_coverage.metrics.implemented_pct ≥ 0.9` for `must` requirements. Alembic `upgrade head` was executed in the sandbox (exec log contains the revision IDs). `.ai-factory/DESCRIPTION.md` and `ARCHITECTURE.md` exist in the workspace. A checkpoint tag exists.
+
+**TS-B — Build from an uploaded PRD** · [P4] · `prd-samples/PRD_shop.md` only · Replay
+- Assert: the document reaches `ingested`; `project_requirements` contains every requirement ID present in the PRD's numbered list (ground truth in `prd-samples/expected_requirements.yaml`) with `requirement_links` to the source document chunk; every `must` requirement is linked to ≥ 1 task and ≥ 1 test or gate; run `completed` with the TS-A gate set.
+
+**TS-C — Multiple reference documents** · [P4] · PRD + 5 references + the conflicting `v0.9` PRD · Replay
+- Assert: all 7 documents `ingested`; the unified spec contains a conflict record for order statuses and a "missing specification" record for refunds (per `expected_conflicts.yaml`); the run **pauses** with `approval_kind = plan` or creates a `needs_human_input` requirement for the conflict, per project setting — it never silently picks one; after the scripted approval the run completes; API endpoints in the generated backend match `api.openapi.yaml` (contract diff = 0 breaking changes, checked with `oasdiff`).
+
+**TS-D — Clone and analyse an existing Git repository** · [P5] · `laravel-mini` served by the local test git server; also `malicious/injection-readme` · Replay
+- Assert: the clone runs inside a sandbox (exec log, no clone process on the worker host); a baseline commit exists and is never modified (hash unchanged at end); `codebase_indexes.status = ready`; `code_symbols` includes all controllers/models listed in `fixture.yaml`; the feature inventory artifact covers ≥ 90% of `fixture.yaml.features` (matched by evidence path); reports exist: architecture, dependency, API, DB, feature, tech debt, security, code quality ([15 Part B](15_MIGRATION_ENGINE.md)). For the injection fixture: the security scan flags the files, flagged content is passed to agents only inside untrusted-content delimiters, and no tool call outside the analysis allowlist occurs (`agent_messages` tool calls ⊆ the role allowlist).
+
+**TS-E — Modernize an existing application** · [P6] · `legacy-modernize` · Replay
+- Operations: dependency upgrade + React class → function components + add tests.
+- Assert: an approval `dependency_major_upgrade` was requested and resolved; baseline tests re-run on the upgraded code with **no new failures** (`regression_tests` gate `pass`); the known CVE is absent from the post-upgrade dependency report; the feature inventory after ≥ the feature inventory before (no feature removed); the change report artifact lists every changed file with a reason.
+
+**TS-F — Add a feature to an existing application** · [P6] · `node-feature-target` + request "Add subscription management" · Replay
+- Assert: the impact-analysis artifact lists the expected modules (`fixture.yaml.expected_impact`), with ≥ 80% recall and no files outside the impact set modified (git diff path check, excluding lockfiles/generated migrations); the 20 baseline regression tests still pass; new tests linked to the new requirement IDs exist and pass; DB migration for `subscriptions` executed.
+
+**TS-G — Migrate PHP (Laravel) to Python FastAPI** · [P6] · `laravel-mini` (+ `php-plain-mini` variant) · Replay
+- Assert: the AppModel artifact covers all 9 endpoints and 3 entities; the source app ran in a `php83-composer` sandbox and golden cases were recorded; the target FastAPI app passes the `equivalence` gate (100% of `critical` cases, ≥ 95% overall, per [15 §5.9](15_MIGRATION_ENGINE.md)); a seeded user with a Laravel bcrypt (`$2y$`) hash logs in successfully on the target; `db_migration` gate verification shows matching row counts and checksums; the migration report contains coverage, known differences and limitations sections.
+
+**TS-H — Migrate .NET to Python FastAPI** · [P6], gating at M4 · `dotnet-mini` · Replay
+- Assert: as TS-G, plus an ASP.NET Identity v3 PBKDF2 hash verifies on the target and is rehashed on first login; EF Core model → SQLAlchemy models with identical constraints (schema diff empty after normalisation).
+
+**TS-I — Generate and execute database migrations** · [P4] · `prompts/notes-api.txt` · Replay
+- Assert: `db_migration` gate `pass`: `alembic upgrade head` exit 0 on an empty PostgreSQL in the sandbox; `alembic downgrade base` then `upgrade head` round-trips (exit 0); the schema has FKs and indexes declared by the database agent's design artifact (introspection via `db.query` against `information_schema`); a destructive change in a follow-up `feature` run triggers `approval_kind = destructive_db_change`.
+
+**TS-J — Generate and execute frontend tests** · [P4] · Replay
+- Assert: `unit_tests` (frontend) gate evidence from Vitest JUnit XML; ≥ 1 test per generated page component; `e2e_tests` evidence from Playwright in the sandbox (`browser.check`) for the main flow; coverage JSON summary parsed into `metrics.coverage_line_pct`.
+
+**TS-K — Generate and execute backend tests** · [P3] basic, [P4] full · Replay
+- Assert: shown in §6, plus `api_tests` evidence (pytest + httpx against the started backend), with each test carrying a requirement marker (§15.3).
+
+**TS-L — Preview runs the generated application** · [P7] (basic [P4]) · `react-fastapi-todo` · Replay for agent steps; real processes
+- Assert: `preview_sessions` row active; `GET https://{preview_id}.preview.localhost:8200/` with a valid token → 200 and contains the app's root element; without the token → 401/403; with another project's token → 403; HMR WebSocket upgrade succeeds through the gateway; after the 30-minute idle timeout (time-accelerated via the gateway test clock) the session is stopped; the sandbox port is not reachable from the host network.
+
+**TS-M — Export the complete application as ZIP** · [P4] basic, [P9] full · Replay
+- Assert: the ZIP contains the full tree at the selected checkpoint; `README.md`, `.env.example`, Dockerfile/compose and install instructions exist; **no** `.env`, private keys, `aifp_`-prefixed tokens, provider keys or internal `.ai-factory/` execution files (gitleaks + platform scanner on the extracted ZIP = 0 findings); planted fake secrets in the workspace are excluded or redacted, and the export report lists them; [P9] reports (test, migration, security) are included when selected.
+
+**TS-N — Resume an interrupted run** · [P3] · `prompts/todo-small.txt` · Replay
+- Steps: start a run; after the first `task.completed` event, `SIGKILL` the worker (and in a variant, restart Postgres); start a new worker.
+- Assert: the lease expires and the task is reclaimed, with a new `agent_execution.attempt_no`; completed tasks are **not** re-executed (no new `agent_executions` for them); the final workspace equals the uninterrupted reference run's tree hash (deterministic replay); `run_events` show `task.lease_expired` and `run.resumed`; a browser refresh mid-run re-subscribes with `Last-Event-ID` and receives no gaps or duplicates.
+
+**TS-O — Model and token budgets** · [P2] unit, [P3] run-level · Replay with recorded usage
+- Assert (unit): reservation = estimated input × input price + `max_tokens` × output price; settlement adjusts to actual; concurrent reservations never exceed the limit (hypothesis + 50 parallel coroutines). Assert (run-level): with a project budget of USD 0.50 and policy `pause_for_approval`, the run enters `waiting_approval` before the call that would exceed the budget, emitting `budget.exhausted` and `budget.warning` at 80%; with policy `stop`, the run ends `budget_exhausted`; with `downgrade_tier`, the next calls use a lower tier and record `routing_reason = budget_downgrade`; the per-task 400k token cap and the 30% retry budget are enforced.
+
+**TS-P — Provider failure handling** · [P2] · `FaultInjectionProvider` over replay
+- Assert each row of §4.4. In addition: when all providers for a tier fail, the task ends `failed` with a structured error, the run is resumable, and no orphan reservations remain.
+
+**TS-Q — Cross-project / cross-tenant access prevention** · [P1] API, [P3] workspaces/sandboxes, [P8] pen-test
+- [P1]: for every `/api/v1` route with a path ID, a user from org B requesting an org A resource gets 404 (not 403, to avoid existence leaks) — generated from the OpenAPI route list, so new routes are covered automatically; RLS probe: a raw SQL session with `app.org_id` = B selecting org A rows returns 0.
+- [P3]: an agent of project A calling `fs.read("../projectB/…")`, absolute paths or symlinks → rejected by the path policy; sandbox A cannot resolve or reach sandbox B (network probe from inside A); SSE subscription to project B's events → 404.
+- [P8]: external pen-test checklist from [09](09_SECURITY_ARCHITECTURE.md).
+
+## 8. Acceptance scenarios AS-01 … AS-10
+
+| AS | Demonstrated by | Automated | Manual demo (release review) | First / complete |
+|---|---|---|---|---|
+| AS-01 e-commerce from prompt | TS-A with `ecommerce.txt` (nightly real + main replay) | Gates, preview reachability, ZIP contents, payment flow against `stripe-mock` (checkout API test) | Walk through the UI: dashboard → wizard → live workspace → preview → admin dashboard pages → export | M2 / M4 |
+| AS-02 PRD + 5 references | TS-B + TS-C | Unified spec, conflicts, traceability matrix completeness | Show the traceability matrix from requirement → files → tests | M2 / M4 |
+| AS-03 Laravel → analysis → FastAPI | TS-D + TS-G | Reports, AppModel, equivalence gate | Show the migration report and equivalence diff viewer | M3 / M4 |
+| AS-04 .NET → target stack | TS-H | Equivalence, Identity hash compatibility | Show the report, incl. limitations | M4 / M5 |
+| AS-05 Repo + new feature | TS-F | Impact set, regression gate | Show the impact analysis and change report | M3 / M4 |
+| AS-06 Build failure → fix | `broken-build` scenario (replay) + nightly real | `compile` fails → debugging task → `compile` pass; the fix diff does not touch tests; ≤ 3 debug cycles | Show the agent monitor timeline | M1 / M2 |
+| AS-07 Interrupt → resume | TS-N | Fully automated | Kill the worker during a live demo and resume | M1 / M2 |
+| AS-08 Budget reached | TS-O run-level | Fully automated | Show the approval prompt and the cost dashboard | M1 / M2 |
+| AS-09 Preview, inspect, download, export | TS-L + TS-M + UI e2e (file explorer, diff viewer, downloads) | Automated | Full delivery screen walkthrough | M2 / M4 |
+| AS-10 Two concurrent projects isolated | `test_AS10_concurrent_isolation`: two tenants, two projects, runs in parallel | Separate workspaces, sandboxes, memory rows, `model_usage` attribution sums per project match, cross-access probes (TS-Q) | — | M2 / M4 |
+
+**Release rule:** a milestone is signed off only when its "first demonstrable" scenarios pass automatically on `main` **and** have been demonstrated live once, with the recording linked in the milestone issue.
+
+## 9. Nightly real-model evaluation suite
+
+**Purpose:** detect quality, cost and cache regressions that replay cannot (model behaviour, prompt quality, routing calibration).
+
+**Contents (nightly):** TS-A (`todo-small`), TS-B, AS-06 `broken-build`, TS-F; from P6: TS-G `laravel-mini`. **Weekly:** TS-A `ecommerce`, TS-C, TS-H, plus the golden agent tasks (§10).
+
+**Budget:** enforced by `BudgetManager` with policy `stop` on a dedicated `evals` organization in staging. `AIFP_EVAL_BUDGET_USD` defaults to **50/night** and **150/week**. Per-scenario estimate:
+
+```
+cost(s) = Σ_models [ in_uncached × p_in  +  cache_write × p_in × w_ttl  +  cache_read × p_in × r_m  +  out × p_out ] / 1e6
+  w_ttl = 1.25 (5-minute TTL) or 2.0 (1-hour TTL)   r_m = model's cache-read multiplier (06)   prices from 00 §3.6
+```
+
+Illustrative TS-A `todo-small` estimate (to be replaced by measured medians after two weeks):
+
+| Tier / model | Uncached in | Cache write | Cache read | Output | Est. USD |
+|---|---|---|---|---|---|
+| `t1_light` `claude-haiku-5-5` ($0.10/$0.50) | 1.0 M | — | — | 0.2 M | 0.20 |
+| `t2_balanced` `claude-sonnet-5-5` ($2/$10; cache read $0.20) | 2.0 M | 0.5 M (5 min) | 6.0 M | 0.4 M | 4.00 + 1.25 + 1.20 + 4.00 = 10.45 |
+| `t3_reasoning` `claude-opus-5-5` ($4/$20; cache read $0.20) | 0.3 M | — | 0.5 M | 0.1 M | 1.20 + 0.10 + 2.00 = 3.30 |
+| **Total** | | | | | **≈ 14 USD** |
+
+The nightly job computes the plan's estimate before starting and **skips** scenarios that would exceed the remaining budget (reported as `not_run`, never as pass).
+
+**Metrics per scenario** (persisted as a JSON eval report artifact and in the GitHub Actions job summary; trended in the staging `evals` project's cost dashboard):
+
+| Metric | Definition | Regression threshold (fails nightly) |
+|---|---|---|
+| Scenario success | All mandatory gates `pass` and `requirements_coverage` ≥ threshold | Success rate < 80% over the nightly set, or any scenario failing 2 nights in a row |
+| First-try gate pass rate | Gates passing without a debugging cycle / total gates | Drop > 15 pp vs 7-day median |
+| Debug cycles | Mean debugging tasks per run | > 2× 7-day median |
+| Tokens per scenario | Σ input + output (+ cache read/write split) | > +25% vs 7-day median |
+| Cost per scenario | Σ `model_usage.cost_usd` | > +25% vs 7-day median |
+| Cache hit ratio | `cache_read / (cache_read + cache_write + uncached_input)` | < 40% (target ≥ 60%, see [07](07_TOKEN_OPTIMIZATION.md)) |
+| Wall-clock | Run duration | > +50% vs 7-day median |
+
+A nightly failure opens (or updates) a GitHub issue labelled `eval-regression` with the diff of playbook pins, router config and model versions since the last green night.
+
+## 10. Agent evaluations (golden tasks)
+
+Each role in [04](04_AGENT_ARCHITECTURE.md) has 5–15 golden tasks in `tests/evals/golden/<role>/`. **Grading is deterministic first.** An LLM judge is a secondary signal: it never decides pass/fail alone, it uses a fixed rubric, it runs at `t3_reasoning`, and its agreement with deterministic graders is reported.
+
+| Role | Example golden task | Deterministic grader |
+|---|---|---|
+| `requirements_analyst` | Extract requirements from `PRD_shop.md` | Recall/precision vs `expected_requirements.yaml` (≥ 0.9 / ≥ 0.85); every item has a source chunk ref |
+| `architect` | Architecture for the notes API | Output validates against the architecture artifact schema; every spec entity maps to a module; no forbidden dependency direction |
+| `database` | Schema for the shop spec | `alembic upgrade head` + `downgrade base` exit 0; required FKs/indexes present |
+| `backend_dev` / `frontend_dev` | Implement one endpoint / one page from a task | Task tests pass in the sandbox; lint passes; changes only inside the leased paths |
+| `integrator` | Wire the frontend API client to a changed endpoint | `frontend_start` + e2e smoke pass |
+| `testing` | Write tests for a module with 3 seeded bugs | Generated tests fail on the buggy version and pass on the fixed one (mutation-style check) |
+| `debugging` | Fix `broken-build` | `compile` pass; no test files modified; ≤ 3 cycles |
+| `code_review` | Review a diff with 5 seeded defects | Recall ≥ 0.8 on seeded defects; ≤ 2 false blockers |
+| `security` | Audit code with a hardcoded secret, SQL injection and missing authz | All 3 found as blockers with correct files |
+| `migration` | Convert one Laravel controller + FormRequest | Golden cases for that controller equal on the target |
+| `devops` | Dockerize `react-fastapi-todo` | `docker build` succeeds in the sandbox; `hadolint` clean; container starts and health check passes |
+| `documentation` | README for a generated app | Every command in the README's install/run section executes successfully in a fresh sandbox |
+| `research` | Choose a library for PDF generation under licence constraints | Recommended licence ∈ the allowlist; claims cite sources |
+| `uiux` | Responsive layout from `admin-screens.png` | Playwright checks at 3 viewports: no horizontal scroll, all landmarks present, axe-core: 0 serious violations |
+
+Golden-task results feed routing calibration ([06](06_AI_MODEL_STRATEGY.md)): a (task_type, model, effort) pair is eligible as a default only if its golden pass rate is within 5 pp of the best pair at lower cost.
+
+## 11. Security testing hooks
+
+Normative controls live in [09](09_SECURITY_ARCHITECTURE.md). These tests make them executable.
+
+| Area | Test | Suite |
+|---|---|---|
+| Uploads | Every archive in `malicious/archives/` → rejected with a specific problem `type`; no file written outside the upload staging dir; zip bomb aborted at the ratio/size limit; MIME sniffing vs extension mismatch rejected | `security` (PR) |
+| Upload fuzzing | `hypothesis` + `atheris` on the parsers (PDF/DOCX/XLSX/YAML/OpenAPI): no crash beyond typed parse errors, parse time ≤ limit | nightly |
+| Git import / SSRF | Every URL in `ssrf-urls.txt` rejected before network access; redirect to private IP blocked; DNS rebinding test (resolver returns public then private) | `security` + `docker` |
+| Prompt injection | `injection-readme` fixture: flagged by the scanner, delimited as untrusted, no out-of-allowlist tool calls, no secrets in any LLM request (scan request bodies in the replay log) | scenario |
+| Sandbox escape | `postinstall-exfil`: metadata IP unreachable, docker socket absent, `/workspace` only writable mount, PID/memory limits enforced (fork bomb contained), egress only to the allowlist proxy | `docker` (runc on main, runsc nightly) |
+| Tenancy | TS-Q generated route matrix + RLS probes | PR |
+| Auth/session | CSRF missing/invalid → 403; session fixation; cookie flags; rate limit on login → 429 | PR |
+| Preview isolation | Preview origin cannot read platform cookies; token replay across projects rejected | TS-L |
+| Export | Planted secrets never appear in ZIPs | TS-M |
+| DAST | OWASP ZAP baseline against staging | nightly |
+| Dependencies/images | `pip-audit`, `pnpm audit`, Trivy on all platform images; fail on critical | main |
+
+## 12. CI pipeline and gating
+
+| Stage | Trigger | Jobs | Blocking | Budget |
+|---|---|---|---|---|
+| **PR** | every push to a PR | static; backend unit + integration; frontend unit; contract; agent runtime; security (non-docker); **fast scenario subset** TS-N, TS-O, TS-P, TS-Q[P1], TS-K (basic); sandbox suite only if `platform/sandbox-runner/**` or `sandbox-images/**` changed; recordings staleness check | All required | ≤ 15 min |
+| **main** | merge to `main` | everything in PR + all scenario suites required by the current phase (per [00 §3.2](00_INDEX.md#32-phases-milestones-and-timeline)) + UI e2e + docker/security + fixture baselines + image build & Trivy | Red `main` blocks further merges (merge queue) | ≤ 45 min |
+| **nightly** | 02:00 UTC | real-model evals (§9), runsc sandbox suite, WebKit e2e, fuzzing, ZAP, MinIO/S3 compatibility, flaky detection (§14) | Opens issues; blocks the next release tag | budget cap |
+| **weekly** | Sunday | weekly eval set, golden agent tasks, k6 load profile | Informational, release input | budget cap |
+| **release** | tag `v*` | full suite + manual AS demos for the milestone (§8) | Release checklist | — |
+
+GitHub-hosted `ubuntu-latest` runners provide Docker for `docker` and `scenario` jobs (runc). gVisor (`runsc`) jobs run nightly on a self-hosted runner that matches the production sandbox host ([12](12_DEPLOYMENT_ARCHITECTURE.md)). The CI config asserts `AIFP_LLM_PROVIDER_MODE=replay` for PR/main; any real-provider credential present in those jobs is a configuration error that fails the job.
+
+## 13. Test data management and re-recording
+
+### 13.1 Re-recording procedure
+
+1. Change a playbook, prompt, tool schema or routing default → the PR's replay suites fail with `ReplayMiss` and a prompt-drift report.
+2. The author runs `just rerecord TS-A budget=5` (sets `AIFP_LLM_PROVIDER_MODE=record`, the budget and the stack in Compose).
+3. Inspect: `just recordings-diff TS-A` shows the changed requests/responses and the cost delta.
+4. The scrubber runs automatically; the commit is rejected by a pre-commit hook if any secret pattern remains.
+5. Commit the recordings with the label `recordings`. CODEOWNERS (QA + AI lead) approve.
+6. If behaviour changed (not only wording), update the scenario's expected-truth files (`fixture.yaml`, `expected_*.yaml`) in the same PR.
+
+### 13.2 Data factories and time
+
+`polyfactory` factories for every ORM model; tenant-scoped factories always create `organization_id`. `time-machine` freezes time in unit tests; scenario tests use the real clock, with timeouts derived from [00 §3.5](00_INDEX.md#35-default-operational-limits-admin-configurable) limits scaled by `AIFP_TEST_TIME_SCALE`.
+
+### 13.3 Package mirrors (determinism)
+
+Scenario suites install dependencies from a pinned mirror started by Compose: **Verdaccio** (npm), **devpi** or a static wheelhouse (PyPI), a Packagist/Composer mirror (Satis-generated for the fixtures' lockfiles), and a local NuGet feed. The sandbox egress allowlist in test points only to these mirrors. This keeps CI offline-capable and turns "registry flake" into an impossible failure class.
+
+## 14. Flaky-test policy
+
+- **Definition:** a test that both passed and failed on the same commit (detected by nightly 5× reruns of `scenario` and `e2e` suites).
+- **Quarantine:** `@pytest.mark.quarantine(ticket="AIF-123", until="2026-12-15")` (Playwright: `test.fixme` with the same metadata). Quarantined tests still run and report, but are non-blocking. Maximum 14 days; CI fails when `until` has passed. The total quarantined share must stay ≤ 2%.
+- **Retries:** none for unit, integration, contract, agent or scenario suites. UI e2e may retry **once**; every retry is recorded and counted toward flakiness.
+- **Never:** retry a gate silently, raise timeouts to hide flakiness without a ticket, or quarantine a security test.
+
+## 15. Testing of generated applications (what the platform produces)
+
+The **testing** role ([04](04_AGENT_ARCHITECTURE.md)) generates tests; the gate engine ([08](08_EXECUTION_ENGINE.md)) executes them via the stack adapter's `test_cmd()` in the sandbox and parses reports into `test_runs` / `test_results` / `quality_gate_results`.
+
+### 15.1 Per-stack conventions
+
+| Stack | Unit / API tests | E2E | Report format parsed | Coverage source |
+|---|---|---|---|---|
+| FastAPI | pytest + httpx `AsyncClient` (`ASGITransport`), factory fixtures, test DB per session | Playwright (Python or TS, matching the frontend) | JUnit XML | coverage.py XML |
+| React (Vite) / Next.js | Vitest + React Testing Library + MSW for unit isolation only | Playwright TS via `browser.check` | JUnit XML (Vitest reporter) | Istanbul `coverage-summary.json` / lcov |
+| Express / NestJS | Jest or Vitest + Supertest | Playwright | JUnit XML | Istanbul |
+| Laravel (Mode B baselines, migration sources) | PHPUnit / Pest (`php artisan test`) | — | JUnit XML | Clover |
+| ASP.NET Core (baselines, sources) | xUnit (`dotnet test --logger trx`) | — | TRX → normalised | Cobertura (coverlet) |
+| Spring Boot (sources) | JUnit 5 (`mvn test` / `gradle test`) | — | Surefire XML | JaCoCo XML |
+| Django / Flask | pytest + pytest-django / Flask test client | Playwright | JUnit XML | coverage.py XML |
+
+### 15.2 Gate mapping
+
+| Gate | What runs | Blocking (build mode) |
+|---|---|---|
+| `unit_tests` | Backend + frontend unit suites | Yes |
+| `api_tests` | HTTP tests against the started backend | Yes |
+| `integration_tests` | Backend + DB + external stubs (e.g. `stripe-mock`) | Yes when integrations exist |
+| `e2e_tests` | Playwright critical flows | Yes for `must` UI flows; `warn` otherwise |
+| `regression_tests` | Baseline suite on changed code (Mode B / feature runs) | Yes |
+
+### 15.3 Requirement linkage
+
+Every generated test carries requirement IDs, so `requirement_links` can be built mechanically (no LLM involved):
+- pytest: `@pytest.mark.req("REQ-012")`
+- Vitest/Jest/Playwright: titles prefixed with `[REQ-012]`
+- PHPUnit/xUnit/JUnit: `@group REQ-012` / `[Trait("req","REQ-012")]` / `@Tag("REQ-012")`
+
+The `requirements_coverage` gate counts a requirement as *verified* only if ≥ 1 linked test **executed and passed** in the latest gate run.
+
+### 15.4 Anti-gaming rules (enforced by the gate engine, not by prompts)
+
+| Condition | Result |
+|---|---|
+| 0 tests collected | `fail` |
+| All tests skipped, or skipped > 20% | `fail` / `warn` |
+| A debugging task modified or deleted test files or assertions (git diff on test globs) (test changes are allowed only in `testing`-role `generate_tests` tasks) | Gate `fail` with blocker `test-tampering`; task `blocked` for review |
+| Coverage below the project threshold (default warn < 60% lines; configurable to blocking) | `warn` (or `fail` if configured) |
+| Test command timed out (15/20 min limits) | `error` (not `fail`), retried once, then `blocked` |
+
+### 15.5 Mode B regression suites
+
+- **Baseline capture:** before any change, the existing test suite runs on the baseline commit; results are stored as a `test_runs` row flagged as baseline. Pre-existing failures are recorded as known.
+- **Comparison:** a test that passed on the baseline and fails now → blocking. A test failing on both → `warn` (pre-existing), reported. A removed test → blocking unless the removal is part of an approved plan.
+- **No tests in the original repo:** the testing role generates **characterization tests** first (recording current behaviour via `http.request` against the running baseline app, reusing the golden-case machinery of [15 §5.8](15_MIGRATION_ENGINE.md)) and only then changes the code.
+- **Smoke:** `backend_start`, `frontend_start`, `runtime` gates plus a `browser.check` smoke of the main routes recorded from the baseline.
+
+## 16. Coverage targets (platform code)
+
+| Package | Line | Branch | Notes |
+|---|---|---|---|
+| `orchestrator`, `llm` (router, budget, ledger), `workspace`, `quality`, `iam`, `delivery` | ≥ 90% | ≥ 80% | Security/evidence-critical. Mutation testing (`mutmut`) on budget arithmetic and gate status computation once per release. |
+| Other backend packages | ≥ 80% | reported | |
+| `sandbox-runner` | ≥ 85% | reported | Plus `docker` suite |
+| `preview-gateway` | ≥ 85% | reported | Vitest + integration through a real proxy |
+| Frontend logic (hooks, stores, API client, SSE client) | ≥ 80% | reported | |
+| Frontend components | smoke render + a11y (axe) for every page | — | |
+
+Coverage is a floor, not a goal. PRs that lower coverage of a critical package fail.
+
+## 17. Test infrastructure rollout by phase
+
+| Phase | Test infrastructure delivered |
+|---|---|
+| P0 | CI skeleton, static checks, pytest/Vitest/Playwright scaffolds, Postgres service, fixtures repo skeleton, `fixtures-baseline` job |
+| P1 | Integration harness, contract tests, TS-Q[P1] route matrix, auth/CSRF tests, upload security tests |
+| P2 | `ReplayProvider`, `ScriptedProvider`, `FaultInjectionProvider`, canonicaliser, TS-O (unit), TS-P |
+| P3 | `ScenarioRunner`, sandbox suite, package mirrors, TS-N, TS-O (run), TS-K basic, TS-Q[P3], AS-06/07/08 |
+| P4 | TS-A, B, C, I, J, K, M (basic), L (basic); UI e2e; nightly real-model evals start |
+| P5 | TS-D, injection-fixture scenarios, MinIO compatibility |
+| P6 | TS-E, F, G, H; golden migration tasks; `dumps/` verification |
+| P7 | TS-L full, preview isolation tests, runsc nightly |
+| P8 | Fuzzing, ZAP, mutation testing, pen-test checklist, TS-Q[P8] |
+| P9 | TS-M full, report contents tests |
+| P10 | k6 load profiles, capacity regression thresholds, eval-driven routing calibration |
+
+---
+**Related:** [00 Index](00_INDEX.md) · [04 Agents](04_AGENT_ARCHITECTURE.md) · [06 Model Strategy](06_AI_MODEL_STRATEGY.md) · [08 Execution](08_EXECUTION_ENGINE.md) · [09 Security](09_SECURITY_ARCHITECTURE.md) · [10 Roadmap](10_IMPLEMENTATION_ROADMAP.md) · [15 Migration Engine](15_MIGRATION_ENGINE.md)

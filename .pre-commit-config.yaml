@@ -1,0 +1,125 @@
+# pre-commit hooks for the AI Factory Platform (docs/AI_FACTORY/10 E0.5).
+# Scoped to platform paths only: the existing CLI (src/, skills/, subagents/, bin/, ...) is never
+# touched (ADR-001). Python/JS tools run from each package's own lockfile via `uv run` / `npm`,
+# so hook versions always match CI. Requires uv and Node 22+ on PATH.
+#
+#   uv tool install pre-commit && pre-commit install
+#   pre-commit run --all-files
+
+files: ^(platform/|docs/AI_FACTORY/|\.github/workflows/platform-|\.github/pull_request_template\.md$|\.github/CODEOWNERS$|\.pre-commit-config\.yaml$)
+exclude: ^platform/(frontend/src/api/schema\.gen\.ts|backend/openapi\.json|.*/package-lock\.json|.*/uv\.lock)$
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: trailing-whitespace
+        args: [--markdown-linebreak-ext=md]
+      - id: end-of-file-fixer
+      - id: mixed-line-ending
+        args: [--fix=lf]
+      - id: check-yaml
+      - id: check-json
+      - id: check-toml
+      - id: check-merge-conflict
+      - id: check-added-large-files
+        args: [--maxkb=512]
+
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.0
+    hooks:
+      - id: gitleaks
+
+  - repo: local
+    hooks:
+      # --- backend (Python) ---------------------------------------------------------------
+      - id: backend-ruff
+        name: backend ruff (lint + format)
+        entry: uv run --directory platform/backend ruff check --fix .
+        language: system
+        files: ^platform/backend/.*\.py$
+        pass_filenames: false
+      - id: backend-ruff-format
+        name: backend ruff format
+        entry: uv run --directory platform/backend ruff format .
+        language: system
+        files: ^platform/backend/.*\.py$
+        pass_filenames: false
+      - id: backend-mypy
+        name: backend mypy --strict
+        entry: uv run --directory platform/backend mypy
+        language: system
+        files: ^platform/backend/.*\.py$
+        pass_filenames: false
+      - id: backend-import-linter
+        name: backend import-linter contracts
+        entry: uv run --directory platform/backend lint-imports
+        language: system
+        files: ^platform/backend/(aifp/.*\.py|pyproject\.toml)$
+        pass_filenames: false
+      - id: backend-openapi-fresh
+        name: backend openapi.json is current
+        entry: uv run --directory platform/backend python scripts/export_openapi.py --check
+        language: system
+        files: ^platform/backend/aifp/
+        pass_filenames: false
+
+      # --- sandbox-runner (Python) ----------------------------------------------------------
+      - id: sandbox-runner-ruff
+        name: sandbox-runner ruff (lint + format)
+        entry: uv run --directory platform/sandbox-runner ruff check --fix .
+        language: system
+        files: ^platform/sandbox-runner/.*\.py$
+        pass_filenames: false
+      - id: sandbox-runner-ruff-format
+        name: sandbox-runner ruff format
+        entry: uv run --directory platform/sandbox-runner ruff format .
+        language: system
+        files: ^platform/sandbox-runner/.*\.py$
+        pass_filenames: false
+      - id: sandbox-runner-mypy
+        name: sandbox-runner mypy --strict
+        entry: uv run --directory platform/sandbox-runner mypy
+        language: system
+        files: ^platform/sandbox-runner/.*\.py$
+        pass_filenames: false
+
+      # --- frontend / preview-gateway (TypeScript) -------------------------------------------
+      - id: frontend-eslint
+        name: frontend eslint
+        entry: npm --prefix platform/frontend run lint
+        language: system
+        files: ^platform/frontend/.*\.(ts|tsx|js)$
+        pass_filenames: false
+      - id: frontend-prettier
+        name: frontend prettier
+        entry: npm --prefix platform/frontend run format:check
+        language: system
+        files: ^platform/frontend/
+        pass_filenames: false
+      - id: preview-gateway-eslint
+        name: preview-gateway eslint
+        entry: npm --prefix platform/preview-gateway run lint
+        language: system
+        files: ^platform/preview-gateway/.*\.(ts|js)$
+        pass_filenames: false
+      - id: preview-gateway-prettier
+        name: preview-gateway prettier
+        entry: npm --prefix platform/preview-gateway run format:check
+        language: system
+        files: ^platform/preview-gateway/
+        pass_filenames: false
+
+      # --- contracts ---------------------------------------------------------------------
+      - id: playbooks-manifest
+        name: playbooks manifest (E0.8)
+        entry: uv run platform/playbooks/check_manifest.py
+        language: system
+        files: ^platform/playbooks/
+        pass_filenames: false
+      - id: env-example
+        name: .env.example covers every key the code reads
+        entry: uv run --no-project python platform/deploy/scripts/check_env_example.py
+        language: system
+        files: ^platform/(deploy/|backend/aifp/core/settings\.py|sandbox-runner/sandbox_runner/settings\.py|preview-gateway/src/config\.ts|frontend/vite\.config\.ts)
+        pass_filenames: false
