@@ -702,6 +702,8 @@ The planner gets at most **2 repair rounds** with the validator's messages. A th
 - **Result.** A `build` run gets its tasks inserted. A `plan` run keeps the validated plan and completes, so `/execute` can build from it.
 - **Provider failures.** A transient failure retries the job; its last attempt fails the run instead of leaving it in planning.
 
+Build plans get the final-checkpoint gates `compile`, `unit_tests` and `backend_start` (08 §B8) unless the planner set its own; V8 keeps the planner's gates when it extends the final checkpoint to every leaf.
+
 **Not yet:** re-planning and triage (§10.1 rows 2–5), plan approval (08 §A12), the planner's own `agent_executions` record (that table needs a task), and the V3/V5–V7/V9 rules.
 
 ## 11. Per-role output contracts (`role_payload`)

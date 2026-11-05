@@ -7,7 +7,8 @@ Implemented rules:
   (Kahn's algorithm);
 - **V4** auto-fix: two tasks that could run concurrently (no path between them) with intersecting
   ``owned_paths`` get an ``order`` edge; the lower-priority task waits (ties: the later one);
-- **V8** auto-fix: a ``final`` checkpoint after every leaf task is added when missing.
+- **V8** auto-fix: a ``final`` checkpoint after every leaf task is added when missing (gates
+  the planner gave a ``final`` checkpoint are kept).
 
 V3 (requirement coverage), V5 (adapter shared files), V6 (adapter gates), V7 (budget) and V9
 (baseline protection) need requirements, adapters and budgets in the planner context; they arrive
@@ -254,8 +255,12 @@ def validate(raw: object) -> ValidatedPlan:
     has_dependents = {e.depends_on for e in edges}
     leaves = [k for k in keys if k not in has_dependents]
     if not any(c.name == "final" and set(leaves) <= set(c.after) for c in checkpoints):
+        given = next((c for c in checkpoints if c.name == "final"), None)
         checkpoints = [c for c in checkpoints if c.name != "final"]
-        checkpoints.append(Checkpoint(name="final", after=tuple(leaves)))
+        after = tuple(dict.fromkeys([*(given.after if given else ()), *leaves]))
+        checkpoints.append(
+            Checkpoint(name="final", after=after, gates=given.gates if given else ())
+        )
         notes.append("V8 added the final checkpoint after every leaf task")
     return ValidatedPlan(
         tasks=graph.tasks,

@@ -340,6 +340,20 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - `exec.*` tools;
     - checkpoint and final gates and the checkpoint tag;
     - the debugging loop (E3.9).
+- **Status, slice 6 of P3, "checkpoints, final validation, self-correction" (E3.9, A16):**
+  - **Done** (08 §B8):
+    - checkpoint and final gates on the run-branch head, run through a `gate_run` job;
+    - immutable checkpoint tags and `project_versions` rows, `main` fast-forwarded on the final checkpoint, and the project's current version set;
+    - the §B5 loop: debugging tasks with the gate evidence, stopping on a repeated fingerprint, after three cycles, or when a debugging task does not complete;
+    - §B6: a run with final gates completes only after they pass on its final commit, and gates that cannot run fail it.
+  - **Result:** the M1 exit flow runs end to end on a development backend with scripted agents:
+    1. plan, tasks and merged code;
+    2. final gates with real `pytest` evidence;
+    3. the checkpoint tag;
+    4. a completed run.
+
+    A bug that only the final tests catch is fixed by a debugging task on its second cycle.
+  - **Still open for M1:** the container sandbox (E3.7), the live demo with a real model (it needs the owner's key and approval), and the execution UI wiring (E3.11, frontend session).
 
 ---
 

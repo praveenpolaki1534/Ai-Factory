@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import replace
 from typing import Any
 from uuid import UUID
 
@@ -39,6 +40,7 @@ from aifp.llm.gateway import CallContext, LLMGateway
 from aifp.llm.router import CapabilityNeeds
 from aifp.llm.types import AllRoutesFailed, LLMError, LLMRequest, Message, OutputSchema, Role
 from aifp.orchestrator import service
+from aifp.orchestrator.checkpoints import DEFAULT_FINAL_GATES
 from aifp.orchestrator.models import ExecutionRun
 from aifp.orchestrator.plan import (
     GATE_TYPES,
@@ -135,7 +137,8 @@ Rules:
 - `priority` is 0 to 100; higher runs first.
 - Keep the graph small: 3 to 12 tasks, each a single module or concern, with tests for every
   implementation task.
-- `checkpoints` may be empty; the platform adds the final checkpoint.
+- `checkpoints` may be empty; the platform adds the final checkpoint and validates it with
+  `compile`, `unit_tests` and `backend_start` unless you give it other gates.
 """
 
 
@@ -300,6 +303,17 @@ class Planner:
             )
 
 
+def with_final_gates(plan: ValidatedPlan) -> ValidatedPlan:
+    """Mode policy for build plans: validate the final checkpoint unless the planner chose gates."""
+    checkpoints = tuple(
+        c.model_copy(update={"gates": DEFAULT_FINAL_GATES})
+        if c.name == "final" and not c.gates
+        else c
+        for c in plan.checkpoints
+    )
+    return replace(plan, checkpoints=checkpoints)
+
+
 async def apply_plan(
     session: AsyncSession, run: ExecutionRun, plan: ValidatedPlan | None, problems: list[str]
 ) -> None:
@@ -311,6 +325,7 @@ async def apply_plan(
         run.error = {"problems": problems[:20]}
         await service.set_run_status(session, run, RunStatus.FAILED)
         return
+    plan = with_final_gates(plan)
     if run.kind == "plan":
         run.plan = plan.snapshot()
         run.plan_version = 1

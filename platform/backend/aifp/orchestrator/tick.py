@@ -10,8 +10,11 @@
 5. Otherwise build a :class:`~aifp.orchestrator.scheduler.Snapshot` under the project's lease lock
    (``pg_advisory_xact_lock``), apply :func:`~aifp.orchestrator.scheduler.decide`, take file leases
    and enqueue one ``task_execute`` job per dispatched attempt (dedupe ``task_id:attempt_no``).
-6. Finish the run when every task is terminal: ``completed`` when all mandatory tasks completed or
-   were skipped, else ``failed`` (``all_blocked``; the final-validation gate refines this later).
+6. Checkpoints (:mod:`aifp.orchestrator.checkpoints`): enqueue due checkpoint gates and settle
+   debugging cycles. Finish the run when every task is terminal: ``completed`` when all mandatory
+   tasks completed or were skipped and, if the plan gates its final checkpoint, that checkpoint
+   passed (08 §B6); ``failed`` with ``mandatory_gate_failed`` when a checkpoint failed, else
+   ``all_blocked``.
 7. Derive the run phase and the project status from the running task types (08 §A4).
 
 A run without a plan stays ``running`` in phase ``planning``; the tick enqueues the planner job
@@ -30,6 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from aifp.core.ids import uuid7
 from aifp.jobs import queue
+from aifp.orchestrator import checkpoints
 from aifp.orchestrator.models import ExecutionRun, ExecutionTask, FileLease, TaskDependency
 from aifp.orchestrator.scheduler import (
     ConditionContext,
@@ -366,9 +370,12 @@ async def tick(
         counts[task.status] = counts.get(task.status, 0) + 1
     run.summary = {**(run.summary or {}), "tasks": {"total": len(tasks), "by_status": counts}}
 
-    if decision.outcome == "completed":
+    gated = await checkpoints.advance(session, run, tasks, decision.outcome)
+    if gated == "failed":
+        await _finish(session, run, R.FAILED, now, "mandatory_gate_failed")
+    elif gated == "completed" or (gated is None and decision.outcome == "completed"):
         await _finish(session, run, R.COMPLETED, now)
-    elif decision.outcome in {"failed", "stuck"}:
+    elif gated is None and decision.outcome in {"failed", "stuck"}:
         await _finish(session, run, R.FAILED, now, "all_blocked")
     else:
         await _advance_phase(session, run, tasks)

@@ -585,6 +585,25 @@ Debug tasks follow the **Canonical Regression-First Policy** (aif-fix). Each att
 
 **Not yet:** the remaining gate types, checkpoint and final scopes, flaky re-runs, coverage, gate summaries by a model, and the debugging loop (B5).
 
+## B8. Implementation status (P3 slice 6: checkpoints and self-correction)
+
+**Done:** `aifp/orchestrator/checkpoints.py`.
+- **When gates run.** A plan checkpoint with gates is validated on the run-branch head once its `after` tasks are done; `final` waits until every task is done. The tick enqueues a `gate_run` job, and state is kept in `execution_runs.summary.checkpoints`.
+- **Pass.** Every gate passes or warns: an immutable tag `aif/cp/<run_no>/<name>` and a `project_versions` row (`integration`, or `run_final`). For `final`, `main` is also fast-forwarded (never forced), the project's current version is set, and the run's `checkpoint_end_id` is filled.
+- **Fail (§B5).** A debugging task is inserted, carrying the gate evidence. It is granted the plan's owned paths and runs the failed gates as its own task gates. The checkpoint reruns after the task merges.
+  - **Stop conditions:** the same failure fingerprint as the previous cycle (stagnation), three cycles, or a debugging task that does not complete.
+  - **Result:** the run fails with `mandatory_gate_failed`.
+- **Not run.** A mandatory gate that could not run (no sandbox, no adapter) fails the checkpoint. A pass is never claimed without evidence (§B6).
+- **Error.** The job retries under the infrastructure policy.
+- **Run completion.** A run whose final checkpoint has gates completes only after that checkpoint passed. Build plans from the planner get the final gates `compile`, `unit_tests` and `backend_start` unless the planner chose others. Plans whose final checkpoint has no gates complete as before.
+
+**Not yet:**
+- the regression-first evidence refs for debugging reports (they need `exec.*`);
+- budget checks between cycles;
+- warm-up of a fresh sandbox per checkpoint, which needs the container runner;
+- the requirements-coverage gate;
+- run-level `user_stop` handling inside a running gate job.
+
 # Part C — Sandboxes [P3 MVP, P7 complete]
 
 ## C1. `sandbox-runner` responsibilities

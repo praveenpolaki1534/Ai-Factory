@@ -51,6 +51,7 @@ from aifp.llm import tasks as llm_tasks
 from aifp.llm.gateway import LLMGateway
 from aifp.llm.health import CircuitBreaker
 from aifp.llm.providers import CredentialProviders
+from aifp.orchestrator import checkpoints as orchestrator_checkpoints
 from aifp.orchestrator import jobs as orchestrator_jobs
 from aifp.sandbox.client import create_sandbox_client
 from aifp.sandbox.service import SandboxService
@@ -64,7 +65,7 @@ SYSTEM_POOL_SIZE = 2
 _PR_SET_DUMPABLE = 4
 
 # job_type -> handler that needs no secret material. Each phase adds its handlers (05 §4.9).
-HANDLERS: dict[str, Handler] = dict(orchestrator_jobs.HANDLERS)
+HANDLERS: dict[str, Handler] = {**orchestrator_jobs.HANDLERS, **orchestrator_checkpoints.HANDLERS}
 # Handlers that unseal credentials: registered only when the worker holds a KEK private key, so
 # a worker without one leaves those jobs queued for a worker that has it.
 UNSEAL_HANDLERS: dict[str, Handler] = {

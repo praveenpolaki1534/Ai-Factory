@@ -1,0 +1,361 @@
+"""Checkpoints, final validation and the self-correction loop (08 §A15.4, §A16, §B5, §B6).
+
+A plan checkpoint ``{name, after, gates}`` with gates is validated on the run-branch head once
+every task in ``after`` is done; ``final`` once every task is done. State lives in
+``execution_runs.summary["checkpoints"][name]``:
+
+``pending → running → passed`` · ``running → debugging → pending`` (next cycle) · ``→ failed``.
+
+- **The tick** (:func:`advance`) enqueues a ``gate_run`` job for a due checkpoint, turns a finished
+  debugging task back into ``pending`` (or ``failed`` when the debugging task did not complete),
+  and decides the run: a run whose final checkpoint has gates completes only after it ``passed``
+  (08 §B6); any ``failed`` checkpoint fails the run with ``mandatory_gate_failed``.
+- **The job** (:func:`gate_run`) runs the gates on the run worktree's head, then:
+
+  - all ``pass``/``warn``: an immutable tag ``aif/cp/<run_no>/<name>`` and a ``project_versions``
+    row (``integration``, or ``run_final`` for ``final``, which also fast-forwards ``main`` and
+    sets the project's current version);
+  - a mandatory gate ``not_run`` (no sandbox, no adapter, …): ``failed``: a pass is never
+    claimed without evidence;
+  - ``fail``: stop on the same failure fingerprint as the previous cycle (``stagnation``) or after
+    three debugging cycles (``iteration_limit``); otherwise insert a ``debugging`` task with the
+    gate evidence and wait for it (08 §B5);
+  - ``error``: the job retries under the infrastructure policy.
+
+Plans with gate-less checkpoints complete as before; the planner gives build plans default final
+gates (``compile``, ``unit_tests``, ``backend_start``).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from aifp.core.db import tenant_transaction
+from aifp.core.ids import uuid7
+from aifp.core.logging import get_logger
+from aifp.events import service as events
+from aifp.gates.runner import GateOutcome, GateRunner
+from aifp.jobs import queue
+from aifp.jobs.queue import Job
+from aifp.jobs.worker import Handler, JobContext, PermanentJobError
+from aifp.orchestrator.fingerprint import error_fingerprint
+from aifp.orchestrator.models import ExecutionRun, ExecutionTask
+from aifp.orchestrator.service import emit_run, wake
+from aifp.orchestrator.states import SATISFIED_TASK, TERMINAL_TASK
+from aifp.workspace.service import WorkspaceError, WorkspaceService
+
+log = get_logger(__name__)
+CHECKPOINT_JOB = "gate_run"
+MAX_DEBUG_CYCLES = 3  # 00 §3.5
+DEFAULT_FINAL_GATES = ("compile", "unit_tests", "backend_start")
+
+
+def gated_checkpoints(run: ExecutionRun) -> list[dict[str, Any]]:
+    return [c for c in (run.plan or {}).get("checkpoints", []) if c.get("gates")]
+
+
+def _states(run: ExecutionRun) -> dict[str, dict[str, Any]]:
+    return {k: dict(v) for k, v in ((run.summary or {}).get("checkpoints") or {}).items()}
+
+
+def _save(run: ExecutionRun, states: dict[str, dict[str, Any]]) -> None:
+    run.summary = {**(run.summary or {}), "checkpoints": states}
+
+
+async def advance(
+    session: AsyncSession, run: ExecutionRun, tasks: list[ExecutionTask], outcome: str
+) -> str | None:
+    """Move checkpoints along. Returns ``completed``/``failed``/``wait`` to override the plain
+    outcome, or None when the plan has no gated checkpoints that matter now."""
+    # A plan run only proposes a graph: nothing is built, so there is nothing to validate. Its
+    # stored checkpoints (gates included) carry over to the build run made from it.
+    checkpoints = gated_checkpoints(run) if run.kind != "plan" else []
+    if not checkpoints:
+        return None
+    by_key = {t.task_key: t for t in tasks}
+    states = _states(run)
+    changed = False
+    for checkpoint in checkpoints:
+        name = checkpoint["name"]
+        state = states.setdefault(name, {"status": "pending", "cycle": 0})
+        if state["status"] == "debugging":
+            debug = by_key.get(state.get("debug_task", ""))
+            if debug is not None and debug.status in TERMINAL_TASK:
+                if debug.status == "completed":
+                    state["status"] = "pending"
+                else:
+                    state.update(status="failed", reason=f"debugging task {debug.status}")
+                changed = True
+        if state["status"] == "pending":
+            if name == "final":
+                due = outcome == "completed"
+            else:
+                after = [by_key[k] for k in checkpoint.get("after", []) if k in by_key]
+                due = bool(after) and all(t.status in SATISFIED_TASK for t in after)
+            if due:
+                await queue.enqueue(
+                    session,
+                    job_type=CHECKPOINT_JOB,
+                    payload={"run_id": str(run.id), "checkpoint": name, "cycle": state["cycle"]},
+                    organization_id=run.organization_id,
+                    queue="gates",
+                    dedupe_key=f"{run.id}:{name}:{state['cycle']}",
+                    priority=80,
+                )
+                state["status"] = "running"
+                changed = True
+                await emit_run(session, run, "gate.started", checkpoint=name, cycle=state["cycle"])
+    if changed:
+        _save(run, states)
+    if any(s["status"] == "failed" for s in states.values()):
+        return "failed"
+    if outcome == "completed" and any(c["name"] == "final" for c in checkpoints):
+        return "completed" if states.get("final", {}).get("status") == "passed" else "wait"
+    return None
+
+
+async def _version(
+    session: AsyncSession,
+    run: ExecutionRun,
+    *,
+    kind: str,
+    tag: str,
+    commit: str,
+    label: str,
+    gate_summary: dict[str, str],
+) -> UUID:
+    existing = await session.scalar(
+        text("SELECT id FROM project_versions WHERE project_id = :p AND git_ref = :r"),
+        {"p": run.project_id, "r": tag},
+    )
+    if isinstance(existing, UUID):
+        return existing
+    number = await session.scalar(
+        text("SELECT COALESCE(max(version_no), 0) + 1 FROM project_versions WHERE project_id = :p"),
+        {"p": run.project_id},
+    )
+    version_id = uuid7()
+    await session.execute(
+        text(
+            "INSERT INTO project_versions (id, organization_id, project_id, version_no, kind, "
+            "git_ref, commit_sha, run_id, label, gate_summary) VALUES (:id, :org, :project, :no, "
+            ":kind, :ref, :sha, :run, :label, CAST(:gates AS jsonb))"
+        ),
+        {
+            "id": version_id,
+            "org": run.organization_id,
+            "project": run.project_id,
+            "no": int(number or 1),
+            "kind": kind,
+            "ref": tag,
+            "sha": commit,
+            "run": run.id,
+            "label": label,
+            "gates": json.dumps(gate_summary),
+        },
+    )
+    await events.emit(
+        session,
+        organization_id=run.organization_id,
+        project_id=run.project_id,
+        run_id=run.id,
+        type="project.checkpoint_created",
+        data={"version_id": str(version_id), "tag": tag, "commit": commit, "kind": kind},
+    )
+    return version_id
+
+
+def _debug_task(
+    run: ExecutionRun, name: str, cycle: int, failed: list[GateOutcome], owned: list[str]
+) -> ExecutionTask:
+    lines = [
+        f"Checkpoint '{name}' failed on the run branch. Find the root cause and make the "
+        "smallest fix so these gates pass:"
+    ]
+    for outcome in failed:
+        for blocker in outcome.blockers[:10]:
+            lines.append(f"- [{outcome.gate_type}] {blocker.get('summary', '')}")
+            if blocker.get("excerpt"):
+                lines.append("  " + str(blocker["excerpt"])[-600:].replace("\n", "\n  "))
+    return ExecutionTask(
+        id=uuid7(),
+        organization_id=run.organization_id,
+        project_id=run.project_id,
+        run_id=run.id,
+        task_key=f"debug-{name}-{cycle}",
+        role="debugging",
+        task_type="debug_failure",
+        inserted_cause="debug",
+        title=f"Fix the failing {', '.join(o.gate_type for o in failed)} gate at {name}"[:160],
+        spec={
+            "goal": "\n".join(lines)[:8000],
+            "gate_results": [o.result_v2() for o in failed],
+            "seq": 100_000 + cycle,
+        },
+        requirement_keys=[],
+        owned_paths=owned,
+        read_paths=[],
+        gates=[o.gate_type for o in failed],
+        priority=95,
+        critical_path=1,
+        is_mandatory=True,
+        status="pending",
+    )
+
+
+async def gate_run(job: Job, ctx: JobContext) -> None:
+    if job.organization_id is None:
+        msg = "gate_run jobs are organization-scoped"
+        raise PermanentJobError(msg)
+    org = job.organization_id
+    run_id = UUID(str(job.payload["run_id"]))
+    name = str(job.payload["checkpoint"])
+    cycle = int(job.payload.get("cycle", 0))
+    gates: GateRunner | None = ctx.services.get("gates")
+    workspace: WorkspaceService | None = ctx.services.get("workspace")
+    if gates is None or workspace is None:
+        msg = "this worker has no gate runner or workspace"
+        raise PermanentJobError(msg)
+
+    async with ctx.app_sessions() as session, tenant_transaction(session, user_id=None, org_id=org):
+        run = await session.scalar(select(ExecutionRun).where(ExecutionRun.id == run_id))
+        if run is None:
+            return
+        checkpoint = next((c for c in gated_checkpoints(run) if c["name"] == name), None)
+        state = _states(run).get(name, {})
+        if checkpoint is None or state.get("status") != "running" or state.get("cycle") != cycle:
+            log.info("checkpoint.stale_job", run_id=str(run_id), checkpoint=name)
+            return
+        project_id, run_no = run.project_id, run.run_no
+        owned = sorted(
+            {p for t in (run.plan or {}).get("tasks", []) for p in t.get("owned_paths", [])}
+        )
+
+    head = await workspace.ensure_run_branch(org, project_id, run_no)
+    outcomes = await gates.run(
+        organization_id=org,
+        project_id=project_id,
+        run_id=run_id,
+        task_id=None,
+        gates=list(checkpoint["gates"]),
+        workdir=workspace.run_worktree(org, project_id, run_no),
+        commit_sha=head,
+        scope="final" if name == "final" else "checkpoint",
+        attempt=cycle + 1,
+        checkpoint_name=None if name == "final" else name,
+    )
+    if any(o.status == "error" for o in outcomes):
+        msg = f"checkpoint {name}: a gate hit an infrastructure error"
+        raise RuntimeError(msg)  # retried with backoff (08 §B3 rule 4)
+    failed = [o for o in outcomes if o.status == "fail"]
+    not_run = [o for o in outcomes if o.status == "not_run"]
+    summary: dict[str, str] = {o.gate_type: o.status for o in outcomes}
+    tag = f"aif/cp/{run_no}/{name}"
+    main_sha: str | None = None
+    if not failed and not not_run:
+        # An earlier attempt of this job may have tagged it already; tags are immutable.
+        with contextlib.suppress(WorkspaceError):
+            await workspace.tag(org, project_id, tag, head, f"Run {run_no} checkpoint {name}")
+        if name == "final":
+            try:
+                main_sha = await workspace.fast_forward_main(org, project_id, run_no)
+            except WorkspaceError as exc:
+                log.warning(
+                    "checkpoint.main_not_fast_forwarded", run_id=str(run_id), detail=str(exc)
+                )
+
+    async with ctx.app_sessions() as session, tenant_transaction(session, user_id=None, org_id=org):
+        run = await session.scalar(
+            select(ExecutionRun).where(ExecutionRun.id == run_id).with_for_update()
+        )
+        if run is None:
+            return
+        states = _states(run)
+        state = states.get(name, {})
+        if state.get("status") != "running" or state.get("cycle") != cycle:
+            return
+        state["gates"] = summary
+        state["commit"] = head
+        if not failed and not not_run:
+            final = name == "final"
+            version = await _version(
+                session,
+                run,
+                kind="run_final" if final else "integration",
+                tag=tag,
+                commit=head,
+                label=f"Run {run_no} {name}",
+                gate_summary=summary,
+            )
+            state.update(status="passed", version_id=str(version))
+            if final:
+                run.checkpoint_end_id = version
+                await session.execute(
+                    text("UPDATE projects SET current_version_id = :v WHERE id = :p"),
+                    {"v": version, "p": run.project_id},
+                )
+                state["main"] = main_sha
+        elif not_run and not failed:
+            reasons = "; ".join(f"{o.gate_type}: {o.reason}" for o in not_run)
+            state.update(status="failed", reason=f"mandatory gates not run ({reasons})")
+        else:
+            blockers = [b.get("summary", "") for o in failed for b in o.blockers]
+            fingerprint = error_fingerprint(
+                "checkpoint_failed",
+                blockers[0] if blockers else failed[0].gate_type,
+                gate_type=",".join(o.gate_type for o in failed),
+                failing_tests=[
+                    b["test_id"] for o in failed for b in o.blockers if b.get("test_id")
+                ],
+            )
+            if fingerprint == state.get("fingerprint"):
+                state.update(status="failed", reason="stagnation: the same failure again")
+            elif cycle >= MAX_DEBUG_CYCLES:
+                state.update(
+                    status="failed", reason=f"still failing after {cycle} debugging cycles"
+                )
+            else:
+                task = _debug_task(run, name, cycle + 1, failed, owned)
+                session.add(task)
+                await session.flush()
+                await events.emit(
+                    session,
+                    organization_id=run.organization_id,
+                    project_id=run.project_id,
+                    run_id=run.id,
+                    task_id=task.id,
+                    type="task.created",
+                    data={
+                        "task_id": str(task.id),
+                        "key": task.task_key,
+                        "role": task.role,
+                        "cause": "debug",
+                    },
+                )
+                state.update(
+                    status="debugging",
+                    cycle=cycle + 1,
+                    fingerprint=fingerprint,
+                    debug_task=task.task_key,
+                )
+        states[name] = state
+        _save(run, states)
+        await emit_run(
+            session,
+            run,
+            "gate.completed",
+            checkpoint=name,
+            cycle=cycle,
+            status=state["status"],
+            gates=summary,
+        )
+        await wake(session, run.id)
+
+
+HANDLERS: dict[str, Handler] = {CHECKPOINT_JOB: gate_run}

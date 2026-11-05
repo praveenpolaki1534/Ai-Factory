@@ -38,6 +38,7 @@ class ExecutionRun(Base):
     plan: Mapped[dict[str, Any] | None] = mapped_column(NULLABLE_JSON)
     plan_version: Mapped[int] = mapped_column(Integer, server_default="0")
     git_branch: Mapped[str | None] = mapped_column(Text)
+    checkpoint_end_id: Mapped[UUID | None] = mapped_column()
     parent_run_id: Mapped[UUID | None] = mapped_column(ForeignKey("execution_runs.id"))
     cancel_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     pause_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

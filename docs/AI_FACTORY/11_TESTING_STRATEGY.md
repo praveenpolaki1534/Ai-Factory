@@ -280,6 +280,12 @@ The doubles live in `platform/backend/aifp/llm/testing/`:
   - `tests/integration/test_gates_runtime.py` runs a scripted agent that writes a FastAPI service with tests; the gates run as real local processes:
     - compile, pytest (two tests parsed from JUnit) and the start probe pass, the work merges, and the execs, test runs, test results and gate rows are stored;
     - a failing test fails the attempt; the gate result in `last_error` names the test, and nothing merges.
+- Since P3 slice 6:
+  - `tests/integration/test_checkpoints.py` covers three paths:
+    - final gates pass: the run waits for them, then gets the tag, the `run_final` version, `main` fast-forwarded and the current version, and completes;
+    - a bug only the final tests catch inserts a debugging task, which a scripted debugging agent fixes with `fs.apply_patch`; the gates pass on cycle 2 and the run completes;
+    - gates that cannot run (no sandbox) fail the run with `mandatory_gate_failed` and no version.
+  - `tests/unit/test_orchestrator_core.py` checks that V8 keeps the planner's final gates.
 
 ## 5. Fixtures catalogue (`platform/fixtures/`)
 

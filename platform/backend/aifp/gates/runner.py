@@ -138,6 +138,7 @@ class GateRunner:
         commit_sha: str,
         scope: Literal["task", "checkpoint", "final"] = "task",
         attempt: int = 1,
+        checkpoint_name: str | None = None,
     ) -> list[GateOutcome]:
         wanted = [g for g in ORDER if g in gates] + [g for g in gates if g not in ORDER]
         outcomes: list[GateOutcome] = []
@@ -157,6 +158,7 @@ class GateRunner:
                 outcome = await self._one(gate, adapter, ref, outcomes, scope)
                 outcomes.append(outcome)
                 await self._persist(
+                    checkpoint_name,
                     organization_id,
                     project_id,
                     run_id,
@@ -362,6 +364,7 @@ class GateRunner:
 
     async def _persist(
         self,
+        checkpoint_name: str | None,
         org: UUID,
         project: UUID,
         run_id: UUID,
@@ -432,9 +435,10 @@ class GateRunner:
             await session.execute(
                 text(
                     "INSERT INTO quality_gate_results (id, organization_id, project_id, run_id, "
-                    "task_id, gate_type, scope, status, blocking, is_mandatory, result, "
-                    "evidence_exec_ids, evidence_exit_code, test_run_id, commit_sha, attempt) "
-                    "VALUES (:id, :org, :project, :run, :task, :gate, :scope, :status, :blocking, "
+                    "task_id, gate_type, scope, checkpoint_name, status, blocking, is_mandatory, "
+                    "result, evidence_exec_ids, evidence_exit_code, test_run_id, commit_sha, "
+                    "attempt) VALUES (:id, :org, :project, :run, :task, :gate, :scope, "
+                    ":checkpoint, :status, :blocking, "
                     ":mandatory, CAST(:result AS jsonb), CAST(:execs AS uuid[]), :code, :test_run, "
                     ":sha, :attempt)"
                 ),
@@ -446,6 +450,7 @@ class GateRunner:
                     "task": task_id,
                     "gate": outcome.gate_type,
                     "scope": scope,
+                    "checkpoint": checkpoint_name,
                     "status": outcome.status,
                     "blocking": outcome.blocking,
                     "mandatory": True,

@@ -281,6 +281,19 @@ class WorkspaceService:
             conflicts = tuple(line for line in out.splitlines() if line)
             return MergeResult(False, await self.rev_parse(run_tree, "HEAD"), conflicts=conflicts)
 
+    async def fast_forward_main(self, org_id: UUID, project_id: UUID, run_no: int) -> str:
+        """Move ``main`` to the run-branch head; fast-forward only, never forced (08 §A15.1)."""
+        repo = self.repo_dir(org_id, project_id)
+        code, _, err = await self.git(
+            repo, "merge", "--ff-only", "--quiet", run_branch(run_no), check=False
+        )
+        if code != 0:
+            msg = "main has moved since the run started; it cannot be fast-forwarded"
+            raise WorkspaceError(msg, stderr=err[-2000:])
+        sha = await self.rev_parse(repo, "main")
+        assert sha is not None
+        return sha
+
     # --- history and checkpoints ----------------------------------------------------------------
 
     async def diff(

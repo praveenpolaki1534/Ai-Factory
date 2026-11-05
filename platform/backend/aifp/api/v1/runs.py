@@ -506,9 +506,8 @@ async def start_execute(
             graph = {
                 "schema_version": 1,
                 "tasks": snapshot.get("tasks", []),
-                "checkpoints": [
-                    c for c in snapshot.get("checkpoints", []) if c.get("name") != "final"
-                ],
+                # V8 keeps the final checkpoint's gates and re-covers every leaf task.
+                "checkpoints": list(snapshot.get("checkpoints", [])),
             }
             try:
                 plan = validate(graph)

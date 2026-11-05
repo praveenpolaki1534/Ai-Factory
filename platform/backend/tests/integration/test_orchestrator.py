@@ -27,7 +27,9 @@ from aifp.orchestrator.tick import TickResult, tick
 from tests.integration.conftest import ApiUser, Users, add_org_member, owner_sql
 
 X = TypeVar("X")
-T0 = datetime(2026, 11, 5, 12, 0, tzinfo=UTC)
+# Anchored to the real clock: the worker test ticks at wall-clock time, so a fixed date would
+# eventually exceed the run's wall-clock limit and cancel the run.
+T0 = datetime.now(UTC).replace(microsecond=0)
 SHA = "0123456789abcdef0123456789abcdef01234567"
 
 

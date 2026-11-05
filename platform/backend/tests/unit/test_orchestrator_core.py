@@ -154,6 +154,19 @@ def test_overlapping_concurrent_tasks_are_serialised_lower_priority_last() -> No
     assert any("V4 orders waits for users" in n for n in plan.notes)
 
 
+def test_final_checkpoint_keeps_the_planner_gates() -> None:
+    plan = validate(
+        graph(
+            task("api", owned_paths=["app/**"]),
+            task("docs", role="documentation", task_type="generate_docs", owned_paths=["docs/**"]),
+            checkpoints=[{"name": "final", "after": ["api"], "gates": ["unit_tests", "compile"]}],
+        )
+    )
+    [final] = plan.checkpoints
+    assert final.after == ("api", "docs")  # every leaf is covered
+    assert final.gates == ("unit_tests", "compile")
+
+
 def test_dependent_overlaps_need_no_extra_edge() -> None:
     plan = validate(
         graph(

@@ -187,6 +187,9 @@ async def test_plan_run_then_execute_builds_from_the_plan(world: World) -> None:
     assert build.status_code == 202, build.text
     build_id = UUID(build.json()["id"])
     assert build.json()["plan_version"] == 1  # built from the latest plan run
+    build_plan = (await w.user.get(f"{w.base}/runs/{build_id}/plan")).json()
+    [final] = [c for c in build_plan["checkpoints"] if c["name"] == "final"]
+    assert final["gates"] == ["compile", "unit_tests", "backend_start"]  # inherited (08 §B8)
     await w.tick(build_id)
     tasks = (await w.user.get(f"{w.base}/tasks", params={"run_id": str(build_id)})).json()["items"]
     assert {t["key"]: t["status"] for t in tasks} == {
