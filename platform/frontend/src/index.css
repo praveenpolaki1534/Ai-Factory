@@ -1,71 +1,206 @@
 @import "tailwindcss";
 
 /*
- * Design tokens (shadcn/ui convention). Light by default; dark follows the OS preference.
- * The explicit theme toggle arrives with the app shell (P1, E1.8).
+ * AI Factory design tokens (shadcn/ui naming). Light by default; dark follows the OS preference
+ * unless the user picked a theme, which sets data-theme on <html> (src/lib/theme.ts, FR-UI-11).
+ *
+ * Identity: navy #0D2B52 / deep navy #0A1E38 / technology blue #2563EB on #F5F7FB.
+ * Status hues (#16A34A, #F59E0B, #DC2626) are used for fills and icons; text uses darker shades of
+ * the same hue so small labels keep WCAG AA contrast.
  */
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
 :root {
   color-scheme: light;
-  --radius: 0.625rem;
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.145 0 0);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.145 0 0);
-  --primary: oklch(0.205 0 0);
-  --primary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.48 0 0);
-  --border: oklch(0.922 0 0);
-  --ring: oklch(0.708 0 0);
-  --destructive: oklch(0.577 0.245 27.325);
-  --success: oklch(0.55 0.15 150);
+  --radius: 0.5rem;
+  --font-sans:
+    "IBM Plex Sans Variable", "IBM Plex Sans", ui-sans-serif, system-ui, "Segoe UI", sans-serif;
+  --font-mono:
+    "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, "Cascadia Code", monospace;
+
+  --background: #f5f7fb;
+  --foreground: #0a1e38;
+  --card: #ffffff;
+  --card-foreground: #0a1e38;
+  --primary: #0d2b52;
+  --primary-foreground: #ffffff;
+  --accent: #2563eb;
+  --accent-foreground: #ffffff;
+  --accent-soft: #e3ecfd;
+  --muted: #ebeff6;
+  --muted-foreground: #4f5d76;
+  --border: #dce3ee;
+  --ring: #2563eb;
+  --destructive: #c81e1e;
+  --success: #15803d;
+  --warning: #b45309;
+  --success-fill: #16a34a;
+  --warning-fill: #f59e0b;
+  --danger-fill: #dc2626;
+
+  /* Navigation rail: deep navy in both themes. */
+  --sidebar: #0a1e38;
+  --sidebar-foreground: #b9c6da;
+  --sidebar-muted: #6f819e;
+  --sidebar-hover: #12294a;
+  --sidebar-active: #173560;
+  --sidebar-border: #163055;
+
+  /* Engineering panels (code, terminal, logs): dark IDE surface in both themes. */
+  --ide-bg: #0b1a30;
+  --ide-panel: #0f2340;
+  --ide-raised: #142b4d;
+  --ide-border: #1d3659;
+  --ide-foreground: #d7e2f3;
+  --ide-muted: #8b9bb6;
+  --ide-accent: #60a5fa;
+  --ide-add: #1f6f43;
+  --ide-del: #7f1d1d;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --background: #07152a;
+  --foreground: #e6edf7;
+  --card: #0c1f3a;
+  --card-foreground: #e6edf7;
+  --primary: #2563eb;
+  --primary-foreground: #ffffff;
+  --accent: #3b82f6;
+  --accent-foreground: #ffffff;
+  --accent-soft: #12305c;
+  --muted: #11284a;
+  --muted-foreground: #9aabc6;
+  --border: #1c3457;
+  --ring: #60a5fa;
+  --destructive: #f87171;
+  --success: #4ade80;
+  --warning: #fbbf24;
+  --sidebar: #050f20;
+  --sidebar-hover: #0d2142;
+  --sidebar-active: #123063;
+  --sidebar-border: #10264a;
 }
 
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     color-scheme: dark;
-    --background: oklch(0.145 0 0);
-    --foreground: oklch(0.985 0 0);
-    --card: oklch(0.205 0 0);
-    --card-foreground: oklch(0.985 0 0);
-    --primary: oklch(0.922 0 0);
-    --primary-foreground: oklch(0.205 0 0);
-    --muted: oklch(0.269 0 0);
-    --muted-foreground: oklch(0.708 0 0);
-    --border: oklch(1 0 0 / 12%);
-    --ring: oklch(0.556 0 0);
-    --destructive: oklch(0.704 0.191 22.216);
-    --success: oklch(0.72 0.16 150);
+    --background: #07152a;
+    --foreground: #e6edf7;
+    --card: #0c1f3a;
+    --card-foreground: #e6edf7;
+    --primary: #2563eb;
+    --primary-foreground: #ffffff;
+    --accent: #3b82f6;
+    --accent-foreground: #ffffff;
+    --accent-soft: #12305c;
+    --muted: #11284a;
+    --muted-foreground: #9aabc6;
+    --border: #1c3457;
+    --ring: #60a5fa;
+    --destructive: #f87171;
+    --success: #4ade80;
+    --warning: #fbbf24;
+    --sidebar: #050f20;
+    --sidebar-hover: #0d2142;
+    --sidebar-active: #123063;
+    --sidebar-border: #10264a;
   }
 }
 
 @theme inline {
-  --radius-sm: calc(var(--radius) - 4px);
-  --radius-md: calc(var(--radius) - 2px);
-  --radius-lg: var(--radius);
+  --font-sans: var(--font-sans);
+  --font-mono: var(--font-mono);
+  --radius-sm: calc(var(--radius) - 3px);
+  --radius-md: var(--radius);
+  --radius-lg: calc(var(--radius) + 4px);
+  --radius-xl: calc(var(--radius) + 8px);
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
   --color-card-foreground: var(--card-foreground);
   --color-primary: var(--primary);
   --color-primary-foreground: var(--primary-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent-soft: var(--accent-soft);
   --color-muted: var(--muted);
   --color-muted-foreground: var(--muted-foreground);
   --color-border: var(--border);
   --color-ring: var(--ring);
   --color-destructive: var(--destructive);
   --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-success-fill: var(--success-fill);
+  --color-warning-fill: var(--warning-fill);
+  --color-danger-fill: var(--danger-fill);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-muted: var(--sidebar-muted);
+  --color-sidebar-hover: var(--sidebar-hover);
+  --color-sidebar-active: var(--sidebar-active);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-ide-bg: var(--ide-bg);
+  --color-ide-panel: var(--ide-panel);
+  --color-ide-raised: var(--ide-raised);
+  --color-ide-border: var(--ide-border);
+  --color-ide-foreground: var(--ide-foreground);
+  --color-ide-muted: var(--ide-muted);
+  --color-ide-accent: var(--ide-accent);
+  --color-ide-add: var(--ide-add);
+  --color-ide-del: var(--ide-del);
+}
+
+html {
+  font-family: var(--font-sans);
+  font-feature-settings: "tnum" 0;
 }
 
 body {
   margin: 0;
   background-color: var(--background);
   color: var(--foreground);
-  font-family:
-    ui-sans-serif,
-    system-ui,
-    -apple-system,
-    "Segoe UI",
-    sans-serif;
+  font-family: var(--font-sans);
+  font-size: 0.9375rem;
+  line-height: 1.5;
   -webkit-font-smoothing: antialiased;
+}
+
+/* Numbers that change in place (tokens, cost, progress) keep their width. */
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Live connectors between active workflow stages: a quiet dash flow, off for reduced motion. */
+@keyframes aifp-flow {
+  to {
+    stroke-dashoffset: -16;
+  }
+}
+
+.flow-dash {
+  stroke-dasharray: 4 4;
+  animation: aifp-flow 0.9s linear infinite;
+}
+
+/* Thin scrollbars inside IDE panels. */
+.ide-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--ide-border) transparent;
 }

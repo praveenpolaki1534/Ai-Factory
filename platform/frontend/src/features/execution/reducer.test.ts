@@ -1,0 +1,285 @@
+import { describe, expect, it } from "vitest";
+
+import type { EventEnvelope, Run, Task } from "@/api/contract";
+import { applyEvents, emptyState, hydrate } from "@/features/execution/reducer";
+
+const RUN: Run = {
+  id: "run-1",
+  project_id: "p1",
+  run_no: 3,
+  kind: "build",
+  status: "running",
+  phase: "developing",
+  failure_reason: null,
+  cancel_reason: null,
+  trigger: "user",
+  requested_by: null,
+  plan_version: 1,
+  git_branch: null,
+  parent_run_id: null,
+  cancel_requested_at: null,
+  pause_requested_at: null,
+  pause_mode: null,
+  summary: {},
+  started_at: "2026-11-05T10:00:00.000Z",
+  completed_at: null,
+  created_at: "2026-11-05T10:00:00.000Z",
+  updated_at: "2026-11-05T10:00:00.000Z",
+};
+
+function task(id: string, role: string, status: Task["status"], extra: Partial<Task> = {}): Task {
+  return {
+    id,
+    run_id: RUN.id,
+    key: `${role}.${id}`,
+    role,
+    task_type: role === "backend_dev" ? "implement_backend" : "generate_tests",
+    title: `Task ${id}`,
+    status,
+    wait_reason: null,
+    blocked_reason: null,
+    priority: 50,
+    critical_path: 0,
+    owned_paths: [],
+    gates: [],
+    requirement_keys: [],
+    is_mandatory: true,
+    attempt_count: 0,
+    max_attempts: 3,
+    retry_at: null,
+    inserted_cause: "plan",
+    started_at: null,
+    completed_at: null,
+    ...extra,
+  };
+}
+
+let nextId = 1;
+function env(
+  type: string,
+  data: Record<string, unknown>,
+  taskId: string | null = null,
+  runId: string | null = RUN.id,
+): EventEnvelope {
+  return {
+    id: String(nextId++),
+    type,
+    ts: new Date(Date.UTC(2026, 10, 5, 10, 0, nextId)).toISOString(),
+    project_id: "p1",
+    run_id: runId,
+    task_id: taskId,
+    data,
+  };
+}
+
+function hydrated(tasks: Task[]) {
+  return hydrate(emptyState("p1"), { run: RUN, tasks });
+}
+
+describe("execution reducer", () => {
+  it("derives every robot from its role's tasks, idle when the role has none", () => {
+    const state = hydrated([
+      task("t1", "backend_dev", "running"),
+      task("t2", "testing", "pending"),
+    ]);
+    expect(state.agents.backend_dev).toMatchObject({ placement: "desk", taskId: "t1" });
+    expect(state.agents.testing).toMatchObject({
+      robot: "waiting",
+      placement: "lounge",
+      label: "Waiting on dependencies",
+    });
+    expect(state.agents.documentation).toMatchObject({
+      robot: "idle",
+      placement: "lounge",
+      label: "Not in this run",
+    });
+    expect(state.agents.orchestrator).toMatchObject({
+      robot: "working",
+      label: "Coordinating run #3",
+    });
+  });
+
+  it("moves the robot to its desk when the orchestrator's task.status_changed arrives (backend payload)", () => {
+    const state = hydrated([task("t2", "testing", "pending")]);
+    // Exactly what aifp/orchestrator/service.py emit_task() writes.
+    const next = applyEvents(state, [
+      env(
+        "task.status_changed",
+        { task_id: "t2", key: "testing.t2", from: "pending", to: "ready" },
+        "t2",
+      ),
+      env(
+        "task.status_changed",
+        { task_id: "t2", key: "testing.t2", from: "ready", to: "running" },
+        "t2",
+      ),
+    ]);
+    expect(next.tasks.t2?.status).toBe("running");
+    expect(next.agents.testing).toMatchObject({
+      robot: "testing",
+      placement: "desk",
+      label: "Testing",
+    });
+    expect(next.timeline.at(-1)?.text).toBe("Test Engineer started Task t2");
+  });
+
+  it("distinguishes thinking, working and collaborating from agent events", () => {
+    let state = hydrated([task("t1", "backend_dev", "running")]);
+    state = applyEvents(state, [
+      env(
+        "agent.started",
+        {
+          agent_execution_id: "e1",
+          role: "backend_dev",
+          attempt_no: 1,
+          model: "claude-sonnet-5-5",
+          tier: "t2_balanced",
+        },
+        "t1",
+      ),
+    ]);
+    expect(state.agents.backend_dev?.robot).toBe("thinking");
+    state = applyEvents(state, [
+      env(
+        "agent.tool_call",
+        {
+          agent_execution_id: "e1",
+          tool: "fs.apply_patch",
+          summary: "fs.apply_patch backend/app/cart.py (+12 −3)",
+          status: "started",
+        },
+        "t1",
+      ),
+    ]);
+    expect(state.agents.backend_dev).toMatchObject({
+      robot: "working",
+      file: "backend/app/cart.py",
+    });
+    expect(state.files[0]).toMatchObject({
+      path: "backend/app/cart.py",
+      role: "backend_dev",
+      kind: "edit",
+    });
+    state = applyEvents(state, [
+      env(
+        "agent.message",
+        {
+          agent_execution_id: "e1",
+          kind: "request_change",
+          preview: "Need the cart total in the order schema",
+        },
+        "t1",
+      ),
+    ]);
+    expect(state.agents.backend_dev).toMatchObject({
+      robot: "collaborating",
+      placement: "meeting",
+    });
+  });
+
+  it("shows retries and failures as warnings, never as progress", () => {
+    let state = hydrated([task("t1", "backend_dev", "running", { attempt_count: 1 })]);
+    state = applyEvents(state, [
+      env("task.status_changed", { from: "running", to: "retrying", attempt: 2 }, "t1"),
+    ]);
+    expect(state.agents.backend_dev).toMatchObject({ robot: "failed", label: "Retrying 2/3" });
+    state = applyEvents(state, [
+      env("task.status_changed", { from: "retrying", to: "ready" }, "t1"),
+      env("task.status_changed", { from: "ready", to: "running" }, "t1"),
+      env(
+        "task.status_changed",
+        { from: "running", to: "failed", reason: "tests keep failing" },
+        "t1",
+      ),
+    ]);
+    expect(state.agents.backend_dev).toMatchObject({ robot: "failed", label: "Failed" });
+    expect(state.timeline.at(-1)).toMatchObject({
+      tone: "fail",
+      text: "Task t1 failed: tests keep failing",
+    });
+  });
+
+  it("asks for a REST refetch when an event mentions a task it has not loaded", () => {
+    const state = hydrated([]);
+    const next = applyEvents(state, [
+      env(
+        "task.created",
+        { task_id: "t9", key: "debug.cancel", role: "debugging", cause: "debug" },
+        "t9",
+      ),
+    ]);
+    expect(next.needsRefetch).toBe(true);
+    expect(next.tasks.t9).toMatchObject({ role: "debugging", status: "pending" });
+  });
+
+  it("ignores task events of another run and flags a new run for refetch", () => {
+    const state = hydrated([task("t1", "backend_dev", "running")]);
+    const other = applyEvents(state, [
+      env("task.status_changed", { from: "running", to: "completed" }, "t1", "run-2"),
+    ]);
+    expect(other.tasks.t1?.status).toBe("running");
+    const created = applyEvents(state, [
+      env(
+        "run.created",
+        { run_id: "run-2", run_no: 4, kind: "build", status: "queued" },
+        null,
+        "run-2",
+      ),
+    ]);
+    expect(created.needsRefetch).toBe(true);
+    expect(created.timeline.at(-1)?.text).toBe("Build run #4 created");
+  });
+
+  it("keeps unchanged agent views by reference so other robots do not re-render", () => {
+    const state = hydrated([
+      task("t1", "backend_dev", "running"),
+      task("t2", "frontend_dev", "running"),
+    ]);
+    const next = applyEvents(state, [
+      env("task.status_changed", { from: "running", to: "completed" }, "t1"),
+    ]);
+    expect(next.agents.backend_dev).not.toBe(state.agents.backend_dev);
+    expect(next.agents.frontend_dev).toBe(state.agents.frontend_dev);
+  });
+
+  it("does not let an older REST snapshot roll back a newer event", () => {
+    let state = hydrated([task("t1", "backend_dev", "running")]);
+    state = applyEvents(state, [
+      env("task.status_changed", { from: "running", to: "completed" }, "t1"),
+    ]);
+    const stale = hydrate(state, { run: RUN, tasks: [task("t1", "backend_dev", "running")] });
+    expect(stale.tasks.t1?.status).toBe("completed");
+  });
+
+  it("collects tests, gates and logs from their events", () => {
+    const state = applyEvents(hydrated([task("t1", "testing", "running")]), [
+      env("test.run_started", { test_run_id: "tr1", suite_kind: "api", framework: "pytest" }),
+      env("test.run_completed", {
+        test_run_id: "tr1",
+        status: "failed",
+        tests_total: 42,
+        tests_failed: 1,
+      }),
+      env("gate.completed", {
+        gate_type: "api_tests",
+        status: "fail",
+        blocking: true,
+        blockers_count: 1,
+      }),
+      env(
+        "log.lines",
+        { source: "sandbox", stream: "stderr", first_seq: 7, lines: ["E assert 1 == 2"] },
+        "t1",
+      ),
+    ]);
+    expect(state.tests.tr1).toMatchObject({ status: "failed", total: 42, failed: 1 });
+    expect(state.gates.api_tests).toMatchObject({ status: "fail", blockers: 1 });
+    expect(state.logs[0]).toMatchObject({
+      text: "E assert 1 == 2",
+      stream: "stderr",
+      seq: 7,
+      role: "testing",
+    });
+    expect(state.timeline.map((e) => e.text)).toContain("Api tests failed (1 of 42)");
+  });
+});

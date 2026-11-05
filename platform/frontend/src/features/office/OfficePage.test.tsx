@@ -1,0 +1,291 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import { createMemoryRouter, RouterProvider } from "react-router";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import { routes } from "@/app/routes";
+import { useOfficeUi } from "@/features/office/office-ui";
+import { stubApi } from "@/test/api-stub";
+import { catalogRoute } from "@/test/catalog";
+
+const ORG = "01a1a7f7-3080-74e4-9f43-033752341ca7";
+const PROJECT = "01a1a7f7-1111-7000-8000-000000000001";
+const RUN = "01a1a7f7-2222-7000-8000-000000000002";
+const BASE = `/api/v1/projects/${PROJECT}`;
+
+const ME = {
+  user: {
+    id: "u1",
+    email: "ada@example.test",
+    display_name: "Ada",
+    is_platform_admin: false,
+    email_verified_at: "2026-11-05T10:00:00.000Z",
+    default_organization_id: ORG,
+    settings: {},
+    created_at: "2026-11-05T10:00:00.000Z",
+  },
+  organizations: [{ id: ORG, name: "Ada Co", slug: "ada-co", role: "owner" }],
+};
+
+const PROJECT_BODY = {
+  id: PROJECT,
+  organization_id: ORG,
+  name: "Shopfront",
+  slug: "shopfront",
+  description: null,
+  mode: "build",
+  status: "developing",
+  app_type: null,
+  tech_stack: {},
+  source_stack: null,
+  target_stack: null,
+  ai_mode: "balanced",
+  autonomy: "supervised",
+  visibility: "private",
+  settings: {},
+  current_version: null,
+  active_run: null,
+  my_role: "editor",
+  stats: { documents: 0 },
+  last_activity_at: "2026-11-05T10:00:00.000Z",
+  created_at: "2026-11-05T10:00:00.000Z",
+  updated_at: "2026-11-05T10:00:00.000Z",
+};
+
+const RUN_BODY = {
+  id: RUN,
+  project_id: PROJECT,
+  run_no: 1,
+  kind: "build",
+  status: "running",
+  phase: "developing",
+  failure_reason: null,
+  cancel_reason: null,
+  trigger: "user",
+  requested_by: null,
+  plan_version: 1,
+  git_branch: "aif/run/1",
+  parent_run_id: null,
+  cancel_requested_at: null,
+  pause_requested_at: null,
+  pause_mode: null,
+  summary: {},
+  started_at: "2026-11-05T10:00:00.000Z",
+  completed_at: null,
+  created_at: "2026-11-05T10:00:00.000Z",
+  updated_at: "2026-11-05T10:00:00.000Z",
+};
+
+const TASK = {
+  id: "t1",
+  run_id: RUN,
+  key: "backend.orders.api",
+  role: "backend_dev",
+  task_type: "implement_backend",
+  title: "Orders API",
+  status: "running",
+  wait_reason: null,
+  blocked_reason: null,
+  priority: 50,
+  critical_path: 0,
+  owned_paths: ["backend/app/orders/**"],
+  gates: ["unit_tests"],
+  requirement_keys: [],
+  is_mandatory: true,
+  attempt_count: 1,
+  max_attempts: 3,
+  retry_at: null,
+  inserted_cause: "plan",
+  started_at: "2026-11-05T10:01:00.000Z",
+  completed_at: null,
+};
+
+const USAGE = {
+  from: null,
+  to: null,
+  group_by: "agent_role",
+  groups: [],
+  totals: {
+    calls: 0,
+    failed_calls: 0,
+    input_tokens: 0,
+    output_tokens: 0,
+    cache_read_input_tokens: 0,
+    cache_write_input_tokens: 0,
+    cost_usd: "0.000000",
+    failed_cost_usd: "0.000000",
+    cache_hit_ratio: null,
+  },
+};
+
+function common(runs: unknown[], operations: string[]) {
+  return {
+    ...catalogRoute(operations),
+    "GET /api/v1/auth/me": { status: 200, body: ME },
+    "GET /api/v1/projects": { status: 200, body: { items: [PROJECT_BODY], next_cursor: null } },
+    [`GET ${BASE}`]: { status: 200, body: PROJECT_BODY },
+    [`GET ${BASE}/runs`]: { status: 200, body: { items: runs } },
+    [`GET ${BASE}/usage`]: { status: 200, body: USAGE },
+    [`GET ${BASE}/cost`]: {
+      status: 200,
+      body: {
+        spent_usd: "0.412000",
+        reserved_usd: "0.000000",
+        tokens: { input: 182330, output: 21877, cache_read: 141020, cache_write: 0 },
+        cache: { hit_ratio: null, estimated_savings_usd: "0.000000" },
+        failed_requests: { calls: 0, cost_usd: "0.000000" },
+        by_model: [],
+        by_agent_role: [],
+        trend: [],
+        budget: {
+          limit_usd: null,
+          remaining_usd: null,
+          policy: "warn",
+          warn_threshold_pct: 80,
+          last_warned_pct: null,
+        },
+        estimate: null,
+        per_unit: null,
+      },
+    },
+  };
+}
+
+function renderAt(path: string) {
+  const router = createMemoryRouter(routes, { initialEntries: [path] });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+  return router;
+}
+
+function viewport(width: number) {
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    writable: true,
+    value: (query: string) => {
+      const min = /min-width:\s*(\d+)px/.exec(query);
+      return {
+        matches: min ? width >= Number(min[1]) : false,
+        media: query,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+      };
+    },
+  });
+}
+
+beforeEach(() => {
+  window.localStorage.clear();
+  useOfficeUi.setState({ selectedRole: null, department: "all" });
+  viewport(1440);
+});
+
+afterEach(() => {
+  Reflect.deleteProperty(window, "matchMedia");
+});
+
+describe("virtual office", () => {
+  it("places each robot from the run's tasks and opens the agent inspector on click", async () => {
+    stubApi({
+      ...common(
+        [RUN_BODY],
+        [
+          "GET /api/v1/projects/{project_id}/runs",
+          "GET /api/v1/projects/{project_id}/tasks",
+          "GET /api/v1/projects/{project_id}/runs/{run_id}/plan",
+          "GET /api/v1/projects/{project_id}/tasks/{task_id}",
+        ],
+      ),
+      [`GET ${BASE}/tasks`]: { status: 200, body: { run_id: RUN, items: [TASK] } },
+      [`GET ${BASE}/runs/${RUN}/plan`]: {
+        status: 200,
+        body: { plan_version: 1, nodes: [TASK], edges: [], checkpoints: [], notes: [] },
+      },
+      [`GET ${BASE}/tasks/t1`]: {
+        status: 200,
+        body: {
+          ...TASK,
+          spec: {},
+          read_paths: [],
+          condition: null,
+          estimate: null,
+          tier_hint: null,
+          infra_retry_count: 0,
+          base_commit: null,
+          merged_commit: null,
+          last_error: null,
+          depends_on: [],
+          attempts: [],
+        },
+      },
+    });
+    renderAt(`/projects/${PROJECT}/office`);
+
+    // jsdom has no WebGL, so the office renders its 2D map from the same agent state.
+    const backend = await screen.findByRole("button", { name: "Backend Developer: Thinking" });
+    expect(
+      screen.getByRole("button", { name: "Test Engineer: Not in this run" }),
+    ).toBeInTheDocument();
+    // The backend developer works its task; the orchestrator coordinates the running run.
+    expect(screen.getByRole("toolbar", { name: "Office view" })).toHaveTextContent(
+      "2 of 16 agents working",
+    );
+
+    fireEvent.click(backend);
+    const panel = await screen.findByRole("complementary", { name: "Backend Developer details" });
+    expect(within(panel).getByText("Orders API")).toBeInTheDocument();
+    fireEvent.click(within(panel).getByRole("tab", { name: "Current task" }));
+    expect(await within(panel).findByText("backend/app/orders/**")).toBeInTheDocument();
+  });
+
+  it("starts the factory with an idempotency key when there is no run yet", async () => {
+    const requests = stubApi({
+      ...common(
+        [],
+        ["GET /api/v1/projects/{project_id}/runs", "POST /api/v1/projects/{project_id}/execute"],
+      ),
+      [`POST ${BASE}/execute`]: { status: 202, body: { ...RUN_BODY, status: "queued" } },
+    });
+    renderAt(`/projects/${PROJECT}/office`);
+
+    expect(
+      await screen.findByText("The agents are waiting for their first run"),
+    ).toBeInTheDocument();
+    const notice = screen.getByText("The agents are waiting for their first run").closest("div");
+    fireEvent.click(within(notice as HTMLElement).getByRole("button", { name: "Start Factory" }));
+    const dialog = await screen.findByRole("dialog", { name: "Start Factory" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Start Factory" }));
+
+    await screen.findByText("Factory started");
+    const start = requests.find((r) => r.method === "POST" && r.path === `${BASE}/execute`);
+    expect(start?.headers.get("Idempotency-Key")).toBeTruthy();
+    expect(JSON.parse(start?.body ?? "{}")).toMatchObject({
+      plan_run_id: null,
+      options: { max_parallel_tasks: 4 },
+    });
+  });
+
+  it("names the missing endpoint instead of animating anything when runs are not served", async () => {
+    stubApi(common([], []));
+    renderAt(`/projects/${PROJECT}/office`);
+    expect(await screen.findByText("Run status is not served by the API yet")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Backend Developer: Idle" })).toBeInTheDocument();
+  });
+
+  it("shows a compact agent overview and the same notices on phones", async () => {
+    viewport(390);
+    stubApi(common([], ["GET /api/v1/projects/{project_id}/runs"]));
+    renderAt(`/projects/${PROJECT}/office`);
+    expect(
+      await screen.findByText("The agents are waiting for their first run"),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Show the office map" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("progressbar", { name: "Backend Developer progress" }),
+    ).toBeInTheDocument();
+  });
+});

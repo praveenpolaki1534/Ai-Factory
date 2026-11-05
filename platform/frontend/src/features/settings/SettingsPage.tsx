@@ -1,0 +1,69 @@
+import { Cpu, KeyRound, KeySquare, type LucideIcon, Users } from "lucide-react";
+import { Link } from "react-router";
+
+import { ThemeSwitch } from "@/app/shell/TopBar";
+
+const SECTIONS: { to: string; title: string; detail: string; icon: LucideIcon }[] = [
+  {
+    to: "/settings/members",
+    title: "Members and roles",
+    detail: "Invite people, change roles and revoke invitations.",
+    icon: Users,
+  },
+  {
+    to: "/settings/providers",
+    title: "Model providers",
+    detail: "Connect providers with write-only API keys and test the connection.",
+    icon: KeyRound,
+  },
+  {
+    to: "/settings/models",
+    title: "Models",
+    detail: "Tiers, prices per million tokens and which models agents may use.",
+    icon: Cpu,
+  },
+  {
+    to: "/settings/tokens",
+    title: "Personal API tokens",
+    detail: "Create and revoke tokens for scripts and CI.",
+    icon: KeySquare,
+  },
+];
+
+export function SettingsPage() {
+  return (
+    <div className="mx-auto max-w-3xl space-y-8">
+      <div>
+        <h1 className="text-2xl font-bold tracking-tight">Settings</h1>
+        <p className="text-sm text-muted-foreground">
+          Organization access, models and your own preferences.
+        </p>
+      </div>
+      <ul className="grid gap-3 sm:grid-cols-2">
+        {SECTIONS.map(({ to, title, detail, icon: Icon }) => (
+          <li key={to}>
+            <Link
+              to={to}
+              className="flex h-full gap-3 rounded-lg border border-border bg-card p-4 transition-colors hover:border-accent"
+            >
+              <Icon aria-hidden="true" className="mt-0.5 size-5 shrink-0 text-accent" />
+              <span>
+                <span className="block font-medium">{title}</span>
+                <span className="block text-sm text-muted-foreground">{detail}</span>
+              </span>
+            </Link>
+          </li>
+        ))}
+      </ul>
+      <section className="space-y-2">
+        <h2 className="text-lg font-semibold">Appearance</h2>
+        <div className="flex items-center gap-3 text-sm">
+          <span className="text-muted-foreground">Theme</span>
+          <div className="[&>div]:flex">
+            <ThemeSwitch />
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}

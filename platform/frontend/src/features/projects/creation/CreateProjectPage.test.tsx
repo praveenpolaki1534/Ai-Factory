@@ -1,0 +1,127 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { createMemoryRouter, RouterProvider } from "react-router";
+import { beforeEach, describe, expect, it } from "vitest";
+
+import { routes } from "@/app/routes";
+import { stubApi } from "@/test/api-stub";
+import { catalogRoute } from "@/test/catalog";
+
+const ORG = "01a1a7f7-3080-74e4-9f43-033752341ca7";
+const PROJECT = "01a1a7f7-1111-7000-8000-000000000001";
+const ME = {
+  user: {
+    id: "u1",
+    email: "ada@example.test",
+    display_name: "Ada",
+    is_platform_admin: false,
+    email_verified_at: "2026-11-05T10:00:00.000Z",
+    default_organization_id: ORG,
+    settings: {},
+    created_at: "2026-11-05T10:00:00.000Z",
+  },
+  organizations: [{ id: ORG, name: "Ada Co", slug: "ada-co", role: "member" }],
+};
+
+function renderNew() {
+  const router = createMemoryRouter(routes, { initialEntries: ["/projects/new"] });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+  return router;
+}
+
+beforeEach(() => {
+  window.localStorage.clear();
+});
+
+describe("project creation workspace", () => {
+  it("creates a build project with the chosen stack and reports a start step the API cannot serve yet", async () => {
+    const requests = stubApi({
+      ...catalogRoute(["POST /api/v1/projects"]),
+      "GET /api/v1/auth/me": { status: 200, body: ME },
+      "GET /api/v1/projects": { status: 200, body: { items: [], next_cursor: null } },
+      "POST /api/v1/projects": { status: 201, body: { id: PROJECT, name: "Shopfront" } },
+    });
+    renderNew();
+
+    fireEvent.change(await screen.findByLabelText("Project name"), {
+      target: { value: "Shopfront" },
+    });
+    fireEvent.change(screen.getByLabelText("Describe the application"), {
+      target: { value: "An online shop with orders." },
+    });
+    fireEvent.change(screen.getByLabelText("Backend"), { target: { value: "django" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create project" }));
+
+    expect(await screen.findByText("Project set up")).toBeInTheDocument();
+    expect(screen.getByText(/Starting runs arrives with the planner/)).toBeInTheDocument();
+    const created = requests.find((r) => r.method === "POST" && r.path === "/api/v1/projects");
+    expect(JSON.parse(created?.body ?? "{}")).toMatchObject({
+      name: "Shopfront",
+      mode: "build",
+      description: "An online shop with orders.",
+      tech_stack: {
+        frontend: { framework: "react", language: "typescript" },
+        backend: { framework: "django", language: "python" },
+        database: { engine: "postgresql" },
+      },
+    });
+  });
+
+  it("starts the factory and opens the Virtual Office when every step succeeds", async () => {
+    const requests = stubApi({
+      ...catalogRoute(["POST /api/v1/projects", "POST /api/v1/projects/{project_id}/execute"]),
+      "GET /api/v1/auth/me": { status: 200, body: ME },
+      "GET /api/v1/projects": { status: 200, body: { items: [], next_cursor: null } },
+      "POST /api/v1/projects": { status: 201, body: { id: PROJECT, name: "Shopfront" } },
+      [`POST /api/v1/projects/${PROJECT}/execute`]: {
+        status: 202,
+        body: { id: "r1", run_no: 1, status: "queued" },
+      },
+      [`GET /api/v1/projects/${PROJECT}`]: { status: 404, body: null },
+      [`GET /api/v1/projects/${PROJECT}/usage`]: { status: 404, body: null },
+    });
+    const router = renderNew();
+
+    fireEvent.change(await screen.findByLabelText("Project name"), {
+      target: { value: "Shopfront" },
+    });
+    fireEvent.change(screen.getByLabelText("Describe the application"), {
+      target: { value: "An online shop." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Create and start the factory" }));
+
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe(`/projects/${PROJECT}/office`);
+    });
+    expect(
+      requests.some((r) => r.method === "POST" && r.path === `/api/v1/projects/${PROJECT}/execute`),
+    ).toBe(true);
+  });
+
+  it("offers modernize and migrate with real inputs, validating the repository URL", async () => {
+    stubApi({
+      ...catalogRoute(["POST /api/v1/projects"]),
+      "GET /api/v1/auth/me": { status: 200, body: ME },
+      "GET /api/v1/projects": { status: 200, body: { items: [], next_cursor: null } },
+    });
+    renderNew();
+    fireEvent.click(await screen.findByLabelText(/Migrate technology stack/));
+    fireEvent.click(screen.getByRole("button", { name: "Laravel to Django" }));
+    expect(
+      screen.getByText("Laravel Blade, Laravel, MySQL to React, Django, PostgreSQL"),
+    ).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Project name"), { target: { value: "Legacy" } });
+    fireEvent.change(screen.getByLabelText("Repository URL"), {
+      target: { value: "http://user:pw@example.com/a.git" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Create project" }));
+    expect(
+      (await screen.findAllByText("Only https repository URLs are accepted")).length,
+    ).toBeGreaterThan(0);
+  });
+});

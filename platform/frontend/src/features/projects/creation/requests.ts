@@ -1,0 +1,84 @@
+/** Repository import and Mode B/C run starts (13 §2.8, §2.17). Spec-only today; callers gate them. */
+import type { Run } from "@/api/contract";
+import { csrfHeaders, parseResponse } from "@/api/http";
+import { absolute, newIdempotencyKey, projectPath, request } from "@/api/request";
+import type { ModernizeOperation } from "@/features/projects/creation/stacks";
+
+export interface Source {
+  id: string;
+  kind: string;
+  status: string;
+  repo_url?: string | null;
+}
+
+export function importGitRepository(
+  projectId: string,
+  url: string,
+  ref: string,
+  token: string,
+): Promise<Source> {
+  return request<Source>("POST", projectPath(projectId, "/repository"), {
+    idempotencyKey: newIdempotencyKey(),
+    body: {
+      url: url.trim(),
+      ref: ref.trim() || "main",
+      // Used for this clone only and never stored (09 SC-31). Omitted for public repositories.
+      ...(token ? { auth: { kind: "token_transient", token } } : {}),
+    },
+  });
+}
+
+export async function uploadRepositoryZip(projectId: string, file: File): Promise<Source> {
+  const form = new FormData();
+  form.append("file", file, file.name);
+  const response = await fetch(absolute(projectPath(projectId, "/repository/upload")), {
+    method: "POST",
+    body: form,
+    credentials: "same-origin",
+    headers: {
+      Accept: "application/json",
+      "Idempotency-Key": newIdempotencyKey(),
+      ...csrfHeaders("POST"),
+    },
+  });
+  return parseResponse<Source>(response);
+}
+
+export function startModernize(
+  projectId: string,
+  operations: ModernizeOperation[],
+  scopePaths: string[],
+): Promise<Run> {
+  return request<Run>("POST", projectPath(projectId, "/modernize"), {
+    idempotencyKey: newIdempotencyKey(),
+    body: { operations, scope_paths: scopePaths.length > 0 ? scopePaths : null, options: {} },
+  });
+}
+
+export interface MigrateBody {
+  source: Record<string, unknown>;
+  target: Record<string, unknown>;
+  source_database: string | null;
+  target_database: string | null;
+  strategy: "incremental" | "complete";
+}
+
+export function startMigrate(projectId: string, body: MigrateBody): Promise<Run> {
+  return request<Run>("POST", projectPath(projectId, "/migrate"), {
+    idempotencyKey: newIdempotencyKey(),
+    body: { ...body, scope: "all", preservation: "strict", data_migration: "schema_only" },
+  });
+}
+
+export function startExecute(projectId: string): Promise<Run> {
+  return request<Run>("POST", projectPath(projectId, "/execute"), {
+    idempotencyKey: newIdempotencyKey(),
+    body: {
+      plan_run_id: null,
+      prompt: null,
+      document_ids: null,
+      options: { skip_plan_approval: false, max_parallel_tasks: 4 },
+      budget_usd: null,
+    },
+  });
+}

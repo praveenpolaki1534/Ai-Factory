@@ -1,0 +1,112 @@
+import type { ComponentType } from "react";
+import type { RouteObject } from "react-router";
+
+import { AppShell } from "@/app/AppShell";
+import { NotFound } from "@/app/NotFound";
+import { DashboardPage } from "@/features/dashboard/DashboardPage";
+import { MembersPage } from "@/features/members/MembersPage";
+import { ModelsPage } from "@/features/models/ModelsPage";
+import { NewProjectPage, ProjectPage, ProjectsPage } from "@/features/projects/ProjectPages";
+import { ProvidersPage } from "@/features/providers/ProvidersPage";
+import {
+  ForgotPasswordPage,
+  InvitePage,
+  ResetPasswordPage,
+  VerifyEmailPage,
+} from "@/features/session/AccountPages";
+import { LoginPage, RegisterPage } from "@/features/session/AuthPages";
+import { SettingsPage } from "@/features/settings/SettingsPage";
+import { TokensPage } from "@/features/tokens/TokensPage";
+import { ProjectWorkspace } from "@/features/workspace/ProjectWorkspace";
+
+/**
+ * Workspace pages load on demand (their own chunks), so signing in and the dashboard do not
+ * download the office, the editor or the charts.
+ */
+function page<M extends Record<string, unknown>>(load: () => Promise<M>, name: keyof M & string) {
+  return async () => {
+    const module = await load();
+    return { Component: module[name] as ComponentType };
+  };
+}
+
+export const routes: RouteObject[] = [
+  { path: "/login", element: <LoginPage /> },
+  { path: "/register", element: <RegisterPage /> },
+  { path: "/forgot-password", element: <ForgotPasswordPage /> },
+  { path: "/reset-password", element: <ResetPasswordPage /> },
+  { path: "/verify-email", element: <VerifyEmailPage /> },
+  { path: "/invite", element: <InvitePage /> },
+  // Isolated, clearly labelled simulated replay; never mixed with project data.
+  {
+    path: "/demo/office",
+    lazy: page(() => import("@/features/demo/DemoOfficePage"), "DemoOfficePage"),
+  },
+  {
+    path: "/",
+    element: <AppShell />,
+    children: [
+      { index: true, element: <DashboardPage /> },
+      { path: "projects", element: <ProjectsPage /> },
+      { path: "projects/new", element: <NewProjectPage /> },
+      {
+        path: "projects/:projectId",
+        element: <ProjectWorkspace />,
+        children: [
+          { index: true, element: <ProjectPage /> },
+          {
+            path: "office",
+            lazy: page(() => import("@/features/office/OfficePage"), "OfficePage"),
+          },
+          {
+            path: "agents",
+            lazy: page(() => import("@/features/agents/AgentWorkforcePage"), "AgentWorkforcePage"),
+          },
+          { path: "files", lazy: page(() => import("@/features/files/FilesPage"), "FilesPage") },
+          {
+            path: "architecture",
+            lazy: page(
+              () => import("@/features/architecture/ArchitecturePage"),
+              "ArchitecturePage",
+            ),
+          },
+          {
+            path: "tasks",
+            lazy: page(() => import("@/features/tasks/TaskManagerPage"), "TaskManagerPage"),
+          },
+          {
+            path: "preview",
+            lazy: page(() => import("@/features/preview/PreviewPage"), "PreviewPage"),
+          },
+          { path: "logs", lazy: page(() => import("@/features/logs/LogsPage"), "LogsPage") },
+          {
+            path: "tests",
+            lazy: page(() => import("@/features/testing/TestingPage"), "TestingPage"),
+          },
+          {
+            path: "usage",
+            lazy: page(
+              () => import("@/features/analytics/ProjectAnalyticsPage"),
+              "ProjectAnalyticsPage",
+            ),
+          },
+          {
+            path: "versions",
+            lazy: page(() => import("@/features/versions/VersionsPage"), "VersionsPage"),
+          },
+        ],
+      },
+      {
+        path: "analytics",
+        lazy: page(() => import("@/features/analytics/OrgAnalyticsPage"), "OrgAnalyticsPage"),
+      },
+      { path: "settings", element: <SettingsPage /> },
+      { path: "settings/providers", element: <ProvidersPage /> },
+      { path: "settings/models", element: <ModelsPage /> },
+      { path: "settings/members", element: <MembersPage /> },
+      { path: "settings/tokens", element: <TokensPage /> },
+      { path: "*", element: <NotFound /> },
+    ],
+  },
+  { path: "*", element: <NotFound /> },
+];

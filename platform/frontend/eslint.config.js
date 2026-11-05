@@ -26,5 +26,13 @@ export default defineConfig([
       },
     },
   },
+  {
+    // The 3D office mutates three.js objects (materials, camera, controls, buffers) inside
+    // useFrame callbacks and effects: that is React Three Fiber's intended imperative model,
+    // which the React Compiler immutability analysis cannot express. Scoped to the scene only;
+    // every other hooks rule still applies.
+    files: ["src/features/office/scene/**/*.{ts,tsx}"],
+    rules: { "react-hooks/immutability": "off" },
+  },
   prettier,
 ]);

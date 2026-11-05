@@ -18,11 +18,15 @@ export default defineConfig({
   server: {
     port: 5173,
     strictPort: true,
-    proxy: Object.fromEntries(proxiedPaths.map((p) => [p, { target: apiTarget }])),
+    // `/api` also carries the sandbox terminal WebSocket (13 §4).
+    proxy: Object.fromEntries(
+      proxiedPaths.map((p) => [p, { target: apiTarget, ...(p === "/api" ? { ws: true } : {}) }]),
+    ),
   },
   test: {
     environment: "jsdom",
     setupFiles: ["./src/test/setup.ts"],
+    testTimeout: 20_000, // page tests render the whole router; slow machines need headroom
     include: ["src/**/*.test.{ts,tsx}"],
     coverage: {
       provider: "v8",

@@ -1,0 +1,414 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Check, ChevronDown, Copy, LogOut, Menu, Monitor, Moon, Settings, Sun } from "lucide-react";
+import { useState } from "react";
+import { Link, useNavigate } from "react-router";
+
+import { canTry, useEndpoint } from "@/api/capabilities";
+import { api, call } from "@/api/http";
+import { ExecutionControls } from "@/app/shell/ExecutionControls";
+import { NotificationCenter } from "@/app/shell/NotificationCenter";
+import { projectUrl } from "@/app/shell/current-project";
+import { StatusBadge } from "@/components/status";
+import { toast } from "@/components/toast-store";
+import { Select } from "@/components/ui/field";
+import { Popover } from "@/components/ui/popover";
+import { useExecutionStore, useExecution } from "@/features/execution/store";
+import { isTerminalRun } from "@/features/execution/queries";
+import { projectStatusTone, runStatusTone } from "@/features/projects/project-status";
+import {
+  type Project,
+  projectKeys,
+  useProject,
+  useProjectSummary,
+} from "@/features/projects/queries";
+import { useSession } from "@/features/session/org-context";
+import { useLogout } from "@/features/session/queries";
+import { formatCount, shortId } from "@/lib/format";
+import { formatUsd } from "@/lib/money";
+import { applyTheme, readTheme, type ThemeChoice } from "@/lib/theme";
+import { cn } from "@/lib/utils";
+
+interface TopBarProps {
+  projectId: string | null;
+  onOpenNavigation: () => void;
+}
+
+export function TopBar({ projectId, onOpenNavigation }: TopBarProps) {
+  const project = useProject(projectId ?? "");
+  const data = projectId ? project.data : undefined;
+  const inProject = useExecutionStore() !== null;
+  return (
+    <header className="sticky top-0 z-40 flex h-14 shrink-0 items-center gap-2 border-b border-border bg-card/95 px-3 backdrop-blur md:px-4">
+      <button
+        type="button"
+        aria-label="Open navigation"
+        className="rounded-md p-2 text-muted-foreground hover:bg-muted hover:text-foreground md:hidden"
+        onClick={onOpenNavigation}
+      >
+        <Menu aria-hidden="true" className="size-5" />
+      </button>
+
+      {projectId ? <ProjectSwitcher project={data} projectId={projectId} /> : <OrgSwitcher />}
+      {data && inProject ? <RunChip /> : null}
+
+      <div className="ml-auto flex items-center gap-1.5 md:gap-2">
+        {data && inProject ? (
+          <>
+            <AiModeSelect project={data} />
+            <UsageChip projectId={data.id} />
+            <ExecutionControls projectId={data.id} projectName={data.name} myRole={data.my_role} />
+          </>
+        ) : null}
+        <NotificationCenter />
+        <ThemeSwitch />
+        <Link
+          to="/settings"
+          aria-label="Settings"
+          title="Settings"
+          className="hidden rounded-md p-2 text-muted-foreground hover:bg-muted hover:text-foreground sm:block"
+        >
+          <Settings aria-hidden="true" className="size-[18px]" />
+        </Link>
+        <UserMenu />
+      </div>
+    </header>
+  );
+}
+
+function OrgSwitcher() {
+  const session = useSession();
+  if (session.me.organizations.length > 1) {
+    return (
+      <label className="flex min-w-0 items-center gap-2 text-sm">
+        <span className="hidden text-muted-foreground sm:inline">Organization</span>
+        <Select
+          className="w-auto max-w-48"
+          value={session.org?.id ?? ""}
+          onChange={(e) => {
+            session.selectOrg(e.target.value);
+          }}
+        >
+          {session.me.organizations.map((o) => (
+            <option key={o.id} value={o.id}>
+              {o.name} ({o.role})
+            </option>
+          ))}
+        </Select>
+      </label>
+    );
+  }
+  return session.org ? (
+    <span className="truncate text-sm font-medium">{session.org.name}</span>
+  ) : null;
+}
+
+function ProjectSwitcher({
+  project,
+  projectId,
+}: {
+  project: Project | undefined;
+  projectId: string;
+}) {
+  const { org } = useSession();
+  const navigate = useNavigate();
+  const recent = useProjectSummary(org?.id ?? "");
+  const status = project ? projectStatusTone(project.status) : null;
+  return (
+    <div className="flex min-w-0 items-center gap-2">
+      <Popover
+        label="Switch project"
+        align="start"
+        trigger={(props) => (
+          <button
+            {...props}
+            type="button"
+            className="flex min-w-0 items-center gap-1.5 rounded-md px-2 py-1.5 text-sm font-semibold hover:bg-muted"
+          >
+            <span className="truncate">{project?.name ?? "Loading project…"}</span>
+            <ChevronDown aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+          </button>
+        )}
+      >
+        {(close) => (
+          <div className="py-2">
+            <p className="px-4 pb-2 text-xs text-muted-foreground">Recent projects</p>
+            <ul className="max-h-72 overflow-y-auto">
+              {(recent.data?.items ?? []).slice(0, 12).map((p) => (
+                <li key={p.id}>
+                  <button
+                    type="button"
+                    className={cn(
+                      "flex w-full items-center justify-between gap-3 px-4 py-2 text-left text-sm hover:bg-muted",
+                      p.id === projectId && "font-medium",
+                    )}
+                    onClick={() => {
+                      close();
+                      void navigate(projectUrl(p.id, "office"));
+                    }}
+                  >
+                    <span className="truncate">{p.name}</span>
+                    {p.id === projectId ? (
+                      <Check aria-hidden="true" className="size-4 text-accent" />
+                    ) : null}
+                  </button>
+                </li>
+              ))}
+            </ul>
+            <div className="border-t border-border px-4 pt-2">
+              <Link to="/projects" onClick={close} className="text-sm text-accent hover:underline">
+                All projects
+              </Link>
+            </div>
+          </div>
+        )}
+      </Popover>
+      {status ? (
+        <span className="hidden lg:inline-flex">
+          <StatusBadge tone={status.tone} label={status.label} />
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
+function RunChip() {
+  const run = useExecution((s) => s.run);
+  const [copied, setCopied] = useState(false);
+  if (!run)
+    return <span className="hidden text-xs text-muted-foreground xl:inline">No runs yet</span>;
+  const status = runStatusTone(run.status);
+  return (
+    <div className="hidden items-center gap-2 rounded-md border border-border px-2 py-1 text-xs xl:flex">
+      <span className="font-medium">Run #{run.run_no}</span>
+      <button
+        type="button"
+        title={`Execution ID ${run.id}. Copy`}
+        aria-label={`Copy execution ID ${run.id}`}
+        className="inline-flex items-center gap-1 font-mono text-muted-foreground hover:text-foreground"
+        onClick={() => {
+          void navigator.clipboard.writeText(run.id).then(() => {
+            setCopied(true);
+            setTimeout(() => {
+              setCopied(false);
+            }, 1500);
+          });
+        }}
+      >
+        {shortId(run.id)}
+        {copied ? (
+          <Check aria-hidden="true" className="size-3" />
+        ) : (
+          <Copy aria-hidden="true" className="size-3" />
+        )}
+      </button>
+      {isTerminalRun(run) || run.status !== "running" ? (
+        <StatusBadge tone={status.tone} label={status.label} />
+      ) : null}
+    </div>
+  );
+}
+
+const AI_MODES = [
+  { value: "economy", label: "Economy" },
+  { value: "balanced", label: "Balanced" },
+  { value: "quality", label: "Max quality" },
+] as const;
+
+/** Project AI mode: how the router picks model tiers for every agent (06). */
+function AiModeSelect({ project }: { project: Project }) {
+  const client = useQueryClient();
+  const editable = project.my_role === "editor" || project.my_role === "maintainer";
+  const update = useMutation({
+    mutationFn: (aiMode: Project["ai_mode"]) =>
+      call(
+        api.PATCH("/api/v1/projects/{project_id}", {
+          params: { path: { project_id: project.id } },
+          body: { ai_mode: aiMode },
+        }),
+      ),
+    onSuccess: (updated) => {
+      client.setQueryData(projectKeys.detail(project.id), updated);
+      toast.ok(
+        "Model routing updated",
+        `New agent calls use ${AI_MODES.find((m) => m.value === updated.ai_mode)?.label ?? updated.ai_mode} mode.`,
+      );
+    },
+    onError: (error) => {
+      toast.error("Could not change the AI mode", error);
+    },
+  });
+  return (
+    <label
+      className="hidden items-center gap-1.5 text-xs lg:flex"
+      title="Which model tiers agents use (economy, balanced or quality)"
+    >
+      <span className="text-muted-foreground">Models</span>
+      <Select
+        aria-label="AI mode"
+        className="h-8 w-auto py-0 text-xs"
+        value={project.ai_mode}
+        disabled={!editable || update.isPending}
+        onChange={(e) => {
+          update.mutate(e.target.value as Project["ai_mode"]);
+        }}
+      >
+        {AI_MODES.map((m) => (
+          <option key={m.value} value={m.value}>
+            {m.label}
+          </option>
+        ))}
+      </Select>
+    </label>
+  );
+}
+
+/** Tokens and spend for the project from the usage ledger (`GET /projects/{id}/cost`). */
+function UsageChip({ projectId }: { projectId: string }) {
+  const run = useExecution((s) => s.run);
+  const live = run !== null && !isTerminalRun(run);
+  // Not every backend build serves the cost ledger yet; ask only when it does.
+  const served = useEndpoint("GET /api/v1/projects/{project_id}/cost");
+  const cost = useQuery({
+    enabled: canTry(served),
+    queryKey: ["project", projectId, "cost"],
+    queryFn: ({ signal }) =>
+      call(
+        api.GET("/api/v1/projects/{project_id}/cost", {
+          params: { path: { project_id: projectId } },
+          signal,
+        }),
+      ),
+    refetchInterval: live ? 20_000 : false,
+  });
+  if (!cost.data) return null;
+  const t = cost.data.tokens;
+  const total = t.input + t.output + t.cache_read + t.cache_write;
+  return (
+    <Link
+      to={projectUrl(projectId, "usage")}
+      className="tabular hidden items-center gap-3 rounded-md px-2 py-1 text-xs hover:bg-muted md:flex"
+      title="Token usage and estimated AI cost for this project"
+    >
+      <span>
+        <span className="text-muted-foreground">Tokens </span>
+        <span className="font-medium">{formatCount(total)}</span>
+      </span>
+      <span>
+        <span className="text-muted-foreground">Cost </span>
+        <span className="font-medium">{formatUsd(cost.data.spent_usd)}</span>
+      </span>
+    </Link>
+  );
+}
+
+const THEMES: { value: ThemeChoice; label: string; icon: typeof Sun }[] = [
+  { value: "light", label: "Light theme", icon: Sun },
+  { value: "dark", label: "Dark theme", icon: Moon },
+  { value: "system", label: "System theme", icon: Monitor },
+];
+
+export function ThemeSwitch() {
+  const [theme, setTheme] = useState<ThemeChoice>(readTheme);
+  return (
+    <div
+      role="radiogroup"
+      aria-label="Theme"
+      className="hidden rounded-md border border-border sm:flex"
+    >
+      {THEMES.map(({ value, label, icon: Icon }) => (
+        <button
+          key={value}
+          type="button"
+          role="radio"
+          aria-checked={theme === value}
+          aria-label={label}
+          title={label}
+          className={cn(
+            "rounded-md p-1.5 text-muted-foreground hover:text-foreground",
+            theme === value && "bg-muted text-foreground",
+          )}
+          onClick={() => {
+            applyTheme(value);
+            setTheme(value);
+            window.dispatchEvent(new Event("aifp:theme"));
+          }}
+        >
+          <Icon aria-hidden="true" className="size-4" />
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function UserMenu() {
+  const session = useSession();
+  const navigate = useNavigate();
+  const logout = useLogout();
+  const name = session.me.user.display_name;
+  const initials = name
+    .split(/\s+/)
+    .map((part) => part.charAt(0))
+    .join("")
+    .slice(0, 2)
+    .toUpperCase();
+  return (
+    <Popover
+      label="Account"
+      trigger={(props) => (
+        <button
+          {...props}
+          type="button"
+          aria-label={`Account: ${name}`}
+          className="flex size-8 items-center justify-center rounded-full bg-primary text-xs font-semibold text-primary-foreground hover:opacity-90"
+        >
+          {initials || "?"}
+        </button>
+      )}
+    >
+      {(close) => (
+        <div className="py-2 text-sm">
+          <div className="border-b border-border px-4 pb-3">
+            <p className="font-medium">{name}</p>
+            <p className="truncate text-muted-foreground">{session.me.user.email}</p>
+            {session.org ? (
+              <p className="mt-1 text-xs text-muted-foreground">
+                {session.org.name}, {session.org.role}
+              </p>
+            ) : null}
+          </div>
+          <ul className="py-1">
+            <li>
+              <Link
+                to="/settings/tokens"
+                onClick={close}
+                className="block px-4 py-2 hover:bg-muted"
+              >
+                Personal API tokens
+              </Link>
+            </li>
+            <li>
+              <Link to="/settings" onClick={close} className="block px-4 py-2 hover:bg-muted">
+                Settings
+              </Link>
+            </li>
+          </ul>
+          <div className="border-t border-border pt-1">
+            <button
+              type="button"
+              disabled={logout.isPending}
+              className="flex w-full items-center gap-2 px-4 py-2 text-left hover:bg-muted"
+              onClick={() => {
+                close();
+                logout.mutate(undefined, {
+                  onSettled: () => void navigate("/login", { replace: true }),
+                });
+              }}
+            >
+              <LogOut aria-hidden="true" className="size-4" /> Sign out
+            </button>
+          </div>
+        </div>
+      )}
+    </Popover>
+  );
+}

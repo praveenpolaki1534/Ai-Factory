@@ -29,6 +29,7 @@ The documents describe **what will be built and how**, grounded in an audit of w
 | 13 | [API Specification](13_API_SPECIFICATION.md) | backend & frontend engineers | REST `/api/v1`, SSE events, WebSocket terminal, errors, pagination |
 | 14 | [Project Context Management](14_PROJECT_CONTEXT_MANAGEMENT.md) | AI & backend engineers | Memory layers, `.ai-factory/` projection, code index, retrieval, resumability |
 | 15 | [Migration Engine](15_MIGRATION_ENGINE.md) | AI & backend engineers | Application Model IR, stack mappings, equivalence testing, reports |
+| 16 | [Frontend Parallel Development Plan](16_FRONTEND_PARALLEL_DEVELOPMENT.md) | frontend engineers, backend engineers shipping endpoints | Building the UI alongside the backend per phase: contract-first rules, capability gating, lanes, per-phase UI plan, contract drift log |
 
 ## 2. One-paragraph architecture
 

@@ -1,0 +1,80 @@
+import { StatusBadge } from "@/components/status";
+import { useExecution } from "@/features/execution/store";
+import { humanize } from "@/features/execution/roles";
+import { runStatusTone } from "@/features/projects/project-status";
+import { ConnectionBadge } from "@/features/workspace/ProjectWorkspace";
+import { formatDuration, secondsBetween } from "@/lib/format";
+
+/** Current run at a glance: number, status, phase, task progress, duration. */
+export function RunSummary() {
+  const run = useExecution((s) => s.run);
+  const tasks = useExecution((s) => s.tasks);
+  const list = Object.values(tasks);
+  const countable = list.filter((t) => t.status !== "skipped" && t.status !== "cancelled");
+  const done = countable.filter((t) => t.status === "completed").length;
+  const failed = countable.filter((t) => t.status === "failed" || t.status === "blocked").length;
+  const pct = countable.length > 0 ? Math.round((done / countable.length) * 100) : 0;
+  if (!run) {
+    return (
+      <section className="rounded-lg border border-border bg-card p-4 text-sm">
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="font-semibold">No runs yet</h2>
+          <ConnectionBadge />
+        </div>
+        <p className="mt-1 text-muted-foreground">
+          Start Factory from the top bar to put the agents to work.
+        </p>
+      </section>
+    );
+  }
+  const status = runStatusTone(run.status);
+  return (
+    <section
+      aria-label="Current run"
+      className="space-y-3 rounded-lg border border-border bg-card p-4 text-sm"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="font-semibold">
+          Run #{run.run_no}{" "}
+          <span className="font-normal text-muted-foreground">{humanize(run.kind)}</span>
+        </h2>
+        <div className="flex items-center gap-2">
+          <StatusBadge tone={status.tone} label={status.label} />
+          <ConnectionBadge />
+        </div>
+      </div>
+      <div
+        role="progressbar"
+        aria-label="Run progress"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={pct}
+        className="h-2 overflow-hidden rounded-full bg-muted"
+      >
+        <div
+          className="h-full rounded-full bg-accent transition-[width] duration-500"
+          style={{ width: `${String(pct)}%` }}
+        />
+      </div>
+      <dl className="grid grid-cols-3 gap-2">
+        <div>
+          <dt className="text-xs text-muted-foreground">Phase</dt>
+          <dd className="font-medium">{run.phase ? humanize(run.phase) : "–"}</dd>
+        </div>
+        <div>
+          <dt className="text-xs text-muted-foreground">Tasks</dt>
+          <dd className="tabular font-medium">
+            {done}/{countable.length}
+            {failed > 0 ? <span className="text-destructive"> ({failed} failed)</span> : null}
+          </dd>
+        </div>
+        <div>
+          <dt className="text-xs text-muted-foreground">Duration</dt>
+          <dd className="tabular font-medium">
+            {formatDuration(secondsBetween(run.started_at, run.completed_at))}
+          </dd>
+        </div>
+      </dl>
+    </section>
+  );
+}

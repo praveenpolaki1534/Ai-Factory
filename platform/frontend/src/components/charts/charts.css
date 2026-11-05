@@ -1,0 +1,51 @@
+/*
+ * Chart colour roles. Categorical slots follow the validated reference order (dataviz skill),
+ * re-validated on this app's surfaces: light #ffffff, dark #0c1f3a — all hard gates pass.
+ * Light slots 3 and 4 sit below 3:1 on white, so every chart ships visible values and a table.
+ * Dark steps are selected for the navy surface, not flipped automatically.
+ */
+.viz {
+  --viz-s1: #2a78d6;
+  --viz-s2: #eb6834;
+  --viz-s3: #1baf7a;
+  --viz-s4: #eda100;
+  --viz-grid: #e6eaf1;
+  --viz-axis: #c3ccda;
+  --viz-track: #cde2fb;
+  --viz-hover: rgb(42 120 214 / 0.08);
+  --viz-warn: #fab219;
+  --viz-serious: #ec835a;
+  --viz-critical: #d03b3b;
+}
+
+:root[data-theme="dark"] .viz {
+  --viz-s1: #3987e5;
+  --viz-s2: #d95926;
+  --viz-s3: #199e70;
+  --viz-s4: #c98500;
+  --viz-grid: #1a3254;
+  --viz-axis: #2b4a74;
+  --viz-track: #184f95;
+  --viz-hover: rgb(57 135 229 / 0.14);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .viz {
+    --viz-s1: #3987e5;
+    --viz-s2: #d95926;
+    --viz-s3: #199e70;
+    --viz-s4: #c98500;
+    --viz-grid: #1a3254;
+    --viz-axis: #2b4a74;
+    --viz-track: #184f95;
+    --viz-hover: rgb(57 135 229 / 0.14);
+  }
+}
+
+/* Forced colors: marks keep a visible edge without relying on hue. */
+@media (forced-colors: active) {
+  .viz [data-mark] {
+    forced-color-adjust: none;
+    outline: 1px solid CanvasText;
+  }
+}

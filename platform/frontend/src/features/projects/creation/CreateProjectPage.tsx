@@ -1,0 +1,1046 @@
+import {
+  ArrowRightLeft,
+  CheckCircle2,
+  CircleDashed,
+  FileText,
+  Loader2,
+  PackagePlus,
+  Trash2,
+  Unplug,
+  Wrench,
+  XCircle,
+} from "lucide-react";
+import { type ReactNode, useState } from "react";
+import { Link, useNavigate } from "react-router";
+
+import { useEndpoints } from "@/api/capabilities";
+import { ApiProblem } from "@/api/http";
+import { projectUrl } from "@/app/shell/current-project";
+import { EmptyState, ProblemAlert } from "@/components/status";
+import { Button } from "@/components/ui/button";
+import { buttonVariants } from "@/components/ui/button-variants";
+import { Field, Input, Select, Textarea } from "@/components/ui/field";
+import { DropZone } from "@/features/projects/DocumentUploader";
+import {
+  importGitRepository,
+  startExecute,
+  startMigrate,
+  startModernize,
+  uploadRepositoryZip,
+} from "@/features/projects/creation/requests";
+import {
+  BACKENDS,
+  DATABASES,
+  describeStack,
+  FRONTEND_LANGUAGES,
+  FRONTENDS,
+  gitUrlProblem,
+  MIGRATION_PRESETS,
+  MODERNIZE_OPERATIONS,
+  type ModernizeOperation,
+  promptWithReferences,
+  type StackChoice,
+  stackToApi,
+} from "@/features/projects/creation/stacks";
+import {
+  formatBytes,
+  type Project,
+  uploadDocuments,
+  useCreateProject,
+} from "@/features/projects/queries";
+import { useSession } from "@/features/session/org-context";
+import { canCreateProjects } from "@/features/session/queries";
+import { cn } from "@/lib/utils";
+
+type Mode = "build" | "modernize" | "migrate";
+
+const MODES: { id: Mode; title: string; text: string; inputs: string; icon: typeof PackagePlus }[] =
+  [
+    {
+      id: "build",
+      title: "Build new application",
+      text: "Describe the app, attach your PRD and references, pick a stack.",
+      inputs: "Prompt, PRD, reference documents, technology, database",
+      icon: PackagePlus,
+    },
+    {
+      id: "modernize",
+      title: "Modernize existing project",
+      text: "Import a repository and choose what to improve.",
+      inputs: "Git repository or ZIP, modernization goals",
+      icon: Wrench,
+    },
+    {
+      id: "migrate",
+      title: "Migrate technology stack",
+      text: "Move a codebase to another framework or database, checked against the original.",
+      inputs: "Source and target stack, databases, requirements",
+      icon: ArrowRightLeft,
+    },
+  ];
+
+const PROMPT_MAX = 50_000;
+const MAX_FILES = 20;
+
+type StepStatus = "running" | "done" | "failed" | "waiting" | "skipped";
+
+interface Step {
+  id: string;
+  label: string;
+  status: StepStatus;
+  detail: string | null;
+}
+
+const DEFAULT_STACK: StackChoice = {
+  frontend: "react",
+  frontendLanguage: "typescript",
+  backend: "fastapi",
+  database: "postgresql",
+};
+
+function problemText(error: unknown): string {
+  if (error instanceof ApiProblem)
+    return error.problem?.detail ?? error.problem?.title ?? error.message;
+  return error instanceof Error ? error.message : "The request did not complete.";
+}
+
+/** `/projects/new`: the project creation workspace (02 §8.2, FR-UI-02). */
+export function CreateProjectPage() {
+  const { org } = useSession();
+  const navigate = useNavigate();
+  const create = useCreateProject();
+  const served = useEndpoints({
+    execute: "POST /api/v1/projects/{project_id}/execute",
+    repository: "POST /api/v1/projects/{project_id}/repository",
+    upload: "POST /api/v1/projects/{project_id}/repository/upload",
+    modernize: "POST /api/v1/projects/{project_id}/modernize",
+    migrate: "POST /api/v1/projects/{project_id}/migrate",
+  });
+
+  const [mode, setMode] = useState<Mode>("build");
+  const [name, setName] = useState("");
+  const [visibility, setVisibility] = useState<"private" | "organization">("private");
+  const [aiMode, setAiMode] = useState<"economy" | "balanced" | "quality">("balanced");
+  const [autonomy, setAutonomy] = useState<"supervised" | "autonomous">("supervised");
+  const [budget, setBudget] = useState("");
+  // Build
+  const [prompt, setPrompt] = useState("");
+  const [links, setLinks] = useState("");
+  const [files, setFiles] = useState<File[]>([]);
+  const [stack, setStack] = useState<StackChoice>(DEFAULT_STACK);
+  const [recommend, setRecommend] = useState(false);
+  const [startNow, setStartNow] = useState(true);
+  // Modernize / migrate source
+  const [repoKind, setRepoKind] = useState<"git" | "zip">("git");
+  const [gitUrl, setGitUrl] = useState("");
+  const [gitRef, setGitRef] = useState("main");
+  const [token, setToken] = useState("");
+  const [zip, setZip] = useState<File | null>(null);
+  const [operations, setOperations] = useState<Set<ModernizeOperation>>(
+    new Set(["code_refactoring", "framework_upgrade"]),
+  );
+  const [notes, setNotes] = useState("");
+  // Migrate
+  const [source, setSource] = useState<StackChoice>(MIGRATION_PRESETS[0]?.source ?? DEFAULT_STACK);
+  const [target, setTarget] = useState<StackChoice>(MIGRATION_PRESETS[0]?.target ?? DEFAULT_STACK);
+  const [strategy, setStrategy] = useState<"incremental" | "complete">("incremental");
+
+  const [steps, setSteps] = useState<Step[] | null>(null);
+  const [project, setProject] = useState<Project | null>(null);
+  const [touched, setTouched] = useState(false);
+
+  if (!org) return <EmptyState title="No organization selected" />;
+  if (!canCreateProjects(org.role)) {
+    return (
+      <EmptyState title="You cannot create projects in this organization">
+        Org viewers have read-only access. Ask an owner or admin for the member role.
+      </EmptyState>
+    );
+  }
+
+  const fields = create.error instanceof ApiProblem ? create.error.fieldErrors() : {};
+  const sourceProblem =
+    mode === "build"
+      ? null
+      : repoKind === "git"
+        ? gitUrlProblem(gitUrl)
+        : zip
+          ? null
+          : "Choose a ZIP file";
+  const problems: string[] = [];
+  if (!name.trim()) problems.push("Name the project");
+  if (mode === "build" && !prompt.trim() && files.length === 0)
+    problems.push("Describe what to build or attach a PRD");
+  if (prompt.length > PROMPT_MAX)
+    problems.push(`Keep the prompt under ${String(PROMPT_MAX)} characters`);
+  if (files.length > MAX_FILES) problems.push(`Attach at most ${String(MAX_FILES)} documents`);
+  if (sourceProblem) problems.push(sourceProblem);
+  if (mode === "modernize" && operations.size === 0)
+    problems.push("Pick at least one modernization goal");
+  if (budget && !(Number(budget) > 0))
+    problems.push("Enter a budget above zero, or leave it empty");
+  const running = steps?.some((s) => s.status === "running") ?? false;
+
+  const update = (id: string, patch: Partial<Step>) => {
+    setSteps((current) => current?.map((s) => (s.id === id ? { ...s, ...patch } : s)) ?? null);
+  };
+
+  const submit = async () => {
+    setTouched(true);
+    if (problems.length > 0) return;
+    const plan: Step[] = [
+      { id: "create", label: "Create the project", status: "running", detail: null },
+    ];
+    if (files.length > 0)
+      plan.push({
+        id: "documents",
+        label: `Upload ${String(files.length)} document${files.length === 1 ? "" : "s"}`,
+        status: "skipped",
+        detail: null,
+      });
+    if (mode !== "build")
+      plan.push({
+        id: "import",
+        label: repoKind === "git" ? "Import the Git repository" : "Upload the source ZIP",
+        status: "skipped",
+        detail: null,
+      });
+    plan.push({
+      id: "start",
+      label:
+        mode === "build"
+          ? "Start the factory"
+          : mode === "modernize"
+            ? "Start the modernization run"
+            : "Start the migration run",
+      status: "skipped",
+      detail: mode === "build" && !startNow ? "You chose to start it later" : null,
+    });
+    setSteps(plan);
+
+    const text = mode === "build" ? promptWithReferences(prompt, links) : notes.trim();
+    const description = text.trim() === "" ? null : text;
+    let created: Project;
+    try {
+      created = await create.mutateAsync({
+        organization_id: org.id,
+        name: name.trim(),
+        mode,
+        description,
+        visibility,
+        ai_mode: aiMode,
+        autonomy,
+        settings: { require_plan_approval: autonomy === "supervised" },
+        ...(budget ? { budget_usd: budget } : {}),
+        ...(mode === "build" ? { tech_stack: stackToApi(stack, recommend) } : {}),
+        ...(mode === "migrate"
+          ? {
+              source_stack: stackToApi(source),
+              target_stack: stackToApi(target),
+              tech_stack: stackToApi(target),
+            }
+          : {}),
+      });
+    } catch (error) {
+      if (error instanceof ApiProblem && Object.keys(error.fieldErrors()).length > 0) {
+        setSteps(null);
+        return;
+      }
+      update("create", { status: "failed", detail: problemText(error) });
+      return;
+    }
+    setProject(created);
+    update("create", { status: "done", detail: created.name });
+
+    let ok = true;
+    if (files.length > 0) {
+      update("documents", { status: "running" });
+      try {
+        const items = await uploadDocuments(created.id, files);
+        const rejected = items.filter((i) => !("doc_kind" in i)).length;
+        update("documents", {
+          status: rejected > 0 ? "failed" : "done",
+          detail:
+            rejected > 0
+              ? `${String(rejected)} rejected; see the project page for the reasons`
+              : `${String(items.length)} accepted`,
+        });
+        if (rejected > 0) ok = false;
+      } catch (error) {
+        update("documents", { status: "failed", detail: problemText(error) });
+        ok = false;
+      }
+    }
+
+    if (mode !== "build") {
+      const op = repoKind === "git" ? served.repository : served.upload;
+      if (op === "missing") {
+        update("import", {
+          status: "waiting",
+          detail: `Repository import arrives in P5 (${repoKind === "git" ? "POST …/repository" : "POST …/repository/upload"})`,
+        });
+        ok = false;
+      } else {
+        update("import", { status: "running" });
+        try {
+          const imported =
+            repoKind === "git" || !zip
+              ? await importGitRepository(created.id, gitUrl, gitRef, token)
+              : await uploadRepositoryZip(created.id, zip);
+          update("import", { status: "done", detail: `Import ${imported.status}` });
+        } catch (error) {
+          update("import", { status: "failed", detail: problemText(error) });
+          ok = false;
+        }
+      }
+      setToken("");
+    }
+
+    const startServed =
+      mode === "build" ? served.execute : mode === "modernize" ? served.modernize : served.migrate;
+    if (mode === "build" && !startNow) {
+      // Explicitly deferred; the office has a Start Factory button.
+    } else if (startServed === "missing") {
+      update("start", {
+        status: "waiting",
+        detail:
+          mode === "build"
+            ? "Starting runs arrives with the planner (POST …/execute). Start it from the office later."
+            : `${mode === "modernize" ? "Modernization" : "Migration"} runs arrive in P6 (POST …/${mode}).`,
+      });
+      ok = false;
+    } else if (ok || mode === "build") {
+      update("start", { status: "running" });
+      try {
+        const run =
+          mode === "build"
+            ? await startExecute(created.id)
+            : mode === "modernize"
+              ? await startModernize(created.id, [...operations], [])
+              : await startMigrate(created.id, {
+                  source: stackToApi(source),
+                  target: stackToApi(target),
+                  source_database: source.database === "none" ? null : source.database,
+                  target_database: target.database === "none" ? null : target.database,
+                  strategy,
+                });
+        update("start", { status: "done", detail: `Run #${String(run.run_no)} queued` });
+      } catch (error) {
+        update("start", { status: "failed", detail: problemText(error) });
+        ok = false;
+      }
+    } else {
+      update("start", {
+        status: "skipped",
+        detail: "Skipped because an earlier step did not finish",
+      });
+    }
+
+    if (ok) void navigate(projectUrl(created.id, "office"));
+  };
+
+  if (steps) {
+    return (
+      <Progress
+        steps={steps}
+        project={project}
+        running={running}
+        onBack={() => {
+          setSteps(null);
+        }}
+      />
+    );
+  }
+
+  return (
+    <div className="mx-auto max-w-6xl space-y-6">
+      <div>
+        <h1 className="text-2xl font-bold tracking-tight">Build new application</h1>
+        <p className="text-sm text-muted-foreground">
+          Choose what you are starting from. The agents read everything you provide, and every
+          requirement traces back to it.
+        </p>
+      </div>
+
+      <fieldset>
+        <legend className="sr-only">What are you starting from?</legend>
+        <div className="grid gap-3 md:grid-cols-3">
+          {MODES.map(({ id, title, text, inputs, icon: Icon }) => (
+            <label
+              key={id}
+              className={cn(
+                "relative flex cursor-pointer flex-col gap-2 rounded-xl border bg-card p-5 transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring",
+                mode === id
+                  ? "border-accent ring-1 ring-accent"
+                  : "border-border hover:border-accent/50",
+              )}
+            >
+              <input
+                type="radio"
+                name="mode"
+                value={id}
+                checked={mode === id}
+                onChange={() => {
+                  setMode(id);
+                }}
+                className="sr-only"
+              />
+              <span
+                className={cn(
+                  "flex size-10 items-center justify-center rounded-lg",
+                  mode === id ? "bg-accent text-accent-foreground" : "bg-accent-soft text-accent",
+                )}
+              >
+                <Icon aria-hidden="true" className="size-5" />
+              </span>
+              <span className="text-base font-semibold">{title}</span>
+              <span className="text-sm text-muted-foreground">{text}</span>
+              <span className="mt-auto pt-2 text-xs text-muted-foreground">
+                You provide: {inputs}
+              </span>
+            </label>
+          ))}
+        </div>
+      </fieldset>
+
+      <form
+        noValidate
+        className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void submit();
+        }}
+      >
+        <div className="space-y-6">
+          {create.error && Object.keys(fields).length === 0 ? (
+            <ProblemAlert error={create.error} />
+          ) : null}
+
+          {mode === "build" ? (
+            <>
+              <Section title="What should the factory build?">
+                <Field
+                  label="Describe the application"
+                  error={fields.description}
+                  hint={`Markdown. ${String(prompt.length)} / ${String(PROMPT_MAX)} characters. Saved as a project document.`}
+                >
+                  {(props) => (
+                    <Textarea
+                      {...props}
+                      rows={8}
+                      value={prompt}
+                      placeholder="An e-commerce app with products, cart, orders, Stripe payments and an admin dashboard."
+                      onChange={(e) => {
+                        setPrompt(e.target.value);
+                      }}
+                    />
+                  )}
+                </Field>
+                <Documents files={files} setFiles={setFiles} />
+                <Field
+                  label="Design references (optional)"
+                  hint="Links to designs or sites you like, one per line. Attach screenshots above."
+                >
+                  {(props) => (
+                    <Textarea
+                      {...props}
+                      rows={3}
+                      className="min-h-20"
+                      value={links}
+                      placeholder="https://www.figma.com/file/…"
+                      onChange={(e) => {
+                        setLinks(e.target.value);
+                      }}
+                    />
+                  )}
+                </Field>
+              </Section>
+              <Section title="Technology">
+                <label className="flex items-center gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={recommend}
+                    onChange={(e) => {
+                      setRecommend(e.target.checked);
+                    }}
+                    className="size-4 accent-[#2563EB]"
+                  />
+                  Let the Researcher recommend a stack (your choice below is the starting point)
+                </label>
+                <StackPicker value={stack} onChange={setStack} />
+              </Section>
+            </>
+          ) : (
+            <>
+              <SourceSection
+                kind={repoKind}
+                setKind={setRepoKind}
+                gitUrl={gitUrl}
+                setGitUrl={setGitUrl}
+                gitRef={gitRef}
+                setGitRef={setGitRef}
+                token={token}
+                setToken={setToken}
+                zip={zip}
+                setZip={setZip}
+                error={touched ? sourceProblem : null}
+                servedGit={served.repository !== "missing"}
+                servedZip={served.upload !== "missing"}
+              />
+              {mode === "modernize" ? (
+                <Section title="What should improve?">
+                  <ul className="grid gap-2 sm:grid-cols-2">
+                    {MODERNIZE_OPERATIONS.map((op) => (
+                      <li key={op.value}>
+                        <label className="flex items-center gap-2 rounded-md border border-border px-3 py-2 text-sm has-[:checked]:border-accent has-[:checked]:bg-accent-soft/60">
+                          <input
+                            type="checkbox"
+                            className="size-4 accent-[#2563EB]"
+                            checked={operations.has(op.value)}
+                            onChange={(e) => {
+                              setOperations((current) => {
+                                const next = new Set(current);
+                                if (e.target.checked) next.add(op.value);
+                                else next.delete(op.value);
+                                return next;
+                              });
+                            }}
+                          />
+                          {op.label}
+                        </label>
+                      </li>
+                    ))}
+                  </ul>
+                </Section>
+              ) : (
+                <Section title="Migration">
+                  <div className="flex flex-wrap gap-2" role="group" aria-label="Common migrations">
+                    {MIGRATION_PRESETS.map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => {
+                          setSource(preset.source);
+                          setTarget(preset.target);
+                        }}
+                        className="rounded-full border border-border px-3 py-1 text-sm hover:border-accent hover:text-accent"
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="grid gap-5 md:grid-cols-2">
+                    <div className="space-y-3">
+                      <h3 className="text-sm font-semibold">From</h3>
+                      <StackPicker value={source} onChange={setSource} idPrefix="source" />
+                    </div>
+                    <div className="space-y-3">
+                      <h3 className="text-sm font-semibold">To</h3>
+                      <StackPicker value={target} onChange={setTarget} idPrefix="target" />
+                    </div>
+                  </div>
+                  <Field label="Strategy">
+                    {(props) => (
+                      <Select
+                        {...props}
+                        value={strategy}
+                        onChange={(e) => {
+                          setStrategy(e.target.value as typeof strategy);
+                        }}
+                      >
+                        <option value="incremental">
+                          Incremental: module by module, each checked against the original
+                        </option>
+                        <option value="complete">Complete: convert everything, then verify</option>
+                      </Select>
+                    )}
+                  </Field>
+                </Section>
+              )}
+              <Section
+                title={
+                  mode === "modernize" ? "Notes for the team (optional)" : "Migration requirements"
+                }
+              >
+                <Field
+                  label={
+                    mode === "modernize"
+                      ? "Anything the agents should know"
+                      : "Behaviour to preserve, endpoints that must not change, data rules"
+                  }
+                >
+                  {(props) => (
+                    <Textarea
+                      {...props}
+                      rows={5}
+                      value={notes}
+                      onChange={(e) => {
+                        setNotes(e.target.value);
+                      }}
+                    />
+                  )}
+                </Field>
+              </Section>
+            </>
+          )}
+        </div>
+
+        <aside className="space-y-5 lg:sticky lg:top-4 lg:self-start">
+          <Section title="Project">
+            <Field
+              label="Project name"
+              error={fields.name ?? (touched && !name.trim() ? "Name the project" : undefined)}
+            >
+              {(props) => (
+                <Input
+                  {...props}
+                  required
+                  maxLength={120}
+                  value={name}
+                  onChange={(e) => {
+                    setName(e.target.value);
+                  }}
+                />
+              )}
+            </Field>
+            <Field label="Visibility" error={fields.visibility}>
+              {(props) => (
+                <Select
+                  {...props}
+                  value={visibility}
+                  onChange={(e) => {
+                    setVisibility(e.target.value as typeof visibility);
+                  }}
+                >
+                  <option value="private">Private: invited members and org admins</option>
+                  <option value="organization">Organization: everyone can view</option>
+                </Select>
+              )}
+            </Field>
+            <Field label="Models" hint="Which model tiers the agents use.">
+              {(props) => (
+                <Select
+                  {...props}
+                  value={aiMode}
+                  onChange={(e) => {
+                    setAiMode(e.target.value as typeof aiMode);
+                  }}
+                >
+                  <option value="economy">Economy</option>
+                  <option value="balanced">Balanced</option>
+                  <option value="quality">Max quality</option>
+                </Select>
+              )}
+            </Field>
+            <Field label="Approvals">
+              {(props) => (
+                <Select
+                  {...props}
+                  value={autonomy}
+                  onChange={(e) => {
+                    setAutonomy(e.target.value as typeof autonomy);
+                  }}
+                >
+                  <option value="supervised">Supervised: I approve the plan first</option>
+                  <option value="autonomous">Autonomous: build without waiting</option>
+                </Select>
+              )}
+            </Field>
+            <Field label="AI budget in USD (optional)" error={fields.budget_usd}>
+              {(props) => (
+                <Input
+                  {...props}
+                  inputMode="decimal"
+                  value={budget}
+                  placeholder="25.00"
+                  onChange={(e) => {
+                    setBudget(e.target.value);
+                  }}
+                />
+              )}
+            </Field>
+          </Section>
+
+          <Section title="Summary">
+            <p className="text-sm text-muted-foreground">
+              {mode === "build"
+                ? describeStack(stack)
+                : mode === "migrate"
+                  ? `${describeStack(source)} to ${describeStack(target)}`
+                  : `${String(operations.size)} goal${operations.size === 1 ? "" : "s"} selected`}
+            </p>
+            {mode === "build" ? (
+              <label className="flex items-start gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  className="mt-0.5 size-4 accent-[#2563EB]"
+                  checked={startNow && served.execute !== "missing"}
+                  disabled={served.execute === "missing"}
+                  onChange={(e) => {
+                    setStartNow(e.target.checked);
+                  }}
+                />
+                <span>
+                  Start the factory right away
+                  {served.execute === "missing" ? (
+                    <span className="block text-xs text-muted-foreground">
+                      Starting runs arrives with the planner (POST …/execute).
+                    </span>
+                  ) : null}
+                </span>
+              </label>
+            ) : null}
+            {touched && problems.length > 0 ? (
+              <ul className="space-y-1 text-sm text-destructive" aria-live="polite">
+                {problems.map((p) => (
+                  <li key={p}>{p}</li>
+                ))}
+              </ul>
+            ) : null}
+            <Button
+              type="submit"
+              className="w-full bg-accent text-accent-foreground hover:bg-accent/90"
+              disabled={create.isPending}
+            >
+              {mode === "build" && startNow && served.execute !== "missing"
+                ? "Create and start the factory"
+                : "Create project"}
+            </Button>
+          </Section>
+        </aside>
+      </form>
+    </div>
+  );
+}
+
+function Section({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section aria-label={title} className="space-y-4 rounded-xl border border-border bg-card p-5">
+      <h2 className="font-semibold">{title}</h2>
+      {children}
+    </section>
+  );
+}
+
+function StackPicker({
+  value,
+  onChange,
+  idPrefix = "stack",
+}: {
+  value: StackChoice;
+  onChange: (v: StackChoice) => void;
+  idPrefix?: string;
+}) {
+  const set = (patch: Partial<StackChoice>) => {
+    onChange({ ...value, ...patch });
+  };
+  return (
+    <div className="grid gap-3 sm:grid-cols-2" id={idPrefix}>
+      <Field label="Frontend">
+        {(props) => (
+          <Select
+            {...props}
+            value={value.frontend}
+            onChange={(e) => {
+              set({ frontend: e.target.value });
+            }}
+          >
+            {FRONTENDS.map((c) => (
+              <option key={c.value} value={c.value}>
+                {c.label}
+              </option>
+            ))}
+          </Select>
+        )}
+      </Field>
+      <Field label="Frontend language">
+        {(props) => (
+          <Select
+            {...props}
+            value={value.frontendLanguage}
+            disabled={value.frontend === "none" || value.frontend === "blade"}
+            onChange={(e) => {
+              set({ frontendLanguage: e.target.value });
+            }}
+          >
+            {FRONTEND_LANGUAGES.map((c) => (
+              <option key={c.value} value={c.value}>
+                {c.label}
+              </option>
+            ))}
+          </Select>
+        )}
+      </Field>
+      <Field label="Backend">
+        {(props) => (
+          <Select
+            {...props}
+            value={value.backend}
+            onChange={(e) => {
+              set({ backend: e.target.value });
+            }}
+          >
+            {BACKENDS.map((c) => (
+              <option key={c.value} value={c.value}>
+                {c.label}
+              </option>
+            ))}
+          </Select>
+        )}
+      </Field>
+      <Field label="Database">
+        {(props) => (
+          <Select
+            {...props}
+            value={value.database}
+            onChange={(e) => {
+              set({ database: e.target.value });
+            }}
+          >
+            {DATABASES.map((c) => (
+              <option key={c.value} value={c.value}>
+                {c.label}
+              </option>
+            ))}
+          </Select>
+        )}
+      </Field>
+    </div>
+  );
+}
+
+function Documents({
+  files,
+  setFiles,
+}: {
+  files: File[];
+  setFiles: (update: (current: File[]) => File[]) => void;
+}) {
+  return (
+    <div className="space-y-2">
+      <p className="text-sm font-medium">PRD and reference documents</p>
+      <DropZone
+        onFiles={(added) => {
+          setFiles((current) => [...current, ...added]);
+        }}
+      />
+      {files.length > 0 ? (
+        <ul className="divide-y divide-border rounded-md border border-border text-sm">
+          {files.map((file, index) => (
+            <li key={`${file.name}-${String(index)}`} className="flex items-center gap-3 px-3 py-2">
+              <FileText aria-hidden="true" className="size-4 text-muted-foreground" />
+              <span className="flex-1 truncate">{file.name}</span>
+              <span className="text-muted-foreground">{formatBytes(file.size)}</span>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                aria-label={`Remove ${file.name}`}
+                onClick={() => {
+                  setFiles((current) => current.filter((_, i) => i !== index));
+                }}
+              >
+                <Trash2 aria-hidden="true" className="size-4" />
+              </Button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {files.length > MAX_FILES ? (
+        <p className="text-sm text-destructive">At most {MAX_FILES} files per upload.</p>
+      ) : null}
+    </div>
+  );
+}
+
+interface SourceProps {
+  kind: "git" | "zip";
+  setKind: (k: "git" | "zip") => void;
+  gitUrl: string;
+  setGitUrl: (v: string) => void;
+  gitRef: string;
+  setGitRef: (v: string) => void;
+  token: string;
+  setToken: (v: string) => void;
+  zip: File | null;
+  setZip: (f: File | null) => void;
+  error: string | null;
+  servedGit: boolean;
+  servedZip: boolean;
+}
+
+function SourceSection(p: SourceProps) {
+  return (
+    <Section title="Existing code">
+      <div
+        role="radiogroup"
+        aria-label="Source"
+        className="flex w-fit rounded-md border border-border"
+      >
+        {(["git", "zip"] as const).map((k) => (
+          <button
+            key={k}
+            type="button"
+            role="radio"
+            aria-checked={p.kind === k}
+            onClick={() => {
+              p.setKind(k);
+            }}
+            className={cn("rounded-md px-3 py-1.5 text-sm", p.kind === k && "bg-muted font-medium")}
+          >
+            {k === "git" ? "Git repository" : "ZIP upload"}
+          </button>
+        ))}
+      </div>
+      {p.kind === "git" ? (
+        <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_10rem]">
+          <Field
+            label="Repository URL"
+            error={p.error ?? undefined}
+            hint="GitHub, GitLab or any https Git host."
+          >
+            {(props) => (
+              <Input
+                {...props}
+                value={p.gitUrl}
+                placeholder="https://github.com/acme/legacy-shop.git"
+                onChange={(e) => {
+                  p.setGitUrl(e.target.value);
+                }}
+              />
+            )}
+          </Field>
+          <Field label="Branch or tag">
+            {(props) => (
+              <Input
+                {...props}
+                value={p.gitRef}
+                onChange={(e) => {
+                  p.setGitRef(e.target.value);
+                }}
+              />
+            )}
+          </Field>
+          <div className="sm:col-span-2">
+            <Field
+              label="Access token for private repositories (optional)"
+              hint="Used for this clone only and never stored."
+            >
+              {(props) => (
+                <Input
+                  {...props}
+                  type="password"
+                  autoComplete="off"
+                  value={p.token}
+                  onChange={(e) => {
+                    p.setToken(e.target.value);
+                  }}
+                />
+              )}
+            </Field>
+          </div>
+        </div>
+      ) : (
+        <Field
+          label="Source ZIP"
+          error={p.error ?? undefined}
+          hint="Up to the platform's upload limit; secrets are scanned on import."
+        >
+          {(props) => (
+            <Input
+              {...props}
+              type="file"
+              accept=".zip,application/zip"
+              onChange={(e) => {
+                p.setZip(e.target.files?.[0] ?? null);
+              }}
+            />
+          )}
+        </Field>
+      )}
+      {(p.kind === "git" && !p.servedGit) || (p.kind === "zip" && !p.servedZip) ? (
+        <p className="flex items-center gap-2 text-sm text-muted-foreground">
+          <Unplug aria-hidden="true" className="size-4 shrink-0" />
+          The project is created now; importing the code turns on when the API serves repository
+          import (P5).
+        </p>
+      ) : null}
+    </Section>
+  );
+}
+
+const STEP_ICON: Record<
+  StepStatus,
+  { icon: typeof CheckCircle2; className: string; label: string }
+> = {
+  running: { icon: Loader2, className: "animate-spin text-accent", label: "In progress" },
+  done: { icon: CheckCircle2, className: "text-success", label: "Done" },
+  failed: { icon: XCircle, className: "text-destructive", label: "Failed" },
+  waiting: { icon: Unplug, className: "text-warning", label: "Waiting on backend" },
+  skipped: { icon: CircleDashed, className: "text-muted-foreground", label: "Not run" },
+};
+
+function Progress({
+  steps,
+  project,
+  running,
+  onBack,
+}: {
+  steps: Step[];
+  project: Project | null;
+  running: boolean;
+  onBack: () => void;
+}) {
+  return (
+    <div className="mx-auto max-w-2xl space-y-6">
+      <h1 className="text-2xl font-bold tracking-tight">
+        {running ? "Setting up your project" : "Project set up"}
+      </h1>
+      <ol
+        className="divide-y divide-border rounded-xl border border-border bg-card"
+        aria-live="polite"
+      >
+        {steps.map((step) => {
+          const look = STEP_ICON[step.status];
+          const Icon = look.icon;
+          return (
+            <li key={step.id} className="flex items-start gap-3 px-5 py-4">
+              <Icon aria-hidden="true" className={cn("mt-0.5 size-5 shrink-0", look.className)} />
+              <div className="min-w-0 flex-1">
+                <p className="font-medium">{step.label}</p>
+                {step.detail ? (
+                  <p className="text-sm text-muted-foreground">{step.detail}</p>
+                ) : null}
+              </div>
+              <span className="shrink-0 text-xs text-muted-foreground">{look.label}</span>
+            </li>
+          );
+        })}
+      </ol>
+      {!running ? (
+        <div className="flex flex-wrap gap-3">
+          {project ? (
+            <>
+              <Link
+                to={projectUrl(project.id, "office")}
+                className={cn(
+                  buttonVariants(),
+                  "bg-accent text-accent-foreground hover:bg-accent/90",
+                )}
+              >
+                Open the Virtual Office
+              </Link>
+              <Link to={projectUrl(project.id)} className={buttonVariants({ variant: "outline" })}>
+                Project overview
+              </Link>
+            </>
+          ) : (
+            <Button variant="outline" onClick={onBack}>
+              Back to the form
+            </Button>
+          )}
+        </div>
+      ) : null}
+    </div>
+  );
+}
