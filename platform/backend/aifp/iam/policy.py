@@ -7,6 +7,7 @@ for editors) are applied by the callers that own those settings.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from enum import StrEnum
 
 
@@ -132,21 +133,83 @@ def project_can(role: ProjectRole | None, permission: ProjectPermission) -> bool
     return role is not None and role in PROJECT_MATRIX[permission]
 
 
+class TokenScope(StrEnum):
+    """Personal API token scopes (09 SC-03). Each includes the ones before it."""
+
+    READ = "read"
+    WRITE = "write"
+    ADMIN = "admin"
+
+
+_SCOPE_ORDER = (TokenScope.READ, TokenScope.WRITE, TokenScope.ADMIN)
+_ORG_ORDER = (OrgRole.VIEWER, OrgRole.MEMBER, OrgRole.ADMIN, OrgRole.OWNER)
+_PROJECT_ORDER = (ProjectRole.VIEWER, ProjectRole.EDITOR, ProjectRole.MAINTAINER)
+
+# 13 §1.3: "read → at most viewer; write → at most editor; admin → no cap". The org-level cap for
+# ``write`` is ``member``: it may create projects but not manage the organization.
+ORG_ROLE_CAP: dict[TokenScope, OrgRole | None] = {
+    TokenScope.READ: OrgRole.VIEWER,
+    TokenScope.WRITE: OrgRole.MEMBER,
+    TokenScope.ADMIN: None,
+}
+PROJECT_ROLE_CAP: dict[TokenScope, ProjectRole | None] = {
+    TokenScope.READ: ProjectRole.VIEWER,
+    TokenScope.WRITE: ProjectRole.EDITOR,
+    TokenScope.ADMIN: None,
+}
+SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+def highest_scope(scopes: Iterable[str]) -> TokenScope:
+    """The broadest scope in a token's list; raises ValueError for an empty or unknown list."""
+    parsed = [TokenScope(s) for s in scopes]
+    if not parsed:
+        raise ValueError("a token needs at least one scope")
+    return max(parsed, key=_SCOPE_ORDER.index)
+
+
+def cap_org_role(role: OrgRole | None, scope: TokenScope | None) -> OrgRole | None:
+    cap = ORG_ROLE_CAP[scope] if scope is not None else None
+    if role is None or cap is None:
+        return role
+    return min(role, cap, key=_ORG_ORDER.index)
+
+
+def cap_project_role(role: ProjectRole | None, scope: TokenScope | None) -> ProjectRole | None:
+    cap = PROJECT_ROLE_CAP[scope] if scope is not None else None
+    if role is None or cap is None:
+        return role
+    return min(role, cap, key=_PROJECT_ORDER.index)
+
+
+def scope_allows_method(scope: TokenScope, method: str) -> bool:
+    """A ``read`` token can only make safe requests, whatever the route would allow its role."""
+    return scope is not TokenScope.READ or method.upper() in SAFE_METHODS
+
+
 def effective_project_role(
     org_role: OrgRole | None,
     explicit_role: ProjectRole | None,
     visibility: Visibility,
+    scope: TokenScope | None = None,
 ) -> ProjectRole | None:
-    """13 §1.3: the role a user holds on a project, or None (respond 404, never 403)."""
+    """13 §1.3: the role a user holds on a project, or None (respond 404, never 403).
+
+    ``org_role`` is the uncapped membership role; an API token's ``scope`` caps the result, so an
+    org admin's ``write`` token is ``editor`` on every project rather than losing visibility.
+    """
     if org_role is None:
         return None
+    role: ProjectRole | None
     if org_role in {OrgRole.OWNER, OrgRole.ADMIN}:
-        return ProjectRole.MAINTAINER
-    if explicit_role is not None:
-        return ProjectRole.VIEWER if org_role is OrgRole.VIEWER else explicit_role
-    if visibility is Visibility.ORGANIZATION:
-        return ProjectRole.VIEWER
-    return None
+        role = ProjectRole.MAINTAINER
+    elif explicit_role is not None:
+        role = ProjectRole.VIEWER if org_role is OrgRole.VIEWER else explicit_role
+    elif visibility is Visibility.ORGANIZATION:
+        role = ProjectRole.VIEWER
+    else:
+        role = None
+    return cap_project_role(role, scope)
 
 
 def can_assign_org_role(actor: OrgRole, current: OrgRole | None, new: OrgRole | None) -> bool:

@@ -1,0 +1,219 @@
+"""Worker entrypoint (03 §5, 12 §5.1).
+
+    python -m aifp.main_worker              # run the claim loop until SIGTERM/SIGINT
+    python -m aifp.main_worker healthcheck  # exit 0 if the loop heartbeat is fresh (< 30 s)
+
+Registered handlers (05 §4.9): ``run_orchestrate`` (P3, one per active run), and, only when
+``AIFP_MASTER_KEY`` is set (they unseal provider keys):
+``credential_test`` (P1 E1.7) and ``classify_document`` (P2, through the LLM gateway).
+``ingest_document`` extraction arrives in P4, so those jobs stay queued. The worker also runs
+platform maintenance: reaping expired job leases, keeping ``run_events`` partitions two months
+ahead (05 §6), releasing budget reservations left by crashed model calls (07 §7.4), and rolling
+``model_usage`` up into ``token_usage`` (07 §11.1).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import ctypes
+import os
+import signal
+import sys
+import tempfile
+from pathlib import Path
+
+from aifp.agents import executor as agent_executor
+from aifp.agents.playbooks import PlaybookLoader
+from aifp.analytics.rollup import rollup_token_usage
+from aifp.context import classify
+from aifp.core.db import create_engine, create_sessionmaker
+from aifp.core.logging import configure_logging, get_logger
+from aifp.core.objectstore import create_object_store
+from aifp.core.sealing import (
+    KeyRing,
+    SealingError,
+    keyring_from_settings,
+    load_public_key,
+)
+from aifp.core.settings import Settings, get_settings, unknown_env_keys
+from aifp.jobs.worker import (
+    Handler,
+    JobContext,
+    MaintenanceTask,
+    Worker,
+    WorkerConfig,
+    heartbeat_age_s,
+)
+from aifp.llm import budget
+from aifp.llm import tasks as llm_tasks
+from aifp.llm.gateway import LLMGateway
+from aifp.llm.health import CircuitBreaker
+from aifp.llm.providers import CredentialProviders
+from aifp.orchestrator import jobs as orchestrator_jobs
+from aifp.workspace.service import WorkspaceService
+
+log = get_logger(__name__)
+
+HEARTBEAT_FILE = Path(tempfile.gettempdir()) / "aifp-worker.heartbeat"
+HEALTHY_HEARTBEAT_AGE_S = 30.0
+SYSTEM_POOL_SIZE = 2
+_PR_SET_DUMPABLE = 4
+
+# job_type -> handler that needs no secret material. Each phase adds its handlers (05 §4.9).
+HANDLERS: dict[str, Handler] = dict(orchestrator_jobs.HANDLERS)
+# Handlers that unseal credentials: registered only when the worker holds a KEK private key, so
+# a worker without one leaves those jobs queued for a worker that has it.
+UNSEAL_HANDLERS: dict[str, Handler] = {
+    **llm_tasks.HANDLERS,
+    **classify.HANDLERS,
+    **agent_executor.HANDLERS,
+}
+
+
+def harden_process() -> None:
+    """09 SC-16: no core dumps and no ptrace attach from same-uid processes (Linux)."""
+    if sys.platform != "win32":
+        import resource  # POSIX only
+
+        try:
+            resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+        except (ValueError, OSError):
+            log.warning("worker.core_dump_limit_failed")
+    if sys.platform == "linux":
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.prctl(_PR_SET_DUMPABLE, 0, 0, 0, 0) != 0:
+            log.warning("worker.set_dumpable_failed", errno=ctypes.get_errno())
+
+
+def load_keyring(settings: Settings) -> KeyRing | None:
+    try:
+        keyring = keyring_from_settings(settings)
+    except SealingError as exc:
+        msg = f"AIFP_MASTER_KEY is unusable: {exc}"
+        raise RuntimeError(msg) from exc
+    if keyring is None:
+        if not settings.is_dev_like:
+            msg = "AIFP_MASTER_KEY (or AIFP_MASTER_KEY_FILE) is required for the worker"
+            raise RuntimeError(msg)
+        log.warning("worker.unseal_disabled", missing="AIFP_MASTER_KEY")
+        return None
+    if settings.master_public_key is not None:
+        # Catch a split deployment early: the api would seal with a key this worker cannot open.
+        public = load_public_key(settings.master_public_key.get_secret_value())
+        if not keyring.matches(public, settings.master_key_id):
+            msg = "AIFP_MASTER_PUBLIC_KEY does not belong to AIFP_MASTER_KEY"
+            raise RuntimeError(msg)
+    return keyring
+
+
+# 07 §7.4: release reservations left by crashed calls, every minute, on one worker at a time.
+BUDGET_REAPER = MaintenanceTask(
+    name="budget_reservations",
+    lock_key=0x41494650_0003,
+    interval_s=60.0,
+    run=budget.release_expired,
+)
+# 07 §11.1: token_usage rollups from model_usage, every minute (watermark + overlap).
+USAGE_ROLLUP = MaintenanceTask(
+    name="usage_rollup",
+    lock_key=0x41494650_0004,
+    interval_s=60.0,
+    run=rollup_token_usage,
+    routine=True,
+)
+
+
+def build_worker(
+    settings: Settings,
+    handlers: dict[str, Handler] | None = None,
+    *,
+    keyring: KeyRing | None = None,
+) -> Worker:
+    if settings.database_url is None or settings.database_system_url is None:
+        msg = "AIFP_DATABASE_URL and AIFP_DATABASE_SYSTEM_URL are required for the worker"
+        raise RuntimeError(msg)
+    app_engine = create_engine(
+        settings.database_url,
+        pool_size=settings.db_pool_size,
+        max_overflow=settings.db_max_overflow,
+    )
+    system_engine = create_engine(
+        settings.database_system_url, pool_size=SYSTEM_POOL_SIZE, max_overflow=0
+    )
+    system_sessions = create_sessionmaker(system_engine)
+    app_sessions = create_sessionmaker(app_engine)
+    services: dict[str, object] = {
+        "settings": settings,
+        "object_store": create_object_store(settings),
+        "keyring": keyring,
+        "allow_private_provider_urls": settings.allow_private_provider_urls,
+        "workspace": WorkspaceService(settings.workspace_root),
+    }
+    if keyring is not None:
+        services["playbooks"] = PlaybookLoader()
+        # One gateway per worker process: adapters are cached per credential version and the
+        # circuit breaker sees every call this worker makes (06 §7.3).
+        services["llm_gateway"] = LLMGateway(
+            sessions=app_sessions,
+            providers=CredentialProviders(
+                system_sessions=system_sessions,
+                keyring=keyring,
+                allow_private_urls=settings.allow_private_provider_urls,
+            ),
+            breaker=CircuitBreaker(),
+        )
+    context = JobContext(
+        app_sessions=app_sessions,
+        services=services,
+        system_sessions=system_sessions,
+    )
+    if handlers is None:
+        handlers = dict(HANDLERS)
+        if keyring is not None:
+            handlers.update(UNSEAL_HANDLERS)
+    return Worker(
+        handlers=handlers,
+        system_sessions=system_sessions,
+        context=context,
+        maintenance=(BUDGET_REAPER, USAGE_ROLLUP),
+        config=WorkerConfig(
+            concurrency=settings.worker_concurrency,
+            lease_s=settings.job_lease_s,
+            heartbeat_s=settings.heartbeat_s,
+            heartbeat_file=HEARTBEAT_FILE,
+        ),
+    )
+
+
+async def run(settings: Settings) -> None:
+    worker = build_worker(settings, keyring=load_keyring(settings))
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            loop.add_signal_handler(sig, worker.stop)
+        except (NotImplementedError, RuntimeError):  # Windows event loops
+            signal.signal(sig, lambda *_: loop.call_soon_threadsafe(worker.stop))
+    await worker.run()
+
+
+def healthcheck() -> int:
+    age = heartbeat_age_s(HEARTBEAT_FILE)
+    healthy = age is not None and age < HEALTHY_HEARTBEAT_AGE_S
+    sys.stdout.write(f"worker heartbeat age: {'unknown' if age is None else f'{age:.1f}s'}\n")
+    return 0 if healthy else 1
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) > 1 and argv[1] == "healthcheck":
+        return healthcheck()
+    settings = get_settings()
+    configure_logging(settings.log_level, settings.log_format)
+    harden_process()
+    for key in unknown_env_keys(os.environ):
+        log.warning("settings.unknown_env_key", key=key)
+    asyncio.run(run(settings))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))

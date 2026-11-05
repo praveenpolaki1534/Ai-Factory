@@ -329,13 +329,13 @@ Idempotency keys: `task_execute` is `task_id:attempt_no`; each side-effect step 
 | `aif/baseline` (tag) | Imported user sources, Mode B/C | **Immutable.** Never rewritten, deleted or force-moved |
 | `main` | Accepted project state | Fast-forwarded only on run completion (or explicit restore) |
 | `aif/run/<run_no>` | Run branch; base = `main` head at run start | Append-only (merge commits) |
-| `aif/run/<run_no>/<task_key>/a<n>` | Attempt branch in worktree `worktrees/<task_id>-a<n>` | Discarded after merge or failure (kept 7 days) |
+| `aif/task/<run_no>/<task_key>/a<n>` | Attempt branch in worktree `worktrees/<task_id>-a<n>`. Git cannot nest refs under the existing branch `aif/run/<run_no>`, so attempt branches use the `aif/task/` prefix | Discarded after merge or failure (kept 7 days) |
 | `aif/cp/<run_no>/<name>` (tag) | Checkpoints (A16) | Immutable |
 
 ### A15.2 Attempt lifecycle
 
 1. `base_commit` = run-branch head at dispatch, so all merged dependencies are included.
-2. `git worktree add worktrees/<task_id>-a<n> -b aif/run/<run_no>/<task_key>/a<n> <base_commit>`.
+2. `git worktree add worktrees/<task_id>-a<n> -b aif/task/<run_no>/<task_key>/a<n> <base_commit>`.
 3. The agent writes inside the worktree. The sandbox mounts the worktree at `/workspace`.
 4. On a valid report, WorkspaceService commits with message `"[<role>] <title>\n\nTask: <task_id>\nAttempt: <n>\nAgent-Execution: <agent_execution_id>"` and author `AI Factory <role> <agents@aifactory.invalid>`.
 5. Own gates run against the attempt commit (Part B).
@@ -374,6 +374,86 @@ Each row stores the commit SHA, run, label, a gate summary (statuses of the gate
 - Consumers (SSE, analytics rollups) must be idempotent on event ID. Ordering is by event ID within a project.
 
 ---
+
+## A18. Implementation status (P3 slice 1)
+
+**Done** (`aifp/orchestrator/`):
+- **Pure core:**
+  - `states.py`: A2/A3 transitions, plus `running → ready` for `pause_now`.
+  - `globs.py`: the A7.2 intersection rule.
+  - `fingerprint.py`: the A8 error fingerprint.
+  - `plan.py`: 04 §10.3 rules V1, V2, V4 and V8, and A5 critical paths.
+  - `scheduler.py`: A3 readiness for `hard`/`order`/`on_failure` edges, A13 conditions (unknown keys are false), propagation, and dispatch by critical path, then priority, then plan order, within free slots and active leases.
+- **`service.py`:** run creation (`run_no` under the project row lock, one non-terminal run, idempotency key), plan insertion with events, cancel/pause/resume requests, the A8 attempt outcomes, and the manual retry. The manual retry reopens dependents that were blocked by the retried task.
+- **`tick.py`:** one transaction per tick under the run row lock and the project lease lock.
+  - Cancellation waits a 30 s grace period for running attempts, then forces them.
+  - The wall clock goes through the cancellation path and ends `failed`.
+  - A4 phases and project status are derived from running task types.
+- **`jobs.py`:** `run_orchestrate`.
+
+**Decisions:**
+- **Run failure without final validation.** Until `final_validation` exists, a run whose tasks are all terminal fails with `all_blocked` when any mandatory task did not complete. A run without a plan stays `running` in phase `planning`.
+- **Dispatch dedupe key.** It is `task_id:attempt_no:infra_retry`, so an infrastructure retry of the same attempt can be dispatched again.
+- **Lock order.** Run row first, then the run's tasks in `(created_at, id)` order. The manual retry follows the same order.
+- **Limits.** The A6.2 limits (4 running tasks per project, 8 per organization) are code defaults for now.
+
+**Not yet:**
+- `task_execute` (E3.3);
+- LISTEN wake-ups (2 s polling for now);
+- approvals and questions with their timeouts;
+- budget-state checks in the tick;
+- the A6.3 invariant self-check;
+- lost `task_execute` recovery and worktrees (E3.5);
+- checkpoints and gates (Part B);
+- triage of stuck runs.
+
+## A19. Implementation status (P3 slice 2, workspace)
+
+**Done:** `aifp/workspace/service.py` (`WorkspaceService`):
+- **Layout:** `{AIFP_WORKSPACE_ROOT}/{org}/{project}/repo`, `…/worktrees/<task_id>-a<n>` per attempt, and `…/worktrees/_run-<n>`, which keeps the run branch checked out for merges.
+- **Operations:**
+  - the repository with an initial empty commit on `main`;
+  - the run branch from `main`;
+  - attempt worktrees at the run-branch head; re-adding an attempt resets it, as the A14 recovery requires;
+  - commits with the A15.2 message and a per-role author (`AI Factory <role>`); an attempt with no changes produces no commit;
+  - merges: fast-forward, otherwise `--no-ff -X patience`; a conflict is aborted cleanly and reported with its file list;
+  - diff and log;
+  - annotated checkpoint tags, which are immutable and limited to `aif/cp/` and `aif/baseline`.
+- **Git environment:** no terminal prompt, no system or global config, repository hooks disabled, `core.autocrlf=false`, and `core.longpaths=true`.
+
+**Notes:**
+- Attempt branches use `aif/task/…`, because git cannot hold both the branch `aif/run/1` and `aif/run/1/<key>/a1`.
+- Git's worktree code on Windows still hits the 260-character path limit, so development hosts need a short workspace root. Production roots are short Linux paths.
+
+**Not yet:**
+- the merge lock in the database (the in-process lock covers one worker; the task executor adds a `pg_advisory_lock`);
+- lockfile and generated-file merge rules (A15.3);
+- conflict-resolution tasks;
+- fast-forwarding `main` on run completion, and restore;
+- `project_versions` rows for checkpoints;
+- the 7-day branch clean-up.
+
+## A20. Implementation status (P3 slice 3, task executor)
+
+**Done:** `aifp/agents/executor.py` handles `task_execute`.
+- **Before the attempt:**
+  - **Stale jobs:** a job whose task is no longer `running` at that attempt and infrastructure-retry count does nothing.
+  - **Execution record:** an `agent_executions` row pinned to the definition version, playbook sha256 and manifest version.
+  - **Worktree:** prepared at the run-branch head, with `base_commit` and `worktree_ref` recorded on the task.
+  - **Leases:** file leases are renewed every 20 s.
+- **Outcomes** (§A8, §A15.2):
+  - **A completed report:** commit, merge under the project's advisory merge lock, then complete the task with `merged_commit`. The report and the diff are stored as `task_artifacts`.
+  - **No changes:** a task that owns paths but changed nothing completes at its base commit.
+  - **Counted failures:** a merge conflict, a `partial`/`blocked`/`failed` report, `no_report`, `turn_limit`, `output_invalid` and refusals. Each gets an error fingerprint.
+  - **Waiting:** `human.ask` adds a `human_questions` row and sets the task `waiting` (`human_input`). `task.request_change` sets `waiting` (`change_request`) and keeps the request in `last_error`.
+  - **Not counted:** provider trouble and budget denials go to the infrastructure backoff.
+- **Afterwards:** the execution row gets its tokens (summed from `model_usage`), cost, route and context manifest, and the worktree is removed (its branch is kept).
+
+**Not yet:**
+- `conflict_resolution` and change-request follow-up tasks;
+- lost-attempt recovery (`worker_lost`, `wip_commit`);
+- the gates after a merge (Part B);
+- the budget-policy reaction to `budget_denied` (it is treated as an infrastructure retry for now).
 
 # Part B — Quality gates engine [P3 basic, P8 complete]
 

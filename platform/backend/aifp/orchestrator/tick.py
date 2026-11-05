@@ -1,0 +1,400 @@
+"""The orchestrator tick (08 §A6.3): one short transaction per call, idempotent, resumable.
+
+1. Lock the run row. Terminal runs are done; suspended runs wait for a resume (or a cancel).
+2. ``queued → running`` on the first tick.
+3. Cancellation (08 §A10): pending/ready/retrying/waiting tasks are cancelled at once; running
+   attempts get a 30 s grace to acknowledge, then are force-cancelled and their leases released.
+   The run ends ``cancelled``, or ``failed``/``wall_clock_exceeded`` when the wall clock caused it.
+4. Pause (08 §A11): no dispatch. ``soft`` waits for running attempts; ``now`` returns running
+   tasks to ``ready`` (the attempt is not counted). The run becomes ``paused`` when nothing runs.
+5. Otherwise build a :class:`~aifp.orchestrator.scheduler.Snapshot` under the project's lease lock
+   (``pg_advisory_xact_lock``), apply :func:`~aifp.orchestrator.scheduler.decide`, take file leases
+   and enqueue one ``task_execute`` job per dispatched attempt (dedupe ``task_id:attempt_no``).
+6. Finish the run when every task is terminal: ``completed`` when all mandatory tasks completed or
+   were skipped, else ``failed`` (``all_blocked``; the final-validation gate refines this later).
+7. Derive the run phase and the project status from the running task types (08 §A4).
+
+A run without a plan stays ``running`` in phase ``planning`` until the planner inserts one.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import cast
+from uuid import UUID
+
+from sqlalchemy import func, select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from aifp.core.ids import uuid7
+from aifp.jobs import queue
+from aifp.orchestrator.models import ExecutionRun, ExecutionTask, FileLease, TaskDependency
+from aifp.orchestrator.scheduler import (
+    ConditionContext,
+    DepEdge,
+    EdgeKind,
+    Snapshot,
+    TaskNode,
+    decide,
+)
+from aifp.orchestrator.service import (
+    TASK_EXECUTE_JOB,
+    emit_run,
+    release_leases,
+    set_run_status,
+    set_task_status,
+)
+from aifp.orchestrator.states import (
+    SUSPENDED_RUN,
+    TERMINAL_RUN,
+    RunStatus,
+    TaskStatus,
+)
+
+R, T = RunStatus, TaskStatus
+CANCEL_GRACE = timedelta(seconds=30)
+LEASE_TTL = timedelta(seconds=60)
+WALL_CLOCK_REASON = "wall_clock_exceeded"
+
+
+@dataclass(frozen=True, slots=True)
+class Limits:
+    """08 §A6.2 defaults; admin-configurable later."""
+
+    running_per_project: int = 4
+    running_per_org: int = 8
+
+
+@dataclass(frozen=True, slots=True)
+class TickResult:
+    status: str
+    active: bool  # the orchestrator should keep ticking this run
+    dispatched: tuple[UUID, ...] = ()
+    changed: int = 0
+
+
+# Phases in their forward order (08 §A4); ``debugging`` overrides while a debug task runs.
+PHASE_ORDER = (
+    "analyzing",
+    "planning",
+    "architecture_ready",
+    "developing",
+    "integrating",
+    "testing",
+    "reviewing",
+)
+PHASE_OF_TYPE = {
+    "extract_requirements": "analyzing",
+    "research_stack": "analyzing",
+    "analyze_repository": "analyzing",
+    "extract_app_model": "analyzing",
+    "impact_analysis": "analyzing",
+    "design_architecture": "planning",
+    "design_database": "planning",
+    "design_ui": "planning",
+    "scaffold": "developing",
+    "implement_backend": "developing",
+    "implement_frontend": "developing",
+    "implement_db_migration": "developing",
+    "migrate_module": "developing",
+    "generate_devops": "developing",
+    "generate_docs": "developing",
+    "integrate": "integrating",
+    "generate_tests": "testing",
+    "review_code": "reviewing",
+    "security_review": "reviewing",
+}
+
+
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+async def _tasks(session: AsyncSession, run_id: UUID) -> list[ExecutionTask]:
+    rows = await session.scalars(
+        select(ExecutionTask)
+        .where(ExecutionTask.run_id == run_id)
+        .order_by(ExecutionTask.created_at, ExecutionTask.id)
+        .with_for_update()
+    )
+    return list(rows)
+
+
+async def _finish(
+    session: AsyncSession,
+    run: ExecutionRun,
+    status: RunStatus,
+    now: datetime,
+    failure_reason: str | None = None,
+) -> None:
+    if failure_reason is not None:
+        run.failure_reason = failure_reason
+    await set_run_status(session, run, status, now=now)
+    await _project_status(session, run)
+
+
+async def _cancel(
+    session: AsyncSession, run: ExecutionRun, tasks: list[ExecutionTask], now: datetime
+) -> bool:
+    """Returns True once the run reached its terminal state."""
+    assert run.cancel_requested_at is not None
+    grace_over = now - run.cancel_requested_at >= CANCEL_GRACE
+    released: list[UUID] = []
+    for task in tasks:
+        if task.status in {T.PENDING, T.READY, T.RETRYING, T.WAITING} or (
+            task.status == T.RUNNING and grace_over
+        ):
+            await set_task_status(session, task, T.CANCELLED, reason="run_cancelled", now=now)
+            released.append(task.id)
+    await release_leases(session, released, now)
+    if any(t.status == T.RUNNING for t in tasks):
+        return False
+    if run.cancel_reason == WALL_CLOCK_REASON:
+        await _finish(session, run, R.FAILED, now, WALL_CLOCK_REASON)
+    else:
+        await _finish(session, run, R.CANCELLED, now)
+    return True
+
+
+async def _pause(
+    session: AsyncSession, run: ExecutionRun, tasks: list[ExecutionTask], now: datetime
+) -> bool:
+    if run.pause_mode == "now":
+        returned = []
+        for task in tasks:
+            if task.status == T.RUNNING:
+                await set_task_status(session, task, T.READY, reason="paused", now=now)
+                task.attempt_count = max(0, task.attempt_count - 1)  # not counted (08 §A11)
+                returned.append(task.id)
+        await release_leases(session, returned, now)
+    if any(t.status == T.RUNNING for t in tasks):
+        return False
+    await set_run_status(session, run, R.PAUSED, now=now)
+    await _project_status(session, run)
+    return True
+
+
+async def _project_status(session: AsyncSession, run: ExecutionRun) -> None:
+    """08 §A4: keep ``projects.status`` in step with the run."""
+    if run.status == R.RUNNING:
+        status = run.phase or "planning"
+        await session.execute(
+            text(
+                "UPDATE projects SET status = :s, paused_from_status = NULL "
+                "WHERE id = :p AND status IS DISTINCT FROM :s"
+            ),
+            {"s": status, "p": run.project_id},
+        )
+    elif run.status in SUSPENDED_RUN:
+        await session.execute(
+            text(
+                "UPDATE projects SET paused_from_status = status, status = 'paused' "
+                "WHERE id = :p AND status <> 'paused'"
+            ),
+            {"p": run.project_id},
+        )
+    elif run.status in {R.COMPLETED, R.FAILED}:
+        await session.execute(
+            text("UPDATE projects SET status = :s, paused_from_status = NULL WHERE id = :p"),
+            {"s": run.status, "p": run.project_id},
+        )
+    elif run.status == R.CANCELLED:
+        await session.execute(
+            text(
+                "UPDATE projects SET paused_from_status = NULL, status = CASE WHEN EXISTS ("
+                "SELECT 1 FROM execution_runs r WHERE r.project_id = :p AND r.status = 'completed'"
+                ") THEN 'completed' ELSE 'created' END WHERE id = :p"
+            ),
+            {"p": run.project_id},
+        )
+
+
+async def _advance_phase(
+    session: AsyncSession, run: ExecutionRun, tasks: list[ExecutionTask]
+) -> None:
+    running = [t.task_type for t in tasks if t.status == T.RUNNING]
+    phase: str | None
+    if "debug_failure" in running:
+        phase = "debugging"
+    else:
+        phases = [PHASE_OF_TYPE[t] for t in running if t in PHASE_OF_TYPE]
+        current = run.phase if run.phase in PHASE_ORDER else None
+        candidates = [p for p in (*phases, current) if p is not None]
+        phase = max(candidates, key=PHASE_ORDER.index) if candidates else None
+        if phase is None and run.plan_version > 0:
+            phase = "developing"
+    if phase is not None and phase != run.phase:
+        old = run.phase
+        run.phase = phase
+        await emit_run(session, run, "run.phase_changed", **{"from": old, "to": phase})
+    await _project_status(session, run)
+
+
+async def _capacity(session: AsyncSession, run: ExecutionRun, limits: Limits) -> int:
+    running_project = await session.scalar(
+        select(func.count())
+        .select_from(ExecutionTask)
+        .where(ExecutionTask.project_id == run.project_id, ExecutionTask.status == T.RUNNING.value)
+    )
+    running_org = await session.scalar(
+        select(func.count())
+        .select_from(ExecutionTask)
+        .where(
+            ExecutionTask.organization_id == run.organization_id,
+            ExecutionTask.status == T.RUNNING.value,
+        )
+    )
+    return max(
+        0,
+        min(
+            limits.running_per_project - int(running_project or 0),
+            limits.running_per_org - int(running_org or 0),
+        ),
+    )
+
+
+async def tick(
+    session: AsyncSession,
+    run_id: UUID,
+    *,
+    now: datetime | None = None,
+    limits: Limits | None = None,
+    conditions: ConditionContext | None = None,
+) -> TickResult:
+    now = now or _utcnow()
+    limits = limits or Limits()
+    run = await session.scalar(
+        select(ExecutionRun).where(ExecutionRun.id == run_id).with_for_update()
+    )
+    if run is None or run.status in TERMINAL_RUN:
+        return TickResult(run.status if run else "missing", active=False)
+    tasks = await _tasks(session, run.id)
+
+    if run.status == R.QUEUED:
+        if run.cancel_requested_at is not None:
+            await _cancel(session, run, tasks, now)
+            return TickResult(run.status, active=False)
+        await set_run_status(session, run, R.RUNNING, now=now)
+
+    if run.status in SUSPENDED_RUN:
+        if run.cancel_requested_at is not None and await _cancel(session, run, tasks, now):
+            return TickResult(run.status, active=False)
+        return TickResult(run.status, active=False)
+
+    started = run.started_at or now
+    if run.cancel_requested_at is None and now - started > timedelta(
+        seconds=run.wall_clock_limit_s
+    ):
+        run.cancel_requested_at = now
+        run.cancel_reason = WALL_CLOCK_REASON
+        await emit_run(session, run, "run.cancel_requested", reason=WALL_CLOCK_REASON)
+    if run.cancel_requested_at is not None:
+        done = await _cancel(session, run, tasks, now)
+        return TickResult(run.status, active=not done)
+    if run.pause_requested_at is not None:
+        done = await _pause(session, run, tasks, now)
+        return TickResult(run.status, active=not done)
+    if run.plan_version == 0:
+        await _project_status(session, run)
+        return TickResult(run.status, active=True)
+
+    # Serialise lease decisions per project (05 §5.2) before reading the lease set.
+    await session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(CAST(:p AS text), 0))"),
+        {"p": str(run.project_id)},
+    )
+    edges = await session.execute(
+        select(
+            TaskDependency.task_id, TaskDependency.depends_on_task_id, TaskDependency.kind
+        ).where(TaskDependency.run_id == run.id)
+    )
+    leases = await session.execute(
+        select(FileLease.task_id, FileLease.path_glob).where(
+            FileLease.project_id == run.project_id,
+            FileLease.released_at.is_(None),
+            FileLease.expires_at > now,
+        )
+    )
+    by_id = {t.id: t for t in tasks}
+    snapshot = Snapshot(
+        tasks={
+            t.id: TaskNode(
+                id=t.id,
+                key=t.task_key,
+                status=TaskStatus(t.status),
+                priority=t.priority,
+                critical_path=t.critical_path,
+                seq=int(t.spec.get("seq", i)) if isinstance(t.spec, dict) else i,
+                owned_paths=tuple(t.owned_paths),
+                condition=t.condition,
+                retry_at=t.retry_at,
+                is_mandatory=t.is_mandatory,
+            )
+            for i, t in enumerate(tasks)
+        },
+        edges=tuple(DepEdge(row[0], row[1], cast(EdgeKind, row[2])) for row in edges),
+        now=now,
+        free_slots=await _capacity(session, run, limits),
+        active_leases=tuple((row[0], row[1]) for row in leases),
+        conditions=conditions or ConditionContext(mode=run.kind),
+    )
+    decision = decide(snapshot)
+    for change in decision.changes:
+        await set_task_status(
+            session, by_id[change.task_id], change.new, reason=change.reason, now=now
+        )
+    for task_id in decision.dispatch:
+        await _dispatch(session, run, by_id[task_id], now)
+
+    counts: dict[str, int] = {}
+    for task in tasks:
+        counts[task.status] = counts.get(task.status, 0) + 1
+    run.summary = {**(run.summary or {}), "tasks": {"total": len(tasks), "by_status": counts}}
+
+    if decision.outcome == "completed":
+        await _finish(session, run, R.COMPLETED, now)
+    elif decision.outcome in {"failed", "stuck"}:
+        await _finish(session, run, R.FAILED, now, "all_blocked")
+    else:
+        await _advance_phase(session, run, tasks)
+    await session.flush()
+    return TickResult(
+        run.status,
+        active=run.status == R.RUNNING,
+        dispatched=decision.dispatch,
+        changed=len(decision.changes),
+    )
+
+
+async def _dispatch(
+    session: AsyncSession, run: ExecutionRun, task: ExecutionTask, now: datetime
+) -> None:
+    """Leases, the counted attempt and the ``task_execute`` job, in the tick's transaction."""
+    task.attempt_count += 1
+    for glob in task.owned_paths:
+        session.add(
+            FileLease(
+                id=uuid7(),
+                organization_id=task.organization_id,
+                project_id=task.project_id,
+                run_id=task.run_id,
+                task_id=task.id,
+                path_glob=glob,
+                expires_at=now + LEASE_TTL,
+            )
+        )
+    await queue.enqueue(
+        session,
+        job_type=TASK_EXECUTE_JOB,
+        payload={
+            "run_id": str(run.id),
+            "task_id": str(task.id),
+            "attempt_no": task.attempt_count,
+            "infra_retry": task.infra_retry_count,
+        },
+        organization_id=task.organization_id,
+        queue="agents",
+        dedupe_key=f"{task.id}:{task.attempt_count}:{task.infra_retry_count}",
+        priority=task.priority,
+    )

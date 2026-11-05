@@ -29,7 +29,8 @@ _SENSITIVE_KEY_SEGMENTS = re.compile(
 _URL_CREDENTIALS = re.compile(r"(?P<prefix>[a-z][a-z0-9+.-]*://[^:/@\s]+:)[^@\s]+@", re.IGNORECASE)
 _BEARER = re.compile(r"(?i)\b(bearer)\s+[a-z0-9._~+/=-]+")
 _KNOWN_TOKENS = re.compile(
-    r"\b(aifp_pat_[A-Za-z0-9]{8,}|sk-ant-[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9]{20,})"
+    # aifp_pat_ tokens are base64url, so `-` and `_` belong to the secret (09 SC-03).
+    r"\b(aifp_pat_[A-Za-z0-9_-]{8,}|sk-ant-[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9]{20,})"
 )
 _PEM_BLOCK = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S
@@ -38,10 +39,18 @@ _PEM_BLOCK = re.compile(
 _MAX_DEPTH = 8
 
 
+# Row identifiers whose names contain a sensitive segment but carry no secret material.
+# (``session_id`` stays masked: it is half of the CSRF token's input.)
+_IDENTIFIER_KEYS = frozenset({"credential_id", "credential_ids"})
+
+
 def is_sensitive_key(key: object) -> bool:
     if not isinstance(key, str):
         return False
-    return _SENSITIVE_KEY_SEGMENTS.search(key.lower().replace("-", "_")) is not None
+    normalised = key.lower().replace("-", "_")
+    if normalised in _IDENTIFIER_KEYS:
+        return False
+    return _SENSITIVE_KEY_SEGMENTS.search(normalised) is not None
 
 
 def redact_text(value: str) -> str:
@@ -120,6 +129,8 @@ def configure_logging(level: LogLevel = "INFO", fmt: LogFormat = LogFormat.JSON)
         lib_logger = logging.getLogger(name)
         lib_logger.handlers.clear()
         lib_logger.propagate = True
+        # uvicorn sets its own levels (e.g. --log-level warning); AIFP_LOG_LEVEL decides here.
+        lib_logger.setLevel(logging.NOTSET)
 
 
 def get_logger(name: str | None = None) -> structlog.stdlib.BoundLogger:

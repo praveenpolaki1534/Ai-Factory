@@ -306,7 +306,29 @@ Implementation notes (P1):
 - `register`, `login` and `POST /auth/password/change` also return `"csrf_token"` in the body (the same value as the CSRF cookie), so the SPA needs no extra `GET /auth/csrf` round trip.
 - Cookie names are `__Host-aifp_session` and `__Host-aifp_csrf` when `AIFP_COOKIE_SECURE=true`. With `false` (allowed only in `local`/`ci` over plain http) they are `aifp_session` and `aifp_csrf`, because browsers reject `__Host-` cookies without `Secure`.
 - Failed logins answer `401` with the generic detail "Invalid email or password" for unknown and known accounts alike. After 5 consecutive failures the account is locked for 15 minutes, and attempts answer `429` with `Retry-After`. Failure counters and audit rows are committed even though the response is an error.
-- `invite_token` is rejected with `422` until invitations ship. `POST /projects` does not yet accept `budget_usd`: budgets arrive with migration 0006 (P2), and unknown fields are rejected rather than ignored.
+- `POST /projects` accepts `budget_usd` (≥ 0) since P2 slice 3 and creates the project budget with it. The default is the organization's `default_project_budget_usd`, else USD 25.
+
+Implementation notes (P1 slice 5: email, reset, verification):
+- **Emailed links** put the one-time token in the URL fragment (`/reset-password#token=…`, `/verify-email#token=…`, `/invite#token=…`), so it never reaches a server log or `Referer` header. The SPA posts it in the request body. Only `sha256(token)` is stored (`user_tokens`).
+- **`POST /auth/password/forgot`.**
+  - Always answers `204`, whether or not the account exists. Mail is sent after the response.
+  - A new link invalidates the previous one.
+  - At most 5 emails per address per hour; further requests still answer `204` but send nothing.
+  - `503 service_unavailable` when no mail backend is configured (`AIFP_MAIL_BACKEND`).
+- **`POST /auth/password/reset`.**
+  - `{token, new_password}` → `204`.
+  - The password policy is checked before the token is used, so a rejected password does not burn the link.
+  - Success revokes every session, clears a lockout and marks the email verified.
+  - An invalid, used or expired token (30 min) returns `422` on `body.token`.
+- **Email verification.**
+  - `register` (without an invitation) sends a verification link valid for 24 h.
+  - `POST /auth/email/verify {token}` → `204`.
+  - **Addition:** `POST /auth/email/verify/send` (user) sends a new link; older links stop working, and it is a no-op if the email is already verified (5/hour, `429`).
+  - Unverified accounts are not restricted in P1; the UI shows a banner.
+- **`POST /auth/register` with `invite_token`.**
+  - Works even when `AIFP_ALLOW_SIGNUP=false`.
+  - The `email` must equal the invited address (`422` on `body.email`).
+  - The account is created with a verified email, joins the inviting organization with the invited role, and gets no personal organization. `organization` in the response is the inviting one.
 
 ### 2.2 Organizations and members [P1]
 
@@ -325,6 +347,20 @@ Implementation notes (P1):
 | PATCH | `/orgs/{org_id}/members/{user_id}` | org:admin (owner to grant/revoke `owner`) | `{role}` |
 | DELETE | `/orgs/{org_id}/members/{user_id}` | org:admin, or self | Remove; the last owner cannot be removed (`409 conflict`) |
 
+Implementation notes (P1 slice 5: invitations):
+- **Who may invite whom.** Invitations follow the role-change rule (09 SC-07): admins invite `member`/`viewer`, only owners invite `owner`/`admin` (`403`).
+- **Creating.**
+  - An existing member's address returns `409`.
+  - A new invitation for the same address replaces the pending one; the old link stops working.
+  - At most 5 invitation emails per address per org per hour (`429`).
+  - `503` when no mail backend is configured.
+- **Shape.** `InvitationOut = {id, email, role, invited_by, expires_at, created_at}`. Emails are stored lower-cased. `GET` lists pending (unused, unexpired) invitations only; `DELETE` removes one.
+- **Accepting.**
+  - `POST /invitations/accept` requires the signed-in account's email to equal the invited address (`403` otherwise; the link stays valid for its owner).
+  - Joins with the invited role, marks the email verified, and returns `OrgWithRole`.
+  - Accepting again when already a member just uses up the link.
+- **Addition:** `POST /invitations/lookup {token}` (public, auth rate limit) returns `{organization_name, email, role, expires_at}` for the accept/sign-up screen and changes nothing. Invalid, used, revoked or expired tokens return `422` on `body.token`.
+
 ### 2.3 Personal API tokens [P1]
 
 | Method | Path | Role | Description |
@@ -332,6 +368,18 @@ Implementation notes (P1):
 | GET | `/auth/tokens` | user | List (prefix, scopes, org, last used) |
 | POST | `/auth/tokens` | user (session only) | `{name, organization_id, scopes: ["read","write"], expires_in_days: 90}` → `201 {…, "token": "aifp_pat_…"}`. **The token is shown once.** |
 | DELETE | `/auth/tokens/{token_id}` | user | Revoke |
+
+Implementation notes (P1 slice 6):
+- **Shape.** `ApiTokenOut = {id, name, token_prefix, scopes, organization: {id, name, slug}, expires_at, expired, last_used_at, last_used_ip, created_at}`. `POST` returns the same plus `token`, with `Cache-Control: no-store`. The token is `aifp_pat_` + 43 base64url characters; `token_prefix` is its first 15 characters.
+- **Creating.** `expires_in_days` is 1–90 and defaults to 30. `scopes` has 1–3 entries; duplicates are dropped and the broadest one applies. The caller must be a member of `organization_id` (`404` otherwise). At most 50 active tokens per user and organization (`409`).
+- **Listing and revoking.** `GET` lists unrevoked tokens, expired ones included (`expired: true`), newest first. With a session it covers every organization; with a token, only that token's organization. `DELETE` also accepts a token, which may revoke itself (CI clean-up); another user's, another organization's or an already revoked token is `404`. Revoked rows are kept, never deleted.
+- **Using a token.**
+  - Send it as `Authorization: Bearer …`; there is no CSRF or `Origin` check. A malformed header, or an unknown, expired or revoked token, answers `401` with `WWW-Authenticate: Bearer`. A request with a bad bearer token never falls back to the session cookie.
+  - A `read` token on `POST/PUT/PATCH/DELETE` answers `403`.
+  - Organization role caps are `read` → viewer, `write` → member, `admin` → none. Project roles derive from the uncapped membership and are then capped (an org admin's `write` token is `editor` on every project). Responses such as `my_role` and `GET /orgs` show the capped role.
+  - Without `organization_id`/`org_id`, `POST /projects` and `GET /projects` use the token's organization instead of the user's default.
+  - Tokens are rejected with `403` on `/auth/*` session endpoints (`me`, `sessions`, `csrf`, `logout`, password and email routes), on `POST /auth/tokens`, `POST /orgs` and `POST /invitations/accept`.
+- **Audit.** `api_token.create` and `api_token.revoke`. Every audited action taken with a token records `actor_type = 'api_token'`, `actor_id` = token id and `details.user_id`.
 
 ### 2.4 Dashboard and activity [P1 skeleton, P4 complete]
 
@@ -424,6 +472,12 @@ Agents and LLM context only ever see `NAME=«secret: set»`. Exports include the
 
 Per-file rejections inside a multi-file upload don't fail the request. The affected item is returned with `status: "rejected"` and `error` (problem detail).
 
+Implementation notes (P1):
+- **Rejected items** have the shape `{"id": null, "filename", "size_bytes", "status": "rejected", "error": <problem>}` and are not stored. Codes: `unsupported_media_type` (unknown type, or extension disagreeing with content), `payload_too_large`, `upload_rejected` with `context.reason` (`polyglot`, `archive_unsafe`, `not_utf8`, `binary_text`, `corrupt`, `empty`), `duplicate_document` with `context.duplicate_of_id`, `quota_exceeded`, `rate_limited`. Whole-request errors stay errors: not multipart → `415`; no file, more than 20 files or an unknown `doc_kind` hint → `422`; body over 500 MiB → `413`.
+- **Allowed types** follow 09 SC-24, which is normative: GIF is accepted, and **SVG is not accepted** in v1 even though §1.10 lists it. Each accepted file is stored, its `document.uploaded` event is committed, and an `ingest_document` job is queued in the same per-file transaction.
+- **Ingestion lands in P4.** Until then documents stay `uploaded` and `/chunks` and `/reprocess` are not served. The worker only claims job types it has handlers for, so these jobs wait rather than being processed by a placeholder.
+- **Download** returns `302` to a presigned URL (≤ 5 min) when the object store can sign (S3, R2, MinIO). With the local store (dev/CI) the API streams the file itself. Both force `Content-Disposition: attachment` and `X-Content-Type-Options: nosniff`, and each download writes a `document.download` audit row.
+
 ### 2.8 Sources and repository import [P1 ZIP upload, P5 Git]
 
 | Method | Path | Role | Description |
@@ -496,6 +550,18 @@ POST /api/v1/projects/{project_id}/execute
 | GET | `/projects/{project_id}/tasks/{task_id}/artifacts` | proj:viewer | `task_artifacts` list; `GET …/artifacts/{artifact_id}` returns inline content or `302` download |
 | POST | `/projects/{project_id}/tasks/{task_id}/retry` | proj:editor | Only from `failed` / `blocked`. Grants one extra attempt (`max_attempts + 1` cap, 05). Optional `{tier_hint, note}` passed to the agent → `202` |
 | POST | `/projects/{project_id}/tasks/{task_id}/skip` | proj:maintainer | Only non-mandatory tasks, or mandatory ones with `{force: true, reason}`. Marks `skipped`, records the impact on requirement coverage |
+
+**Implementation notes (P3 slice 1).**
+- **Implemented:** `GET /runs` (filters `kind`, `status`; newest first; `limit` ≤ 100), `GET /runs/{id}`, `GET /runs/{id}/plan`, `POST …/cancel`, `…/pause` (`{"mode": "soft"|"now"}`), `…/resume`, `GET /tasks` (filters `run_id`, `status`, `role`), `GET /tasks/{id}` and `POST /tasks/{id}/retry`.
+- **Not yet:** `/timeline`, task `diff`, `artifacts` and `skip`. Runs are started by the planner slice (E3.10).
+- **Responses.**
+  - Control endpoints return `202` with the current resource. The orchestrator applies the request on its next tick.
+  - Plan edges are `{from, to, kind}`, plan nodes come in plan order, and `checkpoints`/`notes` come from the validated plan.
+  - Task detail lists `depends_on` task ids; `attempts` stays empty until agent executions exist.
+- **Retry.** It is only allowed from `failed`/`blocked` while the run is not terminal. It grants one more attempt when none are left (at most 10), clears the stagnation fingerprint, stores `note` in the task spec (`retry_note`) and reopens dependents that were blocked by this task.
+- **Resume.** It is allowed from `paused` and `budget_exhausted`; resuming a `failed` run comes later.
+- **Errors.** `409 invalid_state_transition` for a disallowed control action; `409 run_already_active` from run creation.
+- **Permissions.** Reads need `project:view`. Control actions need `project:control_run` (editor or maintainer).
 
 ### 2.12 Agents and agent executions [P3]
 
@@ -723,7 +789,28 @@ GET /api/v1/projects/{project_id}/cost
   "per_unit": { "cost_per_completed_task_usd": "0.418000", "cost_per_implemented_requirement_usd": "0.287000" },
   "trend": [{ "day": "2026-11-01", "cost_usd": "6.100000" }] }
 ```
-`cache.hit_ratio` = `cache_read_input_tokens / (input_tokens + cache_read_input_tokens + cache_write_input_tokens)`. `estimated_savings_usd` = Σ cache_read tokens × (input price − cache read price). Both formulas are defined in 07.
+`cache.hit_ratio` = `cache_read_input_tokens / (input_tokens + cache_read_input_tokens + cache_write_input_tokens)`. `estimated_savings_usd` is the cache-read saving net of the cache-write premium, as defined in 07 §11.2.
+
+**Implementation notes (P2 slice 3).**
+- **Implemented:** the `budget` routes. `/usage` and `/cost` arrive with the analytics slice (E2.10).
+- **Shape.** `BudgetOut = {id, scope, period, period_start, limit_usd, limit_tokens, policy, warn_threshold_pct, spent_usd, reserved_usd, remaining_usd, spent_tokens, reserved_tokens, last_warned_pct, exhausted_at, updated_at}`. Money is a six-place decimal string; a `null` limit means no limit.
+- **Creation.** A budget is created with the 07 §7.1 defaults the first time it is read or used.
+- **Project `PUT`.** Needs `proj:maintainer`; honours `If-Match` (ETag). `limit_usd: null` removes the limit.
+- **Organization budget.** It is the current month's row. `PUT` needs `org:owner` (an admin gets `403`) and does not accept `limit_tokens`.
+- **Limits.** A limit below `spent_usd` is `422` (`errors[].loc = ["body", "limit_usd"]`, `type: below_spent`). Changing a limit lifts `exhausted_at` when spend is under it and re-arms warnings. Changes are audited as `budget.update`.
+
+**Implementation notes (P2 slice 4).**
+- **Implemented:** `GET /projects/{id}/usage`, `GET /projects/{id}/cost` and `GET /orgs/{id}/usage`.
+- **Usage shape.** `UsageReportOut = {group_by, from, to, groups[], totals}`. Each group is `{key, label, calls, failed_calls, input_tokens, output_tokens, cache_read_input_tokens, cache_write_input_tokens, cost_usd, failed_cost_usd, cache_hit_ratio}`. `label` is the model id for `group_by=model` and the project name for `group_by=project`. Groups are sorted by cost, highest first.
+- **Parameters.** `from`/`to` are UTC dates and `to` is inclusive. The default is the last 30 days and the maximum is 366 days. A bad range is `422` with `loc = ["query", "from"]`. The project default is `group_by=model`; the organization default is `group_by=project`, and `task` is not offered there (rollups have no task grain).
+- **Sources.** Project reports read `model_usage` live. The organization report reads the minute rollups, so it can lag by up to a minute.
+- **Permissions.** Project reports need `project:view_costs` (every project role). The organization report needs `org:view_costs`, which the permission matrix gives to owners and admins only. That is stricter than the `org:viewer` in the table above; the matrix wins.
+- **Cost shape.**
+  - `spent_usd`, `reserved_usd` and `budget` come from the project budget row. `budget.warned_at` is reported as `last_warned_pct`.
+  - `estimate` and `per_unit` are `null` until runs exist (P3/P4).
+  - `by_model[]` also carries `model_config_id`.
+  - `trend` has one point per UTC day for the last 30 days, zeros included.
+- **Savings.** `estimated_savings_usd` uses the 07 §11.2 formula, including the cache-write premium, at each model's base list rates.
 
 ### 2.22 Models: providers, credentials, registry, routing [P1 providers/credentials, P2 registry/routing]
 
@@ -748,6 +835,60 @@ GET /api/v1/projects/{project_id}/cost
 | POST | `/orgs/{org_id}/routing-policy/simulate` | org:viewer | `{task_type, role, context_tokens, requires: {vision: false}, budget_remaining_usd}` → selected `(model, tier, effort)` + every candidate with eligibility reasons |
 | GET / PUT | `/projects/{project_id}/routing-policy` | proj:viewer / proj:maintainer | Project override (subset of rules, e.g. `max_tier`, `ai_mode`) |
 | GET | `/orgs/{org_id}/models/usage` | org:viewer | Usage grouped by model (alias of `/orgs/{org_id}/usage?group_by=model`) |
+
+**Implementation notes (P1 slice 3: providers and credentials).**
+- **Extra route.** `GET /orgs/{org_id}/models/providers/{provider_id}` (org:viewer) returns one provider with an `ETag`. `PATCH` accepts `If-Match` (`412` on mismatch).
+- **Provider shape.** `{id, scope, kind, name, base_url, is_internal_endpoint, status, config, connection_status, credential_id, last_tested_at, created_at, updated_at}`.
+  - `connection_status` comes from the org's own credential for that provider: `not_configured` (no credential), `untested` (saved, no verdict yet), `connected`, `invalid_key`, `unreachable`. `untested` is an addition to FR-LLM-02.
+  - Platform providers (`scope: platform`) are listed for every org. `PATCH`/`DELETE` on them return `403`. An org may still add its own credential to one.
+- **Provider request rules.**
+  - `POST` takes `is_internal_endpoint` (default `false`; needs `AIFP_ALLOW_PRIVATE_PROVIDER_URLS=true`, else `422`).
+  - `base_url` failing 09 SC-29/SC-42 returns `422 validation_failed` with `errors[].type = url_rejected.<reason>` (`scheme`, `credentials_in_url`, `query_or_fragment`, `ip_literal`, `private_address`, `unresolvable`, `malformed`, `too_long`). It is not `git_url_rejected`: that code is for Git sources.
+  - `config` is `{api_version?, region?, timeout_s?, default_headers?}`; credential-like header names (`Authorization`, `x-api-key`, …) return `422`.
+  - Changing `base_url` resets the org's credential for that provider to `untested`.
+  - Deleting a provider is a hard delete that also removes its credential.
+- **Credential shape.** `{id, provider_id, label, fingerprint, status, connection_status, last_tested_at, last_error, last_latency_ms, created_by, created_at, rotated_at}`.
+  - `last_error` is `{outcome, code, message, http_status}` with fixed messages; provider text is never relayed.
+  - `api_key` is 20–1024 printable ASCII characters, `writeOnly`.
+- **Credential behaviour.**
+  - Each org has one credential per provider: a second `POST` returns `409 conflict` with `context.credential_id`; use `rotate` instead.
+  - Create and rotate queue a test automatically for testable kinds.
+  - Credential routes need `org:admin` (`org:manage_providers`); listing providers needs `org:viewer`.
+- **`POST …/test`.**
+  - Responses:
+    - `200` with a verdict: `status: "valid"|"invalid"|"unreachable"`, plus `connection_status`, `latency_ms`, `error` and `tested_at`.
+    - `202` with `status: "pending"` when no worker answered within 20 s; the verdict still arrives on the credential.
+    - `501 not_implemented` for kinds without a P1 test (everything except `anthropic`).
+    - `503 service_unavailable` if the worker could not run the job (e.g. no `AIFP_MASTER_KEY`).
+  - `unreachable` covers network errors, timeouts, `429`, `5xx` and unexpected answers. It leaves the credential `status` unchanged.
+  - Rate limit: 10 tests per minute per organization (`429` + `Retry-After`).
+  - `401`/`403` from the provider mean `invalid`.
+- **Not yet configured.** Without `AIFP_MASTER_PUBLIC_KEY` (local/ci only), credential create and rotate return `503 service_unavailable`.
+
+**Implementation notes (P2 slice 2: registry and routing policies).**
+- **Model shape.**
+  - `ModelOut = {id, scope: platform|organization, provider: {id, kind, name, scope}, model_id, display_name, tier_eligibility, max_input_tokens, max_output_tokens, pricing_kind, pricing_status, prices: {input, output, cache_read, cache_write_5m, cache_write_1h}, price_derived[], price_tiers[], batch_discount, infra_cost_per_hour, infra_cost_per_mtok, pricing_source_url, pricing_verified_at, pricing_verified_by, capabilities, effort_levels_allowed, requires_retention_days, availability_status, priority, enabled, created_at, updated_at}`.
+  - Money is a decimal string with six places (`"4.000000"`); requests accept numbers or strings.
+  - `pricing_status` reads `stale` 90 days after verification.
+- **Extra route.** `GET /orgs/{org_id}/models/{model_config_id}` (org:viewer) returns one model with an `ETag`. `PATCH` accepts `If-Match` (`412` on mismatch).
+- **Scope.**
+  - Organization routes write only organization rows; `PATCH`/`verify-pricing` on a platform row answer `403`.
+  - `POST` needs a provider the organization can see (`404` otherwise). It starts the model disabled and `unverified`, with conservative capabilities unless the adapter knows the model. A second configuration for the same `(provider, model_id)` is `409`.
+  - `capabilities` accepts only `ProviderCapabilities` fields (`422` otherwise).
+- **Pricing.**
+  - `verify-pricing` requires `confirm: true`, an `https` `source_url`, and input and output prices for `api` models.
+  - It replaces all five prices: an omitted price becomes `null`, which the cost engine prices conservatively. It also clears `price_derived` and records the verifier.
+  - It does not run the onboarding suite yet.
+  - Enabling an `unverified` model is `409 pricing_unverified`.
+- **Routing policy.**
+  - `GET` answers `{scope, id, version, platform_version, rules, effective, updated_at, updated_by}`. `rules` are the organization's own overrides (empty when it has none); `effective` is the merged result. `ETag: "rp-v<version>"`.
+  - `PUT {rules}` (org:admin) stores a new version that replaces the previous one; it does not patch it. It honours `If-Match` (`412`) and answers `422` with `errors[].loc = ["body", "rules", …]` for unknown models (`unknown_model`), tier mismatches (`tier_ineligible`) and models that are disabled or unpriced (`pricing_unverified`). Unknown fields and task types are also `422`.
+  - `GET …/versions` (org:admin) lists every version, newest first.
+  - Project routes arrive with P3.
+- **`simulate`** (P2 slice 3, org:viewer) changes nothing.
+  - Body: `{task_type, complexity_score?, context_tokens?, attempt_no? (1-3), failure?, requires?: {tools, strict_tools, vision, pdf, structured_output}, budgets_enforced?, budget_remaining_usd?, budget_policy?}`.
+  - Answer: `{selected: {model_config_id, model_id, tier, effort, max_tokens, estimated_cost_usd, routing_reason, reason_codes[], fallback_chain[] (model ids)} | null, error: no_route_available | budget_denied | null, candidates: [{model_config_id, model_id, tier, eligible, reasons[], effort, estimated_cost_usd}]}`. The reasons vocabulary is in 06 §13.3.
+  - Circuit-breaker health is not reflected in the api.
 
 ### 2.23 Export [P4 basic `source_zip`, P9 all kinds]
 
@@ -792,6 +933,10 @@ Reports are unified over `migration_reports` and `task_artifacts` rows whose `ty
 | GET/POST/PATCH | `/admin/models/providers`, `/admin/models`, `/admin/models/{id}/verify-pricing` | platform | Platform-scope registry (same shapes as §2.22) |
 | GET/PUT | `/admin/routing-policy` | platform | Platform default routing policy |
 | GET | `/admin/usage` | platform | Cross-org usage and cost |
+
+**Implementation notes (P2 slice 2).**
+- Implemented: `GET /admin/models`, `PATCH /admin/models/{id}`, `POST /admin/models/{id}/verify-pricing` (same shapes as §2.22), `GET` and `PUT /admin/routing-policy` (`{id, version, seeded, rules, updated_at, updated_by}`; `rules` is the full platform rule set including the §6.4 `table`).
+- **Platform role.** Platform admin is re-read from `users.is_platform_admin` on every request. Browser sessions only: API tokens never carry it (`403`). Operators grant it with `python -m aifp.manage platform-admin <email>` (`just platform-admin`), which is audited as `actor_type = 'system'`. There is no API to grant it.
 
 ### 2.27 Internal endpoints (not public, not in the public OpenAPI)
 

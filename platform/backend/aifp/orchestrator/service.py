@@ -1,0 +1,524 @@
+"""Run and task operations (08 §A1 RunService, §A8, §A10-A11; 13 §2.10-2.11).
+
+Every function runs inside the caller's tenant transaction and emits its events there (03 §10).
+State changes go through the state machines in :mod:`aifp.orchestrator.states`; the orchestrator
+is woken with ``NOTIFY run_wakeup`` after commit.
+
+Attempt outcomes (the executor's contract, 08 §A8):
+
+- ``completed``: the task needs a ``merged_commit`` unless it owns no paths;
+- ``failed`` (counted): the same error fingerprint as the previous failure blocks the task
+  (``stagnation``); a non-retryable error or the last attempt fails it; otherwise it retries
+  after 10 s (before attempt 2) or 60 s (before attempt 3), plus up to 20% jitter;
+- ``infra`` (``provider_transient``, ``sandbox_unavailable``, ``worker_lost``): not counted;
+  backoff 5 s, 15 s, 45 s, 2 min, 5 min, then ``failed`` with ``infra_exhausted``;
+- ``waiting``: suspended on ``wait_reason``.
+
+Every outcome releases the task's file leases.
+"""
+
+from __future__ import annotations
+
+import random
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Any, Literal
+from uuid import UUID
+
+from sqlalchemy import func, select, text, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from aifp.core.errors import ProblemCode, conflict, not_found
+from aifp.core.ids import uuid7
+from aifp.events import service as events
+from aifp.jobs import queue
+from aifp.orchestrator.models import ExecutionRun, ExecutionTask, FileLease, TaskDependency
+from aifp.orchestrator.plan import ValidatedPlan
+from aifp.orchestrator.states import (
+    NON_TERMINAL_RUN,
+    REOPENABLE,
+    TERMINAL_TASK,
+    InvalidTransitionError,
+    RunStatus,
+    TaskStatus,
+    check_run_transition,
+    check_task_transition,
+)
+
+R, T = RunStatus, TaskStatus
+ORCHESTRATE_JOB = "run_orchestrate"
+TASK_EXECUTE_JOB = "task_execute"
+WAKEUP_CHANNEL = "run_wakeup"
+RETRY_BACKOFF_S = {2: 10.0, 3: 60.0}  # before counted attempt n
+INFRA_BACKOFF_S = (5.0, 15.0, 45.0, 120.0, 300.0)
+MAX_INFRA_RETRIES = len(INFRA_BACKOFF_S)
+_rng = random.Random()  # noqa: S311 - jitter, not security
+
+RunKind = Literal[
+    "analyze", "plan", "build", "feature", "modernize", "migrate", "test", "fix", "export"
+]
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _jitter(seconds: float) -> float:
+    return seconds * (1 + _rng.random() * 0.2)
+
+
+async def wake(session: AsyncSession, run_id: UUID) -> None:
+    """Delivered on commit; the orchestrator polls every 2 s anyway (08 §A6.3)."""
+    await session.execute(text("SELECT pg_notify(:c, :r)"), {"c": WAKEUP_CHANNEL, "r": str(run_id)})
+
+
+async def emit_run(session: AsyncSession, run: ExecutionRun, type_: str, **data: Any) -> None:
+    await events.emit(
+        session,
+        organization_id=run.organization_id,
+        project_id=run.project_id,
+        run_id=run.id,
+        type=type_,
+        data={"run_id": str(run.id), "run_no": run.run_no, **data},
+    )
+
+
+async def emit_task(
+    session: AsyncSession, task: ExecutionTask, old: str, new: str, reason: str | None = None
+) -> None:
+    data: dict[str, Any] = {"task_id": str(task.id), "key": task.task_key, "from": old, "to": new}
+    if reason:
+        data["reason"] = reason
+    await events.emit(
+        session,
+        organization_id=task.organization_id,
+        project_id=task.project_id,
+        run_id=task.run_id,
+        task_id=task.id,
+        type="task.status_changed",
+        data=data,
+    )
+
+
+async def set_run_status(
+    session: AsyncSession, run: ExecutionRun, new: RunStatus, *, now: datetime | None = None
+) -> None:
+    old = run.status
+    check_run_transition(old, new)
+    run.status = new.value
+    now = now or _now()
+    if new is R.RUNNING and run.started_at is None:
+        run.started_at = now
+    if new in {R.COMPLETED, R.FAILED, R.CANCELLED}:
+        run.completed_at = now
+        run.phase = None
+    await emit_run(session, run, "run.status_changed", **{"from": old, "to": new.value})
+
+
+async def set_task_status(
+    session: AsyncSession,
+    task: ExecutionTask,
+    new: TaskStatus,
+    *,
+    reason: str | None = None,
+    now: datetime | None = None,
+) -> None:
+    old = task.status
+    check_task_transition(old, new)
+    now = now or _now()
+    task.status = new.value
+    if new is not T.WAITING:
+        task.wait_reason = None
+    if new is not T.RETRYING:
+        task.retry_at = None
+    if new is T.BLOCKED or new is T.SKIPPED:
+        task.blocked_reason = reason
+    if new is T.RUNNING and task.started_at is None:
+        task.started_at = now
+    if new in TERMINAL_TASK:
+        task.completed_at = now
+    await emit_task(session, task, old, new.value, reason)
+
+
+async def release_leases(session: AsyncSession, task_ids: Sequence[UUID], now: datetime) -> None:
+    if task_ids:
+        await session.execute(
+            update(FileLease)
+            .where(FileLease.task_id.in_(task_ids), FileLease.released_at.is_(None))
+            .values(released_at=now)
+        )
+
+
+# --- runs -------------------------------------------------------------------------------------
+
+
+async def create_run(
+    session: AsyncSession,
+    *,
+    organization_id: UUID,
+    project_id: UUID,
+    kind: RunKind,
+    params: dict[str, Any] | None = None,
+    requested_by: UUID | None = None,
+    trigger: str = "user",
+    idempotency_key: str | None = None,
+) -> ExecutionRun:
+    """Allocate ``run_no`` under the project row lock; one non-terminal run per project (v1)."""
+    await session.execute(
+        text("SELECT id FROM projects WHERE id = :p FOR UPDATE"), {"p": project_id}
+    )
+    if idempotency_key is not None:
+        existing = await session.scalar(
+            select(ExecutionRun).where(
+                ExecutionRun.project_id == project_id,
+                ExecutionRun.idempotency_key == idempotency_key,
+            )
+        )
+        if existing is not None:
+            return existing
+    active = await session.scalar(
+        select(ExecutionRun.run_no).where(
+            ExecutionRun.project_id == project_id,
+            ExecutionRun.status.in_([s.value for s in NON_TERMINAL_RUN]),
+        )
+    )
+    if active is not None:
+        raise conflict(f"Run {active} is still active", ProblemCode.RUN_ALREADY_ACTIVE)
+    last = await session.scalar(
+        select(func.coalesce(func.max(ExecutionRun.run_no), 0)).where(
+            ExecutionRun.project_id == project_id
+        )
+    )
+    run_no = int(last or 0) + 1
+    run = ExecutionRun(
+        id=uuid7(),
+        organization_id=organization_id,
+        project_id=project_id,
+        run_no=run_no,
+        kind=kind,
+        status=R.QUEUED.value,
+        phase="planning",
+        trigger=trigger,
+        requested_by=requested_by,
+        params=params or {},
+        plan_version=0,
+        git_branch=f"aif/run/{run_no}",
+        idempotency_key=idempotency_key,
+        summary={},
+    )
+    session.add(run)
+    await session.flush()
+    await emit_run(session, run, "run.created", kind=kind, status=run.status)
+    await queue.enqueue(
+        session,
+        job_type=ORCHESTRATE_JOB,
+        payload={"run_id": str(run.id)},
+        organization_id=organization_id,
+        queue="orchestrator",
+        dedupe_key=str(run.id),
+        priority=60,
+    )
+    return run
+
+
+async def insert_plan(
+    session: AsyncSession, run: ExecutionRun, plan: ValidatedPlan
+) -> list[ExecutionTask]:
+    """Insert a validated graph, its edges and the plan snapshot in one transaction (08 §A5)."""
+    if run.status not in {R.QUEUED.value, R.RUNNING.value} or run.plan_version != 0:
+        raise conflict("This run already has a plan", ProblemCode.INVALID_STATE_TRANSITION)
+    by_key: dict[str, ExecutionTask] = {}
+    for seq, planned in enumerate(plan.tasks):
+        task = ExecutionTask(
+            id=uuid7(),
+            organization_id=run.organization_id,
+            project_id=run.project_id,
+            run_id=run.id,
+            task_key=planned.key,
+            role=planned.role,
+            task_type=planned.task_type,
+            inserted_cause="plan",
+            title=planned.title,
+            spec={"goal": planned.spec, "seq": seq},
+            requirement_keys=list(planned.requirements),
+            owned_paths=list(planned.owned_paths),
+            read_paths=list(planned.read_paths),
+            gates=list(planned.gates),
+            condition=planned.condition,
+            priority=planned.priority,
+            critical_path=plan.critical_path[planned.key],
+            estimate=planned.estimate.model_dump(exclude_none=True) if planned.estimate else None,
+            status=T.PENDING.value,
+        )
+        session.add(task)
+        by_key[planned.key] = task
+    await session.flush()
+    for edge in plan.edges:
+        session.add(
+            TaskDependency(
+                organization_id=run.organization_id,
+                project_id=run.project_id,
+                run_id=run.id,
+                task_id=by_key[edge.task].id,
+                depends_on_task_id=by_key[edge.depends_on].id,
+                kind=edge.kind,
+            )
+        )
+    run.plan = plan.snapshot()
+    run.plan_version = 1
+    await session.flush()
+    for task in by_key.values():
+        await events.emit(
+            session,
+            organization_id=run.organization_id,
+            project_id=run.project_id,
+            run_id=run.id,
+            task_id=task.id,
+            type="task.created",
+            data={
+                "task_id": str(task.id),
+                "key": task.task_key,
+                "role": task.role,
+                "cause": "plan",
+            },
+        )
+    await emit_run(session, run, "run.plan_ready", plan_version=1, tasks=len(by_key))
+    await wake(session, run.id)
+    return list(by_key.values())
+
+
+async def get_run(
+    session: AsyncSession, project_id: UUID, run_id: UUID, *, lock: bool = False
+) -> ExecutionRun:
+    query = select(ExecutionRun).where(
+        ExecutionRun.id == run_id, ExecutionRun.project_id == project_id
+    )
+    run = await session.scalar(query.with_for_update() if lock else query)
+    if run is None:
+        raise not_found()
+    return run
+
+
+async def request_cancel(
+    session: AsyncSession, run: ExecutionRun, reason: str | None = None
+) -> ExecutionRun:
+    if run.status not in {s.value for s in NON_TERMINAL_RUN}:
+        raise conflict(
+            f"A {run.status} run cannot be cancelled", ProblemCode.INVALID_STATE_TRANSITION
+        )
+    if run.cancel_requested_at is None:
+        run.cancel_requested_at = _now()
+        run.cancel_reason = (reason or "user")[:500]
+        await emit_run(session, run, "run.cancel_requested", reason=run.cancel_reason)
+        await _ensure_orchestrator(session, run)
+    return run
+
+
+async def request_pause(
+    session: AsyncSession, run: ExecutionRun, *, now_mode: bool = False
+) -> ExecutionRun:
+    if run.status != R.RUNNING.value or run.cancel_requested_at is not None:
+        raise conflict(f"A {run.status} run cannot be paused", ProblemCode.INVALID_STATE_TRANSITION)
+    if run.pause_requested_at is None:
+        run.pause_requested_at = _now()
+        run.pause_mode = "now" if now_mode else "soft"
+        run.paused_reason = "user"
+        await emit_run(session, run, "run.pause_requested", mode=run.pause_mode)
+        await wake(session, run.id)
+    return run
+
+
+async def resume(session: AsyncSession, run: ExecutionRun) -> ExecutionRun:
+    """``paused`` / ``budget_exhausted`` → ``running`` (08 §A11). Resuming a failed run is P3+."""
+    if run.status not in {R.PAUSED.value, R.BUDGET_EXHAUSTED.value}:
+        raise conflict(
+            f"A {run.status} run cannot be resumed", ProblemCode.INVALID_STATE_TRANSITION
+        )
+    run.pause_requested_at = None
+    run.pause_mode = None
+    run.paused_reason = None
+    await set_run_status(session, run, R.RUNNING)
+    await _ensure_orchestrator(session, run)
+    return run
+
+
+async def _ensure_orchestrator(session: AsyncSession, run: ExecutionRun) -> None:
+    """A suspended run has no orchestrator job; one is (re)enqueued, deduplicated per run."""
+    await queue.enqueue(
+        session,
+        job_type=ORCHESTRATE_JOB,
+        payload={"run_id": str(run.id)},
+        organization_id=run.organization_id,
+        queue="orchestrator",
+        dedupe_key=str(run.id),
+        priority=60,
+    )
+    await wake(session, run.id)
+
+
+# --- tasks ------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class AttemptOutcome:
+    kind: Literal["completed", "failed", "infra", "waiting"]
+    merged_commit: str | None = None
+    result: dict[str, Any] | None = None
+    error_class: str | None = None
+    error: dict[str, Any] | None = None
+    fingerprint: str | None = None
+    retryable: bool = True
+    wait_reason: (
+        Literal["human_input", "approval", "change_request", "provider_unavailable"] | None
+    ) = None
+
+
+async def get_task(
+    session: AsyncSession, project_id: UUID, task_id: UUID, *, lock: bool = False
+) -> ExecutionTask:
+    query = select(ExecutionTask).where(
+        ExecutionTask.id == task_id, ExecutionTask.project_id == project_id
+    )
+    task = await session.scalar(query.with_for_update() if lock else query)
+    if task is None:
+        raise not_found()
+    return task
+
+
+async def record_outcome(
+    session: AsyncSession,
+    task: ExecutionTask,
+    outcome: AttemptOutcome,
+    *,
+    now: datetime | None = None,
+) -> ExecutionTask:
+    """Apply one attempt's outcome to a running task (the TaskExecutor's contract, 08 §A8)."""
+    now = now or _now()
+    if task.status != T.RUNNING.value:
+        raise InvalidTransitionError("task", task.status, f"outcome:{outcome.kind}")
+    if outcome.error is not None:
+        task.last_error = {**outcome.error, "error_class": outcome.error_class}
+    if outcome.kind == "completed":
+        task.merged_commit = outcome.merged_commit or task.merged_commit
+        if task.owned_paths and task.merged_commit is None:
+            msg = "a task that owns paths completes only with its merge commit (08 §A14)"
+            raise ValueError(msg)
+        task.result = outcome.result
+        await set_task_status(session, task, T.COMPLETED, now=now)
+    elif outcome.kind == "waiting":
+        await set_task_status(session, task, T.WAITING, now=now)
+        task.wait_reason = outcome.wait_reason or "human_input"
+    elif outcome.kind == "infra":
+        task.attempt_count = max(0, task.attempt_count - 1)  # infra failures are not counted
+        task.infra_retry_count += 1
+        if task.infra_retry_count > MAX_INFRA_RETRIES:
+            task.last_error = {**(task.last_error or {}), "error_class": "infra_exhausted"}
+            await set_task_status(session, task, T.FAILED, reason="infra_exhausted", now=now)
+        else:
+            await set_task_status(session, task, T.RETRYING, now=now)
+            delay = INFRA_BACKOFF_S[task.infra_retry_count - 1]
+            task.retry_at = now + timedelta(seconds=_jitter(delay))
+    else:
+        stagnated = (
+            outcome.fingerprint is not None and outcome.fingerprint == task.error_fingerprint
+        )
+        task.error_fingerprint = outcome.fingerprint
+        if stagnated:
+            await set_task_status(session, task, T.BLOCKED, reason="stagnation", now=now)
+        elif not outcome.retryable or task.attempt_count >= task.max_attempts:
+            await set_task_status(session, task, T.FAILED, reason=outcome.error_class, now=now)
+        else:
+            await set_task_status(session, task, T.RETRYING, now=now)
+            delay = RETRY_BACKOFF_S.get(task.attempt_count + 1, 60.0)
+            task.retry_at = now + timedelta(seconds=_jitter(delay))
+    await release_leases(session, [task.id], now)
+    await session.flush()
+    await wake(session, task.run_id)
+    return task
+
+
+async def answer_wait(session: AsyncSession, task: ExecutionTask) -> ExecutionTask:
+    """A question was answered, an approval granted or a change merged: ``waiting → ready``."""
+    await set_task_status(session, task, T.READY)
+    await session.flush()
+    await wake(session, task.run_id)
+    return task
+
+
+async def retry_task(
+    session: AsyncSession,
+    task: ExecutionTask,
+    *,
+    tier_hint: str | None = None,
+    note: str | None = None,
+) -> ExecutionTask:
+    """Manual retry (13 §2.11): reopen a failed/blocked task with one extra attempt.
+
+    Dependents blocked because of it (transitively) go back to ``pending`` so the next tick
+    re-evaluates them. The run must not be terminal.
+    """
+    run = await session.scalar(
+        select(ExecutionRun).where(ExecutionRun.id == task.run_id).with_for_update()
+    )
+    assert run is not None
+    if run.status not in {s.value for s in NON_TERMINAL_RUN}:
+        raise conflict(f"The run is {run.status}", ProblemCode.INVALID_STATE_TRANSITION)
+    if TaskStatus(task.status) not in REOPENABLE:
+        raise conflict(
+            f"Only failed or blocked tasks can be retried (this one is {task.status})",
+            ProblemCode.INVALID_STATE_TRANSITION,
+        )
+    if task.attempt_count >= task.max_attempts:
+        if task.max_attempts >= 10:
+            raise conflict("This task has no attempts left", ProblemCode.INVALID_STATE_TRANSITION)
+        task.max_attempts = task.attempt_count + 1
+    old = task.status
+    task.status = T.READY.value
+    task.blocked_reason = None
+    task.completed_at = None
+    task.error_fingerprint = None
+    if tier_hint is not None:
+        task.tier_hint = tier_hint
+    if note:
+        task.spec = {**task.spec, "retry_note": note[:2000]}
+    await emit_task(session, task, old, T.READY.value, "manual_retry")
+    await _unblock_dependents(session, task)
+    await session.flush()
+    await wake(session, task.run_id)
+    return task
+
+
+async def _unblock_dependents(session: AsyncSession, task: ExecutionTask) -> None:
+    edges = list(
+        await session.execute(
+            select(TaskDependency.task_id, TaskDependency.depends_on_task_id).where(
+                TaskDependency.run_id == task.run_id, TaskDependency.kind == "hard"
+            )
+        )
+    )
+    tasks = {
+        t.id: t
+        for t in await session.scalars(
+            select(ExecutionTask)
+            .where(ExecutionTask.run_id == task.run_id)
+            .order_by(ExecutionTask.created_at, ExecutionTask.id)  # the tick's lock order
+            .with_for_update()
+        )
+    }
+    frontier, seen = [task.id], {task.id}
+    while frontier:
+        current = tasks[frontier.pop()]
+        for dependent_id, upstream in edges:
+            dependent = tasks[dependent_id]
+            if upstream != current.id or dependent_id in seen:
+                continue
+            reason = dependent.blocked_reason or ""
+            if dependent.status == T.BLOCKED.value and reason.endswith(f":{current.task_key}"):
+                seen.add(dependent_id)
+                frontier.append(dependent_id)
+                old = dependent.status
+                dependent.status = T.PENDING.value
+                dependent.blocked_reason = None
+                dependent.completed_at = None
+                await emit_task(session, dependent, old, T.PENDING.value, "upstream_retried")

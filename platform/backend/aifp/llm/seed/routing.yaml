@@ -1,0 +1,54 @@
+# Platform default routing policy (06 §6.4, §9). Loaded by `python -m aifp.manage seed` as the
+# active platform `routing_policies` row (version 1) when none exists. Organizations override
+# parts of it (PUT /orgs/{org_id}/routing-policy); later changes come from routing evaluations
+# through a reviewed PR (06 §10), never automatically.
+schema_version: 1
+name: Platform default
+
+rules:
+  allowed_providers: [anthropic, openai, gemini, openai_compatible]
+  zdr_required: false
+  local_only: false
+  max_effort: max
+  disabled_models: []
+  task_overrides: {}
+  tier_models: {}
+  # §6.8: only these may be re-selected one tier down under policy downgrade_tier.
+  downgradable_task_types:
+    [implement_backend, implement_frontend, generate_tests, generate_docs, generate_devops]
+  never_downgrade: [security_review, design_architecture, extract_app_model]
+  batch_eligible: [extract_metadata, summarize_document, summarize_module]
+  # Any task_type missing from the table: t2_balanced / medium (+ routing.unmapped_task_type).
+  fallback: { tier: t2_balanced, effort: medium, max_tokens: 16000 }
+  # effort per complexity band: [low, medium, high] (06 §6.3)
+  table:
+    classify_input: { role: orchestrator, tier: t1_light, effort: [low, low, medium], max_tokens: 2000 }
+    extract_metadata: { role: requirements_analyst, tier: t1_light, effort: [low, low, medium], max_tokens: 4000 }
+    triage_files: { role: research, tier: t1_light, effort: [low, low, low], max_tokens: 4000 }
+    summarize_document: { role: requirements_analyst, tier: t1_light, effort: [low, medium, medium], max_tokens: 8000 }
+    summarize_module: { role: documentation, tier: t1_light, effort: [low, medium, medium], max_tokens: 4000 }
+    extract_requirements: { role: requirements_analyst, tier: t2_balanced, effort: [medium, medium, high], max_tokens: 16000 }
+    unify_spec: { role: requirements_analyst, tier: t2_balanced, effort: [medium, high, high], max_tokens: 32000 }
+    research_stack: { role: research, tier: t2_balanced, effort: [low, medium, high], max_tokens: 8000 }
+    design_architecture: { role: architect, tier: t3_reasoning, effort: [medium, high, xhigh], max_tokens: 32000 }
+    design_database: { role: database, tier: t2_balanced, effort: [medium, high, high], max_tokens: 32000 }
+    design_ui: { role: uiux, tier: t2_balanced, effort: [medium, medium, high], max_tokens: 16000 }
+    generate_task_graph: { role: orchestrator, tier: t3_reasoning, effort: [medium, medium, high], max_tokens: 32000 }
+    implement_backend: { role: backend_dev, tier: t2_balanced, effort: [medium, medium, high], max_tokens: 32000 }
+    implement_frontend: { role: frontend_dev, tier: t2_balanced, effort: [medium, medium, high], max_tokens: 32000 }
+    implement_db_migration: { role: database, tier: t2_balanced, effort: [low, medium, high], max_tokens: 16000 }
+    integrate: { role: integrator, tier: t2_balanced, effort: [medium, high, high], max_tokens: 32000 }
+    generate_tests: { role: testing, tier: t2_balanced, effort: [low, medium, medium], max_tokens: 32000 }
+    debug_failure: { role: debugging, tier: t2_balanced, effort: [medium, high, high], max_tokens: 32000 }
+    review_code: { role: code_review, tier: t2_balanced, effort: [medium, medium, high], max_tokens: 16000 }
+    security_review: { role: security, tier: t3_reasoning, effort: [medium, high, high], max_tokens: 16000 }
+    generate_devops: { role: devops, tier: t2_balanced, effort: [low, low, medium], max_tokens: 16000 }
+    generate_docs: { role: documentation, tier: t2_balanced, effort: [low, low, medium], max_tokens: 16000 }
+    analyze_repository: { role: research, tier: t2_balanced, effort: [medium, medium, high], max_tokens: 16000 }
+    extract_app_model: { role: migration, tier: t3_reasoning, effort: [medium, high, xhigh], max_tokens: 32000 }
+    migrate_module: { role: migration, tier: t2_balanced, effort: [medium, high, high], max_tokens: 32000 }
+    equivalence_triage: { role: migration, tier: t2_balanced, effort: [medium, medium, high], max_tokens: 16000 }
+    impact_analysis: { role: architect, tier: t2_balanced, effort: [medium, high, high], max_tokens: 16000 }
+    failure_triage: { role: orchestrator, tier: t2_balanced, effort: [low, medium, medium], max_tokens: 4000 }
+    scaffold: { role: integrator, tier: t1_light, effort: [low, low, medium], max_tokens: 8000 }
+    final_validation: { role: orchestrator, tier: t1_light, effort: [low, low, low], max_tokens: 4000 }

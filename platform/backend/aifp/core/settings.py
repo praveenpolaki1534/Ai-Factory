@@ -9,6 +9,7 @@ every one of them (checked in CI).
 from __future__ import annotations
 
 import os
+import tempfile
 from collections.abc import Mapping
 from enum import StrEnum
 from functools import lru_cache
@@ -40,6 +41,23 @@ class Environment(StrEnum):
 class LogFormat(StrEnum):
     JSON = "json"
     CONSOLE = "console"
+
+
+class ObjectStoreKind(StrEnum):
+    LOCAL = "local"
+    S3 = "s3"
+
+
+class MailBackend(StrEnum):
+    CONSOLE = "console"
+    SMTP = "smtp"
+    DISABLED = "disabled"
+
+
+class SmtpSecurity(StrEnum):
+    STARTTLS = "starttls"
+    TLS = "tls"
+    NONE = "none"
 
 
 def _is_secret(field: FieldInfo) -> bool:
@@ -114,11 +132,83 @@ class Settings(BaseSettings):
     allow_signup: bool = False
     rate_limit_login_per_min: int = Field(default=10, ge=1, le=10_000)
 
+    # --- workspaces (03 §9, 08 §A15, 09 SC-11) ---
+    # Git workspaces: {root}/{org_id}/{project_id}/{repo,worktrees}. Worker and sandbox-runner only.
+    workspace_root: str = "/srv/aifp/workspaces"
+
+    # --- object store (ADR-014, 12 §8) ---
+    object_store: ObjectStoreKind = ObjectStoreKind.LOCAL
+    object_store_local_root: str = "/srv/aifp/objects"
+    s3_endpoint: str | None = None
+    # Browser-reachable endpoint for presigned download URLs when it differs from s3_endpoint
+    # (dev: http://localhost:9000 while the api reaches MinIO as http://minio:9000).
+    s3_public_endpoint: str | None = None
+    s3_region: str = "us-east-1"
+    s3_bucket: str | None = None
+    s3_access_key_id: SecretStr | None = None
+    s3_secret_access_key: SecretStr | None = None
+    signed_url_ttl_s: int = Field(default=900, ge=30, le=24 * 3600)
+
+    # --- uploads (13 §1.9-1.10, 09 SC-21/SC-24) ---
+    upload_max_mb: int = Field(default=50, ge=1, le=1024)
+    archive_max_mb: int = Field(default=200, ge=1, le=4096)
+    archive_max_uncompressed_mb: int = Field(default=2048, ge=1, le=65536)
+    archive_max_entries: int = Field(default=50_000, ge=1, le=1_000_000)
+    archive_max_ratio: int = Field(default=100, ge=2, le=10_000)
+    project_documents_quota_gb: int = Field(default=2, ge=1, le=1024)
+    org_storage_quota_gb: int = Field(default=5, ge=1, le=10_240)
+    rate_limit_uploads_per_hour: int = Field(default=200, ge=1, le=100_000)
+
+    # --- worker and job queue (03 §5, 05 §4.9, 08 §A7) ---
+    # aifp_system role (BYPASSRLS, 05 §2): job claim/lease/reap only; small separate pool.
+    database_system_url: SecretStr | None = None
+    worker_concurrency: int = Field(default=8, ge=1, le=256)
+    job_lease_s: int = Field(default=60, ge=5, le=3600)
+    heartbeat_s: int = Field(default=15, ge=1, le=600)
+
+    # --- sealed credentials (09 SC-14/SC-17, 12 §8-9) ---
+    # RSA-3072+ KEK. The api reads only the public key (seal); only the worker reads private keys
+    # (unseal). PEM text, or a path via the *_FILE variant (Docker secrets).
+    master_public_key: SecretStr | None = None
+    master_key: SecretStr | None = None
+    master_key_id: int = Field(default=1, ge=1, le=1_000_000)
+    # Previous private key (generation master_key_id - 1) while the re-wrap job runs (SC-17).
+    master_key_previous: SecretStr | None = None
+    # Self-hosted model endpoints on private addresses (Ollama, vLLM): opt-in, audited (SC-42).
+    allow_private_provider_urls: bool = False
+
+    # --- email (FR-IAM-02/05, 02 §11: console mailer in dev) ---
+    # console: .eml files in mail_outbox_dir (local/ci only); smtp: deliver; disabled: no mail.
+    # Unset: console in local/ci, disabled elsewhere (see `effective_mail_backend`).
+    mail_backend: MailBackend | None = None
+    mail_from: str = "AI Factory <no-reply@localhost>"
+    mail_outbox_dir: str = str(Path(tempfile.gettempdir()) / "aifp-mail-outbox")
+    smtp_host: str | None = None
+    smtp_port: int = Field(default=587, ge=1, le=65535)
+    smtp_username: str | None = None
+    smtp_password: SecretStr | None = None
+    smtp_security: SmtpSecurity = SmtpSecurity.STARTTLS
+
     @model_validator(mode="after")
     def _production_safety(self) -> Settings:
         # 12 §2: refuse unsafe combinations outside local/ci.
         if self.env not in {Environment.LOCAL, Environment.CI} and not self.cookie_secure:
             msg = f"AIFP_COOKIE_SECURE=false is not allowed when AIFP_ENV={self.env.value}"
+            raise ValueError(msg)
+        if self.heartbeat_s * 2 > self.job_lease_s:
+            msg = "AIFP_HEARTBEAT_S must be at most half of AIFP_JOB_LEASE_S"
+            raise ValueError(msg)
+        if self.object_store is ObjectStoreKind.S3 and not self.s3_bucket:
+            msg = "AIFP_S3_BUCKET is required when AIFP_OBJECT_STORE=s3"
+            raise ValueError(msg)
+        if not self.is_dev_like and self.mail_backend is MailBackend.CONSOLE:
+            msg = f"AIFP_MAIL_BACKEND=console is not allowed when AIFP_ENV={self.env.value}"
+            raise ValueError(msg)
+        if self.mail_backend is MailBackend.SMTP and not self.smtp_host:
+            msg = "AIFP_SMTP_HOST is required when AIFP_MAIL_BACKEND=smtp"
+            raise ValueError(msg)
+        if not self.is_dev_like and self.smtp_security is SmtpSecurity.NONE:
+            msg = f"AIFP_SMTP_SECURITY=none is not allowed when AIFP_ENV={self.env.value}"
             raise ValueError(msg)
         return self
 
@@ -140,6 +230,12 @@ class Settings(BaseSettings):
     @property
     def is_dev_like(self) -> bool:
         return self.env in {Environment.LOCAL, Environment.CI}
+
+    @property
+    def effective_mail_backend(self) -> MailBackend:
+        if self.mail_backend is not None:
+            return self.mail_backend
+        return MailBackend.CONSOLE if self.is_dev_like else MailBackend.DISABLED
 
 
 def known_env_keys() -> frozenset[str]:

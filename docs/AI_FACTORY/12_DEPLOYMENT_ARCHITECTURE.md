@@ -94,7 +94,8 @@ Compose networks take addresses from the first pool. Per-project networks (`/26`
 |---|---|---|---|---|---|---|
 | `postgres` | `pgvector/pgvector:pg16` (pin digest) | default | `127.0.0.1:5432` | `pg_isready` | `pgdata` | Init script creates roles `aifp_owner`, `aifp_app`, `aifp_readonly` (SC-09) |
 | `minio` | `minio/minio` (pin digest) | `server /data --console-address :9001` | `127.0.0.1:9000/9001` | `/minio/health/live` | `minio-data` | Dev/staging only when not using cloud S3 |
-| `migrate` | `aifp-backend` | `alembic upgrade head` | — | exit code | — | One-off; runs as `aifp_owner`; api/worker wait for completion |
+| `migrate` | `aifp-backend` | `alembic upgrade head` | — | exit code | — | One-off; runs as `aifp_owner`; `seed` waits for completion |
+| `seed` | `aifp-backend` | `python -m aifp.manage seed` | — | exit code | — | One-off after `migrate`; runs as `aifp_system`; inserts missing registry/routing rows only (05 §8); api/worker wait for completion |
 | `api` | `aifp-backend` | `uvicorn aifp.main_api:create_app --factory --host 0.0.0.0 --port 8000 --proxy-headers` | `127.0.0.1:8000` | `GET /readyz` (13 §1.13) | — | Stateless; 2 replicas in prod |
 | `worker` | `aifp-backend` | `python -m aifp.main_worker` | — | `aifp-worker healthcheck` (heartbeat age < 30 s) | `aifp-workspaces` | `stop_grace_period: 90s` |
 | `sandbox-runner` | `aifp-sandbox-runner` | `uvicorn sandbox_runner.app:app --port 8100` | not published | `GET /healthz` | `docker.sock`, `aifp-workspaces`, quota helper socket | Only container with the Docker socket |
@@ -176,7 +177,8 @@ services:
     command: ["uvicorn", "aifp.main_api:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--reload"]
     environment:
       <<: *backend-env
-    env_file: [./secrets.dev.env]            # AIFP_SESSION_SECRET, AIFP_MASTER_PUBLIC_KEY, AIFP_PREVIEW_SIGNING_KEY
+    env_file: [./secrets.dev.env]            # AIFP_SESSION_SECRET, AIFP_PREVIEW_SIGNING_KEY
+    secrets: [master_public_key]             # AIFP_MASTER_PUBLIC_KEY_FILE=/run/secrets/master_public_key
     volumes: ["../backend:/app"]
     ports: ["127.0.0.1:8000:8000"]
     depends_on:
@@ -193,7 +195,9 @@ services:
     environment:
       <<: *backend-env
       AIFP_WORKER_CONCURRENCY: "4"
-    env_file: [./secrets.dev.env]            # + AIFP_MASTER_KEY, AIFP_SANDBOX_RUNNER_HMAC_SECRET
+    env_file: [./secrets.dev.env]            # + AIFP_SANDBOX_RUNNER_HMAC_SECRET
+    secrets: [master_key, master_public_key] # AIFP_MASTER_KEY_FILE (+ public key for the pair check)
+    ulimits: { core: 0 }                     # 09 SC-16
     volumes:
       - "../backend:/app"
       - aifp-workspaces:/srv/aifp/workspaces
@@ -435,18 +439,24 @@ Settings are loaded with `pydantic-settings` (backend, sandbox-runner) and a zod
 | `AIFP_EMBEDDED_WORKER` | `0` | api | Run the worker loop in-process (dev only, 03 §5) |
 | `AIFP_DATABASE_URL` | — | api, worker | `aifp_app` role (RLS enforced) |
 | `AIFP_DATABASE_MIGRATION_URL` | — | migrate | `aifp_owner` role |
+| `AIFP_DATABASE_SYSTEM_URL` | — (secret) | worker | `aifp_system` role (BYPASSRLS, 05 §2): job claim, lease, reap and partition maintenance, reading sealed provider credentials to unseal them (always filtered by organization), the budget reservation reaper and the `token_usage` rollup only; small separate pool |
 | `AIFP_DB_POOL_SIZE` / `AIFP_DB_MAX_OVERFLOW` | `10` / `5` | api, worker | Per process |
 | `AIFP_SESSION_SECRET` | — (secret) | api | CSRF token HMAC (SC-04) |
 | `AIFP_SESSION_IDLE_TIMEOUT_MIN` / `AIFP_SESSION_ABSOLUTE_TIMEOUT_H` | `480` / `168` | api | SC-03 |
 | `AIFP_COOKIE_SECURE` | `true` | api | Must be `true` outside `local` |
 | `AIFP_MASTER_PUBLIC_KEY` | — | api | RSA-3072 public key (PEM) used to seal credentials (SC-14) |
 | `AIFP_MASTER_KEY` | — (secret) | worker | RSA-3072 private key (PEM) used to unseal (SC-14) |
-| `AIFP_MASTER_KEY_ID` / `AIFP_MASTER_KEY_PREVIOUS` | `1` / empty | api, worker | KEK version and previous private key during rotation |
+| `AIFP_MASTER_KEY_ID` / `AIFP_MASTER_KEY_PREVIOUS` | `1` / empty | api, worker | KEK version and previous private key during rotation. `…_PREVIOUS` is generation `ID - 1`, worker only. The api refuses to start with any private key outside local/ci, and requires the public key there |
+| `AIFP_MAIL_BACKEND` | `console` in local/ci, else `disabled` | api | `console` writes `.eml` files to `AIFP_MAIL_OUTBOX_DIR` (local/ci only; the dev stack mounts `platform/.local/mail-outbox`), `smtp` delivers, `disabled` makes reset/verify/invite answer `503` |
+| `AIFP_MAIL_FROM` / `AIFP_MAIL_OUTBOX_DIR` | `AI Factory <no-reply@localhost>` / `$TMP/aifp-mail-outbox` | api | Sender address; console outbox |
+| `AIFP_SMTP_HOST`, `AIFP_SMTP_PORT`, `AIFP_SMTP_USERNAME`, `AIFP_SMTP_PASSWORD` (secret), `AIFP_SMTP_SECURITY` | — / `587` / — / — / `starttls` | api | SMTP delivery. `starttls` or `tls`; `none` only in local/ci |
+| `AIFP_ALLOW_PRIVATE_PROVIDER_URLS` | `false` | api, worker | Allow providers marked `is_internal_endpoint` (self-hosted Ollama/vLLM) to use `http` and private addresses (09 SC-42) |
 | `AIFP_OBJECT_STORE` | `local` | api, worker | `local \| s3` (ADR-014) |
 | `AIFP_OBJECT_STORE_LOCAL_ROOT` | `/srv/aifp/objects` | api, worker | When `local` |
-| `AIFP_S3_ENDPOINT`, `AIFP_S3_REGION`, `AIFP_S3_BUCKET`, `AIFP_S3_ACCESS_KEY_ID`, `AIFP_S3_SECRET_ACCESS_KEY` | — | api, worker | S3-compatible store |
+| `AIFP_S3_ENDPOINT`, `AIFP_S3_REGION`, `AIFP_S3_BUCKET`, `AIFP_S3_ACCESS_KEY_ID`, `AIFP_S3_SECRET_ACCESS_KEY` | — | api, worker | S3-compatible store (SigV4, path-style). In `local`/`ci` the api creates a missing bucket at startup |
+| `AIFP_S3_PUBLIC_ENDPOINT` | = `AIFP_S3_ENDPOINT` | api | Browser-reachable endpoint used only to sign download URLs (dev: `http://localhost:9000` while the api reaches MinIO as `http://minio:9000`) |
 | `AIFP_SIGNED_URL_TTL_S` / `AIFP_EXPORT_URL_TTL_H` | `900` / `24` | api | Object downloads / exports (03 §9) |
-| `AIFP_WORKSPACE_ROOT` | `/srv/aifp/workspaces` | worker, sandbox-runner | Mount point of `aifp-workspaces` |
+| `AIFP_WORKSPACE_ROOT` | `/srv/aifp/workspaces` | worker, sandbox-runner | Mount point of `aifp-workspaces`. Used by `WorkspaceService` since P3 slice 2. Windows development hosts need a short path, because git worktrees hit the 260-character path limit |
 | `AIFP_WORKSPACE_VOLUME` | `aifp-workspaces` | sandbox-runner | Volume name for sandbox `volume-subpath` mounts |
 | `AIFP_WORKER_CONCURRENCY` | `8` | worker | Async job slots per process |
 | `AIFP_JOB_LEASE_S` / `AIFP_HEARTBEAT_S` | `60` / `15` | worker | Lease semantics defined in 08 |
@@ -470,7 +480,7 @@ Settings are loaded with `pydantic-settings` (backend, sandbox-runner) and a zod
 | `AIFP_PREVIEW_GATEWAY_PORT` / `AIFP_SANDBOX_RUNNER_ROUTES_URL` | `8200` / — | gateway | Route lookups via `sandbox_internal` |
 | `AIFP_LLM_PROVIDER_MODE` | `live` | worker | `live \| replay \| record` (tests, see 11) |
 | `AIFP_LLM_REPLAY_DIR` | — | worker | Replay fixtures |
-| `AIFP_MODEL_SEED_FILE` | `platform/backend/aifp/llm/seed/models.yaml` | migrate/worker | Model registry seed (format: 06) |
+| `AIFP_MODEL_SEED_FILE` | `platform/backend/aifp/llm/seed/models.yaml` | seed | Model registry seed (format: 06). *P2:* not read yet; `aifp.manage seed` uses the packaged files (`seed/models.yaml`, `seed/routing.yaml`) |
 | `AIFP_LLM_REQUEST_TIMEOUT_S` / `AIFP_LLM_MAX_RETRIES` | `600` / `3` | worker | Provider calls (06) |
 | `AIFP_BOOTSTRAP_ANTHROPIC_API_KEY` (and per-provider equivalents) | empty | worker | Imported once into `provider_credentials` for the bootstrap org at first start, then must be removed |
 | `AIFP_DEFAULT_PROJECT_BUDGET_USD` / `AIFP_DEFAULT_BUDGET_POLICY` / `AIFP_BUDGET_WARN_PCT` | `25` / `pause_for_approval` / `80` | worker, api | 00 §3.5 |
@@ -478,7 +488,8 @@ Settings are loaded with `pydantic-settings` (backend, sandbox-runner) and a zod
 | `AIFP_MAX_TASK_ATTEMPTS` / `AIFP_MAX_DEBUG_CYCLES` / `AIFP_MAX_TOOL_TURNS` | `3` / `3` / `40` | worker | 00 §3.5 |
 | `AIFP_RUN_MAX_WALLCLOCK_S` | `28800` | worker | 00 §3.5 |
 | `AIFP_UPLOAD_MAX_MB` / `AIFP_ARCHIVE_MAX_MB` / `AIFP_ARCHIVE_MAX_UNCOMPRESSED_MB` / `AIFP_ARCHIVE_MAX_ENTRIES` / `AIFP_ARCHIVE_MAX_RATIO` | `50` / `200` / `2048` / `50000` / `100` | api, worker | SC-24/25 |
-| `AIFP_ORG_STORAGE_QUOTA_GB` | `5` | api | SC-21 |
+| `AIFP_ORG_STORAGE_QUOTA_GB` / `AIFP_PROJECT_DOCUMENTS_QUOTA_GB` | `5` / `2` | api | SC-21; 13 §1.10 per-project document limit |
+| `AIFP_RATE_LIMIT_UPLOADS_PER_HOUR` | `200` | api | Files per project per hour (13 §1.9) |
 | `AIFP_GIT_ALLOWED_HOSTS` / `AIFP_GIT_MAX_REPO_MB` / `AIFP_GIT_CLONE_DEPTH` / `AIFP_GIT_CLONE_TIMEOUT_S` | `github.com,gitlab.com,bitbucket.org` / `2048` / `50` / `600` | worker | SC-29/30 |
 | `AIFP_RATE_LIMIT_LOGIN_PER_MIN` / `AIFP_RATE_LIMIT_API_PER_MIN` / `AIFP_MAX_CONCURRENT_RUNS_PER_ORG` | `10` / `600` / `3` | api, worker | SC-21 |
 | `AIFP_KILL_SWITCH_RUNS` | `false` | worker | 09 §9 containment |
@@ -496,7 +507,7 @@ Settings are loaded with `pydantic-settings` (backend, sandbox-runner) and a zod
 
 | Stage | Mechanism |
 |---|---|
-| Local dev | `platform/deploy/secrets.dev.env`, generated by `make dev-secrets` (gitignored). Never reused elsewhere |
+| Local dev | Generated by `just dev-secrets` (gitignored), never reused elsewhere: `platform/deploy/secrets.dev.env` (session secret) and `platform/deploy/secrets/master_key.pem` + `master_public_key.pem` (RSA-3072 KEK). Compose mounts the PEMs as file secrets: the api gets only the public key, the worker both (`AIFP_MASTER_*_FILE`) |
 | Staging/prod v1 | Docker Compose **secrets** (`secrets:` → `/run/secrets/<name>`) sourced from `/etc/aifp/secrets/*` (root:root, `0600`, encrypted disk). Services read `*_FILE` variants. Plain env files are allowed only with mode `0600` and never in the repo |
 | Later | KEK in a KMS (AWS KMS / GCP KMS / Vault Transit). `AIFP_MASTER_KEY` becomes a KMS key reference and unseal becomes a KMS decrypt call |
 
@@ -510,7 +521,7 @@ openssl pkey -in preview_signing_key.pem -pubout -out preview_verify_key.pem    
 openssl rand -base64 48   # AIFP_SESSION_SECRET, AIFP_SANDBOX_RUNNER_HMAC_SECRET (separate values)
 ```
 
-Distribution rule (least privilege): **api**: session secret, master *public* key, preview signing key, runner HMAC, DB `aifp_app`. **worker**: master *private* key, runner HMAC, DB `aifp_app`, S3 creds. **sandbox-runner**: runner HMAC, TLS cert. **preview-gateway**: preview verify keys, runner HMAC (route lookups). **migrate**: DB `aifp_owner` only. Rotation procedures: 09 SC-17.
+Distribution rule (least privilege): **api**: session secret, master *public* key, preview signing key, runner HMAC, DB `aifp_app`. **worker**: master *private* key, runner HMAC, DB `aifp_app`, S3 creds. **sandbox-runner**: runner HMAC, TLS cert. **preview-gateway**: preview verify keys, runner HMAC (route lookups). **migrate**: DB `aifp_owner` only. **seed**: DB `aifp_system` only. Rotation procedures: 09 SC-17.
 
 ## 10. Data operations
 
@@ -518,7 +529,7 @@ Distribution rule (least privilege): **api**: session secret, master *public* ke
 
 - **Roles and RLS:** created by `platform/deploy/postgres/init/01-roles.sql`. Extensions `citext`, `pg_trgm` and `vector` are created by the first Alembic migration as `aifp_owner` (05 §7). `pgcrypto` is not needed: ids are UUIDv7 generated in the application.
 - **Workstations without Docker** (01 §7): `just db-local-setup` installs PostgreSQL 16 + pgvector from conda-forge into the git-ignored `platform/.local/`, and `just test-integration-local` runs the integration suite against it on port 54329 with the same roles script. Development and tests only.
-- **Migrations on deploy:** the `migrate` one-off container runs `alembic upgrade head` before api/worker are updated. Migrations follow **expand → migrate → contract** across releases (§13). CI runs upgrade-from-previous-release and a one-step downgrade on a fresh database.
+- **Migrations on deploy:** the `migrate` one-off container runs `alembic upgrade head`, then the `seed` one-off inserts any missing registry/routing rows, before api/worker are updated. Migrations follow **expand → migrate → contract** across releases (§13). CI runs upgrade-from-previous-release and a one-step downgrade on a fresh database.
 - **Backups:**
   - Continuous WAL archiving with **wal-g** to the object store: `archive_mode=on`, `archive_timeout=60`, `archive_command='wal-g wal-push %p'`. Effective RPO ≤ ~1–2 min, target **≤ 15 min**.
   - Base backup nightly (`wal-g backup-push`). Retention: 7 daily + 4 weekly. WAL is retained to match the oldest base backup.

@@ -30,6 +30,7 @@ from aifp.core.errors import (
     problem,
 )
 from aifp.core.ids import uuid7
+from aifp.core.mailer import Email
 from aifp.core.security import (
     PasswordPolicyError,
     check_password_policy,
@@ -40,8 +41,15 @@ from aifp.core.security import (
 )
 from aifp.iam import audit
 from aifp.iam.audit import RequestMeta
-from aifp.iam.models import Organization, OrganizationMember, User, UserSession
-from aifp.iam.policy import OrgPermission, OrgRole, can_assign_org_role, org_can
+from aifp.iam.grants import TokenGrant, grant_for, scope_for
+from aifp.iam.models import ApiToken, Organization, OrganizationMember, User, UserSession
+from aifp.iam.policy import (
+    OrgPermission,
+    OrgRole,
+    can_assign_org_role,
+    cap_org_role,
+    org_can,
+)
 
 LOCKOUT_THRESHOLD = 5  # failed logins (13 §1.9)
 LOCKOUT_DURATION = timedelta(minutes=15)
@@ -68,10 +76,26 @@ class IssuedSession:
 
 
 @dataclass(frozen=True, slots=True)
-class Principal:
+class SessionPrincipal:
+    """A caller authenticated by a browser session cookie."""
+
     user_id: UUID
     session_id: UUID
     is_platform_admin: bool
+
+
+@dataclass(frozen=True, slots=True)
+class Principal:
+    """The caller of a route that accepts a browser session or a personal API token.
+
+    With a token, ``grant`` holds its organization and scope (also bound to the request's DB
+    session, :mod:`aifp.iam.grants`) and platform-admin rights are never granted.
+    """
+
+    user_id: UUID
+    is_platform_admin: bool
+    session_id: UUID | None = None
+    grant: TokenGrant | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,6 +109,22 @@ class LoginOutcome:
     user: User | None
     session: IssuedSession | None
     error: ProblemError | None
+    notice: Email | None = None  # lockout notification to send after the response
+
+
+def _lockout_notice(user: User) -> Email:
+    minutes = int(LOCKOUT_DURATION.total_seconds() // 60)
+    return Email(
+        to=user.email,
+        subject="Your AI Factory account was temporarily locked",
+        text=(
+            f"Hello {user.display_name},\n\n"
+            f"There were {LOCKOUT_THRESHOLD} failed sign-in attempts on your AI Factory account, "
+            f"so sign-in is blocked for {minutes} minutes.\n\n"
+            "If this was you, wait and try again. If it was not, reset your password from the "
+            'sign-in page ("Forgot your password?").\n'
+        ),
+    )
 
 
 def now_utc() -> datetime:
@@ -181,16 +221,34 @@ async def create_organization(
 
 
 async def memberships(session: AsyncSession, user_id: UUID) -> list[Membership]:
-    rows = await session.execute(
+    """The user's organizations; with an API token only the token's, at the capped role."""
+    query = (
         select(Organization, OrganizationMember.role)
         .join(OrganizationMember, OrganizationMember.organization_id == Organization.id)
         .where(OrganizationMember.user_id == user_id, Organization.deleted_at.is_(None))
         .order_by(Organization.name, Organization.id)
     )
-    return [Membership(organization=org, role=OrgRole(role)) for org, role in rows]
+    grant = grant_for(session, user_id)
+    if grant is not None:
+        query = query.where(Organization.id == grant.organization_id)
+    scope = grant.scope if grant is not None else None
+    result: list[Membership] = []
+    for org, role in await session.execute(query):
+        capped = cap_org_role(OrgRole(role), scope)
+        assert capped is not None
+        result.append(Membership(organization=org, role=capped))
+    return result
 
 
-async def org_role(session: AsyncSession, user_id: UUID, org_id: UUID) -> OrgRole | None:
+async def membership_role(session: AsyncSession, user_id: UUID, org_id: UUID) -> OrgRole | None:
+    """The stored membership role, uncapped. An API token hides every other organization.
+
+    Only for deriving project roles (which apply the scope cap themselves, 13 §1.3); permission
+    checks on the organization use :func:`org_role`.
+    """
+    grant = grant_for(session, user_id)
+    if grant is not None and grant.organization_id != org_id:
+        return None
     role = await session.scalar(
         select(OrganizationMember.role)
         .join(Organization, Organization.id == OrganizationMember.organization_id)
@@ -201,6 +259,12 @@ async def org_role(session: AsyncSession, user_id: UUID, org_id: UUID) -> OrgRol
         )
     )
     return OrgRole(role) if role else None
+
+
+async def org_role(session: AsyncSession, user_id: UUID, org_id: UUID) -> OrgRole | None:
+    """The role the user acts with in the organization: capped by an API token's scope."""
+    role = await membership_role(session, user_id, org_id)
+    return cap_org_role(role, scope_for(session, user_id))
 
 
 async def require_org(
@@ -339,6 +403,16 @@ async def remove_member(
     if target_role is OrgRole.OWNER and await _owner_count(session, org_id) <= 1:
         raise conflict("The last owner cannot be removed")
     await session.delete(member)
+    # Personal API tokens for this organization stop working with the membership (SC-03).
+    await session.execute(
+        update(ApiToken)
+        .where(
+            ApiToken.organization_id == org_id,
+            ApiToken.user_id == member_id,
+            ApiToken.revoked_at.is_(None),
+        )
+        .values(revoked_at=now_utc())
+    )
     await session.flush()
     await audit.record(
         session,
@@ -355,22 +429,22 @@ async def remove_member(
 # --- accounts and sessions -------------------------------------------------------------------
 
 
-async def register(
+async def create_user(
     session: AsyncSession,
     *,
     email: str,
     password: str,
     display_name: str,
-    organization_name: str | None,
     meta: RequestMeta,
-    policy: SessionPolicy,
-) -> tuple[User, Membership, IssuedSession]:
+    email_verified: bool = False,
+) -> User:
     normalized = _password_or_422(password)
     user = User(
         id=uuid7(),
         email=email.strip(),
         display_name=display_name.strip(),
         password_hash=hash_password(normalized),
+        email_verified_at=now_utc() if email_verified else None,
     )
     session.add(user)
     try:
@@ -384,6 +458,28 @@ async def register(
         actor_id=user.id,
         target_type="user",
         target_id=user.id,
+    )
+    return user
+
+
+async def issue_session(
+    session: AsyncSession, user_id: UUID, meta: RequestMeta, policy: SessionPolicy
+) -> IssuedSession:
+    return await _issue_session(session, user_id, meta, policy)
+
+
+async def register(
+    session: AsyncSession,
+    *,
+    email: str,
+    password: str,
+    display_name: str,
+    organization_name: str | None,
+    meta: RequestMeta,
+    policy: SessionPolicy,
+) -> tuple[User, Membership, IssuedSession]:
+    user = await create_user(
+        session, email=email, password=password, display_name=display_name, meta=meta
     )
     membership = await create_organization(
         session,
@@ -432,11 +528,13 @@ async def login(
 
     check = verify_password(user.password_hash if user else None, password)
     if user is None or not check.ok:
+        notice = None
         if user is not None:
             user.failed_login_count += 1
             if user.failed_login_count >= LOCKOUT_THRESHOLD:
                 user.locked_until = now + LOCKOUT_DURATION
                 user.failed_login_count = 0
+                notice = _lockout_notice(user)  # 09 SC-02: tell the owner
         await audit.record(
             session,
             action="auth.login_failed",
@@ -449,7 +547,7 @@ async def login(
         )
         await session.flush()
         error = problem(ProblemCode.UNAUTHENTICATED, 401, "Invalid email or password")
-        return LoginOutcome(user=None, session=None, error=error)
+        return LoginOutcome(user=None, session=None, error=error, notice=notice)
 
     user.failed_login_count = 0
     user.locked_until = None
@@ -470,7 +568,7 @@ async def login(
 
 async def resolve_session(
     session: AsyncSession, raw_token: str, policy: SessionPolicy
-) -> Principal | None:
+) -> SessionPrincipal | None:
     now = now_utc()
     row = await session.execute(
         select(UserSession, User.is_platform_admin)
@@ -493,12 +591,12 @@ async def resolve_session(
             now + policy.idle_timeout, user_session.absolute_expires_at
         )
         await session.flush()
-    return Principal(
+    return SessionPrincipal(
         user_id=user_session.user_id, session_id=user_session.id, is_platform_admin=is_admin
     )
 
 
-async def logout(session: AsyncSession, principal: Principal, meta: RequestMeta) -> None:
+async def logout(session: AsyncSession, principal: SessionPrincipal, meta: RequestMeta) -> None:
     await session.execute(
         update(UserSession)
         .where(UserSession.id == principal.session_id)
@@ -522,7 +620,11 @@ async def get_user(session: AsyncSession, user_id: UUID) -> User:
 
 
 async def update_me(
-    session: AsyncSession, *, principal: Principal, changes: dict[str, Any], meta: RequestMeta
+    session: AsyncSession,
+    *,
+    principal: SessionPrincipal,
+    changes: dict[str, Any],
+    meta: RequestMeta,
 ) -> User:
     user = await get_user(session, principal.user_id)
     if "display_name" in changes:
@@ -559,7 +661,7 @@ async def list_sessions(session: AsyncSession, user_id: UUID) -> list[UserSessio
 
 
 async def revoke_session(
-    session: AsyncSession, *, principal: Principal, session_id: UUID, meta: RequestMeta
+    session: AsyncSession, *, principal: SessionPrincipal, session_id: UUID, meta: RequestMeta
 ) -> None:
     result = await session.execute(
         update(UserSession)
@@ -585,7 +687,7 @@ async def revoke_session(
 async def change_password(
     session: AsyncSession,
     *,
-    principal: Principal,
+    principal: SessionPrincipal,
     current_password: str,
     new_password: str,
     meta: RequestMeta,

@@ -1,0 +1,305 @@
+"""ToolGateway: the enforcement pipeline for every agent tool call (04 §8.2).
+
+1. **Authorisation:** the tool is in the effective set (role allowlist ∩ task grants), else
+   ``permission_denied``.
+2. **Schema validation** of the input (pydantic, ``extra="forbid"``), else ``invalid_input``
+   with the validator's messages; the model may retry within the attempt.
+3. **Path policy** (04 §8.3): relative POSIX paths inside the worktree; protected paths are never
+   written and secret files (``.env``, keys) never read; ``.git`` is off limits.
+4. **Lease check** for write tools: each target path must be covered by this task's lease globs,
+   else ``lease_conflict`` naming the holder when another task leases it (08 §A7.2).
+5. **Limits** (04 §8.5): 200 calls per attempt, ``fs.delete`` ≤ 10, ``human.ask`` ≤ 1.
+6. **Execute:** file work runs in a thread; reads in one turn run concurrently, writes serially
+   in call order (:meth:`ToolGateway.call_many`).
+7. **Truncate:** a result over the tool's ``max_result_bytes`` is cut with an explicit marker.
+8. **Audit:** every call, including denials, goes to the attempt's :class:`AuditSink` (the agent
+   runtime persists it as ``agent_messages`` and an ``agent.tool_call`` event).
+
+Control tools (``task.report``, ``task.request_change``, ``human.ask``) are validated here and
+returned as a :class:`ToolResult` with ``control`` set; the agent runtime acts on them.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from collections import Counter
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass, field
+from typing import Any, Literal, Protocol
+from uuid import UUID
+
+from pydantic import ValidationError
+
+from aifp.tools.specs import TOOLS, ToolDef
+from aifp.workspace import files
+from aifp.workspace.files import FileOpError
+from aifp.workspace.paths import (
+    PathPolicyError,
+    check_relative,
+    covered,
+    glob_matches,
+    in_git_dir,
+    is_protected,
+    is_secret,
+)
+from aifp.workspace.service import WorkspaceService, Worktree
+
+MAX_CALLS_PER_ATTEMPT = 200
+Control = Literal["report", "request_change", "ask"]
+_CONTROL: dict[str, Control] = {
+    "task.report": "report",
+    "task.request_change": "request_change",
+    "human.ask": "ask",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class LeaseHolder:
+    task_id: UUID
+    role: str
+    glob: str
+
+
+@dataclass(frozen=True, slots=True)
+class ToolCall:
+    id: str
+    name: str
+    input: Any
+
+
+@dataclass(frozen=True, slots=True)
+class ToolResult:
+    call_id: str
+    name: str
+    content: dict[str, Any]
+    is_error: bool = False
+    error_code: str | None = None
+    control: Control | None = None
+    duration_ms: int = 0
+
+    def as_text(self) -> str:
+        return json.dumps(self.content, ensure_ascii=False, sort_keys=True, default=str)
+
+
+class AuditSink(Protocol):
+    async def record(self, call: ToolCall, result: ToolResult) -> None: ...
+
+
+@dataclass
+class ToolContext:
+    """One attempt's view: who is calling, what they may touch, and their running counters."""
+
+    workspace: WorkspaceService
+    worktree: Worktree
+    org_id: UUID
+    project_id: UUID
+    run_no: int
+    task_id: UUID
+    role: str
+    allowed_tools: frozenset[str]
+    lease_globs: tuple[str, ...] = ()
+    write_scope: tuple[str, ...] = ()  # the role's write scope (04 §4.2); empty = leases only
+    other_leases: tuple[LeaseHolder, ...] = ()
+    audit: AuditSink | None = None
+    counts: Counter[str] = field(default_factory=Counter)
+
+
+def _error(call: ToolCall, code: str, message: str, **details: Any) -> ToolResult:
+    return ToolResult(
+        call.id,
+        call.name,
+        {"error": code, "message": message, **details},
+        is_error=True,
+        error_code=code,
+    )
+
+
+def _truncate(tool: ToolDef, content: dict[str, Any]) -> dict[str, Any]:
+    text = json.dumps(content, ensure_ascii=False, default=str)
+    if len(text.encode("utf-8")) <= tool.max_result_bytes:
+        return content
+    keep = tool.max_result_bytes - 200
+    clipped = text.encode("utf-8")[:keep].decode("utf-8", "ignore")
+    return {
+        "partial": clipped,
+        "truncated": f"[truncated: result was {len(text)} characters; narrow the request]",
+    }
+
+
+class ToolGateway:
+    def __init__(self, tools: dict[str, ToolDef] | None = None) -> None:
+        self.tools = tools or TOOLS
+
+    async def call_many(self, ctx: ToolContext, calls: Sequence[ToolCall]) -> list[ToolResult]:
+        """One assistant turn: parallel-safe reads concurrently, everything else in order."""
+        results: dict[int, ToolResult] = {}
+        reads = [
+            (i, c)
+            for i, c in enumerate(calls)
+            if c.name in self.tools and self.tools[c.name].parallel_safe
+        ]
+        gathered = await asyncio.gather(*(self.call(ctx, c) for _, c in reads))
+        for (i, _), result in zip(reads, gathered, strict=True):
+            results[i] = result
+        for i, c in enumerate(calls):
+            if i not in results:
+                results[i] = await self.call(ctx, c)
+        return [results[i] for i in range(len(calls))]
+
+    async def call(self, ctx: ToolContext, call: ToolCall) -> ToolResult:
+        started = time.perf_counter()
+        result = await self._call(ctx, call)
+        result = ToolResult(
+            result.call_id,
+            result.name,
+            result.content,
+            result.is_error,
+            result.error_code,
+            result.control,
+            round((time.perf_counter() - started) * 1000),
+        )
+        if ctx.audit is not None:
+            await ctx.audit.record(call, result)
+        return result
+
+    async def _call(self, ctx: ToolContext, call: ToolCall) -> ToolResult:
+        tool = self.tools.get(call.name)
+        if tool is None or call.name not in ctx.allowed_tools:
+            return _error(call, "permission_denied", f"{call.name} is not available to this task")
+        if sum(ctx.counts.values()) >= MAX_CALLS_PER_ATTEMPT:
+            return _error(call, "limit_exceeded", "the attempt reached its tool-call limit")
+        if tool.max_calls is not None and ctx.counts[call.name] >= tool.max_calls:
+            return _error(
+                call, "limit_exceeded", f"{call.name} is limited to {tool.max_calls} calls"
+            )
+        ctx.counts[call.name] += 1
+        try:
+            args = tool.input_model.model_validate(call.input)
+        except ValidationError as exc:
+            problems = [
+                f"{'.'.join(str(p) for p in e['loc']) or 'input'}: {e['msg']}"
+                for e in exc.errors()[:10]
+            ]
+            return _error(
+                call, "invalid_input", "the input does not match the schema", problems=problems
+            )
+        data = args.model_dump()
+        try:
+            paths = self._paths(tool, data)
+        except PathPolicyError as exc:
+            return _error(call, "path_denied", str(exc))
+        if tool.requires_lease:
+            for path in paths:
+                if ctx.write_scope and not covered(path, ctx.write_scope):
+                    return _error(
+                        call,
+                        "path_denied",
+                        f"the {ctx.role} role may not write {path}",
+                        write_scope=list(ctx.write_scope),
+                    )
+                if not covered(path, ctx.lease_globs):
+                    holder = next((h for h in ctx.other_leases if glob_matches(h.glob, path)), None)
+                    details: dict[str, Any] = {"path": path, "hint": "use task.request_change"}
+                    if holder is not None:
+                        details.update(owner_task_id=str(holder.task_id), owner_role=holder.role)
+                    return _error(
+                        call,
+                        "lease_conflict",
+                        f"{path} is outside the paths this task owns",
+                        **details,
+                    )
+        if tool.side_effect == "control":
+            return ToolResult(call.id, call.name, data, control=_CONTROL[call.name])
+        try:
+            content = await self._execute(ctx, tool, data)
+        except FileOpError as exc:
+            return _error(call, exc.code, exc.message, **exc.details)
+        except PathPolicyError as exc:
+            return _error(call, "path_denied", str(exc))
+        return ToolResult(call.id, call.name, _truncate(tool, content))
+
+    def _paths(self, tool: ToolDef, data: dict[str, Any]) -> list[str]:
+        """Normalised target paths, after the path policy for this tool's side effect."""
+        raw: list[str] = []
+        if tool.name in {"fs.read", "fs.write_new", "fs.apply_patch", "fs.delete"}:
+            raw = [data["path"]]
+        elif tool.name == "fs.move":
+            raw = [data["source"], data["destination"]]
+        elif tool.name in {"fs.list", "fs.search"} and data.get("path") not in {None, "", "."}:
+            raw = [data["path"]]
+        elif tool.name == "git.diff":
+            raw = list(data.get("paths") or [])
+        paths = [check_relative(p) for p in raw]
+        for path in paths:
+            if in_git_dir(path):
+                raise PathPolicyError(".git is not accessible")
+            if is_secret(path):
+                raise PathPolicyError(f"{path} may contain secrets and is not accessible")
+            if tool.side_effect == "write" and is_protected(path):
+                raise PathPolicyError(f"{path} is protected and cannot be written")
+        if tool.name in {"fs.read", "fs.write_new", "fs.apply_patch", "fs.delete"}:
+            data["path"] = paths[0]
+        elif tool.name == "fs.move":
+            data["source"], data["destination"] = paths
+        return paths
+
+    async def _execute(
+        self, ctx: ToolContext, tool: ToolDef, data: dict[str, Any]
+    ) -> dict[str, Any]:
+        root = ctx.worktree.path
+        name = tool.name
+        if name == "fs.read":
+            return await asyncio.to_thread(
+                files.read, root, data["path"], data.get("start_line"), data.get("end_line")
+            )
+        if name == "fs.list":
+            return await asyncio.to_thread(
+                files.list_dir,
+                root,
+                data.get("path") or ".",
+                recursive=data.get("recursive", False),
+            )
+        if name == "fs.search":
+            return await asyncio.to_thread(
+                files.search,
+                root,
+                data["query"],
+                path_prefix=data.get("path") or "",
+                ignore_case=data.get("ignore_case", False),
+            )
+        if name == "fs.write_new":
+            return await asyncio.to_thread(files.write_new, root, data["path"], data["content"])
+        if name == "fs.apply_patch":
+            return await asyncio.to_thread(
+                files.apply_patch,
+                root,
+                data["path"],
+                expected_sha256=data["expected_sha256"],
+                edits=data["edits"],
+                rewrite_reason=data.get("rewrite_reason"),
+            )
+        if name == "fs.move":
+            return await asyncio.to_thread(files.move, root, data["source"], data["destination"])
+        if name == "fs.delete":
+            return await asyncio.to_thread(files.delete, root, data["path"])
+        if name == "git.diff":
+            await ctx.workspace.git(root, "add", "--intent-to-add", "--all")
+            _, out, _ = await ctx.workspace.git(
+                root,
+                "diff",
+                "--no-color",
+                "--no-ext-diff",
+                ctx.worktree.base_commit,
+                "--",
+                *(data.get("paths") or []),
+            )
+            return {"base_commit": ctx.worktree.base_commit, "diff": out}
+        if name == "git.log":
+            commits = await ctx.workspace.log(
+                ctx.org_id, ctx.project_id, ctx.worktree.branch, data["limit"]
+            )
+            return {"commits": [asdict(c) for c in commits]}
+        msg = f"no backend for {name}"
+        raise FileOpError("not_implemented", msg)

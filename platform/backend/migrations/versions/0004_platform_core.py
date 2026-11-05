@@ -175,26 +175,43 @@ def upgrade() -> None:
     )
     for statement in tenant_rls("run_events"):
         op.execute(statement)
+    # Partition maintenance (05 §6) runs in the worker as aifp_system, which cannot create tables.
+    # This owner-defined function is the only path: it creates missing monthly partitions (with
+    # RLS forced, no policy) and nothing else.
     op.execute(
-        f"""
-        DO $$
+        """
+        CREATE FUNCTION aifp_ensure_run_event_partitions(months_ahead integer) RETURNS integer
+        LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
         DECLARE
           month_start date := date_trunc('month', now())::date;
           part text;
+          created integer := 0;
         BEGIN
-          FOR i IN 0..{INITIAL_MONTHS_AHEAD} LOOP
+          IF months_ahead < 0 OR months_ahead > 24 THEN
+            RAISE EXCEPTION 'months_ahead must be between 0 and 24';
+          END IF;
+          FOR i IN 0..months_ahead LOOP
             part := format('run_events_y%sm%s', to_char(month_start, 'YYYY'), to_char(month_start, 'MM'));
-            EXECUTE format(
-              'CREATE TABLE %I PARTITION OF run_events FOR VALUES FROM (%L) TO (%L)',
-              part, month_start, (month_start + interval '1 month')::date);
-            EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', part);
-            EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', part);
+            IF to_regclass(part) IS NULL THEN
+              EXECUTE format(
+                'CREATE TABLE %I PARTITION OF run_events FOR VALUES FROM (%L) TO (%L)',
+                part, month_start, (month_start + interval '1 month')::date);
+              EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', part);
+              EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', part);
+              created := created + 1;
+            END IF;
             month_start := (month_start + interval '1 month')::date;
           END LOOP;
+          RETURN created;
         END
         $$;
         """
     )
+    op.execute(
+        "REVOKE ALL ON FUNCTION aifp_ensure_run_event_partitions(integer) FROM PUBLIC, aifp_app"
+    )
+    op.execute("GRANT EXECUTE ON FUNCTION aifp_ensure_run_event_partitions(integer) TO aifp_system")
+    op.execute(f"SELECT aifp_ensure_run_event_partitions({INITIAL_MONTHS_AHEAD})")
     op.execute(
         """
         CREATE FUNCTION notify_run_event() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -213,6 +230,7 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.execute("DROP TABLE IF EXISTS run_events CASCADE")
+    op.execute("DROP FUNCTION IF EXISTS aifp_ensure_run_event_partitions(integer)")
     op.execute("DROP FUNCTION IF EXISTS notify_run_event()")
     op.execute("DROP TABLE IF EXISTS idempotency_keys")
     op.execute("DROP TABLE IF EXISTS audit_logs")

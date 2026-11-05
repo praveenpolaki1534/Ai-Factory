@@ -38,20 +38,29 @@ async def test_full_downgrade_and_upgrade_cycle(db_urls: tuple[str, str]) -> Non
     app_url, owner_url = db_urls
 
     await _migrate(owner_url, "downgrade", "base")
-    status, body = await _readyz(app_url)
-    assert status == 503
-    assert body["checks"] == {
-        "database": {"status": "ok", "detail": None},
-        "migrations": {"status": "fail", "detail": "schema not at expected migration head"},
-    }
-    leftovers = await owner_sql(
-        owner_url,
-        "SELECT tablename FROM pg_tables "
-        "WHERE schemaname = 'public' AND tablename <> 'alembic_version'",
-    )
-    assert leftovers == [], "downgrade must remove every table it created"
-
-    await _migrate(owner_url, "upgrade", "head")
+    try:
+        status, body = await _readyz(app_url)
+        assert status == 503
+        assert body["checks"] == {
+            "database": {"status": "ok", "detail": None},
+            "migrations": {"status": "fail", "detail": "schema not at expected migration head"},
+            "object_store": {"status": "ok", "detail": None},
+        }
+        leftovers = await owner_sql(
+            owner_url,
+            "SELECT tablename FROM pg_tables "
+            "WHERE schemaname = 'public' AND tablename <> 'alembic_version'",
+        )
+        assert leftovers == [], "downgrade must remove every table it created"
+        functions = await owner_sql(
+            owner_url,
+            "SELECT proname FROM pg_proc WHERE proname LIKE 'aifp\\_%' OR proname IN "
+            "('set_updated_at', 'notify_run_event', 'audit_logs_immutable')",
+        )
+        assert functions == [], "downgrade must remove every function it created"
+    finally:
+        # Always restore head, so one failed assertion cannot break the rest of the session.
+        await _migrate(owner_url, "upgrade", "head")
     status, body = await _readyz(app_url)
     assert status == 200, body
     assert body["status"] == "ready"

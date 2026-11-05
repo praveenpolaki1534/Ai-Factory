@@ -141,7 +141,48 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
 - **Status (2026-11-04), slice 1 of P1, "identity, organizations, projects":**
   - **Done.** E1.1 core: tenant transactions, ORM base, cursor pagination, ETags. E1.2 migrations `0001`–`0004` with the numbering of 05 §7, which this roadmap's earlier names (`0001_iam` …) now follow; forced RLS is applied on every tenant table, not as a P8 fallback. E1.3 IAM without invitations, password reset and API tokens: register, login with lockout, sessions, CSRF + Origin, orgs, members, the SC-07 policy. E1.4 projects without `WorkspaceService.init()`: CRUD, visibility-aware listing, soft delete and restore, project members. E1.9 audit for auth, org, member and project events. E1.10 for the routes that exist: TS-Q (API level), the RLS catalog check, raw-SQL RLS tests and the role matrix.
   - **Exit criteria met:** (2) TS-Q (API level) for every existing route; (3) RLS catalog check; (4) coverage in `core`, `iam` and `projects` is 82–98% per module, 94% total.
-  - **Open in P1:** invitations, password reset and email verification (mailer); API tokens; E1.5 uploads + `ObjectStore`; E1.6 job queue, worker, `run_events` writer and SSE; E1.7 credential envelope encryption (0005); `WorkspaceService.init()`; E1.8 frontend shell; Schemathesis contract smoke; the full breached-password list (09 SC-01). Exit criteria (1) and (5) depend on these.
+- **Status, slice 2 of P1, "uploads, job queue, live events":**
+  - **Done.** E1.5: `ObjectStore` (local FS, and S3-compatible with SigV4 and presigned downloads); streaming multipart uploads with per-file and per-request caps; SC-24 type identification (magic bytes, extension agreement, image pixel cap, UTF-8 text, polyglot rejection); SC-25 central-directory checks; duplicate detection; project and org quotas; upload rate limit; document list, get, edit, soft-delete and download. E1.6: PG job queue (enqueue, claim with fair ordering and `SKIP LOCKED`, leases and heartbeats, retry with backoff, dead-letter, reaper); `aifp.main_worker` with graceful shutdown and a healthcheck; `run_events` writer; run-event partition maintenance; SSE with `Last-Event-ID` backfill, a `LISTEN/NOTIFY` broker, type filter and 5-minute access re-check. E1.9: document upload, update, delete and download audit. E1.10: upload security fixtures (zip-slip, zip-bomb, symlink, polyglot, case collisions) are rejected.
+  - **Exit criteria now met:** (1) on the backend: a user signs up, creates an org and a project, uploads three files and receives each `document.uploaded` event live over SSE (tested against a real server). (5) upload security fixtures rejected.
+- **Status (2026-11-05), slice 3 of P1, "provider credentials" (E1.7):**
+  - **Done.** Migration `0005` (`model_providers`, `provider_credentials` with the SEALED column grants and a provider-scope trigger). SC-14 sealing: AES-256-GCM per-record DEK, RSA-3072 OAEP-SHA256 wrapped by the KEK, row-bound AAD. The api holds only `AIFP_MASTER_PUBLIC_KEY` and refuses to start with a private key outside local/ci; the worker holds `AIFP_MASTER_KEY` and checks it against the public key at startup. Provider CRUD and write-only credential create/rotate/delete (13 §2.22). Base URLs pass SC-29/SC-42 checks on save and again before each call. The connection test runs as a `credential_test` job in the worker, the only unseal path, with the Anthropic Models API through the official SDK (retries off). Statuses are `connected` / `invalid_key` / `unreachable` / `not_configured`, plus `untested` for a saved key without a verdict. Worker core dumps are disabled (SC-16). E1.9: `provider.*` and `credential.*` audit. E1.10: TS-Q for every new route, sealed-column grant checks over the whole catalog, and a worker end-to-end test with real unsealing.
+  - The model registry part of the old `0005_llm_config` name (`model_configurations`) stays in `0007` with routing (05 §7).
+- **Status, slice 4 of P1, "frontend shell" (E1.8):**
+  - **Done.**
+    - Routing (React Router), sign-in and sign-up, a layout with an org switcher, and a persisted light/dark/system theme.
+    - The dashboard shows real project counts; run, token and cost KPIs are labelled with the phase they arrive in.
+    - Project list with search and paging.
+    - New Project: Build is selectable, Modernize and Migrate are disabled with "Available at M3", and documents upload with per-file rejection reasons.
+    - Project page: documents and live `document.uploaded` events over SSE with a connection indicator.
+    - Model providers page with write-only keys.
+    - A typed client from OpenAPI (`openapi-fetch`).
+  - **Exit criterion (1) is met end to end:** checked in a real browser (Edge via Playwright) against the API and Vite.
+- **Status, slice 5 of P1, "email, password reset, verification, invitations" (E1.3):**
+  - **Done.**
+    - Mailer: console outbox in dev, SMTP in deployments, or disabled (answers `503`).
+    - One-time tokens (sha256 stored, carried in the URL fragment, single-use).
+    - Password reset: forgot and reset; sessions are revoked and the lockout cleared.
+    - Email verification, plus resend.
+    - Invitations: create, list, revoke, look up and accept, and sign-up from an invitation when open sign-up is off.
+    - UI: forgot/reset/verify/invite screens, a Members page and a verification banner.
+    - Audit: `auth.password_reset_request`, `auth.password_reset`, `user.email_verify`, `org.invite.create|revoke|accept`.
+    - TS-Q for the invitation routes.
+- **Status, slice 6 of P1, "personal API tokens" (E1.3, FR-IAM-07):**
+  - **Done.**
+    - Migration `0006` completes `api_tokens` (05 §4.1): last-use address, required expiry ≤ 90 days, column grants, own-token policies and the `aifp_api_token_lookup()` function. Planned revisions from P2 on shift by one (05 §7).
+    - `GET/POST/DELETE /auth/tokens` (13 §2.3). Tokens are `aifp_pat_` + 32 random bytes, stored as SHA-256 and shown once.
+    - Bearer authentication without CSRF. Each token is bound to one organization; others answer 404. Scope caps: `read` is read-only and viewer; `write` is at most member/editor; `admin` is the user's own role. Account, session and token-creation endpoints reject tokens.
+    - The cap sits where roles are resolved (`org_role`, project access, `memberships`), via the request's DB session, so new routes inherit it. SSE re-checks access with the same token.
+    - Audit: `api_token.create|revoke`; every action taken with a token is recorded with `actor_type = 'api_token'`.
+    - Removing a member revokes their tokens for that organization; role changes apply at once.
+    - UI: an API tokens page (create with a reveal-once panel and copy, list with last use, revoke).
+    - Log redaction now covers the whole base64url token, and the repo's gitleaks config gains an `aifp_pat_` rule.
+- **Open in P1:**
+  - `WorkspaceService.init()`;
+  - Schemathesis contract smoke;
+  - a Playwright e2e suite in CI (needs the compose stack in CI);
+  - the full breached-password list (09 SC-01);
+  - bootstrap import of `AIFP_BOOTSTRAP_ANTHROPIC_API_KEY` (12 §8; needs a bootstrap-organization rule).
 
 ---
 
@@ -154,12 +195,12 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
 | **E2.1** LLM interface | `llm/types.py`: normalized `LLMRequest` / `LLMResponse`, streaming events, tool definitions/calls, structured output, normalized usage (`input_tokens`, `output_tokens`, `cache_read_input_tokens`, `cache_write_input_tokens`, `reasoning_tokens`) (06) |
 | **E2.2** Adapters | Anthropic (cache breakpoints, adaptive thinking + effort, strict tools / structured output instead of forced tool choice, refusal handling, token counting), OpenAI, Gemini, OpenAI-compatible (Ollama, vLLM, OpenRouter); adapter conformance suite |
 | **E2.3** Deterministic test providers | **ReplayProvider** with request-hash fixtures (normalized request → fixture file); record mode behind `AIFP_LLM_RECORD=1` with secret redaction; **ScriptedProvider** for agent-loop tests; fault injection (429 + `retry-after`, 5xx, timeout, refusal, malformed tool JSON) |
-| **E2.4** Registry & ledger schema | `0006_llm_usage`: `routing_policies`, `budgets`, `model_usage`, `cost_records`, `token_usage`; seed YAML per 00 §3.6 with `pricing_verified_at` + source URL; admin API + UI to enable/disable models and edit pricing |
+| **E2.4** Registry & ledger schema | `0007_llm_registry_ledger`: `routing_policies`, `budgets`, `model_usage`, `cost_records`, `token_usage`; seed YAML per 00 §3.6 with `pricing_verified_at` + source URL; admin API + UI to enable/disable models and edit pricing |
 | **E2.5** Router | task-type → tier table, capability filter (tools, structured output, vision), context-size filter, health/circuit breaker, effort selection, fallback chain, budget-aware downgrade, stored routing reason |
 | **E2.6** Budget manager | Hierarchical scopes (org, project, run, task, agent execution), reserve-before-call (estimated input + `max_tokens` × output price) and settle-after-call in one transaction, policies `stop` / `pause_for_approval` / `downgrade_tier`, warn at 80% (`budget.warning` event), retry budget ≤ 30% of task budget |
 | **E2.7** Retry policy | 429 honours `retry-after`; 5xx/network exponential backoff with jitter, max 3; circuit breaker opens after 5 consecutive failures per model for 60 s |
 | **E2.8** Prompt caching | Prompt assembler with stable prefix order (tools → L1 → L2 → L3 → breakpoint → volatile); provider-specific breakpoint placement; cache metrics; documented live smoke (2 calls, second shows `cache_read_input_tokens > 0`) |
-| **E2.9** Memory foundation | `0007_memory`: `project_memory`; `MemoryService` (versioned entries); `ContextBuilder` skeleton with layers L1–L6 and a **context manifest** per call (14, 07) |
+| **E2.9** Memory foundation | `0008_memory`: `project_memory`; `MemoryService` (versioned entries); `ContextBuilder` skeleton with layers L1–L6 and a **context manifest** per call (14, 07) |
 | **E2.10** Usage analytics | Daily `token_usage` rollup job; `GET /usage`, `GET /cost` endpoints; admin model page shows usage |
 
 - **Deliverables:** LLM gateway usable by any job; ledger; registry; deterministic providers.
@@ -168,6 +209,51 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
 - **FR coverage:** FR-LLM-01…10, FR-TOK-01/02/05/06/07/10, FR-MEM-01.
 - **Team:** AI engineer (E2.1, E2.2, E2.5, E2.8), Backend #2 (E2.4, E2.6, E2.10), Backend #1 (E2.9), QA (E2.3), Frontend (admin models/budgets UI).
 - **Risks:** provider API drift → adapters isolated behind conformance tests; fixtures re-recorded on change.
+- **Status (2026-11-05), slice 1 of P2, "gateway core" (E2.1, E2.2 Anthropic, E2.3, E2.7, cost engine):**
+  - **Done** (06 §13.1, 11 §4.5):
+    - normalized types and errors, the provider protocol and capabilities;
+    - the Anthropic adapter on the official SDK: adaptive thinking, explicit effort, structured output, strict tools with name mapping, forced tool choice emulated where the model rejects it, 5m/1h cache breakpoints, server-side refusal fallbacks, streaming, token counting, the Models API, typed error mapping, SDK retries off;
+    - the retry policy, the circuit breaker, the Decimal cost engine and the 07 §6 token heuristic;
+    - the resilient caller (retry → breaker → fallback chain);
+    - Replay/Record, Scripted and FaultInjection providers, the canonicaliser, an adapter conformance suite, and TS-P at unit level.
+  - **Exit criteria:** (2) TS-P passes at unit level; TS-O needs the budget manager. (5) The Anthropic live cache smoke is not run yet: it needs a real key and spends money, so it waits for the onboarding suite and an explicit go-ahead.
+- **Status, slice 2 of P2, "registry, routing policies, ledger schema" (E2.4):**
+  - **Done** (06 §13.2):
+    - migration `0007` with all six tables, platform-admin RLS write policies, scope and visibility triggers and ledger least-privilege grants (05 §4.6);
+    - the seed YAML for 00 §3.6 / 06 §6.4 and an idempotent loader;
+    - `python -m aifp.manage seed | platform-admin`, `just seed` and `just platform-admin`, and a compose `seed` step before api/worker;
+    - registry API (list/get/create/edit/verify pricing) and routing-policy API (get/put/versions) for organizations, and `/admin/models` and `/admin/routing-policy` for platform admins;
+    - a Models page (prices, verification status, enable switch, verify-pricing form).
+  - **Exit criterion (4)** (registry seeded with verified dates): the seed and the verification flow exist. The dates are set when a platform admin checks the prices against the pricing page; that is a human step, not part of the seed.
+  - **Next:** E2.5 router and `simulate`, E2.6 budget manager and the ledger writer (TS-O), then E2.8–E2.10.
+- **Status, slice 3 of P2, "router, budget manager, gateway" (E2.5, E2.6):**
+  - **Done** (06 §13.3, 07 §7.6a):
+    - the router with the §6.4 table, complexity bands, escalation, overrides and pins, capability, context, pricing and health filters, the tier-up widening, deterministic choice, fallback chains and the budget gate;
+    - `simulate`;
+    - the budget manager: chains with defaults, fixed-order locking, reserve, settle and release, the retry budget, warnings once per crossing, and a reaper in the worker;
+    - the gateway, which writes one `model_usage` row per transport attempt and settles every call, failed ones included;
+    - the credential-backed provider factory;
+    - project and organization budget APIs, `budget_usd` on project creation, and a budget card on the project page.
+  - **Exit criteria:**
+    - (1) The single-shot path router → budget → adapter → ledger runs end to end in the integration suite, with a stand-in provider. A real classification job comes with slice 4.
+    - (2) TS-O (unit) and TS-P pass.
+    - (3) 20 concurrent gateway calls never overspend beyond one in-flight reservation; 50 concurrent reservations never exceed a limit.
+  - **Next:** E2.8 prompt caching (CachePlanner, cache metrics, live smoke on approval), E2.9 memory foundation, and E2.10 usage analytics (`/usage`, `/cost`, daily rollups).
+- **Status, slice 4 of P2, "caching, memory, analytics, classification" (E2.8, E2.9, E2.10):**
+  - **Done** (06 §13.4, 07 §3.8, §5.8, §11.5, 14 §2.1):
+    - the CachePlanner: breakpoints fitted to each model in the fallback chain (capability, minimum prefix, TTL order, breakpoint limit), with `cache_plan` and the role-prefix fingerprint on every usage row; the Anthropic adapter rejects a 1h breakpoint after a 5m one;
+    - the prefix-stability test (`tests/unit/test_prefix_stability.py`);
+    - `0008_memory`: `project_memory` (append-only for `aifp_app`) and `maintenance_watermarks`; the memory service with versioned entries;
+    - the ContextBuilder skeleton: budget per task type, deduplication, required items and `ContextOverflow`, layer quotas with the compression ladder, backfill, stable order, BP1–BP3 hints and the context manifest;
+    - the `token_usage` rollup as a worker maintenance task (minute watermark with a 5-minute overlap, idempotent);
+    - `GET /projects/{id}/usage`, `GET /projects/{id}/cost`, `GET /orgs/{id}/usage`, and an "AI usage" card on the project page;
+    - the `classify_document` worker job through the gateway, with structured output and the document excerpt as untrusted data.
+  - **Exit criteria:**
+    - (1) Met: `classify_document` runs router → budget → adapter → ledger end to end in the integration suite with a stand-in provider, and records the classification. Ingestion (P4) will enqueue it.
+    - (2) and (3) Met since slice 3.
+    - (4) Open: the seed and verify flow exist; a platform admin must verify the dates against the providers' pricing pages.
+    - (5) Open: the live Anthropic cache smoke needs a real key and the owner's approval, because it spends money.
+  - **Not in this slice:** the admin Models page usage column (the org report's `group_by=model` serves it), plan-time estimates and per-unit costs (P3/P4), the counting endpoint for `prefix_tokens`, and retrieval for the ContextBuilder (P3).
 
 ---
 
@@ -177,7 +263,7 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
 
 | Epic | Tasks |
 |---|---|
-| **E3.1** Orchestration schema | `0008_orchestration`: `execution_runs`, `execution_tasks`, `task_dependencies`, `agent_definitions`, `agent_executions`, `agent_messages`, `task_artifacts`, `approvals`, `file_leases`, `quality_gate_results`, `test_runs`, `test_results`, `sandbox_environments` |
+| **E3.1** Orchestration schema | `0009_orchestration`: `execution_runs`, `execution_tasks`, `task_dependencies`, `agent_definitions`, `agent_executions`, `agent_messages`, `task_artifacts`, `approvals`, `file_leases`, `quality_gate_results`, `test_runs`, `test_results`, `sandbox_environments` |
 | **E3.2** Scheduler | Run state machine (`run_status`), task state machine (`task_status`), DAG validation (acyclic; overlapping ownership → implicit dependency), ready set with priority (critical path → priority → age), per-org/project concurrency limits, leases + heartbeats (lease 60 s), retries (max 3, one tier escalation), stagnation fingerprinting, timeouts, cancel/pause/resume, conditional tasks (`skipped`), approvals (`waiting_approval`), recovery on restart; property-based tests (hypothesis) for scheduling invariants |
 | **E3.3** Agent runtime | Loop: `ContextBuilder.build` → `ModelRouter.select` → `BudgetManager.reserve` → provider call → tool calls → `settle` → persist `agent_messages`/`model_usage` → events; max 40 tool turns; `task.report` validated against per-role JSON schema; `human.ask`; `task.request_change` (04) |
 | **E3.4** ToolGateway & tools | Canonical tools (00 §3.3): `fs.*` through `WorkspaceService` (path policy, leases), `git.diff`/`git.log`, `code.search_symbols` (basic), `context.*`, `exec.*` via `SandboxClient`, `task.*`, `human.ask`; per-role allowlists; argument validation; audit of denials |
@@ -196,6 +282,40 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
 - **FR coverage:** FR-AGT-01…15, FR-PRJ-04/06/07/08/11, FR-EXE-01…05/11, FR-QG-01 (core)/02/04/10, FR-TOK-03/04/08/09/12, FR-MEM-02/03/04/06/07, FR-PLG-01/02, FR-SEC-06/07/09, FR-UI-03/04/10.
 - **Team:** Backend #1 (E3.2, E3.5), Backend #2 (E3.1, E3.8, E3.9), AI (E3.3, E3.6, E3.10), Platform (E3.7), Frontend (E3.11), QA (suites).
 - **Risks:** largest phase on the critical path. Mitigation: E3.7 starts in W5 on the platform track; scheduler invariants are property-tested early; scope of the planner is limited to backend-only projects until P4.
+- **Status (2026-11-05), slice 1 of P3, "orchestration schema and scheduler core" (E3.1, E3.2):**
+  - **Done** (08 §A18, 05 §4.4):
+    - `0009_orchestration` with the ten orchestration tables, the `agent_messages` partitions and the deferred foreign keys;
+    - the plan validator (04 §10.3 V1, V2, V4, V8) and critical paths;
+    - a pure scheduler (`decide`) used by the tick and by a Hypothesis property test that drives random graphs to completion and checks the scheduling invariants every tick;
+    - `RunService`: run creation with one active run per project and idempotency, plan insertion, cancel/pause/resume, attempt outcomes (retry backoff, infrastructure retries, stagnation), and the manual task retry;
+    - the tick: readiness, conditions, propagation, dispatch with file leases and concurrency limits, cancellation with a grace period, pause modes, the wall clock, run completion, and phase and project-status derivation;
+    - the `run_orchestrate` worker job;
+    - `GET /runs`, `/runs/{id}`, `/runs/{id}/plan`, `/tasks`, `/tasks/{id}`, and `POST` cancel, pause, resume and task retry.
+  - **Not in this slice:**
+    - E3.1's execution tables (`0011`: sandboxes, execs, test runs, gate results);
+    - starting runs from the API (`/analyze`, `/plan`, `/execute`, with the planner, E3.10);
+    - `task_execute` and the agent runtime (E3.3);
+    - LISTEN-based wake-ups (the orchestrator polls every 2 s);
+    - approvals, questions and timeouts beyond the wall clock;
+    - recovery of lost `task_execute` jobs;
+    - task `skip`, diffs and artifacts;
+    - the execution UI (E3.11).
+- **Status, slice 2 of P3, "workspace and tool gateway" (E3.4, E3.5):**
+  - **Done** (08 §A19, 04 §8.6, 07 §8.4a):
+    - `WorkspaceService`: the project repository, run branches, attempt worktrees, attempt commits, merges into the run branch (fast-forward or `-X patience`; conflicts aborted and reported), diff, log and immutable checkpoint tags. Hooks are disabled and the environment is fixed;
+    - the path policy and lease globs;
+    - bounded file operations and `fs.apply_patch` with the 07 §8.2 rules;
+    - `ToolGateway`, with the 04 §8.2 pipeline and the workspace and control tools;
+    - `AIFP_WORKSPACE_ROOT`.
+  - **Not in this slice:** the agent runtime and task executor (E3.3), playbooks and `agent_definitions` (E3.6), sandbox tools (E3.7), index and context tools, and checkpoints as `project_versions`.
+- **Status, slice 3 of P3, "agent runtime, task executor, playbooks" (E3.3, E3.6):**
+  - **Done** (04 §7.6, 08 §A20):
+    - 16 agent definitions, seeded as immutable rows;
+    - platform playbooks and the `PlaybookLoader` (pinned sections, drift refusal, non-interactive rewrites, the 6,000-token L1 budget, deterministic output);
+    - the agent runtime loop with every §7.3 stop condition, report validation against the diff, and the transcript and audit;
+    - the `task_execute` executor: worktree, attempt, commit, merge under the project's lock, artifacts, and outcomes back to the scheduler.
+  - **Result:** a dispatched task now runs end to end: scheduler, worktree, model turns through the LLM gateway, tools through the ToolGateway, commit and merge, a completed task, and a completed run. This is shown in the integration suite with scripted providers.
+  - **Not in this slice:** sandboxes and `exec.*` (E3.7), gates (E3.8), self-correction (E3.9), the planner and run-start endpoints (E3.10), golden playbook snapshots, and per-role payload schemas.
 
 ---
 
@@ -206,14 +326,14 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
 | Epic | Tasks |
 |---|---|
 | **E4.1** Ingestion pipeline | Extractors: `pypdf` + `pdfplumber`, `python-docx`, `openpyxl`, CSV, Markdown, JSON/YAML, OpenAPI validation, SQL DDL parsing (`sqlglot`), images → vision description; chunking with source locations; `t1_light` metadata/classification; `security-scan.py` wrapped as a module for injection flags; exact-duplicate detection |
-| **E4.2** Requirements & unified spec | `0009_requirements`: `project_requirements`, `requirement_links`, `project_architectures`, `project_modules`; requirements analyst outputs (FR/NFR, stories, acceptance criteria, modules); cross-document findings (conflicts, duplicates, missing specs, version differences, API/DB inconsistencies); questions and assumptions; traceability matrix; `impl_status` computation from evidence |
+| **E4.2** Requirements & unified spec | `0010_requirements_architecture`: `project_requirements`, `requirement_links`, `project_architectures`, `project_modules`; requirements analyst outputs (FR/NFR, stories, acceptance criteria, modules); cross-document findings (conflicts, duplicates, missing specs, version differences, API/DB inconsistencies); questions and assumptions; traceability matrix; `impl_status` computation from evidence |
 | **E4.3** Design tasks | Architect (architecture artifact + `ARCHITECTURE.md`), database (schema, migrations, seeds, ORM: SQLAlchemy + Alembic for FastAPI; Prisma for Express/NestJS), contract-first OpenAPI, frontend API client generation from the same spec |
 | **E4.4** Stack adapters | React + Vite + TS, Next.js, FastAPI (full), Express (TS), NestJS, PostgreSQL sidecar, SQLite; app-type templates (§5.3 of 02) as a Should |
 | **E4.5** Role playbooks for generation | `uiux`, `frontend_dev`, `backend_dev`, `integrator`, `testing` (unit/API/frontend), `code_review`, `security` (basic: dependency audit, gitleaks, SAST-lite), `devops` (Dockerfile, Compose, `.env.example`, GitHub Actions), `documentation` |
 | **E4.6** Gates | `db_migration` (apply on fresh DB + downgrade one step), `frontend_start`, `build`, `api_tests`, `integration_tests` (basic), `code_review`, `security` (basic), `requirements_coverage`, `runtime` (basic health + log patterns) |
 | **E4.7** Basic preview | `preview-gateway` v0: single service, signed token, dev domain `*.preview.localhost:8200`; `preview_sessions`; start/stop; idle stop (30 min); iframe in the right panel |
-| **E4.8** Basic export | `0010_delivery`: `export_jobs`; `git archive` of a checkpoint → gitleaks secret scan → exclusions (`.env*`, keys, internal `.ai-factory/` files) → README/`.env.example` presence check → ZIP → signed URL |
-| **E4.9** Code index v0 | `0011_index`: `codebase_indexes`, `code_files`, `code_symbols`, `code_edges`; tree-sitter for Python, TS/JS/TSX; incremental by content hash; retrieval used by `ContextBuilder` |
+| **E4.8** Basic export | `0013_preview_export_secrets`: `export_jobs`; `git archive` of a checkpoint → gitleaks secret scan → exclusions (`.env*`, keys, internal `.ai-factory/` files) → README/`.env.example` presence check → ZIP → signed URL |
+| **E4.9** Code index v0 | `0012_code_index`: `codebase_indexes`, `code_files`, `code_symbols`, `code_edges`; tree-sitter for Python, TS/JS/TSX; incremental by content hash; retrieval used by `ContextBuilder` |
 | **E4.10** UI | Full Mode A New Project flow; requirements & traceability view; file explorer (Monaco read-only, search, G/M indicators) + diff; cost dashboard; delivery screen (basic); pre-run cost estimate |
 | **E4.11** Add-feature on generated projects | `feature` run kind with impact analysis for projects created in Mode A (FR-MOD-09) |
 | **E4.12** Scenario suites & nightly eval | Replay fixtures and CI suites **TS-A, TS-B, TS-C, TS-I, TS-J, TS-K, TS-L (basic), TS-M (basic)**; nightly real-model eval workflow with budget cap (§11) |

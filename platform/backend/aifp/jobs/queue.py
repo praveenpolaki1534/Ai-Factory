@@ -1,0 +1,334 @@
+"""PostgreSQL job queue (ADR-003, 05 §4.9 and §5.1, 08 §A7).
+
+- :func:`enqueue` runs in a tenant transaction as ``aifp_app`` (policy ``tenant_enqueue``), usually
+  in the same transaction as the state change that needs the job.
+- Everything else runs as ``aifp_system`` (BYPASSRLS): claim, heartbeat, finish, reap. Handlers then
+  open their own tenant transaction with the job's ``organization_id``.
+
+Leases: a claimed job holds ``lease_expires_at = now() + lease``; the worker extends it with
+heartbeats. An expired lease means the worker died: the reaper re-queues the job (``lost_count``+1),
+or marks it ``dead`` once attempts are exhausted.
+"""
+
+from __future__ import annotations
+
+import json
+import random
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+QUEUES = (
+    "default",
+    "orchestrator",
+    "agents",
+    "gates",
+    "ingestion",
+    "indexing",
+    "sandbox",
+    "export",
+    "llm_batch",
+    "maintenance",
+)
+RETRY_BASE_S = 5.0
+RETRY_CAP_S = 15 * 60.0
+
+
+@dataclass(frozen=True, slots=True)
+class Job:
+    id: int
+    organization_id: UUID | None
+    queue: str
+    job_type: str
+    payload: dict[str, Any]
+    attempts: int
+    max_attempts: int
+    lost_count: int
+
+
+async def enqueue(
+    session: AsyncSession,
+    *,
+    job_type: str,
+    payload: dict[str, Any],
+    organization_id: UUID | None,
+    queue: str = "default",
+    dedupe_key: str | None = None,
+    priority: int = 50,
+    max_attempts: int = 5,
+    delay_s: float = 0,
+) -> bool:
+    """Insert a job; returns False if an identical (job_type, dedupe_key) job is already active."""
+    if queue not in QUEUES:
+        msg = f"unknown queue {queue!r}"
+        raise ValueError(msg)
+    result = await session.execute(
+        text(
+            "INSERT INTO jobs (organization_id, queue, job_type, payload, dedupe_key, priority, "
+            "max_attempts, run_after) VALUES (:org, :queue, :job_type, CAST(:payload AS jsonb), "
+            ":dedupe_key, :priority, :max_attempts, now() + make_interval(secs => :delay)) "
+            "ON CONFLICT (job_type, dedupe_key) "
+            "WHERE dedupe_key IS NOT NULL AND status IN ('queued', 'running') DO NOTHING"
+        ),
+        {
+            "org": organization_id,
+            "queue": queue,
+            "job_type": job_type,
+            "payload": json.dumps(payload, default=str),
+            "dedupe_key": dedupe_key,
+            "priority": priority,
+            "max_attempts": max_attempts,
+            "delay": delay_s,
+        },
+    )
+    return bool(result.rowcount)  # type: ignore[attr-defined]
+
+
+_ENQUEUE_OR_ACTIVE = text(
+    """
+    WITH inserted AS (
+      INSERT INTO jobs (organization_id, queue, job_type, payload, dedupe_key, priority,
+                        max_attempts)
+      VALUES (:org, :queue, :job_type, CAST(:payload AS jsonb), :dedupe_key, :priority,
+              :max_attempts)
+      ON CONFLICT (job_type, dedupe_key)
+        WHERE dedupe_key IS NOT NULL AND status IN ('queued', 'running') DO NOTHING
+      RETURNING id
+    )
+    SELECT id FROM inserted
+    UNION ALL
+    SELECT id FROM jobs
+    WHERE job_type = :job_type AND dedupe_key = :dedupe_key AND status IN ('queued', 'running')
+    LIMIT 1
+    """
+)
+
+
+async def enqueue_or_active(
+    session: AsyncSession,
+    *,
+    job_type: str,
+    payload: dict[str, Any],
+    organization_id: UUID,
+    dedupe_key: str,
+    queue: str = "default",
+    priority: int = 50,
+    max_attempts: int = 5,
+) -> int | None:
+    """Enqueue a tenant job, or find the active one with the same key. Returns its id.
+
+    Callers wait on the id (e.g. a credential test answered synchronously). ``None`` only when a
+    concurrent transaction holds the key and has not committed yet.
+    """
+    if queue not in QUEUES:
+        msg = f"unknown queue {queue!r}"
+        raise ValueError(msg)
+    job_id = await session.scalar(
+        _ENQUEUE_OR_ACTIVE,
+        {
+            "org": organization_id,
+            "queue": queue,
+            "job_type": job_type,
+            "payload": json.dumps(payload, default=str),
+            "dedupe_key": dedupe_key,
+            "priority": priority,
+            "max_attempts": max_attempts,
+        },
+    )
+    return int(job_id) if job_id is not None else None
+
+
+@dataclass(frozen=True, slots=True)
+class JobState:
+    status: str
+    last_error: dict[str, Any] | None
+
+
+async def job_state(session: AsyncSession, job_id: int) -> JobState | None:
+    """A job's status as its tenant sees it (policy ``tenant_read``); None if invisible."""
+    row = (
+        await session.execute(
+            text("SELECT status, last_error FROM jobs WHERE id = :id"), {"id": job_id}
+        )
+    ).one_or_none()
+    return JobState(status=row.status, last_error=row.last_error) if row is not None else None
+
+
+_CLAIM = text(
+    """
+    WITH active AS (
+      SELECT organization_id, count(*) AS n FROM jobs
+      WHERE status = 'running' AND job_type = 'task_execute' GROUP BY organization_id
+    ),
+    next AS (
+      SELECT j.id FROM jobs j LEFT JOIN active a ON a.organization_id = j.organization_id
+      WHERE j.status = 'queued' AND j.queue = ANY(:queues) AND j.job_type = ANY(:job_types)
+        AND j.run_after <= now()
+      ORDER BY j.priority DESC, COALESCE(a.n, 0) ASC, j.run_after, j.id
+      FOR UPDATE OF j SKIP LOCKED
+      LIMIT :limit
+    )
+    UPDATE jobs SET status = 'running', attempts = jobs.attempts + 1, locked_by = :worker,
+                    lease_expires_at = now() + make_interval(secs => :lease),
+                    heartbeat_at = now(), updated_at = now()
+    FROM next WHERE jobs.id = next.id
+    RETURNING jobs.id, jobs.organization_id, jobs.queue, jobs.job_type, jobs.payload,
+              jobs.attempts, jobs.max_attempts, jobs.lost_count
+    """
+)
+
+
+async def claim(
+    session: AsyncSession,
+    *,
+    worker_id: str,
+    job_types: list[str],
+    limit: int,
+    lease_s: int,
+    queues: tuple[str, ...] = QUEUES,
+) -> list[Job]:
+    """Claim up to ``limit`` ready jobs of the given types (aifp_system)."""
+    if limit <= 0 or not job_types:
+        return []
+    rows = await session.execute(
+        _CLAIM,
+        {
+            "queues": list(queues),
+            "job_types": job_types,
+            "limit": limit,
+            "worker": worker_id,
+            "lease": lease_s,
+        },
+    )
+    return [
+        Job(
+            id=row.id,
+            organization_id=row.organization_id,
+            queue=row.queue,
+            job_type=row.job_type,
+            payload=row.payload,
+            attempts=row.attempts,
+            max_attempts=row.max_attempts,
+            lost_count=row.lost_count,
+        )
+        for row in rows
+    ]
+
+
+async def heartbeat(session: AsyncSession, *, job_id: int, worker_id: str, lease_s: int) -> bool:
+    """Extend the lease; False means the lease was lost (reaped or taken over)."""
+    result = await session.execute(
+        text(
+            "UPDATE jobs SET heartbeat_at = now(), updated_at = now(), "
+            "lease_expires_at = now() + make_interval(secs => :lease) "
+            "WHERE id = :id AND locked_by = :worker AND status = 'running'"
+        ),
+        {"id": job_id, "worker": worker_id, "lease": lease_s},
+    )
+    return bool(result.rowcount)  # type: ignore[attr-defined]
+
+
+async def complete(session: AsyncSession, *, job_id: int, worker_id: str) -> bool:
+    result = await session.execute(
+        text(
+            "UPDATE jobs SET status = 'succeeded', finished_at = now(), updated_at = now(), "
+            "locked_by = NULL, lease_expires_at = NULL "
+            "WHERE id = :id AND locked_by = :worker AND status = 'running'"
+        ),
+        {"id": job_id, "worker": worker_id},
+    )
+    return bool(result.rowcount)  # type: ignore[attr-defined]
+
+
+def retry_delay_s(attempts: int, rng: random.Random | None = None) -> float:
+    """Exponential backoff with +/-50% jitter, capped at 15 minutes."""
+    base = min(RETRY_BASE_S * (2 ** max(attempts - 1, 0)), RETRY_CAP_S)
+    generator: random.Random = rng or random.SystemRandom()
+    return float(base * (0.5 + generator.random()))
+
+
+async def fail(
+    session: AsyncSession,
+    *,
+    job: Job,
+    worker_id: str,
+    error: dict[str, Any],
+    retryable: bool = True,
+) -> str:
+    """Record a failure. Returns the new status: ``queued`` (retry later) or ``dead``."""
+    retry = retryable and job.attempts < job.max_attempts
+    result = await session.execute(
+        text(
+            "UPDATE jobs SET status = :status, last_error = CAST(:error AS jsonb), "
+            "locked_by = NULL, lease_expires_at = NULL, updated_at = now(), "
+            "run_after = CASE WHEN :retry THEN now() + make_interval(secs => :delay) "
+            "ELSE run_after END, "
+            "finished_at = CASE WHEN :retry THEN NULL ELSE now() END "
+            "WHERE id = :id AND locked_by = :worker AND status = 'running'"
+        ),
+        {
+            "status": "queued" if retry else "dead",
+            "error": json.dumps(error, default=str),
+            "retry": retry,
+            "delay": retry_delay_s(job.attempts) if retry else 0,
+            "id": job.id,
+            "worker": worker_id,
+        },
+    )
+    if not result.rowcount:  # type: ignore[attr-defined]
+        return "lost"
+    return "queued" if retry else "dead"
+
+
+async def release(session: AsyncSession, *, job_id: int, worker_id: str) -> None:
+    """Graceful shutdown: hand an unfinished job back without counting the attempt."""
+    await session.execute(
+        text(
+            "UPDATE jobs SET status = 'queued', attempts = GREATEST(attempts - 1, 0), "
+            "locked_by = NULL, lease_expires_at = NULL, run_after = now(), updated_at = now() "
+            "WHERE id = :id AND locked_by = :worker AND status = 'running'"
+        ),
+        {"id": job_id, "worker": worker_id},
+    )
+
+
+async def reap_expired(session: AsyncSession) -> int:
+    """Re-queue (or kill) jobs whose lease expired. Returns the number of jobs reaped."""
+    result = await session.execute(
+        text(
+            "UPDATE jobs SET lost_count = lost_count + 1, locked_by = NULL, "
+            "lease_expires_at = NULL, updated_at = now(), run_after = now(), "
+            "status = CASE WHEN attempts >= max_attempts THEN 'dead' ELSE 'queued' END, "
+            "finished_at = CASE WHEN attempts >= max_attempts THEN now() ELSE NULL END, "
+            "last_error = jsonb_build_object('code', 'lease_expired', 'worker', locked_by) "
+            "WHERE status = 'running' AND lease_expires_at < now()"
+        )
+    )
+    return int(result.rowcount)  # type: ignore[attr-defined]
+
+
+async def ensure_event_partitions(session: AsyncSession, months_ahead: int = 2) -> int:
+    """Create missing ``run_events`` and ``agent_messages`` partitions (05 §6).
+
+    Returns how many were created.
+    """
+    created = 0
+    for function in ("aifp_ensure_run_event_partitions", "aifp_ensure_agent_message_partitions"):
+        if await session.scalar(text("SELECT to_regproc(:f) IS NOT NULL"), {"f": function}):
+            created += int(
+                await session.scalar(text(f"SELECT {function}(:n)"), {"n": months_ahead}) or 0
+            )
+    return created
+
+
+async def try_lock(session: AsyncSession, key: int) -> bool:
+    """Transaction-scoped advisory lock so one worker runs each periodic task."""
+    return bool(await session.scalar(text("SELECT pg_try_advisory_xact_lock(:k)"), {"k": key}))
+
+
+def parse_time(value: object) -> datetime | None:
+    return value if isinstance(value, datetime) else None

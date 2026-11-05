@@ -1,0 +1,106 @@
+# Model registry seed (06 §5.2, 00 §3.6). Loaded by `python -m aifp.manage seed`.
+#
+# The loader only INSERTS missing rows; it never overwrites prices or switches an admin edited.
+# Every model starts `pricing_status: unverified`: a platform admin re-checks the prices against
+# `source_url` and confirms them (POST /admin/models/{id}/verify-pricing) before budget-enforced
+# routing may use the model (06 §8.1, §8.3).
+#
+# Prices are Anthropic first-party list prices (USD per million tokens) as published in the Claude
+# API reference cached 2026-10-06. Fields listed under `derived` were not published separately and
+# were derived (cache write 5m = 1.25 x input, 1h = 2 x input, read = 0.1 x input): VERIFY them.
+schema_version: 1
+
+providers:
+  - key: anthropic
+    kind: anthropic
+    name: Anthropic
+    base_url: null # SDK default (Claude API)
+
+models:
+  - provider: anthropic
+    model_id: claude-haiku-5-5
+    display_name: Claude Haiku 5.5
+    tier_eligibility: [t1_light]
+    priority: 10
+    enabled: true
+    max_input_tokens: 1000000
+    max_output_tokens: 128000
+    pricing:
+      kind: api
+      input_per_mtok: "0.10"
+      output_per_mtok: "0.50"
+      cache_read_per_mtok: "0.01"
+      cache_write_5m_per_mtok: "0.125"
+      cache_write_1h_per_mtok: "0.20"
+      derived: [cache_read, cache_write_5m, cache_write_1h]
+      tiers:
+        - above_prompt_tokens: 100000
+          applies_to: whole_request # VERIFY billing semantics (06 §8.2)
+          input_per_mtok: "0.50"
+          output_per_mtok: "2.50"
+          cache_read_per_mtok: "0.05"
+          cache_write_5m_per_mtok: "0.625"
+          cache_write_1h_per_mtok: "1.00"
+      batch_discount: "0.5"
+      source_url: https://platform.claude.com/docs/en/about-claude/pricing
+
+  - provider: anthropic
+    model_id: claude-sonnet-5-5
+    display_name: Claude Sonnet 5.5
+    tier_eligibility: [t2_balanced]
+    priority: 10
+    enabled: true
+    max_input_tokens: 1000000
+    max_output_tokens: 128000
+    pricing:
+      kind: api
+      input_per_mtok: "2.00"
+      output_per_mtok: "10.00"
+      cache_read_per_mtok: "0.20"
+      cache_write_5m_per_mtok: "2.50"
+      cache_write_1h_per_mtok: "4.00"
+      derived: [cache_write_5m, cache_write_1h]
+      batch_discount: "0.5"
+      source_url: https://platform.claude.com/docs/en/about-claude/pricing
+
+  - provider: anthropic
+    model_id: claude-opus-5-5
+    display_name: Claude Opus 5.5
+    tier_eligibility: [t3_reasoning]
+    priority: 10
+    enabled: true
+    max_input_tokens: 1000000
+    max_output_tokens: 128000
+    pricing:
+      kind: api
+      input_per_mtok: "4.00"
+      output_per_mtok: "20.00"
+      cache_read_per_mtok: "0.20"
+      cache_write_5m_per_mtok: "5.00"
+      cache_write_1h_per_mtok: "8.00"
+      derived: [cache_write_5m, cache_write_1h]
+      batch_discount: "0.5"
+      source_url: https://platform.claude.com/docs/en/about-claude/pricing
+
+  - provider: anthropic
+    model_id: claude-fable-5-1
+    display_name: Claude Fable 5.1
+    tier_eligibility: [t3_reasoning]
+    priority: 90
+    enabled: false # admin opt-in only
+    requires_retention_days: 30 # not available under zero data retention (06 §11)
+    max_input_tokens: 1000000
+    max_output_tokens: 128000
+    pricing:
+      kind: api
+      input_per_mtok: "10.00"
+      output_per_mtok: "50.00"
+      cache_read_per_mtok: "0.25"
+      cache_write_5m_per_mtok: "12.50"
+      cache_write_1h_per_mtok: "20.00"
+      derived: [cache_write_5m, cache_write_1h]
+      batch_discount: "0.5"
+      source_url: https://platform.claude.com/docs/en/about-claude/pricing
+
+# OpenAI / Gemini / OpenAI-compatible models are added by admins (API or this file) with
+# capability flags verified by the onboarding suite (06 §8.3).

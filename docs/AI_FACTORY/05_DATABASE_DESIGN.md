@@ -98,6 +98,9 @@ A worker processing a job for organization X opens a transaction, sets `app.org_
 - **Policies read `NULLIF(current_setting('app.org_id', true), '')::uuid`**, not a bare cast. Once a session has used `set_config(…, true)`, the setting reads back as `''` (not NULL) in later transactions on that pooled connection, and `''::uuid` raises an error. With `NULLIF` the predicate stays NULL and fails closed. Helpers live in `platform/backend/migrations/sql.py`.
 - **Project → organization resolution.** Project-scoped routes derive the org from the project (13 §1.4), but RLS hides the project until `app.org_id` is set. `aifp_project_org(project_id) RETURNS uuid` is a `SECURITY DEFINER` function owned by `aifp_system`. It returns only the owning organization id; the caller then sets `app.org_id`, checks membership and returns 404 to non-members (09 SC-08).
 - **Own memberships.** `organization_members` has, besides `tenant_isolation`, a read-only policy `own_memberships_read USING (user_id = app.user_id)`, so `/auth/me` and `/orgs` can list a user's organizations before any org is selected. Writes stay org-scoped.
+- **API token lookup.** `aifp_api_token_lookup(token_hash)` (SECURITY DEFINER, owned by `aifp_system`) finds a valid personal API token by its SHA-256 before the organization is known; the caller then sets `app.user_id`/`app.org_id` from the row. `api_tokens` also has `own_api_tokens_read`/`own_api_tokens_revoke` policies on `user_id = app.user_id` (§4.1).
+- **Partition maintenance.** `aifp_ensure_run_event_partitions(months_ahead)` is a `SECURITY DEFINER` function owned by `aifp_owner` and executable only by `aifp_system`. It creates missing monthly `run_events` partitions with RLS forced and nothing else. The worker calls it at startup and every 6 hours under an advisory lock (§6).
+- **Function grants are explicit.** The roles script grants no default `EXECUTE`. Each callable function is revoked from `PUBLIC` and granted to the intended role by the migration that creates it.
 - **No `INSERT … RETURNING` where tenants cannot read the new row.** RETURNING requires the row to pass the table's SELECT policies. `audit_logs` rows with `organization_id IS NULL` (auth events) are insertable but intentionally unreadable, so the audit writer issues a plain INSERT. Tables that are **not** tenant-scoped are `users`, `user_sessions`, `user_tokens`, `jobs` (system), `agent_definitions` and `model_providers`/`model_configurations`/`routing_policies` rows with `organization_id IS NULL` (platform rows, read-only to tenants).
 
 ## 3. Entity-relationship overview
@@ -248,8 +251,9 @@ CREATE TABLE api_tokens (
   token_prefix  text NOT NULL,                  -- 'aifp_pat_' + first 6 chars, shown in UI
   token_hash    bytea NOT NULL,                 -- sha256 of full token
   scopes        text[] NOT NULL DEFAULT '{read}' CHECK (scopes <@ ARRAY['read','write','admin']),
-  expires_at    timestamptz NULL,
+  expires_at    timestamptz NOT NULL,           -- required, ≤ created_at + 90 days (09 SC-03)
   last_used_at  timestamptz NULL,
+  last_used_ip  inet NULL,
   revoked_at    timestamptz NULL,
   created_at    timestamptz NOT NULL DEFAULT now()
 );
@@ -257,6 +261,13 @@ CREATE UNIQUE INDEX ux_api_tokens__hash ON api_tokens (token_hash);
 CREATE INDEX ix_api_tokens__user ON api_tokens (user_id) WHERE revoked_at IS NULL;
 ```
 Purpose: programmatic access (`Authorization: Bearer aifp_pat_…`). A token's effective rights are the intersection of its scopes and the user's roles.
+
+Created in `0002`; completed in `0006` with these additions:
+- `last_used_ip`; `expires_at` is required. CHECKs: `created_at < expires_at ≤ created_at + 90 days`, 1–3 scopes, `name` 1–120 characters, `token_prefix ~ '^aifp_pat_[A-Za-z0-9_-]{6}$'`.
+- **Column grants.** `token_hash` is not readable by `aifp_app`/`aifp_readonly`. `aifp_app` may update only `revoked_at`, `last_used_at` and `last_used_ip`, and may not delete: an issued token's organization, user, scopes and expiry cannot change, and revoked rows stay for the audit trail.
+- **RLS.** Besides `tenant_isolation`, `own_api_tokens_read` (SELECT) and `own_api_tokens_revoke` (UPDATE) match `user_id = app.user_id`, so account settings list and revoke a user's tokens across organizations.
+- **Lookup.** Bearer authentication must find a token before its organization is known. `aifp_api_token_lookup(token_hash bytea)` (SECURITY DEFINER, owned by `aifp_system`, EXECUTE for `aifp_app` only) returns a token only if it is unrevoked, unexpired, its user and organization are not deleted, and the user is still a member.
+- Removing an organization member revokes their tokens for that organization.
 
 ### 4.2 Projects [P1; env secrets P4; remembered Git credentials P5]
 
@@ -914,6 +925,14 @@ CREATE INDEX ix_file_leases__task ON file_leases (task_id);
 ```
 Purpose: exclusive task-level file ownership (08 §A7.2). Conservative glob-overlap checks run in the app under a per-project advisory lock (§5.2). The ToolGateway enforces leases on every write (04 §8.2).
 
+Implemented in `0009` (P3 slice 1), with these additions:
+- `CHECK`s on lengths, commit SHAs (40 lowercase hex characters), hash lengths and JSON shapes.
+- `ux_execution_runs__idempotency (project_id, idempotency_key)`, `ix_execution_tasks__project_running`, `ix_task_dependencies__run`, `ix_human_questions__expiry`.
+- `agent_definitions` uses the registry's platform-scoped policies: platform rows are readable by every tenant and written only by platform admins.
+- `agent_messages` and `task_artifacts` are append-only for `aifp_app`.
+- `agent_messages` keeps the standard tenant columns, including the project foreign key, so purges cascade. Its monthly partitions are created by `aifp_ensure_agent_message_partitions()`, which the worker's partition maintenance calls.
+- Deferred foreign keys added here: `project_versions.run_id`, `project_memory.created_by_agent_execution_id`, and the `model_usage` run, task and execution ids (`ON DELETE SET NULL`). The requirements and architecture foreign keys come with `0010`.
+
 ### 4.5 Memory and code index [P2 memory, P3 basic index, P5 full index]
 
 Layer semantics, writers and update triggers are in [14](14_PROJECT_CONTEXT_MANAGEMENT.md).
@@ -942,6 +961,22 @@ CREATE TABLE project_memory (
 CREATE UNIQUE INDEX ux_project_memory__current ON project_memory (project_id, kind, scope_key) WHERE is_current;
 ```
 Purpose: versioned, layered project memory. An update inserts version n+1 and flips the previous row's `is_current` in the same transaction. Content is never mutated.
+
+Implemented in `0008`, with these additions:
+- `CHECK`s on version (≥ 1), tokens (≥ 0), content size (≤ 400,000 characters), the SHA-256 length (32 bytes), `scope_key` length and the `source_refs` array shape.
+- `ix_project_memory__project_kind (project_id, kind) WHERE is_current`.
+- Grants that make it append-only for `aifp_app`: no `DELETE`, and `UPDATE` only on `is_current` and `checkpoint_id`.
+- `created_by_agent_execution_id` gets its foreign key with the orchestration revision.
+- Writing content identical to the current version (same text and `source_refs`) creates no new version (`aifp/context/memory.py`).
+
+```sql
+CREATE TABLE maintenance_watermarks (       -- system-only, 0008
+  name        text PRIMARY KEY CHECK (name ~ '^[a-z][a-z0-9_]{0,62}$'),
+  last_id     uuid NULL,                     -- e.g. the last model_usage.id the token_usage rollup processed
+  updated_at  timestamptz NOT NULL DEFAULT now()
+);
+```
+Purpose: progress markers for worker maintenance jobs. RLS is enabled with no policy and there are no grants for `aifp_app`/`aifp_readonly`, so only `aifp_system` reads or writes it.
 
 ```sql
 CREATE TABLE codebase_indexes (
@@ -1107,6 +1142,15 @@ CREATE UNIQUE INDEX ux_provider_credentials__one_per_scope
 ```
 Purpose: sealed provider keys. Replace = new sealed values in place (`rotated_at`). Delete is a hard delete (09 SC-17). The API never returns sealed columns.
 
+Implemented in `0005` with these additions:
+- `last_latency_ms integer NULL`: latency of the last connection test (13 §2.22).
+- Length checks on `model_providers.name`, `base_url` and `provider_credentials.label`; `nonce` must be 12 bytes; `kek_id >= 1`.
+- `ix_provider_credentials__kek (kek_id)` for the SC-17 re-wrap job.
+- `last_error` shape `CredentialTestError {outcome: invalid|unreachable, code, message, http_status}`. `status` changes only on `valid`/`invalid` verdicts; an `unreachable` test records the error and keeps the status.
+- **RLS.** `model_providers` has `platform_rows_read` (platform rows readable by every tenant) plus tenant-only INSERT/UPDATE/DELETE policies, so tenants can never change platform rows. `provider_credentials` uses `tenant_isolation`; platform-managed keys (`organization_id IS NULL`) are invisible to tenants.
+- **Scope trigger** `provider_credentials_scope()`: a credential may point only at a provider its organization can see (the platform's or its own). It runs as the invoker under RLS, because a foreign-key check alone would accept another tenant's provider id.
+- **Column grants** (`sealed_column_grants()`): table-level SELECT is revoked from `aifp_app` and `aifp_readonly` and re-granted on every column except `ciphertext`, `nonce` and `wrapped_dek`. A later revision that adds a column to a sealed table must call the helper again. The app layer maps the table with SQLAlchemy Core and lists readable columns explicitly; only the worker's unseal query (as `aifp_system`) selects the sealed ones.
+
 ```sql
 CREATE TABLE model_configurations (
   id                            uuid PRIMARY KEY,
@@ -1149,6 +1193,13 @@ CREATE INDEX ix_model_configurations__enabled ON model_configurations USING gin 
 ```
 Purpose: the model registry (06 §5). The CHECK makes "verified without source and prices" impossible. `stale` is set by a job 90 days after verification. Changing any price through the API resets `pricing_status` to `unverified` (13 §2.22). `unverified` models are excluded from budget-enforced routing.
 
+Implemented in `0007` (with `routing_policies` and the ledger below), with these additions:
+- **RLS.** `model_configurations` and `routing_policies` work like `model_providers`: platform rows are readable by every tenant, and tenants write only their own. Platform rows are written by the seed (as `aifp_system`) or by a platform admin through the api: `platform_admin_insert`/`platform_admin_update` policies require `organization_id IS NULL` and `app.platform_admin = 'on'`. The api sets that setting only after re-reading `users.is_platform_admin` (`aifp.core.db.set_platform_admin`).
+- **Scope trigger** `model_configurations_scope()`: a configuration may reference only a provider its scope can see (a platform row → a platform provider; an org row → a platform or its own provider).
+- Checks: lengths, ranges, non-negative prices, `jsonb` shapes. Also `ix_model_configurations__org`.
+- `price_tiers[]` entries store prices as decimal strings with keys `{above_prompt_tokens, applies_to, input_per_mtok, output_per_mtok, cache_read_per_mtok?, cache_write_5m_per_mtok?, cache_write_1h_per_mtok?}`. `price_derived` holds full column names (the API shows short names such as `cache_write_5m`).
+- `stale` is reported on read 90 days after verification; the job that persists it comes later.
+
 ```sql
 CREATE TABLE routing_policies (
   id              uuid PRIMARY KEY,
@@ -1169,6 +1220,8 @@ CREATE UNIQUE INDEX ux_routing_policies__active_scope ON routing_policies (
 ALTER TABLE agent_executions ADD FOREIGN KEY (routing_policy_id) REFERENCES routing_policies(id) ON DELETE SET NULL;
 ```
 Purpose: admin-configurable routing, versioned and audit-logged. Resolution order: project → organization → platform.
+
+Implemented in `0007`, plus a unique `(scope, version)` index and `CHECK (project_id IS NULL OR organization_id IS NOT NULL)`; `project_id` uses the composite `(organization_id, project_id)` FK. The `agent_executions` foreign keys are added by the orchestration revision that creates that table.
 
 ```sql
 CREATE TABLE model_usage (
@@ -1248,6 +1301,13 @@ CREATE UNIQUE INDEX ux_token_usage__key ON token_usage (organization_id,
 ```
 Purpose: cheap aggregates at grain `(organization, project, run, agent_role, model_config, day)`. The watermark job refreshes them every minute (`INSERT … ON CONFLICT … DO UPDATE` over `model_usage` rows since the last processed id).
 
+How the rollup works (P2 slice 4, 07 §11.5):
+- It recomputes every group touched by new rows, and by rows in a 5-minute overlap before the watermark, so a row that commits late is not missed and nothing is counted twice.
+- `agent_role` is `model_usage.metadata->>'agent_role'` ('' when absent).
+- `tier` is the highest tier the model served in the group.
+- `day` is the UTC date.
+- The watermark lives in `maintenance_watermarks` (`token_usage_rollup`).
+
 ```sql
 CREATE TABLE budgets (
   id                 uuid PRIMARY KEY,
@@ -1311,6 +1371,12 @@ CREATE INDEX ix_cost_records__open_reservations ON cost_records (expires_at) WHE
 CREATE UNIQUE INDEX ux_cost_records__one_close ON cost_records (reservation_id) WHERE kind IN ('settlement','release');
 ```
 Purpose: auditable money movement. `UPDATE` and `DELETE` are revoked from `aifp_app`. Each reservation is closed exactly once, by a settlement or a release (unique index). The reaper (every minute) releases expired, unclosed reservations, and marks the related `model_usage` row `settlement_missing` for reconciliation.
+
+Ledger tables, implemented in `0007`:
+- **Grants** (beyond the default DML): `aifp_app` may only INSERT and SELECT `cost_records`; may not DELETE `model_usage` or `budgets`; and only reads `token_usage`, which the system rollup job (`aifp_system`) writes.
+- **Trigger** `model_config_visible()` on `model_usage` and `token_usage`: a row may only reference a model configuration visible to its organization (an FK check ignores RLS).
+- **Additions to the DDL above:** `budgets` has `CHECK ((period = 'monthly') = (period_start IS NOT NULL))`, `CHECK (scope_type = 'organization' OR project_id IS NOT NULL)` and `ix_budgets__parent`; `cost_records.note` is limited to 500 characters.
+- The foreign keys to `execution_runs`/`execution_tasks` (`budget_id`) and from `agent_executions` arrive with the orchestration revision.
 
 ### 4.7 Execution [P3 sandboxes/execs/tests/gates, P4–P7 preview]
 
@@ -1639,6 +1705,7 @@ Purpose: the Postgres job queue (ADR-003). It is accessed only with `aifp_system
 | `task_execute` | agents | RunOrchestrator (one per attempt/continuation; dedupe `task_id:attempt_no`) | 08 §A6 |
 | `gate_run` | gates | RunOrchestrator (checkpoint/final gates) | 08 §B |
 | `ingest_document` | ingestion | api (per upload) | 03 §8.1, 14 §6 |
+| `credential_test` | default | api (credential create/rotate, `POST …/test`; dedupe `credential_id:key version`) | 09 SC-15, 13 §2.22 |
 | `index_codebase` | indexing | WorkspaceService (merge/import) | 14 §7 |
 | `compute_embeddings` | indexing | indexer, when enabled | 14 §7.4 |
 | `import_repository` | sandbox | api (`/repository`, `/repository/upload`) | 09 SC-29..31 |
@@ -1843,6 +1910,8 @@ SELECT id, budget_id, amount_usd, tokens FROM expired;
 ```
 The reservation is `est_input_uncached × p_in + est_cache_read × p_cache_read + est_cache_write × p_cache_write + max_tokens × p_out` (07 §7.3), so it is conservative and parallel agents cannot jointly overspend. Hot-row contention on the organization budget is acceptable at v1 concurrency (≤ ~50 concurrent calls). The P10 mitigation is to pre-allocate run budgets from the project in chunks.
 
+*Implemented* in `aifp/llm/budget.py` (P2 slice 3) as written above. Model usage rows of a call carry `metadata.reservation_id`; the reaper uses it to mark them `settlement_missing`. It walks `parent_budget_id` from the reservation's budget to find the chain, and `ensure_chain` keeps a project's parent pointing at the current month's organization row.
+
 ### 5.5 Requirement coverage
 
 ```sql
@@ -1917,18 +1986,19 @@ Migrations are linear (no branches) and live in `platform/backend/migrations/ver
 | 0002 | `iam` | `users`, `organizations`, `organization_members` (+ `own_memberships_read`, deferred keep-one-owner trigger), `user_sessions`, `user_tokens`, `api_tokens` | P1 ✅ |
 | 0003 | `projects_documents` | `projects`, `project_members`, `project_sources` (without credential columns), `project_versions`, `project_documents`, `document_chunks` (incl. scan/quarantine columns; populated from P3); `aifp_project_org()` (§2) | P1 ✅ |
 | 0004 | `platform_core` | `jobs` (tenant enqueue/read; claim as `aifp_system`), `audit_logs` (tenant read, insert with own or NULL org), `idempotency_keys`, `run_events` (partitioned: current month + 2) + `notify_run_event` trigger | P1 ✅ |
-| 0005 | `providers_credentials` | `model_providers`, `provider_credentials` (sealed columns + grants) | P1 |
-| 0006 | `llm_registry_ledger` | `model_configurations`, `routing_policies`, `model_usage`, `token_usage`, `budgets`, `cost_records` | P2 |
-| 0007 | `memory` | `project_memory` | P2 |
-| 0008 | `orchestration` | `agent_definitions`, `execution_runs`, `execution_tasks`, `task_dependencies`, `agent_executions`, `agent_messages` (partitioned), `task_artifacts`, `approvals`, `human_questions`, `file_leases`; deferred FKs to runs, budgets, model configs, routing policies | P3 |
-| 0009 | `requirements_architecture` | `project_requirements`, `requirement_links`, `project_architectures`, `project_modules` | P3 |
-| 0010 | `execution_quality` | `sandbox_environments`, `sandbox_execs`, `test_runs`, `test_results`, `quality_gate_results` | P3 |
-| 0011 | `code_index` | `codebase_indexes`, `code_files` (incl. scan columns, populated P5), `code_symbols`, `code_edges`, `embeddings` (ANN indexes created on demand) | P3 (basic index; full extractors P5) |
-| 0012 | `preview_export_secrets` | `preview_sessions`, `export_jobs`, `project_env_secrets` | P4 |
-| 0013 | `source_credentials` | `project_sources`: `history_fetched`, `credential_*` columns + grants, `import_report`, `auth_kind` CHECK extended to `token_remembered` | P5 |
-| 0014 | `migration` | `migration_jobs`, `migration_reports` | P6 |
-| 0015 | `delivery` | `deployment_jobs`; export kinds extended | P9 |
-| 0016 | `scale` | `model_usage` partitioning, `sandbox_execs` partitioning if needed, covering indexes from production query plans | P10 |
+| 0005 | `providers_credentials` | `model_providers`, `provider_credentials` (sealed columns + grants, provider-scope trigger); `migrations/sql.py::sealed_column_grants` | P1 ✅ |
+| 0006 | `api_tokens` | `api_tokens` completed for 09 SC-03: `last_used_ip`, required expiry ≤ 90 days, scope/name/prefix checks, column grants (hash unreadable; the app updates only revocation/last-use columns), `own_api_tokens_read`/`own_api_tokens_revoke`, `aifp_api_token_lookup()` (§4.1) | P1 ✅ |
+| 0007 | `llm_registry_ledger` | `model_configurations`, `routing_policies`, `model_usage`, `token_usage`, `budgets`, `cost_records`; platform-admin write policies, scope/visibility triggers, ledger grants (§4.6) | P2 ✅ |
+| 0008 | `memory` | `project_memory` (append-only grants for `aifp_app`), `maintenance_watermarks` (system-only progress markers for worker maintenance jobs) (§4.5) | P2 ✅ |
+| 0009 | `orchestration` | `agent_definitions`, `execution_runs`, `execution_tasks`, `task_dependencies`, `agent_executions`, `agent_messages` (partitioned), `task_artifacts`, `approvals`, `human_questions`, `file_leases`; deferred FKs to runs, budgets, model configs, routing policies (§4.4) | P3 ✅ |
+| 0010 | `requirements_architecture` | `project_requirements`, `requirement_links`, `project_architectures`, `project_modules` | P3 |
+| 0011 | `execution_quality` | `sandbox_environments`, `sandbox_execs`, `test_runs`, `test_results`, `quality_gate_results` | P3 |
+| 0012 | `code_index` | `codebase_indexes`, `code_files` (incl. scan columns, populated P5), `code_symbols`, `code_edges`, `embeddings` (ANN indexes created on demand) | P3 (basic index; full extractors P5) |
+| 0013 | `preview_export_secrets` | `preview_sessions`, `export_jobs`, `project_env_secrets` | P4 |
+| 0014 | `source_credentials` | `project_sources`: `history_fetched`, `credential_*` columns + grants, `import_report`, `auth_kind` CHECK extended to `token_remembered` | P5 |
+| 0015 | `migration` | `migration_jobs`, `migration_reports` | P6 |
+| 0016 | `delivery` | `deployment_jobs`; export kinds extended | P9 |
+| 0017 | `scale` | `model_usage` partitioning, `sandbox_execs` partitioning if needed, covering indexes from production query plans | P10 |
 
 Rules: no destructive change without a two-step migration (expand → migrate → contract across releases). Large backfills run as `maintenance` jobs, not inside Alembic. CI runs `alembic upgrade head`, then `downgrade -1`, then `upgrade head` against a fresh database, and asserts RLS on every tenant table and the sealed-column grants.
 
@@ -1956,7 +2026,7 @@ REVOKE UPDATE, DELETE, TRUNCATE ON audit_logs FROM aifp_app;
 -- retention deletion runs as aifp_owner via a maintenance job that disables the trigger in a dedicated transaction after export
 ```
 
-**Audited actions (minimum set; the full event list is in 09):** `auth.login`, `auth.login_failed`, `auth.logout`, `auth.password_reset`, `user.update`, `org.create`, `org.update`, `org.member.add|update|remove`, `org.invite.create|accept`, `api_token.create|revoke`, `project.create|update|delete|restore|purge`, `project.member.add|update|remove`, `env_secret.create|replace|delete`, `document.upload|delete|download|quarantined|released`, `source.import`, `source.credential_remembered|cleared`, `run.start|cancel|pause|resume`, `task.retry|skip`, `approval.approve|reject`, `question.answer`, `credential.create|rotate|delete|test`, `model_config.create|update|verify_pricing`, `routing_policy.update`, `budget.update`, `checkpoint.create|restore`, `preview.start|stop`, `terminal.open|close`, `export.create|download|blocked`, `admin.*` (every platform-admin action), and every `aifp_system` cross-tenant operation except the routine claim/reap loop. Authorisation denials on sensitive endpoints are logged with `outcome = 'denied'`.
+**Audited actions (minimum set; the full event list is in 09):** `auth.login`, `auth.login_failed`, `auth.logout`, `auth.password_reset`, `user.update`, `org.create`, `org.update`, `org.member.add|update|remove`, `org.invite.create|accept`, `api_token.create|revoke`, `project.create|update|delete|restore|purge`, `project.member.add|update|remove`, `env_secret.create|replace|delete`, `document.upload|delete|download|quarantined|released`, `source.import`, `source.credential_remembered|cleared`, `run.start|cancel|pause|resume`, `task.retry|skip`, `approval.approve|reject`, `question.answer`, `provider.create|update|delete`, `credential.create|rotate|delete|test`, `model_config.create|update|verify_pricing`, `routing_policy.update`, `budget.update`, `checkpoint.create|restore`, `preview.start|stop`, `terminal.open|close`, `export.create|download|blocked`, `admin.*` (every platform-admin action), and every `aifp_system` cross-tenant operation except the routine claim/reap loop. Authorisation denials on sensitive endpoints are logged with `outcome = 'denied'`.
 
 ## 10. Backup and restore
 

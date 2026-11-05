@@ -1,0 +1,11 @@
+# gitleaks configuration: the default rule set plus AI Factory Platform secrets (09 SC-16).
+title = "ai-factory"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "aifp-personal-api-token"
+description = "AI Factory Platform personal API token (09 SC-03)"
+regex = '''\baifp_pat_[A-Za-z0-9_-]{43}\b'''
+keywords = ["aifp_pat_"]

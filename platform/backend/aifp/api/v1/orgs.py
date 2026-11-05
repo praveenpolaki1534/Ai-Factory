@@ -5,11 +5,23 @@ from __future__ import annotations
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Header, Response, status
+from fastapi import APIRouter, BackgroundTasks, Header, Request, Response, status
 from pydantic import BaseModel, Field
 
-from aifp.api.deps import DbDep, MetaDep, PrincipalDep
+from aifp.api.deps import (
+    DbDep,
+    MailerDep,
+    MetaDep,
+    PrincipalDep,
+    SessionPrincipalDep,
+    SettingsDep,
+    mail_allowed,
+    send_later,
+)
 from aifp.api.etag import etag_for, require_if_match
+from aifp.api.v1.schemas import (
+    Email as EmailField,
+)
 from aifp.api.v1.schemas import (
     Name,
     OrgWithRole,
@@ -21,7 +33,8 @@ from aifp.api.v1.schemas import (
     org_with_role,
 )
 from aifp.core.db import tenant_transaction
-from aifp.iam import service
+from aifp.core.errors import ProblemCode, problem
+from aifp.iam import invitations, service
 from aifp.iam.models import Organization
 from aifp.iam.policy import OrgPermission, OrgRole
 
@@ -92,7 +105,7 @@ async def list_orgs(db: DbDep, principal: PrincipalDep) -> Page[OrgWithRole]:
 
 @router.post("", status_code=status.HTTP_201_CREATED, response_model=OrgWithRole)
 async def create_org(
-    body: OrgCreate, db: DbDep, principal: PrincipalDep, meta: MetaDep
+    body: OrgCreate, db: DbDep, principal: SessionPrincipalDep, meta: MetaDep
 ) -> OrgWithRole:
     async with tenant_transaction(db, user_id=principal.user_id):
         membership = await service.create_organization(
@@ -149,6 +162,85 @@ async def list_members(org_id: UUID, db: DbDep, principal: PrincipalDep) -> Page
             for user, member in rows
         ]
     return Page(items=items)
+
+
+class InvitationIn(RequestModel):
+    email: EmailField
+    role: OrgRole = OrgRole.MEMBER
+
+
+class InvitationOut(ResponseModel):
+    id: UUID
+    email: str
+    role: OrgRole
+    invited_by: UUID | None
+    expires_at: Timestamp
+    created_at: Timestamp
+
+
+def _invitation_out(invitation: invitations.Invitation) -> InvitationOut:
+    return InvitationOut(
+        id=invitation.id,
+        email=invitation.email,
+        role=invitation.role,
+        invited_by=invitation.invited_by,
+        expires_at=invitation.expires_at,
+        created_at=invitation.created_at,
+    )
+
+
+@router.post(
+    "/{org_id}/invitations", status_code=status.HTTP_201_CREATED, response_model=InvitationOut
+)
+async def create_invitation(
+    org_id: UUID,
+    body: InvitationIn,
+    request: Request,
+    background: BackgroundTasks,
+    db: DbDep,
+    settings: SettingsDep,
+    mailer: MailerDep,
+    principal: PrincipalDep,
+    meta: MetaDep,
+) -> InvitationOut:
+    """Email a single-use, 7-day link. A new invitation replaces a pending one for the address."""
+    async with tenant_transaction(db, user_id=principal.user_id):
+        invitation, email = await invitations.create_invitation(
+            db,
+            user_id=principal.user_id,
+            org_id=org_id,
+            email=body.email,
+            role=body.role,
+            app_base_url=settings.app_base_url,
+            meta=meta,
+        )
+        if not mail_allowed(request, f"invite:{org_id}:{invitation.email}"):
+            raise problem(
+                ProblemCode.RATE_LIMITED,
+                429,
+                "Too many invitations to this address. Try again later.",
+                headers={"Retry-After": "3600"},
+            )
+    send_later(background, mailer, email)
+    return _invitation_out(invitation)
+
+
+@router.get("/{org_id}/invitations", response_model=Page[InvitationOut])
+async def list_invitations(org_id: UUID, db: DbDep, principal: PrincipalDep) -> Page[InvitationOut]:
+    async with tenant_transaction(db, user_id=principal.user_id):
+        pending = await invitations.list_invitations(db, user_id=principal.user_id, org_id=org_id)
+    return Page(items=[_invitation_out(i) for i in pending])
+
+
+@router.delete("/{org_id}/invitations/{invitation_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def revoke_invitation(
+    org_id: UUID, invitation_id: UUID, db: DbDep, principal: PrincipalDep, meta: MetaDep
+) -> Response:
+    async with tenant_transaction(db, user_id=principal.user_id):
+        await invitations.revoke_invitation(
+            db, user_id=principal.user_id, org_id=org_id, invitation_id=invitation_id, meta=meta
+        )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.patch("/{org_id}/members/{user_id}", response_model=MemberOut)

@@ -1,0 +1,397 @@
+"""/api/v1/projects/{project_id}/runs and /tasks (13 §2.10, §2.11).
+
+Read endpoints need ``project:view``; cancel, pause, resume and task retry need
+``project:control_run`` (editors and maintainers). Control endpoints answer ``202`` with the run
+or task as it is now: the orchestrator applies the request on its next tick. Starting runs
+(``/analyze``, ``/plan``, ``/execute``) arrives with the planner (E3.10); task diffs, artifacts
+and ``skip`` arrive with the workspace and requirements slices.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Annotated, Any, Literal
+from uuid import UUID
+
+from fastapi import APIRouter, Query, status
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+
+from aifp.api.deps import DbDep, PrincipalDep
+from aifp.api.v1.schemas import RequestModel
+from aifp.core.db import tenant_transaction
+from aifp.iam.policy import ProjectPermission
+from aifp.orchestrator import service
+from aifp.orchestrator.models import ExecutionRun, ExecutionTask, TaskDependency
+from aifp.orchestrator.states import NON_TERMINAL_RUN
+from aifp.projects.service import load_access, require
+
+router = APIRouter(tags=["runs"])
+
+RunStatusName = Literal[
+    "queued",
+    "running",
+    "paused",
+    "waiting_approval",
+    "completed",
+    "failed",
+    "cancelled",
+    "budget_exhausted",
+]
+TaskStatusName = Literal[
+    "pending",
+    "ready",
+    "running",
+    "waiting",
+    "retrying",
+    "completed",
+    "failed",
+    "blocked",
+    "cancelled",
+    "skipped",
+]
+
+
+class RunOut(BaseModel):
+    id: UUID
+    project_id: UUID
+    run_no: int
+    kind: str
+    status: RunStatusName
+    phase: str | None
+    failure_reason: str | None
+    cancel_reason: str | None
+    trigger: str
+    requested_by: UUID | None
+    plan_version: int
+    git_branch: str | None
+    parent_run_id: UUID | None
+    cancel_requested_at: datetime | None
+    pause_requested_at: datetime | None
+    pause_mode: str | None
+    summary: dict[str, Any]
+    started_at: datetime | None
+    completed_at: datetime | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class RunListOut(BaseModel):
+    items: list[RunOut]
+
+
+class TaskOut(BaseModel):
+    id: UUID
+    run_id: UUID
+    key: str
+    role: str
+    task_type: str
+    title: str
+    status: TaskStatusName
+    wait_reason: str | None
+    blocked_reason: str | None
+    priority: int
+    critical_path: int
+    owned_paths: list[str]
+    gates: list[str]
+    requirement_keys: list[str]
+    is_mandatory: bool
+    attempt_count: int
+    max_attempts: int
+    retry_at: datetime | None
+    inserted_cause: str
+    started_at: datetime | None
+    completed_at: datetime | None
+
+
+class TaskDetailOut(TaskOut):
+    spec: dict[str, Any]
+    read_paths: list[str]
+    condition: dict[str, Any] | None
+    estimate: dict[str, Any] | None
+    tier_hint: str | None
+    infra_retry_count: int
+    base_commit: str | None
+    merged_commit: str | None
+    last_error: dict[str, Any] | None
+    depends_on: list[UUID]
+    attempts: list[dict[str, Any]] = Field(
+        default_factory=list, description="Agent executions arrive with the agent runtime (E3.3)."
+    )
+
+
+class TaskListOut(BaseModel):
+    run_id: UUID | None
+    items: list[TaskOut]
+
+
+class PlanEdgeOut(BaseModel):
+    from_task: UUID = Field(serialization_alias="from")
+    to_task: UUID = Field(serialization_alias="to")
+    kind: str
+
+
+class PlanOut(BaseModel):
+    plan_version: int
+    nodes: list[TaskOut]
+    edges: list[PlanEdgeOut]
+    checkpoints: list[dict[str, Any]]
+    notes: list[str]
+
+
+class CancelIn(RequestModel):
+    reason: str | None = Field(default=None, max_length=500)
+
+
+class PauseIn(RequestModel):
+    mode: Literal["soft", "now"] = "soft"
+
+
+class RetryIn(RequestModel):
+    tier_hint: Literal["t1_light", "t2_balanced", "t3_reasoning"] | None = None
+    note: str | None = Field(default=None, max_length=2000)
+
+
+def _run(run: ExecutionRun) -> RunOut:
+    return RunOut(
+        id=run.id,
+        project_id=run.project_id,
+        run_no=run.run_no,
+        kind=run.kind,
+        status=run.status,  # type: ignore[arg-type]
+        phase=run.phase,
+        failure_reason=run.failure_reason,
+        cancel_reason=run.cancel_reason,
+        trigger=run.trigger,
+        requested_by=run.requested_by,
+        plan_version=run.plan_version,
+        git_branch=run.git_branch,
+        parent_run_id=run.parent_run_id,
+        cancel_requested_at=run.cancel_requested_at,
+        pause_requested_at=run.pause_requested_at,
+        pause_mode=run.pause_mode,
+        summary=run.summary or {},
+        started_at=run.started_at,
+        completed_at=run.completed_at,
+        created_at=run.created_at,
+        updated_at=run.updated_at,
+    )
+
+
+def _task_fields(task: ExecutionTask) -> dict[str, Any]:
+    return {
+        "id": task.id,
+        "run_id": task.run_id,
+        "key": task.task_key,
+        "role": task.role,
+        "task_type": task.task_type,
+        "title": task.title,
+        "status": task.status,
+        "wait_reason": task.wait_reason,
+        "blocked_reason": task.blocked_reason,
+        "priority": task.priority,
+        "critical_path": task.critical_path,
+        "owned_paths": list(task.owned_paths),
+        "gates": list(task.gates),
+        "requirement_keys": list(task.requirement_keys),
+        "is_mandatory": task.is_mandatory,
+        "attempt_count": task.attempt_count,
+        "max_attempts": task.max_attempts,
+        "retry_at": task.retry_at,
+        "inserted_cause": task.inserted_cause,
+        "started_at": task.started_at,
+        "completed_at": task.completed_at,
+    }
+
+
+def _plan_order(task: ExecutionTask) -> tuple[int, str]:
+    """Plan order: tasks inserted together share ``created_at``, so use their plan sequence."""
+    seq = task.spec.get("seq") if isinstance(task.spec, dict) else None
+    return (seq if isinstance(seq, int) else 1_000_000, task.task_key)
+
+
+def _task(task: ExecutionTask) -> TaskOut:
+    return TaskOut(**_task_fields(task))
+
+
+async def _task_detail(db: DbDep, task: ExecutionTask) -> TaskDetailOut:
+    upstream = await db.scalars(
+        select(TaskDependency.depends_on_task_id).where(TaskDependency.task_id == task.id)
+    )
+    return TaskDetailOut(
+        **_task_fields(task),
+        spec=task.spec,
+        read_paths=list(task.read_paths),
+        condition=task.condition,
+        estimate=task.estimate,
+        tier_hint=task.tier_hint,
+        infra_retry_count=task.infra_retry_count,
+        base_commit=task.base_commit,
+        merged_commit=task.merged_commit,
+        last_error=task.last_error,
+        depends_on=list(upstream),
+    )
+
+
+async def _access(
+    db: DbDep, user_id: UUID, project_id: UUID, permission: ProjectPermission
+) -> None:
+    access = await load_access(db, user_id=user_id, project_id=project_id)
+    require(access, permission)
+
+
+@router.get("/projects/{project_id}/runs", response_model=RunListOut)
+async def list_runs(
+    project_id: UUID,
+    db: DbDep,
+    principal: PrincipalDep,
+    kind: str | None = None,
+    status_filter: Annotated[RunStatusName | None, Query(alias="status")] = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+) -> RunListOut:
+    async with tenant_transaction(db, user_id=principal.user_id):
+        await _access(db, principal.user_id, project_id, ProjectPermission.VIEW)
+        query = select(ExecutionRun).where(ExecutionRun.project_id == project_id)
+        if kind is not None:
+            query = query.where(ExecutionRun.kind == kind)
+        if status_filter is not None:
+            query = query.where(ExecutionRun.status == status_filter)
+        runs = await db.scalars(query.order_by(ExecutionRun.run_no.desc()).limit(limit))
+        return RunListOut(items=[_run(r) for r in runs])
+
+
+@router.get("/projects/{project_id}/runs/{run_id}", response_model=RunOut)
+async def get_run(project_id: UUID, run_id: UUID, db: DbDep, principal: PrincipalDep) -> RunOut:
+    async with tenant_transaction(db, user_id=principal.user_id):
+        await _access(db, principal.user_id, project_id, ProjectPermission.VIEW)
+        return _run(await service.get_run(db, project_id, run_id))
+
+
+@router.get(
+    "/projects/{project_id}/runs/{run_id}/plan",
+    response_model=PlanOut,
+    response_model_by_alias=True,
+)
+async def get_plan(project_id: UUID, run_id: UUID, db: DbDep, principal: PrincipalDep) -> PlanOut:
+    async with tenant_transaction(db, user_id=principal.user_id):
+        await _access(db, principal.user_id, project_id, ProjectPermission.VIEW)
+        run = await service.get_run(db, project_id, run_id)
+        tasks = await db.scalars(
+            select(ExecutionTask)
+            .where(ExecutionTask.run_id == run.id)
+            .order_by(ExecutionTask.created_at, ExecutionTask.id)
+        )
+        edges = await db.execute(
+            select(
+                TaskDependency.depends_on_task_id, TaskDependency.task_id, TaskDependency.kind
+            ).where(TaskDependency.run_id == run.id)
+        )
+        plan = run.plan or {}
+        return PlanOut(
+            plan_version=run.plan_version,
+            nodes=[_task(t) for t in sorted(tasks, key=_plan_order)],
+            edges=[PlanEdgeOut(from_task=e[0], to_task=e[1], kind=e[2]) for e in edges],
+            checkpoints=list(plan.get("checkpoints", [])),
+            notes=list(plan.get("notes", [])),
+        )
+
+
+@router.post(
+    "/projects/{project_id}/runs/{run_id}/cancel",
+    response_model=RunOut,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def cancel_run(
+    project_id: UUID, run_id: UUID, body: CancelIn, db: DbDep, principal: PrincipalDep
+) -> RunOut:
+    async with tenant_transaction(db, user_id=principal.user_id):
+        await _access(db, principal.user_id, project_id, ProjectPermission.CONTROL_RUN)
+        run = await service.get_run(db, project_id, run_id, lock=True)
+        return _run(await service.request_cancel(db, run, body.reason))
+
+
+@router.post(
+    "/projects/{project_id}/runs/{run_id}/pause",
+    response_model=RunOut,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def pause_run(
+    project_id: UUID, run_id: UUID, body: PauseIn, db: DbDep, principal: PrincipalDep
+) -> RunOut:
+    async with tenant_transaction(db, user_id=principal.user_id):
+        await _access(db, principal.user_id, project_id, ProjectPermission.CONTROL_RUN)
+        run = await service.get_run(db, project_id, run_id, lock=True)
+        return _run(await service.request_pause(db, run, now_mode=body.mode == "now"))
+
+
+@router.post(
+    "/projects/{project_id}/runs/{run_id}/resume",
+    response_model=RunOut,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def resume_run(project_id: UUID, run_id: UUID, db: DbDep, principal: PrincipalDep) -> RunOut:
+    async with tenant_transaction(db, user_id=principal.user_id):
+        await _access(db, principal.user_id, project_id, ProjectPermission.CONTROL_RUN)
+        run = await service.get_run(db, project_id, run_id, lock=True)
+        return _run(await service.resume(db, run))
+
+
+@router.get("/projects/{project_id}/tasks", response_model=TaskListOut)
+async def list_tasks(
+    project_id: UUID,
+    db: DbDep,
+    principal: PrincipalDep,
+    run_id: UUID | None = None,
+    status_filter: Annotated[TaskStatusName | None, Query(alias="status")] = None,
+    role: str | None = None,
+) -> TaskListOut:
+    async with tenant_transaction(db, user_id=principal.user_id):
+        await _access(db, principal.user_id, project_id, ProjectPermission.VIEW)
+        if run_id is None:  # the active run, else the latest one
+            run_id = await db.scalar(
+                select(ExecutionRun.id)
+                .where(ExecutionRun.project_id == project_id)
+                .order_by(
+                    ExecutionRun.status.in_([s.value for s in NON_TERMINAL_RUN]).desc(),
+                    ExecutionRun.run_no.desc(),
+                )
+                .limit(1)
+            )
+        if run_id is None:
+            return TaskListOut(run_id=None, items=[])
+        query = select(ExecutionTask).where(
+            ExecutionTask.project_id == project_id, ExecutionTask.run_id == run_id
+        )
+        if status_filter is not None:
+            query = query.where(ExecutionTask.status == status_filter)
+        if role is not None:
+            query = query.where(ExecutionTask.role == role)
+        tasks = await db.scalars(
+            query.order_by(ExecutionTask.priority.desc(), ExecutionTask.created_at).limit(500)
+        )
+        return TaskListOut(run_id=run_id, items=[_task(t) for t in tasks])
+
+
+@router.get("/projects/{project_id}/tasks/{task_id}", response_model=TaskDetailOut)
+async def get_task(
+    project_id: UUID, task_id: UUID, db: DbDep, principal: PrincipalDep
+) -> TaskDetailOut:
+    async with tenant_transaction(db, user_id=principal.user_id):
+        await _access(db, principal.user_id, project_id, ProjectPermission.VIEW)
+        return await _task_detail(db, await service.get_task(db, project_id, task_id))
+
+
+@router.post(
+    "/projects/{project_id}/tasks/{task_id}/retry",
+    response_model=TaskDetailOut,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def retry_task(
+    project_id: UUID, task_id: UUID, body: RetryIn, db: DbDep, principal: PrincipalDep
+) -> TaskDetailOut:
+    async with tenant_transaction(db, user_id=principal.user_id):
+        await _access(db, principal.user_id, project_id, ProjectPermission.CONTROL_RUN)
+        # No task lock here: retry_task locks the run first, like the tick (no lock-order cycle).
+        task = await service.get_task(db, project_id, task_id)
+        task = await service.retry_task(db, task, tier_hint=body.tier_hint, note=body.note)
+        return await _task_detail(db, task)

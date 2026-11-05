@@ -3,6 +3,9 @@
 Rows are written in the caller's transaction, so an audited state change and its audit row commit
 or roll back together. ``details`` pass through the same redaction as logs: never put secrets here.
 Denied attempts on sensitive actions are recorded with ``outcome="denied"``.
+When the request uses a personal API token (:mod:`aifp.iam.grants`), user actions are attributed
+to the token (``actor_type="api_token"``, ``actor_id`` = token id) and the user id moves to
+``details.user_id`` (FR-IAM-07: token usage is audited).
 """
 
 from __future__ import annotations
@@ -20,6 +23,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from aifp.core.db import Base
 from aifp.core.logging import redaction_processor
+from aifp.iam.grants import grant_for
 
 ActorType = Literal["user", "api_token", "system", "agent"]
 Outcome = Literal["success", "denied", "failure"]
@@ -77,7 +81,12 @@ async def record(
     outcome: Outcome = "success",
     details: dict[str, Any] | None = None,
 ) -> None:
-    safe_details = redaction_processor(None, "audit", dict(details or {}))
+    details = dict(details or {})
+    grant = grant_for(session, actor_id) if actor_type == "user" else None
+    if grant is not None:
+        details["user_id"] = str(actor_id)
+        actor_type, actor_id = "api_token", grant.token_id
+    safe_details = redaction_processor(None, "audit", details)
     # A plain INSERT with no RETURNING and no client-side id. Rows with organization_id IS NULL
     # (auth events before any org context) are insertable but unreadable by tenants, and RETURNING
     # would require read access under RLS; `id` is GENERATED ALWAYS.

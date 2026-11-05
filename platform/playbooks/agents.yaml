@@ -1,0 +1,157 @@
+# Agent definitions (docs/AI_FACTORY/04 §4.1-4.2, §5).
+#
+# One immutable `agent_definitions` row per (role, version). Changing a definition means bumping
+# its version; runs pin the versions they start with. Tool groups expand to the canonical tools of
+# 04 §4.2: @read, @write, @exec, @probe, @control. `write_scope` narrows where a role may write,
+# on top of the task's leased paths (empty = leased paths only).
+#
+# Seeded by `python -m aifp.manage seed` (aifp/agents/definitions.py).
+
+schema_version: 1
+groups:
+  read: [fs.read, fs.list, fs.search, git.diff, git.log, code.search_symbols, code.get_symbol,
+         code.related, context.get_spec, context.get_architecture, context.get_decisions,
+         doc.read_chunk]
+  write: [fs.write_new, fs.apply_patch, fs.move, fs.delete]
+  exec: [exec.run, exec.start_service, exec.stop_service, exec.logs]
+  probe: [http.request, db.query, browser.check]
+  control: [task.report, task.request_change, human.ask]
+
+agents:
+  orchestrator:
+    version: 1
+    name: Orchestrator
+    kind: planner
+    tier: t3_reasoning
+    effort: high
+    escalation: {tier: t3_reasoning, effort: xhigh}
+    tools: [fs.read, fs.list, fs.search, code.search_symbols, code.get_symbol, code.related,
+            context.get_spec, context.get_architecture, context.get_decisions, doc.read_chunk,
+            task.report, human.ask]
+  requirements_analyst:
+    version: 1
+    name: Requirements Analyst
+    kind: analyst
+    tier: t2_balanced
+    effort: medium
+    escalation: {tier: t3_reasoning, effort: high}
+    tools: ["@read", "@control"]
+  research:
+    version: 1
+    name: Research
+    kind: analyst
+    tier: t2_balanced
+    effort: medium
+    escalation: {tier: t3_reasoning, effort: medium}
+    tools: ["@read", web.research, task.report, human.ask]
+  architect:
+    version: 1
+    name: Architect
+    kind: analyst
+    tier: t3_reasoning
+    effort: high
+    escalation: {tier: t3_reasoning, effort: xhigh}
+    tools: ["@read", fs.write_new, fs.apply_patch, "@control"]
+    write_scope: ["docs/architecture/**", "docs/adr/**"]
+  database:
+    version: 1
+    name: Database Engineer
+    kind: writer
+    tier: t2_balanced
+    effort: high
+    escalation: {tier: t3_reasoning, effort: high}
+    tools: ["@read", "@write", "@exec", db.query, "@control"]
+  uiux:
+    version: 1
+    name: UI/UX Designer
+    kind: writer
+    tier: t2_balanced
+    effort: medium
+    escalation: {tier: t3_reasoning, effort: medium}
+    tools: ["@read", "@write", exec.run, exec.logs, browser.check, "@control"]
+  frontend_dev:
+    version: 1
+    name: Frontend Developer
+    kind: writer
+    tier: t2_balanced
+    effort: medium
+    escalation: {tier: t3_reasoning, effort: high}
+    tools: ["@read", "@write", "@exec", http.request, browser.check, "@control"]
+  backend_dev:
+    version: 1
+    name: Backend Developer
+    kind: writer
+    tier: t2_balanced
+    effort: medium
+    escalation: {tier: t3_reasoning, effort: high}
+    tools: ["@read", "@write", "@exec", http.request, db.query, "@control"]
+  integrator:
+    version: 1
+    name: Integrator
+    kind: writer
+    tier: t2_balanced
+    effort: medium
+    escalation: {tier: t3_reasoning, effort: high}
+    tools: ["@read", "@write", "@exec", "@probe", "@control"]
+  migration:
+    version: 1
+    name: Migration Engineer
+    kind: writer
+    tier: t3_reasoning
+    effort: high
+    escalation: {tier: t3_reasoning, effort: xhigh}
+    tools: ["@read", "@write", "@exec", "@probe", "@control"]
+  testing:
+    version: 1
+    name: Test Engineer
+    kind: writer
+    tier: t2_balanced
+    effort: medium
+    escalation: {tier: t3_reasoning, effort: medium}
+    tools: ["@read", "@write", "@exec", "@probe", "@control"]
+    write_scope: ["**/test/**", "**/tests/**", "**/__tests__/**", "**/*.test.*", "**/*.spec.*",
+                  "**/test_*.py", "**/*_test.py", "**/*_test.go", "e2e/**"]
+  debugging:
+    version: 1
+    name: Debugger
+    kind: writer
+    tier: t2_balanced
+    effort: high
+    escalation: {tier: t3_reasoning, effort: high}
+    tools: ["@read", fs.apply_patch, fs.write_new, "@exec", "@probe", "@control"]
+  code_review:
+    version: 1
+    name: Code Reviewer
+    kind: judge
+    tier: t2_balanced
+    effort: high
+    escalation: {tier: t3_reasoning, effort: high}
+    tools: ["@read", exec.logs, task.report]
+  devops:
+    version: 1
+    name: DevOps Engineer
+    kind: writer
+    tier: t2_balanced
+    effort: low
+    escalation: {tier: t2_balanced, effort: medium}
+    tools: ["@read", "@write", exec.run, exec.logs, "@control"]
+    write_scope: ["Dockerfile*", "**/Dockerfile*", "docker-compose*.yml", "**/docker-compose*.yml",
+                  ".github/workflows/**", ".env.example", "**/.env.example", "deploy/**",
+                  "Makefile"]
+  documentation:
+    version: 1
+    name: Technical Writer
+    kind: writer
+    tier: t2_balanced
+    effort: low
+    escalation: {tier: t2_balanced, effort: medium}
+    tools: ["@read", "@write", exec.run, "@control"]
+    write_scope: ["README.md", "docs/**", "**/*.md"]
+  security:
+    version: 1
+    name: Security Reviewer
+    kind: judge
+    tier: t3_reasoning
+    effort: high
+    escalation: {tier: t3_reasoning, effort: xhigh}
+    tools: ["@read", exec.run, exec.logs, http.request, task.report]

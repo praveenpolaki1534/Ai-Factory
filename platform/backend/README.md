@@ -1,6 +1,6 @@
 # aifp backend
 
-Python 3.12 package `aifp`, shared by the `api` service and, from P1 slice 2, the `worker` (03 §5–6). Overview and quick start: [`../README.md`](../README.md).
+Python 3.12 package `aifp`, shared by the `api` service and the `worker` (03 §5–6). Overview and quick start: [`../README.md`](../README.md).
 
 ```bash
 uv sync                                    # create .venv from uv.lock
@@ -16,14 +16,28 @@ uv run python scripts/export_openapi.py    # refresh openapi.json after API chan
 | Module | Responsibility |
 |---|---|
 | `aifp/main_api.py` | App factory: settings, logging, middleware, error handlers, `/api/v1` routers |
-| `aifp/core/` | Framework-free building blocks: settings (`AIFP_*`, `*_FILE` secrets), structlog with redaction, RFC 9457 problems, UUIDv7, engine and tenant transactions, readiness, credentials (argon2id, tokens, CSRF), rate limiting, cursors |
-| `aifp/iam/` | Users, sessions, organizations, members; the SC-07 policy (`policy.py`); the audit writer (`audit.py`) |
+| `aifp/core/` | Framework-free building blocks: settings (`AIFP_*`, `*_FILE` secrets), structlog with redaction, RFC 9457 problems, UUIDv7, engine and tenant transactions, readiness, credentials (argon2id, tokens, CSRF), rate limiting, cursors, envelope encryption (`sealing.py`, 09 SC-14), outbound URL checks (`netguard.py`, SC-29) |
+| `aifp/iam/` | Users, sessions, organizations, members; the SC-07 policy (`policy.py`); the audit writer (`audit.py`); one-time tokens (`tokens.py`), password reset and email verification (`recovery.py`), invitations (`invitations.py`), personal API tokens (`api_tokens.py`) and the per-request token grant that binds a token to one organization and caps roles by scope (`grants.py`) |
 | `aifp/projects/` | Projects and project members: visibility-aware listing, soft delete and restore |
+| `aifp/documents/` | Uploads: SC-24/25 type and archive checks (`sniff.py`), storage, quotas, duplicates, edit/delete/download |
+| `aifp/jobs/` | PostgreSQL job queue (`queue.py`) and worker runtime (`worker.py`): claim, leases, retries, reaper, partition maintenance |
+| `aifp/events/` | `run_events` writer (`service.py`) and the `LISTEN/NOTIFY` broker feeding SSE (`broker.py`) |
+| `aifp/llm/` | Model providers and sealed credentials (`service.py`), the connection probe (`probe.py`) and the worker's `credential_test` handler (`tasks.py`), the only unseal path. The LLM gateway core (06): normalized types and errors (`types.py`), the provider protocol (`provider.py`), the Anthropic adapter on the official SDK (`adapters/anthropic.py`), retries (`retry.py`), the circuit breaker (`health.py`), the cost engine (`pricing.py`), the token heuristic (`tokens.py`) and the retry → breaker → fallback caller (`resilient.py`). The registry (`registry.py`), routing rules and policies (`routing_rules.py`, `policies.py`) and their seed (`seed/models.yaml`, `seed/routing.yaml`, `seed/loader.py`). The router (`router.py`), budget manager (`budget.py`), usage ledger (`ledger.py`), the gateway that ties them together (`gateway.py`) and the worker's credential-backed provider factory (`providers.py`). The CachePlanner that fits cache breakpoints to each model (`caching.py`). Deterministic doubles for tests in `testing/` (replay/record, scripted, fault injection, canonicaliser) |
+| `aifp/context/` | Versioned project memory (`memory.py`), the ContextBuilder: budgets, layer selection, cache layout and the context manifest (`builder.py`), and the worker's `classify_document` job through the gateway (`classify.py`) |
+| `aifp/analytics/` | The `token_usage` rollup run by the worker every minute (`rollup.py`) and the usage and cost reports (`usage.py`) |
+| `aifp/agents/` | Agents (04): definitions from `platform/playbooks/agents.yaml` (`definitions.py`), the `PlaybookLoader` (`playbooks.py`), the agent runtime loop (`runtime.py`), transcript and audit persistence (`store.py`) and the `task_execute` executor (`executor.py`) |
+| `aifp/workspace/` | Git workspaces (08 §A15): `WorkspaceService` (repository, run branches, attempt worktrees, commits, merges, tags), the path policy and lease globs (`paths.py`), and bounded file operations with `fs.apply_patch` (`files.py`) |
+| `aifp/tools/` | Agent tools (04 §8): tool definitions (`specs.py`) and the `ToolGateway` enforcement pipeline (`gateway.py`) |
+| `aifp/orchestrator/` | The orchestration engine (08 Part A): run and task state machines (`states.py`), plan validation and critical paths (`plan.py`), the pure scheduler (`scheduler.py`), glob leases (`globs.py`), error fingerprints (`fingerprint.py`), run and task operations (`service.py`), the orchestrator tick (`tick.py`) and the `run_orchestrate` job (`jobs.py`) |
+| `aifp/manage.py` | Operator commands, as `aifp_system`: `python -m aifp.manage seed` (registry and routing seed, idempotent) and `platform-admin <email> [--revoke]`, both audited |
+| `aifp/main_worker.py` | Worker entrypoint: `python -m aifp.main_worker` (`healthcheck` for containers). Registers `credential_test` when `AIFP_MASTER_KEY` is set; `ingest_document` waits for P4. Disables core dumps at startup |
 | `aifp/api/` | HTTP layer: request-ID middleware, problem mapping, auth/CSRF/Origin dependencies, ETags, routers under `api/v1/` |
 | `migrations/` | Alembic (async), with SQL written by hand to match 05. `sql.py` holds the shared RLS helpers |
 
-**Tenancy.** Every request transaction runs in `core.db.tenant_transaction`, which sets `app.user_id` and `app.org_id` transaction-locally. Every table with `organization_id` has forced RLS (05 §2), verified by `tests/integration/test_tenancy.py`. Unknown or inaccessible resources answer 404; visible ones with an insufficient role answer 403.
+**Tenancy.** Every request transaction runs in `core.db.tenant_transaction`, which sets `app.user_id` and `app.org_id` transaction-locally. Requests authenticate with the session cookie or a personal API token (`Authorization: Bearer aifp_pat_…`, 13 §1.2). A token's grant is attached to the request's DB session, so `org_role`, project access and audit apply its organization binding and scope cap without each route passing it along. Every table with `organization_id` has forced RLS (05 §2), verified by `tests/integration/test_tenancy.py`. Unknown or inaccessible resources answer 404; visible ones with an insufficient role answer 403.
 
-**Import rules** (import-linter, `pyproject.toml`): `main_api` → `api` → `projects` → `iam` → `core`. Domains and `core` never import FastAPI or Starlette.
+**Import rules** (import-linter, `pyproject.toml`): `main_api`/`main_worker` → `api` → `documents`/`llm` → `projects` → `iam` → `events`/`jobs` → `core`. Domains, the worker and `core` never import FastAPI or Starlette.
+
+**Sealed secrets.** `aifp_app` has no SELECT on `ciphertext`/`nonce`/`wrapped_dek` (05 §1.1), so `provider_credentials` is a Core table read through `CREDENTIAL_READABLE`; never map it as an ORM entity or `SELECT *` it. The api gets only `AIFP_MASTER_PUBLIC_KEY`; the worker gets `AIFP_MASTER_KEY`.
 
 **Tests** are marked by directory (`tests/unit` → `unit`, `tests/integration` → `integration`). Integration tests skip without database URLs; CI sets `AIFP_REQUIRE_INTEGRATION=1` to turn that skip into a failure. Coverage traces greenlets (`concurrency = ["greenlet", "thread"]`), which SQLAlchemy's async layer needs.

@@ -1,0 +1,253 @@
+"""Worker runtime: claim loop, leases, retries and periodic maintenance (03 §5, 08 §A7, 05 §6).
+
+The worker only claims job types it has handlers for. A job type whose handler arrives in a later
+phase (e.g. ``ingest_document`` extraction in P4) therefore stays ``queued`` instead of being
+picked up and faked.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import functools
+import os
+import socket
+import time
+import traceback
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from aifp.core.logging import get_logger, redact_text
+from aifp.jobs import queue
+from aifp.jobs.queue import Job
+
+log = get_logger(__name__)
+
+REAP_LOCK_KEY = 0x41494650_0001  # 'AIFP' + task id, for pg advisory locks
+PARTITION_LOCK_KEY = 0x41494650_0002
+
+
+class PermanentJobError(Exception):
+    """Raise from a handler to fail the job without retrying (bad payload, missing row, …)."""
+
+
+@dataclass(frozen=True, slots=True)
+class JobContext:
+    """What a handler receives besides the job.
+
+    ``app_sessions`` is the RLS-enforced ``aifp_app`` pool: handlers do their work in tenant
+    transactions. ``system_sessions`` (``aifp_system``, BYPASSRLS) is for the few reviewed paths
+    that need it, such as reading sealed columns to unseal (05 §2); such queries always filter by
+    the job's organization explicitly.
+    """
+
+    app_sessions: async_sessionmaker[AsyncSession]
+    services: dict[str, Any] = field(default_factory=dict)
+    system_sessions: async_sessionmaker[AsyncSession] | None = None
+
+
+Handler = Callable[[Job, JobContext], Awaitable[None]]
+
+
+@dataclass(frozen=True, slots=True)
+class MaintenanceTask:
+    """A periodic system-session task from a higher layer (e.g. the budget reaper, 07 §7.4).
+
+    It runs every ``interval_s`` on one worker at a time (``lock_key`` is a PG advisory lock) and
+    returns how many rows it changed, for the log.
+    """
+
+    name: str
+    lock_key: int
+    interval_s: float
+    run: Callable[[AsyncSession], Awaitable[int]]
+    routine: bool = False  # changes are expected every run: log them at info, not warning
+
+
+@dataclass
+class WorkerConfig:
+    concurrency: int
+    lease_s: int
+    heartbeat_s: int
+    poll_interval_s: float = 1.0
+    reap_interval_s: float = 60.0
+    partition_interval_s: float = 6 * 3600.0
+    shutdown_grace_s: float = 60.0
+    heartbeat_file: Path | None = None
+
+
+def default_worker_id() -> str:
+    return f"{socket.gethostname()}:{os.getpid()}"
+
+
+class Worker:
+    def __init__(
+        self,
+        *,
+        handlers: dict[str, Handler],
+        system_sessions: async_sessionmaker[AsyncSession],
+        context: JobContext,
+        config: WorkerConfig,
+        worker_id: str | None = None,
+        maintenance: tuple[MaintenanceTask, ...] = (),
+    ) -> None:
+        self.handlers = handlers
+        self.maintenance = maintenance
+        self._last_maintenance: dict[str, float] = {}
+        self.system_sessions = system_sessions
+        self.context = context
+        self.config = config
+        self.worker_id = worker_id or default_worker_id()
+        self._stopping = asyncio.Event()
+        self._running: dict[int, asyncio.Task[None]] = {}
+        self._last_reap = 0.0
+        self._last_partitions = 0.0
+        self.processed = 0
+
+    def stop(self) -> None:
+        self._stopping.set()
+
+    async def run(self) -> None:
+        log.info(
+            "worker.started",
+            worker_id=self.worker_id,
+            job_types=sorted(self.handlers),
+            concurrency=self.config.concurrency,
+        )
+        try:
+            while not self._stopping.is_set():
+                self._touch_heartbeat_file()
+                await self._periodic()
+                free = self.config.concurrency - len(self._running)
+                claimed = await self._claim(free) if free > 0 else []
+                for job in claimed:
+                    task = asyncio.create_task(self._execute(job), name=f"job-{job.id}")
+                    self._running[job.id] = task
+                    task.add_done_callback(functools.partial(self._forget, job.id))
+                if not claimed:
+                    with contextlib.suppress(TimeoutError):
+                        await asyncio.wait_for(self._stopping.wait(), self.config.poll_interval_s)
+        finally:
+            await self._drain()
+            log.info("worker.stopped", worker_id=self.worker_id, processed=self.processed)
+
+    def _forget(self, job_id: int, _task: asyncio.Task[None]) -> None:
+        self._running.pop(job_id, None)
+
+    async def run_once(self) -> int:
+        """Claim and execute one batch synchronously (tests and tooling). Returns jobs run."""
+        jobs = await self._claim(self.config.concurrency)
+        await asyncio.gather(*(self._execute(job) for job in jobs))
+        return len(jobs)
+
+    async def _claim(self, limit: int) -> list[Job]:
+        async with self.system_sessions() as session, session.begin():
+            return await queue.claim(
+                session,
+                worker_id=self.worker_id,
+                job_types=sorted(self.handlers),
+                limit=limit,
+                lease_s=self.config.lease_s,
+            )
+
+    async def _execute(self, job: Job) -> None:
+        handler = self.handlers[job.job_type]
+        beat = asyncio.create_task(self._heartbeat_loop(job))
+        started = time.perf_counter()
+        bound = log.bind(job_id=job.id, job_type=job.job_type, attempt=job.attempts)
+        try:
+            await handler(job, self.context)
+        except asyncio.CancelledError:
+            beat.cancel()
+            async with self.system_sessions() as session, session.begin():
+                await queue.release(session, job_id=job.id, worker_id=self.worker_id)
+            bound.info("job.released")
+            raise
+        except Exception as exc:
+            beat.cancel()
+            retryable = not isinstance(exc, PermanentJobError)
+            # jobs.last_error is visible to the tenant (policy tenant_read): redact like logs.
+            error = {
+                "code": "handler_error",
+                "type": type(exc).__name__,
+                "message": redact_text(str(exc))[:500],
+                "trace": redact_text(traceback.format_exc(limit=5))[-2000:],
+            }
+            async with self.system_sessions() as session, session.begin():
+                outcome = await queue.fail(
+                    session, job=job, worker_id=self.worker_id, error=error, retryable=retryable
+                )
+            bound.warning("job.failed", outcome=outcome, error_type=type(exc).__name__)
+        else:
+            beat.cancel()
+            async with self.system_sessions() as session, session.begin():
+                still_owned = await queue.complete(session, job_id=job.id, worker_id=self.worker_id)
+            bound.info(
+                "job.succeeded" if still_owned else "job.completed_after_lease_loss",
+                duration_ms=round((time.perf_counter() - started) * 1000, 1),
+            )
+        finally:
+            self.processed += 1
+
+    async def _heartbeat_loop(self, job: Job) -> None:
+        while True:
+            await asyncio.sleep(self.config.heartbeat_s)
+            async with self.system_sessions() as session, session.begin():
+                owned = await queue.heartbeat(
+                    session, job_id=job.id, worker_id=self.worker_id, lease_s=self.config.lease_s
+                )
+            if not owned:
+                log.warning("job.lease_lost", job_id=job.id, job_type=job.job_type)
+                return
+
+    async def _periodic(self) -> None:
+        now = time.monotonic()
+        if now - self._last_reap >= self.config.reap_interval_s:
+            self._last_reap = now
+            async with self.system_sessions() as session, session.begin():
+                if await queue.try_lock(session, REAP_LOCK_KEY):
+                    reaped = await queue.reap_expired(session)
+                    if reaped:
+                        log.warning("jobs.reaped", count=reaped)
+        for task in self.maintenance:
+            if now - self._last_maintenance.get(task.name, 0.0) < task.interval_s:
+                continue
+            self._last_maintenance[task.name] = now
+            async with self.system_sessions() as session, session.begin():
+                if await queue.try_lock(session, task.lock_key):
+                    changed = await task.run(session)
+                    if changed:
+                        emit = log.info if task.routine else log.warning
+                        emit("maintenance.changed", task=task.name, count=changed)
+        if now - self._last_partitions >= self.config.partition_interval_s:
+            self._last_partitions = now
+            async with self.system_sessions() as session, session.begin():
+                if await queue.try_lock(session, PARTITION_LOCK_KEY):
+                    created = await queue.ensure_event_partitions(session)
+                    if created:
+                        log.info("run_events.partitions_created", count=created)
+
+    async def _drain(self) -> None:
+        if not self._running:
+            return
+        tasks = list(self._running.values())
+        _done, pending = await asyncio.wait(tasks, timeout=self.config.shutdown_grace_s)
+        for task in pending:
+            task.cancel()  # handlers release their jobs on cancellation
+        await asyncio.gather(*pending, return_exceptions=True)
+
+    def _touch_heartbeat_file(self) -> None:
+        if self.config.heartbeat_file is not None:
+            with contextlib.suppress(OSError):
+                self.config.heartbeat_file.write_text(str(time.time()), encoding="utf-8")
+
+
+def heartbeat_age_s(path: Path) -> float | None:
+    try:
+        return time.time() - float(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None

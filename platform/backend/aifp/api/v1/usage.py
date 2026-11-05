@@ -1,0 +1,234 @@
+"""/api/v1/projects/{project_id}/usage, /cost and /orgs/{org_id}/usage (13 §2.21, 07 §11).
+
+Project reports read the usage ledger live; organization reports read the minute rollups
+(``token_usage``). Money is a six-place decimal string. Days are UTC; ``to`` is inclusive and
+a range covers at most 366 days (default: the last 30).
+"""
+
+from __future__ import annotations
+
+from datetime import date
+from decimal import Decimal
+from typing import Annotated, Literal
+from uuid import UUID
+
+from fastapi import APIRouter, Query
+from pydantic import BaseModel, Field
+
+from aifp.analytics import usage
+from aifp.api.deps import DbDep, PrincipalDep
+from aifp.api.v1.registry import MoneyOut
+from aifp.core.db import tenant_transaction
+
+router = APIRouter(tags=["usage"])
+
+FromQuery = Annotated[date | None, Query(alias="from")]
+ToQuery = Annotated[date | None, Query(alias="to")]
+
+
+class UsageTotalsOut(BaseModel):
+    calls: int
+    failed_calls: int
+    input_tokens: int
+    output_tokens: int
+    cache_read_input_tokens: int
+    cache_write_input_tokens: int
+    cost_usd: MoneyOut
+    failed_cost_usd: MoneyOut
+    cache_hit_ratio: float | None
+
+
+class UsageGroupOut(UsageTotalsOut):
+    key: str | None
+    label: str | None
+
+
+class UsageReportOut(BaseModel):
+    group_by: str
+    from_date: date = Field(serialization_alias="from")
+    to_date: date = Field(serialization_alias="to")
+    groups: list[UsageGroupOut]
+    totals: UsageTotalsOut
+
+
+class CostBudgetOut(BaseModel):
+    limit_usd: MoneyOut | None
+    remaining_usd: MoneyOut | None
+    policy: str
+    warn_threshold_pct: int
+    last_warned_pct: int | None
+
+
+class CostTokensOut(BaseModel):
+    input: int
+    output: int
+    cache_read: int
+    cache_write: int
+
+
+class CostCacheOut(BaseModel):
+    hit_ratio: float | None
+    estimated_savings_usd: MoneyOut
+
+
+class FailedRequestsOut(BaseModel):
+    calls: int
+    cost_usd: MoneyOut
+
+
+class RoleCostOut(BaseModel):
+    agent_role: str
+    cost_usd: MoneyOut
+    tokens: int
+
+
+class ModelCostOut(BaseModel):
+    model: str
+    model_config_id: UUID
+    tier: str
+    cost_usd: MoneyOut
+    tokens: int
+
+
+class TrendPointOut(BaseModel):
+    day: date
+    cost_usd: MoneyOut
+
+
+class ProjectCostOut(BaseModel):
+    spent_usd: MoneyOut
+    reserved_usd: MoneyOut
+    budget: CostBudgetOut
+    estimate: None = Field(
+        default=None, description="Plan-time estimates arrive with runs (07 §11.4, P3/P4)."
+    )
+    tokens: CostTokensOut
+    cache: CostCacheOut
+    failed_requests: FailedRequestsOut
+    by_agent_role: list[RoleCostOut]
+    by_model: list[ModelCostOut]
+    per_unit: None = Field(
+        default=None, description="Cost per task/requirement arrives with runs (07 §11.2, P3)."
+    )
+    trend: list[TrendPointOut]
+
+
+def _totals(totals: usage.Totals) -> UsageTotalsOut:
+    return UsageTotalsOut(
+        calls=totals.calls,
+        failed_calls=totals.failed_calls,
+        input_tokens=totals.input_tokens,
+        output_tokens=totals.output_tokens,
+        cache_read_input_tokens=totals.cache_read_input_tokens,
+        cache_write_input_tokens=totals.cache_write_input_tokens,
+        cost_usd=totals.cost_usd,
+        failed_cost_usd=totals.failed_cost_usd,
+        cache_hit_ratio=totals.cache_hit_ratio,
+    )
+
+
+def _report(report: usage.UsageReport) -> UsageReportOut:
+    return UsageReportOut(
+        group_by=report.group_by,
+        from_date=report.start,
+        to_date=report.end,
+        groups=[
+            UsageGroupOut(key=g.key, label=g.label, **_totals(g.totals).model_dump())
+            for g in report.groups
+        ],
+        totals=_totals(report.totals),
+    )
+
+
+@router.get(
+    "/projects/{project_id}/usage",
+    response_model=UsageReportOut,
+    response_model_by_alias=True,
+)
+async def get_project_usage(
+    project_id: UUID,
+    db: DbDep,
+    principal: PrincipalDep,
+    group_by: Literal["model", "agent_role", "task", "tier", "day"] = "model",
+    start: FromQuery = None,
+    end: ToQuery = None,
+    run_id: UUID | None = None,
+) -> UsageReportOut:
+    async with tenant_transaction(db, user_id=principal.user_id):
+        report = await usage.project_usage(
+            db,
+            user_id=principal.user_id,
+            project_id=project_id,
+            group_by=group_by,
+            start=start,
+            end=end,
+            run_id=run_id,
+        )
+        return _report(report)
+
+
+@router.get("/projects/{project_id}/cost", response_model=ProjectCostOut)
+async def get_project_cost(project_id: UUID, db: DbDep, principal: PrincipalDep) -> ProjectCostOut:
+    async with tenant_transaction(db, user_id=principal.user_id):
+        summary = await usage.project_cost(db, user_id=principal.user_id, project_id=project_id)
+    row = summary.budget.row
+    totals = summary.totals
+    remaining = row.remaining_usd
+    return ProjectCostOut(
+        spent_usd=row.spent_usd,
+        reserved_usd=row.reserved_usd,
+        budget=CostBudgetOut(
+            limit_usd=row.limit_usd,
+            remaining_usd=max(remaining, Decimal(0)) if remaining is not None else None,
+            policy=row.policy,
+            warn_threshold_pct=row.warn_threshold_pct,
+            last_warned_pct=row.last_warned_pct,
+        ),
+        tokens=CostTokensOut(
+            input=totals.input_tokens,
+            output=totals.output_tokens,
+            cache_read=totals.cache_read_input_tokens,
+            cache_write=totals.cache_write_input_tokens,
+        ),
+        cache=CostCacheOut(
+            hit_ratio=totals.cache_hit_ratio, estimated_savings_usd=summary.savings_usd
+        ),
+        failed_requests=FailedRequestsOut(
+            calls=totals.failed_calls, cost_usd=totals.failed_cost_usd
+        ),
+        by_agent_role=[
+            RoleCostOut(
+                agent_role=g.key or "",
+                cost_usd=g.totals.cost_usd,
+                tokens=g.totals.total_input_tokens + g.totals.output_tokens,
+            )
+            for g in summary.by_agent_role
+        ],
+        by_model=[
+            ModelCostOut(
+                model=m.model,
+                model_config_id=m.model_config_id,
+                tier=m.tier,
+                cost_usd=m.cost_usd,
+                tokens=m.tokens,
+            )
+            for m in summary.by_model
+        ],
+        trend=[TrendPointOut(day=day, cost_usd=cost) for day, cost in summary.trend],
+    )
+
+
+@router.get("/orgs/{org_id}/usage", response_model=UsageReportOut, response_model_by_alias=True)
+async def get_org_usage(
+    org_id: UUID,
+    db: DbDep,
+    principal: PrincipalDep,
+    group_by: Literal["model", "agent_role", "tier", "day", "project"] = "project",
+    start: FromQuery = None,
+    end: ToQuery = None,
+) -> UsageReportOut:
+    async with tenant_transaction(db, user_id=principal.user_id):
+        report = await usage.org_usage(
+            db, user_id=principal.user_id, org_id=org_id, group_by=group_by, start=start, end=end
+        )
+        return _report(report)

@@ -651,5 +651,110 @@ Routing defaults are hypotheses. The harness turns them into measured decisions.
 | P9 | Admin UI for providers, prices, verification, routing policies |
 | P10 | Continuous evals, per-project learned overrides (proposal only, human-approved) |
 
+### 13.1 Implementation status (P2 slice 1, "gateway core")
+
+**Done** in `platform/backend/aifp/llm/`:
+- `types.py` and `provider.py` (§3.1–3.3).
+- `adapters/anthropic.py` (§4.1).
+- `retry.py` (§7.1) and `health.py` (§7.2).
+- `pricing.py` (§8.2) and `tokens.py` (07 §6).
+- `resilient.py`: the transport half of `gateway.py` (retry → breaker → fallback chain, §7.1–7.4).
+- The test doubles in `testing/` (11 §4).
+
+**Additions and decisions:**
+- **Types.**
+  - `ContentBlock.type` also allows `"opaque"` for provider blocks the platform does not interpret (redacted thinking, fallback markers); adapters send them back verbatim.
+  - `LLMResponse.usage_by_model` lists per-model usage when a server-side fallback served part of the call, so the ledger can price each model at its own rates.
+  - `AllRoutesFailed` ends a call whose whole chain failed.
+  - `ModelResolver` maps `model_config_id` to the provider model id; `StaticModels` stands in until the registry exists.
+- **Anthropic adapter.**
+  - Effort is always sent explicitly; when the request has none, the model's known default is used.
+  - Thinking is `{"type": "adaptive"}`.
+  - `"required"` tool choice is native `any` on Haiku 5.5. On Opus 5.5, Sonnet 5.5 and Fable 5.1 it becomes `auto` plus a final instruction.
+  - At most 4 cache breakpoints, counting the top-level one.
+  - Refusal fallbacks use `fallbacks: "default"` with beta `server-side-fallback-2026-07-01` on Opus 5.5, Sonnet 5.5 and Fable 5.1 (not Haiku 5.5, which has no server-side fallback). `served_by_fallback` comes from `usage.iterations`.
+  - Requests stream when `stream=True` or `max_tokens > 16000`.
+  - Requests a model cannot serve (unsupported effort, tools or structured output, too many breakpoints, `max_tokens` over the limit, colliding tool names) fail with `InvalidRequest` before any network call.
+  - The only message inspection: a 400 whose text says the prompt is too long becomes `ContextTooLarge`, because the API has no separate error type for it.
+  - Provider error text is redacted and truncated to 300 characters.
+  - The seed capability table covers the four §5.2 models; anything else gets conservative flags.
+- **Circuit breaker.**
+  - The error-rate rule needs at least 10 calls in the 2-minute window, so a few early failures cannot open it.
+  - Errors that are not the transport's fault (invalid request, refusal, missing model) count as "the provider answered".
+  - State is in memory; the Postgres copy comes with the registry.
+- **Resilient caller.**
+  - `InvalidRequest`, `ContextTooLarge`, `Refused` and `BudgetDenied` raise at once (no retry, no fallback).
+  - `AuthError` and `NotFound` move to the next target without retrying.
+  - A `refusal` stop reason raises `Refused` after the attempt (with its usage) is recorded.
+  - A per-call timeout (default 600 s) counts as `ProviderUnavailable`. Cancellation propagates.
+- **Pricing.**
+  - Long-prompt tiers apply to the whole request (the conservative reading).
+  - A self-hosted model without an infra cost prices as `None` ("cost not configured"), never 0.
+
+**Not yet** (later P2 slices):
+- the registry, seed loader and admin API (§5, §9);
+- the router (§6);
+- budgets, the ledger and `gateway.py` wiring (07);
+- OpenAI, Gemini and OpenAI-compatible adapters;
+- the onboarding suite (§8.3);
+- the `AIFP_LLM_PROVIDER_MODE` switch (11 §4);
+- the shared breaker state.
+
+The usage-mapping fixture (§3.1) is currently a mock-transport test (`tests/unit/test_llm_anthropic.py`); the onboarding suite will pin it with a real recording.
+
+### 13.2 Implementation status (P2 slice 2, "registry and routing policies")
+
+**Done:**
+- `registry.py`: models visible to an organization (platform rows plus its own), create, edit, verify pricing, and `pricing_of()` for the cost engine. Missing cache prices fall back to conservative upper bounds (read = input, writes = 2 × input).
+- `routing_rules.py`: the §6.4/§9 rule shapes and the platform → organization merge.
+- `policies.py`: versioned policies; validation of named models against the registry.
+- `seed/models.yaml` and `seed/routing.yaml` (§5.2, §6.4) with an idempotent loader.
+- `python -m aifp.manage seed` and `platform-admin`; a compose `seed` service.
+- `/orgs/{org_id}/models`, `/orgs/{org_id}/routing-policy`, `/admin/models` and `/admin/routing-policy` (13 §2.22, §2.26), plus a Models page in the UI.
+
+**Decisions:**
+- **Seed.** The seed only inserts: it never overwrites an admin's prices, switches or verification. Seeded models start `unverified`; the four §5.2 models are enabled except `claude-fable-5-1`. Capability flags come from the adapter's table (§13.1) until the Models API refresh and onboarding suite exist. Prices match 00 §3.6. The cache-write prices (and Haiku 5.5's cache-read price) are derived and listed in `price_derived` so the verifier checks them.
+- **Enabling.** Enabling a model whose pricing is `unverified` answers `409 pricing_unverified`. A price change on an enabled model leaves it enabled but `unverified`, so routing skips it until it is verified again.
+- **Org rules.** Organization rules may override `allowed_providers`, `zdr_required`, `local_only`, `max_effort`, `disabled_models` (a union with the platform list), `task_overrides`, `tier_models` and `downgradable_task_types`. The §6.4 table, `never_downgrade`, `batch_eligible` and `fallback` are platform-only.
+- **Validation.** A `tier_models` entry must be visible, eligible for that tier, enabled and priced (verified or stale).
+- **Shipped defaults.** Without a seeded platform policy, routing uses the shipped `seed/routing.yaml`.
+
+**Not yet:** the router, the `simulate` endpoint and project policies (slice 3), the onboarding suite triggered by verification (§8.3 step 3), the daily Models API refresh and the job that marks prices `stale`.
+
+### 13.3 Implementation status (P2 slice 3, "router, budgets, gateway")
+
+**Done:**
+- `router.py` (§6.1–§6.8): a pure function over the registry rows, the effective rules and a budget view.
+- `budget.py` (07 §7).
+- `gateway.py`: route → reserve → resilient call → one `model_usage` row per attempt → settle.
+- `ledger.py`.
+- `providers.py`: unseals the organization's key (else the platform's) in the worker and caches adapters per credential version.
+- `POST /orgs/{org_id}/routing-policy/simulate`.
+- A worker maintenance hook running the reservation reaper.
+
+**Decisions:**
+- **Rejection reasons.** `evaluate()` names why a model is rejected (`disabled`, `tier_ineligible`, `availability:*`, `breaker_open`, `provider_not_allowed`, `retention`, `not_local`, `disabled_by_policy`, `no_tools` and the other capability misses, `context_too_small` (input estimate × 1.10), `pricing_unverified`, `no_price`, `effort_unsupported`). `simulate` and `NoRouteAvailable.rejections` show the same list.
+- **Effort.** It is sent only to models with effort levels; a model without them gets none and is not rejected.
+- **Escalation.** At attempt 2 the effort cap is `high` on t1/t2 and `xhigh` on t3. Attempt 3 uses the task's medium-complexity effort on the tier above.
+- **Budget gate.** The estimate is checked against the tightest remaining amount in the chain. A `downgrade_tier` scope that cannot downgrade a task reports `policy = pause_for_approval` (07 §7.6). The router does not apply the retry-budget veto (§6.8, last row); the budget manager enforces it at reservation (`scope = retry`).
+- **Fallback chain.** Models whose provider cannot be built (no key, adapter not available yet) are left out of the chain with a warning; they do not fail the call.
+- **Pricing a server-side fallback.** The served part is priced per model in `usage_by_model` with registry prices. A fallback model missing from the registry is priced at the routed model's rates, and `metadata.served_by` records what served.
+- **Not yet in the router.** `cache_ttl` is always `5m` until the CachePlanner (07 §3.4). `ContextTooLarge` is not re-issued until the ContextBuilder (07 §5.6).
+- **Health.** The api's `simulate` sees every model as healthy: breaker state lives in worker memory until the shared copy exists.
+- **Gateway lifecycle.** A cancelled call is not settled by the gateway; its reservation expires and the reaper releases it.
+
+**Not yet:** project routing policies (P3), the shared breaker copy, the `analyze`/`classify` jobs that call the gateway (P2 slice 4 / P3), and the OpenAI/Gemini/compatible adapters.
+
+### 13.4 Implementation status (P2 slice 4, "caching, memory, analytics, classification")
+
+**Done:**
+- `caching.py`: the CachePlanner (07 §3.8). The gateway plans the request's cache breakpoints separately for each model in the chain (`Target.request`) and records each model's `cache_plan` and the role-prefix `prompt_sha256` on its usage rows.
+- Usage rows also carry `metadata.agent_role` and `metadata.task_type`, which the `token_usage` rollup groups by (07 §11.5).
+- The Anthropic adapter rejects a 1h breakpoint after a 5m one (07 §3.4).
+- `AllRoutesFailed.unbuildable` marks the case where no model in the chain could even be built (no key or adapter), so a job can tell it from transient failures.
+- The first job that calls the gateway: `classify_document` (`aifp/context/classify.py`, task type `classify_input`, role `orchestrator`, JSON-schema output). It runs only on workers with a key ring, which now hold one gateway per process (shared breaker and adapter cache).
+
+**Not yet:** the router still returns `cache_ttl = 5m`; the 1h decision belongs to the scheduler (P3). `ContextTooLarge` is still not re-issued with a smaller context (07 §5.6, P3).
+
 ---
 **Related:** [00 Index §3.6](00_INDEX.md#36-default-model-tiers-seed-verify-before-enabling) · [03 Architecture](03_SYSTEM_ARCHITECTURE.md) · [04 Agents](04_AGENT_ARCHITECTURE.md) · [05 Database](05_DATABASE_DESIGN.md) · [07 Token Optimization](07_TOKEN_OPTIMIZATION.md) · [09 Security](09_SECURITY_ARCHITECTURE.md) · [11 Testing](11_TESTING_STRATEGY.md)

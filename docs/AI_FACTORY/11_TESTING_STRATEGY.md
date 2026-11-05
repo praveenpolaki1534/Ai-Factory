@@ -200,6 +200,77 @@ Wraps any provider. Faults are injected by call index or by seeded probability.
 | `slow_stream` | 1 token / 2 s | Per-call timeout triggers, cancellation works | Run cancellable within 5 s |
 | `provider_down` | All calls fail for provider X | Circuit breaker opens; router skips provider X | Health state persisted; next run uses another provider without first trying X |
 
+### 4.5 Implementation status (P2 slice 1)
+
+The doubles live in `platform/backend/aifp/llm/testing/`:
+- `canonical.py` (§4.2 replacements; the hash is stable across runs with different ids, a Hypothesis property test);
+- `replay.py` (`ReplayProvider` in strict mode with a drift report, plus `RecordingProvider` and the JSONL/manifest writer; responses are scrubbed with the log redaction rules until the P5 export scanner exists);
+- `scripted.py` (`ScriptedProvider`; YAML scripts);
+- `faults.py` (`FaultInjectionProvider`, every §4.4 fault).
+
+**Additions and limits:**
+- Each recording also stores `request_canonical`, the full canonical request, so a miss can show a diff.
+- Scripted `expect` supports `tools_subset_of`, `tools_include`, `max_input_tokens` (07 §6 heuristic), `system_contains`, `last_user_contains`, `effort`, `tool_choice` and `max_tokens`. Unknown keys fail at load. `context_layers_present` is rejected until the ContextBuilder exists.
+
+**Tests:**
+- `tests/unit/test_llm_conformance.py` runs the same contract checks against the Anthropic adapter (mock transport), the scripted provider and a replay of a recording.
+- **TS-P (unit)** in `tests/unit/test_llm_resilient.py` covers:
+  - 429 waiting for `retry-after`;
+  - 529/5xx backoff and fallback;
+  - timeouts and connection resets;
+  - refusals (never retried, never sent down the fallback chain);
+  - a 400 is exactly one call;
+  - provider outage opening the breaker, after which later calls skip that provider;
+  - an auth error opening the whole provider;
+  - every route failing → `AllRoutesFailed`;
+  - a slow stream hitting the per-call timeout;
+  - cancellation.
+- Since P2 slice 3, `tests/integration/test_budget_gateway.py` also checks:
+  - the §4.4 ledger assertions through the gateway: one `model_usage` row per attempt with its status and error code; failed and refused calls priced and settled; a fallback row marked `fallback`;
+  - that no orphan reservations remain after every route fails;
+  - **TS-O (unit)** against PostgreSQL: the reservation formula, settlement, 50 concurrent reservations against one limit, the retry budget, the innermost-scope policy, one warning per crossing, the reaper, and 20 concurrent gateway calls without overspend.
+- TS-O run-level (approvals, run budgets) is P3.
+- Since P2 slice 4:
+  - `tests/unit/test_prefix_stability.py` (07 §3.6): the same task with shuffled inputs renders identical Anthropic request bytes; a changed L6 changes only the BP3 hash; another project shares the BP1 bytes;
+  - `tests/unit/test_llm_caching.py`: CachePlanner rules per capability, minimum prefix, TTL order, breakpoint limit and slots, and that the adapter accepts planned requests and rejects 1h after 5m;
+  - `tests/unit/test_context_builder.py`: budgets, deduplication, required items and `ContextOverflow`, quotas, ladder and backfill, stable order, layout hints and the manifest;
+  - `tests/integration/test_memory.py`: versioning, append-only grants for `aifp_app`, and RLS;
+  - `tests/integration/test_usage_analytics.py`:
+    - `cache_plan` and the fingerprint in the ledger;
+    - the rollup (incremental, idempotent, late rows inside the overlap);
+    - the usage and cost reports and their permissions;
+    - `classify_document` end to end with stand-in providers: classified, uploader's kind kept, binary skipped, no provider, invalid answer.
+- Since P3 slice 1 (scheduler invariants, E3.2):
+  - `tests/unit/test_orchestrator_core.py`:
+    - the state machines, glob intersection, error fingerprints, and plan validation (V1, V2, V4, V8, critical paths);
+    - scheduler unit cases;
+    - a Hypothesis property test (300 random graphs with every edge kind, leases and slots). A fake executor drives each graph to completion, and the test asserts every tick that dispatched tasks have satisfied edges, running tasks never share owned paths, slots are respected, terminal tasks never change, blocked tasks have a failed hard dependency, the run never gets stuck, and the run outcome matches mandatory-task success.
+  - `tests/integration/test_orchestrator.py`:
+    - the run lifecycle (run numbers, one active run, idempotency, jobs, leases, events, phase and project status);
+    - retries with backoff, infrastructure retries, stagnation, propagation and the manual retry;
+    - a failed mandatory task;
+    - cancel with grace, soft and immediate pause, resume, and the wall clock;
+    - per-project and per-organization concurrency limits;
+    - the `run_orchestrate` job;
+    - the runs and tasks API with its permissions.
+- Since P3 slice 2, `tests/unit/test_workspace_tools.py`, with real git in a temporary directory, covers:
+  - the path policy and lease globs, including a symlink escape; that test is skipped where the OS needs privileges to create symlinks;
+  - file reads with ranges, truncation and binaries;
+  - `fs.write_new`, list, search, move and delete;
+  - every `fs.apply_patch` rule;
+  - the workspace: the repository, run branch, attempts, empty commits, fast-forward and `--no-ff` merges, a conflict aborted cleanly, commit messages and authors, immutable tags, and repository hooks that never run;
+  - the gateway pipeline: permission, schema, path policy, lease conflicts with the owner named, writes and patches, `git.diff`, control tools, limits and audit;
+  - concurrent reads with ordered writes, and truncation.
+- Since P3 slice 3:
+  - `tests/unit/test_agents.py`:
+    - all 16 definitions and their tools;
+    - each role's playbook renders deterministically within 6,000 tokens and without interactive or CLI-only text;
+    - nested section selection, the rewrite rules, and refusal of drifted sources.
+  - `tests/integration/test_agent_runtime.py`, with scripted providers through the real LLM gateway and ToolGateway (no real provider calls):
+    - a task runs end to end: a lease conflict, an invalid report returned to the model, a corrected report, commit and merge, the execution record, transcript, usage attribution, artifacts and events, and the run completing;
+    - `human.ask` puts the task in `waiting` with a question;
+    - no report is a counted failure that retries, and a stale job does nothing.
+
 ## 5. Fixtures catalogue (`platform/fixtures/`)
 
 Every fixture directory has a `fixture.yaml` manifest that states the **expected truth** tests assert against:

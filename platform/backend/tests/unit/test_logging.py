@@ -24,6 +24,9 @@ from aifp.core.settings import LogFormat
         ("Authorization: Bearer eyJhbGciOi.payload.sig", "eyJhbGciOi"),
         ("key=sk-ant-api03-abcdefghijklmnopqrstuvwxyz", "sk-ant-api03"),
         ("token aifp_pat_0123456789abcdefghij", "aifp_pat_0123456789"),
+        # base64url: the part after a '-' or '_' is still the secret (built at runtime so secret
+        # scanners do not flag the fixture)
+        ("sent aifp_pat_" + "Ab3dEf-gH_iJkLmN0pQrStUvWx" + " to the CLI", "gH_iJkLmN0pQrStUvWx"),
         (
             "-----BEGIN PRIVATE KEY-----\nMIIEvQ\n-----END PRIVATE KEY-----",
             "MIIEvQ",
@@ -53,6 +56,8 @@ def test_redact_text_keeps_ordinary_text() -> None:
         ("set-cookie", True),
         ("client_secret", True),
         ("credentials", True),
+        ("credential", True),
+        ("credential_id", False),
         ("session_id", True),
         ("input_tokens", False),
         ("cache_read_input_tokens", False),

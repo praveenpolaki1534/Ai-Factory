@@ -18,14 +18,14 @@ setup:
     npm --prefix frontend ci --no-fund --no-audit
     npm --prefix preview-gateway ci --no-fund --no-audit
 
-# Build and start the dev stack (postgres, MinIO, migrate, api, sandbox-runner, preview-gateway, web)
+# Build and start the dev stack (postgres, MinIO, migrate, api, worker, sandbox-runner, preview-gateway, web)
 dev: dev-secrets
     {{compose}} up -d --build
     {{compose}} ps
 
-# Create deploy/secrets.dev.env (git-ignored) with fresh local secrets, keeping existing values
+# Create deploy/secrets.dev.env and the credential KEK pair in deploy/secrets/ (git-ignored); keeps existing values
 dev-secrets:
-    uv run --no-project python deploy/scripts/dev_secrets.py
+    uv run --project backend python deploy/scripts/dev_secrets.py
 
 # Probe every service's health endpoint on the running stack (M0 demo)
 status:
@@ -42,6 +42,14 @@ logs *services:
 # Apply database migrations in the dev stack
 migrate:
     {{compose}} run --rm migrate
+
+# Insert missing registry/routing seed rows in the dev stack (idempotent, 05 §8)
+seed:
+    {{compose}} run --rm seed
+
+# Grant platform-admin rights in the dev stack (add --revoke to remove): just platform-admin you@example.com
+platform-admin email *flags:
+    {{compose}} run --rm seed python -m aifp.manage platform-admin {{email}} {{flags}}
 
 # Unit tests for every package
 test:

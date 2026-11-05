@@ -1,0 +1,526 @@
+"""Orchestrator against PostgreSQL (08 §A2-A11, 05 §4.4, 13 §2.10-2.11): run lifecycle, retries
+and stagnation, propagation and manual retry, cancel, pause/resume, wall clock, concurrency
+limits, the run_orchestrate job and the API.
+
+Time is virtual: every tick gets an explicit ``now``.
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator, Awaitable, Callable
+from datetime import UTC, datetime, timedelta
+from typing import Any, TypeVar
+from uuid import UUID
+
+import pytest
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+from aifp.core.db import create_sessionmaker, tenant_transaction
+from aifp.core.errors import ProblemError
+from aifp.jobs.worker import JobContext, Worker, WorkerConfig
+from aifp.orchestrator import jobs, service
+from aifp.orchestrator.models import ExecutionRun, ExecutionTask, FileLease
+from aifp.orchestrator.plan import validate
+from aifp.orchestrator.service import AttemptOutcome
+from aifp.orchestrator.tick import TickResult, tick
+from tests.integration.conftest import ApiUser, Users, add_org_member, owner_sql
+
+X = TypeVar("X")
+T0 = datetime(2026, 11, 5, 12, 0, tzinfo=UTC)
+SHA = "0123456789abcdef0123456789abcdef01234567"
+
+
+@pytest.fixture
+async def sessions(db_urls: tuple[str, str]) -> AsyncIterator[async_sessionmaker[AsyncSession]]:
+    engine = create_async_engine(db_urls[0], pool_size=5)
+    try:
+        yield create_sessionmaker(engine)
+    finally:
+        await engine.dispose()
+
+
+@pytest.fixture
+async def system_sessions(system_url: str) -> AsyncIterator[async_sessionmaker[AsyncSession]]:
+    engine = create_async_engine(system_url, pool_size=2)
+    try:
+        yield create_sessionmaker(engine)
+    finally:
+        await engine.dispose()
+
+
+class Ctx:
+    def __init__(self, sessions: async_sessionmaker[AsyncSession], user: ApiUser, project: UUID):
+        self.sessions, self.user, self.project = sessions, user, project
+        self.org = user.org_id
+
+    async def tx(self, fn: Callable[[AsyncSession], Awaitable[X]]) -> X:
+        async with self.sessions() as s, tenant_transaction(s, user_id=None, org_id=self.org):
+            return await fn(s)
+
+    async def run(self, **kw: Any) -> ExecutionRun:
+        async def create(s: AsyncSession) -> ExecutionRun:
+            return await service.create_run(
+                s, organization_id=self.org, project_id=self.project, kind="build", **kw
+            )
+
+        return await self.tx(create)
+
+    async def plan(self, run_id: UUID, graph: dict[str, Any]) -> None:
+        async def insert(s: AsyncSession) -> None:
+            run = await service.get_run(s, self.project, run_id, lock=True)
+            await service.insert_plan(s, run, validate(graph))
+
+        await self.tx(insert)
+
+    async def tick(self, run_id: UUID, now: datetime) -> TickResult:
+        return await self.tx(lambda s: tick(s, run_id, now=now))
+
+    async def tasks(self, run_id: UUID) -> dict[str, ExecutionTask]:
+        async def load(s: AsyncSession) -> dict[str, ExecutionTask]:
+            rows = await s.scalars(select(ExecutionTask).where(ExecutionTask.run_id == run_id))
+            return {t.task_key: t for t in rows}
+
+        return await self.tx(load)
+
+    async def outcome(self, run_id: UUID, key: str, outcome: AttemptOutcome, now: datetime) -> None:
+        async def apply(s: AsyncSession) -> None:
+            task = await s.scalar(
+                select(ExecutionTask)
+                .where(ExecutionTask.run_id == run_id, ExecutionTask.task_key == key)
+                .with_for_update()
+            )
+            assert task is not None
+            await service.record_outcome(s, task, outcome, now=now)
+
+        await self.tx(apply)
+
+    async def statuses(self, run_id: UUID) -> dict[str, str]:
+        return {k: t.status for k, t in (await self.tasks(run_id)).items()}
+
+    async def get_run(self, run_id: UUID) -> ExecutionRun:
+        return await self.tx(lambda s: service.get_run(s, self.project, run_id))
+
+
+async def setup(
+    users: Users, sessions: async_sessionmaker[AsyncSession], email: str, name: str = "Shop"
+) -> Ctx:
+    user = await users.register(email, "Orchestra Co")
+    return await project_ctx(user, sessions, name)
+
+
+async def project_ctx(user: ApiUser, sessions: async_sessionmaker[AsyncSession], name: str) -> Ctx:
+    response = await user.post("/api/v1/projects", json={"name": name, "mode": "build"})
+    assert response.status_code == 201, response.text
+    return Ctx(sessions, user, UUID(response.json()["id"]))
+
+
+def task(key: str, **overrides: Any) -> dict[str, Any]:
+    values: dict[str, Any] = {
+        "key": key,
+        "role": "backend_dev",
+        "task_type": "implement_backend",
+        "title": key,
+        "spec": f"Do {key}.",
+        "requirements": [],
+        "owned_paths": [f"app/{key}/**"],
+        "depends_on": [],
+        "gates": ["unit_tests"],
+        "priority": 50,
+    }
+    values.update(overrides)
+    return values
+
+
+def graph(*tasks: dict[str, Any]) -> dict[str, Any]:
+    return {"schema_version": 1, "tasks": list(tasks), "checkpoints": []}
+
+
+DONE = AttemptOutcome("completed", merged_commit=SHA)
+
+
+# --- lifecycle --------------------------------------------------------------------------------
+
+
+async def test_run_lifecycle_dispatches_by_dependencies_and_completes(
+    users: Users, sessions: async_sessionmaker[AsyncSession], db_urls: tuple[str, str]
+) -> None:
+    ctx = await setup(users, sessions, "life@orch.test")
+    owner = db_urls[1]
+    run = await ctx.run(idempotency_key="k-1")
+    assert (run.run_no, run.status, run.git_branch) == (1, "queued", "aif/run/1")
+    again = await ctx.run(idempotency_key="k-1")
+    assert again.id == run.id
+    with pytest.raises(ProblemError) as busy:
+        await ctx.run()
+    assert busy.value.problem.code == "run_already_active"
+    [job] = await owner_sql(owner, "SELECT job_type, queue, dedupe_key FROM jobs")
+    assert tuple(job) == ("run_orchestrate", "orchestrator", str(run.id))
+
+    result = await ctx.tick(run.id, T0)
+    assert (result.status, result.active) == ("running", True)
+    [proj] = await owner_sql(owner, "SELECT status FROM projects WHERE id = :p", {"p": ctx.project})
+    assert proj[0] == "planning"
+
+    await ctx.plan(
+        run.id,
+        graph(
+            task(
+                "scaffold",
+                role="integrator",
+                task_type="scaffold",
+                owned_paths=["app/main.py"],
+                estimate={"complexity": "s"},
+            ),
+            task("items", depends_on=["scaffold"]),
+            task("users", depends_on=["scaffold"]),
+            task(
+                "tests",
+                role="testing",
+                task_type="generate_tests",
+                owned_paths=["tests/**"],
+                depends_on=["items", "users"],
+            ),
+            task("legacy", owned_paths=["legacy/**"], condition={"on_mode": ["modernize"]}),
+        ),
+    )
+    first = await ctx.tick(run.id, T0 + timedelta(seconds=1))
+    assert len(first.dispatched) == 1
+    assert await ctx.statuses(run.id) == {
+        "scaffold": "running",
+        "items": "pending",
+        "users": "pending",
+        "tests": "pending",
+        "legacy": "skipped",
+    }
+    jobs_rows = await owner_sql(
+        owner,
+        "SELECT dedupe_key, queue, payload->>'attempt_no' FROM jobs "
+        "WHERE job_type = 'task_execute'",
+    )
+    scaffold = (await ctx.tasks(run.id))["scaffold"]
+    assert [tuple(r) for r in jobs_rows] == [(f"{scaffold.id}:1:0", "agents", "1")]
+    leases = await owner_sql(owner, "SELECT path_glob, released_at FROM file_leases")
+    assert [tuple(r) for r in leases] == [("app/main.py", None)]
+
+    await ctx.outcome(run.id, "scaffold", DONE, T0 + timedelta(seconds=2))
+    second = await ctx.tick(run.id, T0 + timedelta(seconds=3))
+    assert len(second.dispatched) == 2  # items and users in parallel: disjoint paths
+    for key in ("items", "users"):
+        await ctx.outcome(run.id, key, DONE, T0 + timedelta(seconds=4))
+    await ctx.tick(run.id, T0 + timedelta(seconds=5))
+    assert (await ctx.statuses(run.id))["tests"] == "running"
+    await ctx.outcome(run.id, "tests", DONE, T0 + timedelta(seconds=6))
+    final = await ctx.tick(run.id, T0 + timedelta(seconds=7))
+    assert (final.status, final.active) == ("completed", False)
+
+    done = await ctx.get_run(run.id)
+    assert done.summary["tasks"]["by_status"] == {"completed": 4, "skipped": 1}
+    assert done.phase is None
+    [proj] = await owner_sql(owner, "SELECT status FROM projects WHERE id = :p", {"p": ctx.project})
+    assert proj[0] == "completed"
+    types = {r[0] for r in await owner_sql(owner, "SELECT type FROM run_events")}
+    assert {
+        "run.created",
+        "run.status_changed",
+        "run.plan_ready",
+        "run.phase_changed",
+        "task.created",
+        "task.status_changed",
+    } <= types
+    open_leases = await owner_sql(
+        owner, "SELECT count(*) FROM file_leases WHERE released_at IS NULL"
+    )
+    assert open_leases[0][0] == 0
+
+
+async def test_retries_infra_backoff_stagnation_and_manual_retry(
+    users: Users, sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    ctx = await setup(users, sessions, "retry@orch.test")
+    run = await ctx.run()
+    await ctx.tick(run.id, T0)
+    await ctx.plan(
+        run.id,
+        graph(
+            task("api"),
+            task("client", depends_on=["api"]),
+            task("docs", owned_paths=["docs/**"], role="documentation", task_type="generate_docs"),
+        ),
+    )
+    await ctx.tick(run.id, T0)
+    failure = AttemptOutcome(
+        "failed", error_class="tool_error", error={"message": "boom"}, fingerprint="f1"
+    )
+    await ctx.outcome(run.id, "api", failure, T0 + timedelta(seconds=1))
+    api = (await ctx.tasks(run.id))["api"]
+    assert api.status == "retrying"
+    assert api.retry_at is not None
+    assert (
+        timedelta(seconds=10) <= api.retry_at - (T0 + timedelta(seconds=1)) <= timedelta(seconds=12)
+    )
+
+    await ctx.tick(run.id, T0 + timedelta(seconds=5))
+    assert (await ctx.statuses(run.id))["api"] == "retrying"
+    await ctx.tick(run.id, T0 + timedelta(seconds=13))
+    api = (await ctx.tasks(run.id))["api"]
+    assert (api.status, api.attempt_count) == ("running", 2)
+
+    # An infrastructure failure does not consume the attempt.
+    await ctx.outcome(
+        run.id,
+        "api",
+        AttemptOutcome("infra", error_class="worker_lost"),
+        T0 + timedelta(seconds=14),
+    )
+    api = (await ctx.tasks(run.id))["api"]
+    assert (api.status, api.attempt_count, api.infra_retry_count) == ("retrying", 1, 1)
+    await ctx.tick(run.id, T0 + timedelta(seconds=21))
+    api = (await ctx.tasks(run.id))["api"]
+    assert (api.status, api.attempt_count) == ("running", 2)
+
+    # The same fingerprint twice in a row: stagnation, no third paid attempt.
+    await ctx.outcome(run.id, "api", failure, T0 + timedelta(seconds=22))
+    await ctx.tick(run.id, T0 + timedelta(seconds=23))
+    tasks = await ctx.tasks(run.id)
+    assert (tasks["api"].status, tasks["api"].blocked_reason) == ("blocked", "stagnation")
+    assert (tasks["client"].status, tasks["client"].blocked_reason) == (
+        "blocked",
+        "dependency_blocked:api",
+    )
+    assert tasks["docs"].status == "running"  # unrelated work continues
+
+    async def reopen(s: AsyncSession) -> None:
+        current = await service.get_task(s, ctx.project, tasks["api"].id)
+        await service.retry_task(s, current, note="Use the shared validator.")
+
+    await ctx.tx(reopen)
+    tasks = await ctx.tasks(run.id)
+    assert (tasks["api"].status, tasks["client"].status) == ("ready", "pending")
+    assert tasks["api"].spec["retry_note"] == "Use the shared validator."
+    await ctx.tick(run.id, T0 + timedelta(seconds=24))
+    assert (await ctx.tasks(run.id))["api"].attempt_count == 3
+    for key in ("api", "docs"):
+        await ctx.outcome(run.id, key, DONE, T0 + timedelta(seconds=25))
+    await ctx.tick(run.id, T0 + timedelta(seconds=26))
+    await ctx.outcome(run.id, "client", DONE, T0 + timedelta(seconds=27))
+    assert (await ctx.tick(run.id, T0 + timedelta(seconds=28))).status == "completed"
+
+
+async def test_failed_mandatory_task_fails_the_run(
+    users: Users, sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    ctx = await setup(users, sessions, "fail@orch.test")
+    run = await ctx.run()
+    await ctx.tick(run.id, T0)
+    await ctx.plan(run.id, graph(task("api"), task("client", depends_on=["api"])))
+    await ctx.tick(run.id, T0)
+    fatal = AttemptOutcome("failed", error_class="output_invalid", retryable=False)
+    await ctx.outcome(run.id, "api", fatal, T0)
+    result = await ctx.tick(run.id, T0 + timedelta(seconds=1))
+    assert result.status == "failed"
+    assert (await ctx.get_run(run.id)).failure_reason == "all_blocked"
+    api = (await ctx.tasks(run.id))["api"]
+
+    async def reopen(s: AsyncSession) -> None:
+        await service.retry_task(s, await service.get_task(s, ctx.project, api.id))
+
+    with pytest.raises(ProblemError):  # a terminal run cannot be retried into
+        await ctx.tx(reopen)
+
+
+# --- cancel, pause, wall clock ------------------------------------------------------------------
+
+
+async def test_cancel_waits_for_running_attempts_then_forces(
+    users: Users, sessions: async_sessionmaker[AsyncSession], db_urls: tuple[str, str]
+) -> None:
+    ctx = await setup(users, sessions, "cancel@orch.test")
+    run = await ctx.run()
+    await ctx.tick(run.id, T0)
+    await ctx.plan(run.id, graph(task("one"), task("two", depends_on=["one"])))
+    await ctx.tick(run.id, T0)
+
+    async def cancel(s: AsyncSession) -> None:
+        current = await service.get_run(s, ctx.project, run.id, lock=True)
+        await service.request_cancel(s, current, "changed my mind")
+
+    await ctx.tx(cancel)
+    requested = (await ctx.get_run(run.id)).cancel_requested_at
+    assert requested is not None
+    soon = await ctx.tick(run.id, requested + timedelta(seconds=5))
+    assert soon.active
+    assert await ctx.statuses(run.id) == {"one": "running", "two": "cancelled"}
+    later = await ctx.tick(run.id, requested + timedelta(seconds=31))
+    assert (later.status, later.active) == ("cancelled", False)
+    assert await ctx.statuses(run.id) == {"one": "cancelled", "two": "cancelled"}
+    [proj] = await owner_sql(
+        db_urls[1], "SELECT status FROM projects WHERE id = :p", {"p": ctx.project}
+    )
+    assert proj[0] == "created"
+    open_leases = await owner_sql(
+        db_urls[1], "SELECT count(*) FROM file_leases WHERE released_at IS NULL"
+    )
+    assert open_leases[0][0] == 0
+    # The project accepts a new run now.
+    assert (await ctx.run()).run_no == 2
+
+
+async def test_soft_pause_drains_then_resume_and_pause_now(
+    users: Users, sessions: async_sessionmaker[AsyncSession], db_urls: tuple[str, str]
+) -> None:
+    ctx = await setup(users, sessions, "pause@orch.test")
+    run = await ctx.run()
+    await ctx.tick(run.id, T0)
+    await ctx.plan(run.id, graph(task("one"), task("two", depends_on=["one"])))
+    await ctx.tick(run.id, T0)
+
+    async def pause(s: AsyncSession, now_mode: bool = False) -> None:
+        current = await service.get_run(s, ctx.project, run.id, lock=True)
+        await service.request_pause(s, current, now_mode=now_mode)
+
+    await ctx.tx(pause)
+    still = await ctx.tick(run.id, T0 + timedelta(seconds=1))
+    assert (still.status, still.active) == ("running", True)  # waits for the running attempt
+    await ctx.outcome(run.id, "one", DONE, T0 + timedelta(seconds=2))
+    paused = await ctx.tick(run.id, T0 + timedelta(seconds=3))
+    assert (paused.status, paused.active) == ("paused", False)
+    assert (await ctx.statuses(run.id))["two"] == "pending"  # nothing dispatched while pausing
+    [proj] = await owner_sql(
+        db_urls[1],
+        "SELECT status, paused_from_status FROM projects WHERE id = :p",
+        {"p": ctx.project},
+    )
+    assert tuple(proj) == ("paused", "developing")
+
+    async def resume(s: AsyncSession) -> None:
+        await service.resume(s, await service.get_run(s, ctx.project, run.id, lock=True))
+
+    await ctx.tx(resume)
+    await ctx.tick(run.id, T0 + timedelta(seconds=4))
+    assert (await ctx.statuses(run.id))["two"] == "running"
+
+    await ctx.tx(lambda s: pause(s, now_mode=True))
+    now_paused = await ctx.tick(run.id, T0 + timedelta(seconds=5))
+    assert now_paused.status == "paused"
+    two = (await ctx.tasks(run.id))["two"]
+    assert (two.status, two.attempt_count) == ("ready", 0)  # the interrupted attempt is not counted
+
+
+async def test_wall_clock_fails_the_run(
+    users: Users, sessions: async_sessionmaker[AsyncSession], db_urls: tuple[str, str]
+) -> None:
+    ctx = await setup(users, sessions, "clock@orch.test")
+    run = await ctx.run()
+    await owner_sql(
+        db_urls[1], "UPDATE execution_runs SET wall_clock_limit_s = 60 WHERE id = :r", {"r": run.id}
+    )
+    await ctx.tick(run.id, T0)
+    await ctx.plan(run.id, graph(task("slow")))
+    await ctx.tick(run.id, T0 + timedelta(seconds=1))
+    grace = await ctx.tick(run.id, T0 + timedelta(seconds=61))
+    assert grace.active
+    over = await ctx.tick(run.id, T0 + timedelta(seconds=92))
+    assert over.status == "failed"
+    assert (await ctx.get_run(run.id)).failure_reason == "wall_clock_exceeded"
+
+
+async def test_project_and_org_concurrency_limits(
+    users: Users, sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    first = await setup(users, sessions, "limits@orch.test", "One")
+    second = await project_ctx(first.user, sessions, "Two")
+    third = await project_ctx(first.user, sessions, "Three")
+    six = graph(*(task(f"t{i}", owned_paths=[f"m{i}/**"]) for i in range(6)))
+    dispatched = []
+    for ctx in (first, second, third):
+        run = await ctx.run()
+        await ctx.tick(run.id, T0)
+        await ctx.plan(run.id, six)
+        dispatched.append(len((await ctx.tick(run.id, T0)).dispatched))
+    assert dispatched == [4, 4, 0]  # 4 per project, 8 per organization
+
+
+# --- job and API --------------------------------------------------------------------------------
+
+
+async def test_run_orchestrate_job_ticks_until_the_run_is_idle(
+    users: Users,
+    sessions: async_sessionmaker[AsyncSession],
+    system_sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    ctx = await setup(users, sessions, "job@orch.test")
+    run = await ctx.run()
+    await ctx.tick(run.id, T0)
+    await ctx.plan(run.id, graph(task("only", owned_paths=[])))
+    worker = Worker(
+        handlers=jobs.HANDLERS,
+        system_sessions=system_sessions,
+        context=JobContext(
+            app_sessions=sessions,
+            services={"orchestrator_poll_s": 0.01, "orchestrator_max_ticks": 3},
+        ),
+        config=WorkerConfig(concurrency=1, lease_s=60, heartbeat_s=15),
+    )
+    assert await worker.run_once() == 1
+    assert (await ctx.statuses(run.id))["only"] == "running"
+    await ctx.outcome(run.id, "only", AttemptOutcome("completed"), T0)
+
+    async def cancel_noop(s: AsyncSession) -> FileLease | None:
+        return await s.scalar(select(FileLease))
+
+    assert await ctx.tx(cancel_noop) is None  # a task without owned paths takes no lease
+    # Completing re-arms nothing: a resume or cancel would enqueue the job again.
+    async with sessions() as s, tenant_transaction(s, user_id=None, org_id=ctx.org):
+        assert (await tick(s, run.id)).status == "completed"
+
+
+async def test_runs_and_tasks_api(
+    users: Users, sessions: async_sessionmaker[AsyncSession], db_urls: tuple[str, str]
+) -> None:
+    ctx = await setup(users, sessions, "api@orch.test")
+    run = await ctx.run()
+    await ctx.tick(run.id, T0)
+    await ctx.plan(run.id, graph(task("api-a", priority=80), task("api-b", depends_on=["api-a"])))
+    await ctx.tick(run.id, T0)
+    user, base = ctx.user, f"/api/v1/projects/{ctx.project}"
+
+    listed = (await user.get(f"{base}/runs")).json()
+    assert [(r["run_no"], r["status"]) for r in listed["items"]] == [(1, "running")]
+    detail = (await user.get(f"{base}/runs/{run.id}")).json()
+    assert detail["summary"]["tasks"]["total"] == 2
+    plan = (await user.get(f"{base}/runs/{run.id}/plan")).json()
+    assert [n["key"] for n in plan["nodes"]] == ["api-a", "api-b"]
+    assert plan["edges"][0]["kind"] == "hard"
+    assert set(plan["edges"][0]) == {"from", "to", "kind"}
+    assert plan["checkpoints"][0]["name"] == "final"
+    tasks = (await user.get(f"{base}/tasks")).json()
+    assert tasks["run_id"] == str(run.id)
+    assert [t["key"] for t in tasks["items"]] == ["api-a", "api-b"]
+    running = (await user.get(f"{base}/tasks", params={"status": "running"})).json()["items"]
+    one = (await user.get(f"{base}/tasks/{running[0]['id']}")).json()
+    assert (one["key"], one["attempt_count"], one["attempts"]) == ("api-a", 1, [])
+    b = next(t for t in tasks["items"] if t["key"] == "api-b")
+    b_detail = (await user.get(f"{base}/tasks/{b['id']}")).json()
+    assert b_detail["depends_on"] == [running[0]["id"]]
+
+    retry = await user.post(f"{base}/tasks/{b['id']}/retry", json={})
+    assert retry.status_code == 409
+    assert retry.json()["type"].endswith("invalid_state_transition")
+
+    viewer = await users.register("viewer@orch.test", "Elsewhere")
+    await add_org_member(db_urls[1], ctx.org, viewer.id, "member")
+    grant = await user.put(f"{base}/members/{viewer.id}", json={"role": "viewer"})
+    assert grant.status_code in {200, 201}, grant.text
+    assert (await viewer.get(f"{base}/runs/{run.id}")).status_code == 200
+    assert (await viewer.post(f"{base}/runs/{run.id}/cancel", json={})).status_code == 403
+    outsider = await users.register("outsider@orch.test", "Other")
+    assert (await outsider.get(f"{base}/runs/{run.id}")).status_code == 404
+
+    pause = await user.post(f"{base}/runs/{run.id}/pause", json={"mode": "soft"})
+    assert pause.status_code == 202
+    assert pause.json()["pause_mode"] == "soft"
+    assert (await user.post(f"{base}/runs/{run.id}/resume", json={})).status_code == 409
+    cancel = await user.post(f"{base}/runs/{run.id}/cancel", json={"reason": "demo over"})
+    assert cancel.status_code == 202
+    assert cancel.json()["cancel_reason"] == "demo over"

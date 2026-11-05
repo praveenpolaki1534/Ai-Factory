@@ -10,6 +10,8 @@ from __future__ import annotations
 # connection reads back as '' after its transaction ends, so NULLIF keeps the cast from erroring.
 ORG_ID = "NULLIF(current_setting('app.org_id', true), '')::uuid"
 USER_ID = "NULLIF(current_setting('app.user_id', true), '')::uuid"
+# Set by the api only after it has checked users.is_platform_admin (aifp.core.db.set_platform_admin).
+PLATFORM_ADMIN = "coalesce(current_setting('app.platform_admin', true), '') = 'on'"
 
 
 def tenant_rls(table: str) -> list[str]:
@@ -28,6 +30,35 @@ def rls_without_policy(table: str) -> list[str]:
         f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY",
         f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY",
     ]
+
+
+SEALED_UNREADABLE = ("ciphertext", "nonce", "wrapped_dek")
+READ_ROLES_WITHOUT_SEALED = "aifp_app, aifp_readonly"
+
+
+def sealed_column_grants(table: str, prefix: str = "") -> str:
+    """05 §1.1 SEALED(): ``aifp_app``/``aifp_readonly`` lose SELECT on the sealed payload columns.
+
+    Table-level SELECT is replaced by a column list read from the catalog, so it must run after the
+    table has all its columns. A later revision that adds a column to this table must call it
+    again; otherwise the new column stays unreadable for those roles. ``kek_id`` and ``fingerprint``
+    stay readable (display, rotation). ``aifp_system`` (the worker's unseal path) keeps full access;
+    INSERT/UPDATE stay granted so the api can seal and replace values it cannot read back.
+    """
+    hidden = ", ".join(f"'{prefix}{column}'" for column in SEALED_UNREADABLE)
+    # Identifiers come from migration code, never from input.
+    return f"""
+        DO $$
+        DECLARE cols text;
+        BEGIN
+          SELECT string_agg(quote_ident(attname), ', ' ORDER BY attnum) INTO cols
+          FROM pg_attribute
+          WHERE attrelid = '{table}'::regclass AND attnum > 0 AND NOT attisdropped
+            AND attname NOT IN ({hidden});
+          EXECUTE 'REVOKE SELECT ON {table} FROM {READ_ROLES_WITHOUT_SEALED}';
+          EXECUTE format('GRANT SELECT (%s) ON {table} TO {READ_ROLES_WITHOUT_SEALED}', cols);
+        END $$;
+        """  # noqa: S608
 
 
 def updated_at_trigger(table: str) -> str:

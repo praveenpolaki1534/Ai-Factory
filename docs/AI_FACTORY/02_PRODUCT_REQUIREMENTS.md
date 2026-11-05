@@ -367,7 +367,7 @@ Priority: **M**ust / **S**hould / **C**ould (MoSCoW). Phase per [10_IMPLEMENTATI
 | ID | Requirement | Pri | Release | Phase | Acceptance criteria |
 |---|---|---|---|---|---|
 | FR-LLM-01 | Provider adapters: Anthropic (M, MVP), OpenAI, Google Gemini, OpenAI-compatible incl. Ollama (S, MVP) (ADR-007) | M/S | MVP | P2 | Adapter conformance suite passes per adapter |
-| FR-LLM-02 | Org-level provider credentials, envelope-encrypted, write-only in UI, connection test with clear status (`connected`, `invalid_key`, `unreachable`, `not_configured`) | M | MVP | P1/P2 | Key never returned by API; missing key shows `not_configured`, never a fake success |
+| FR-LLM-02 | Org-level provider credentials, envelope-encrypted, write-only in UI, connection test with clear status (`connected`, `invalid_key`, `unreachable`, `not_configured`, and `untested` for a saved key without a verdict yet) | M | MVP | P1/P2 | Key never returned by API; missing key shows `not_configured`, never a fake success |
 | FR-LLM-03 | Model registry fields: provider, model identifier, context window, input/output/cache pricing, capabilities, tool calling, structured output, availability, priority, `pricing_verified_at`, pricing source | M | MVP | P2 | Seeded per 00 §3.6 |
 | FR-LLM-04 | Tiered routing (`t1_light`, `t2_balanced`, `t3_reasoning`) using task type, complexity, reasoning need, context size, capabilities, availability, budget, expected quality, and effort level where supported | M | MVP | P2 | Routing decision + reason stored per call |
 | FR-LLM-05 | Admin routing policies: pin model per role/task type, disable providers, max tier, effort defaults | M | Beta | P2 | Policy change applies to new calls only |

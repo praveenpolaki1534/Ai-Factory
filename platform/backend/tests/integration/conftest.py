@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import os
+import tempfile
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 from uuid import UUID
 
@@ -47,20 +49,37 @@ def db_urls() -> tuple[str, str]:
     return app_url, owner_url
 
 
+# Roots of all test data; CASCADE reaches the tables that reference them.
+_TRUNCATE = (
+    "users",
+    "organizations",
+    "jobs",
+    "audit_logs",
+    "idempotency_keys",
+    "model_providers",
+    "maintenance_watermarks",
+)
+
+
 @pytest.fixture(autouse=True)
 async def clean_database(db_urls: tuple[str, str]) -> AsyncIterator[None]:
     yield
     engine = create_async_engine(db_urls[1])
     try:
         async with engine.begin() as conn:
-            exists = await conn.scalar(text("SELECT to_regclass('public.users') IS NOT NULL"))
-            if exists:
+            # Only tables present at the current revision (the migrations test moves it).
+            existing = (
                 await conn.execute(
                     text(
-                        "TRUNCATE users, organizations, jobs, audit_logs, idempotency_keys "
-                        "RESTART IDENTITY CASCADE"
-                    )
+                        "SELECT t FROM unnest(CAST(:tables AS text[])) AS t "
+                        "WHERE to_regclass('public.' || t) IS NOT NULL"
+                    ),
+                    {"tables": list(_TRUNCATE)},
                 )
+            ).scalars()
+            tables = ", ".join(existing)
+            if tables:
+                await conn.execute(text(f"TRUNCATE {tables} RESTART IDENTITY CASCADE"))
     finally:
         await engine.dispose()
 
@@ -76,6 +95,9 @@ async def owner_sql(owner_url: str, sql: str, params: dict[str, Any] | None = No
         await engine.dispose()
 
 
+OBJECT_ROOT = Path(tempfile.gettempdir()) / "aifp-test-objects"
+
+
 def make_settings(app_url: str, **overrides: Any) -> Settings:
     values: dict[str, Any] = {
         "database_url": SecretStr(app_url),
@@ -84,11 +106,24 @@ def make_settings(app_url: str, **overrides: Any) -> Settings:
         "cookie_secure": False,
         "app_base_url": ORIGIN,
         "rate_limit_login_per_min": 1000,
+        "object_store_local_root": str(OBJECT_ROOT),
         "log_format": LogFormat.JSON,
         "log_level": "WARNING",
     }
     values.update(overrides)
     return Settings(**values)
+
+
+@pytest.fixture
+def system_url(db_urls: tuple[str, str]) -> str:
+    """aifp_system (BYPASSRLS) URL for job-queue tests."""
+    url = os.environ.get("AIFP_TEST_DATABASE_SYSTEM_URL")
+    if not url:
+        reason = "AIFP_TEST_DATABASE_SYSTEM_URL is not set"
+        if os.environ.get("AIFP_REQUIRE_INTEGRATION") == "1":
+            pytest.fail(reason)
+        pytest.skip(reason)
+    return url
 
 
 @dataclass

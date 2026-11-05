@@ -35,6 +35,21 @@ async def test_rls_enabled_and_forced_on_all_tenant_tables(db_urls: tuple[str, s
         "jobs",
         "run_events",
         "document_chunks",
+        "model_providers",
+        "provider_credentials",
+        "budgets",
+        "model_usage",
+        "project_memory",
+        "execution_runs",
+        "execution_tasks",
+        "task_dependencies",
+        "agent_executions",
+        "agent_messages",
+        "task_artifacts",
+        "approvals",
+        "human_questions",
+        "file_leases",
+        "agent_definitions",
     } <= tables
     problems = [
         name

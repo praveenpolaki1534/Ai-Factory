@@ -1,0 +1,321 @@
+"""WorkspaceService: the only code that writes to workspace git (08 §A15, ADR-008, 09 SC-11).
+
+Layout per project (UUIDs only, never names): ``{root}/{org}/{project}/repo`` (the repository,
+checked out on ``main``) and ``…/worktrees/`` (``<task_id>-a<n>`` per attempt, ``_run-<n>`` for
+the run branch that merges happen in).
+
+Refs (08 §A15.1): ``main`` (fast-forwarded only on run completion), ``aif/run/<n>`` (append-only),
+``aif/task/<n>/<task_key>/a<n>`` (attempt branches: git cannot nest refs under the existing
+branch ``aif/run/<n>``), tags ``aif/cp/<n>/<name>`` (checkpoints, immutable) and
+``aif/baseline`` (imported sources, never moved or deleted).
+
+Git runs as a subprocess with a fixed environment: no terminal prompts, no system or global
+config, hooks disabled (``core.hooksPath`` points to an empty directory), ``core.autocrlf=false``
+and a fixed author per role. Merges into a run branch are serialised per project in-process; the
+task executor also holds the project's database advisory lock around them (08 §A15.2 step 6).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import re
+import shutil
+from dataclasses import dataclass
+from pathlib import Path
+from uuid import UUID
+
+GIT_TIMEOUT_S = 120.0
+PROTECTED_TAG = "aif/baseline"
+AGENT_EMAIL = "agents@aifactory.invalid"
+_REF_PART = re.compile(r"^[a-z0-9][a-z0-9._:-]{0,120}$")
+
+
+class WorkspaceError(Exception):
+    """A git operation failed; ``stderr`` is kept for logs, never shown to tenants verbatim."""
+
+    def __init__(self, message: str, *, stderr: str = "") -> None:
+        super().__init__(message)
+        self.stderr = stderr
+
+
+@dataclass(frozen=True, slots=True)
+class Worktree:
+    path: Path
+    branch: str
+    base_commit: str
+
+
+@dataclass(frozen=True, slots=True)
+class MergeResult:
+    merged: bool
+    commit: str | None  # run-branch head after the merge
+    fast_forward: bool = False
+    conflicts: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class Commit:
+    sha: str
+    author: str
+    subject: str
+    timestamp: str
+
+
+def run_branch(run_no: int) -> str:
+    return f"aif/run/{run_no}"
+
+
+def attempt_branch(run_no: int, task_key: str, attempt: int) -> str:
+    if not _REF_PART.match(task_key):
+        msg = f"task key {task_key!r} is not usable in a branch name"
+        raise WorkspaceError(msg)
+    return f"aif/task/{run_no}/{task_key}/a{attempt}"
+
+
+class WorkspaceService:
+    def __init__(self, root: str | Path) -> None:
+        self.root = Path(root)
+        self._merge_locks: dict[tuple[UUID, UUID], asyncio.Lock] = {}
+
+    # --- layout ---------------------------------------------------------------------------------
+
+    def project_dir(self, org_id: UUID, project_id: UUID) -> Path:
+        return self.root / str(UUID(str(org_id))) / str(UUID(str(project_id)))
+
+    def repo_dir(self, org_id: UUID, project_id: UUID) -> Path:
+        return self.project_dir(org_id, project_id) / "repo"
+
+    def worktrees_dir(self, org_id: UUID, project_id: UUID) -> Path:
+        return self.project_dir(org_id, project_id) / "worktrees"
+
+    # --- git ------------------------------------------------------------------------------------
+
+    def _env(self, author: str | None = None) -> dict[str, str]:
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if key in {"PATH", "SYSTEMROOT", "TEMP", "TMP", "LANG", "LC_ALL", "COMSPEC"}
+        }
+        name = f"AI Factory {author}" if author else "AI Factory"
+        env.update(
+            {
+                "GIT_TERMINAL_PROMPT": "0",
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_CONFIG_GLOBAL": os.devnull,
+                "HOME": str(self.root),
+                "GIT_AUTHOR_NAME": name,
+                "GIT_AUTHOR_EMAIL": AGENT_EMAIL,
+                "GIT_COMMITTER_NAME": name,
+                "GIT_COMMITTER_EMAIL": AGENT_EMAIL,
+            }
+        )
+        return env
+
+    async def git(
+        self, cwd: Path, *args: str, author: str | None = None, check: bool = True
+    ) -> tuple[int, str, str]:
+        hooks = self.root / ".no-hooks"
+        hooks.mkdir(parents=True, exist_ok=True)
+        process = await asyncio.create_subprocess_exec(
+            "git",
+            "-c",
+            f"core.hooksPath={hooks.as_posix()}",
+            "-c",
+            "core.autocrlf=false",
+            "-c",
+            "core.longpaths=true",  # Windows development hosts
+            "-c",
+            "core.quotepath=false",
+            "-c",
+            "advice.detachedHead=false",
+            *args,
+            cwd=str(cwd),
+            env=self._env(author),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            out, err = await asyncio.wait_for(process.communicate(), GIT_TIMEOUT_S)
+        except TimeoutError:
+            process.kill()
+            await process.wait()
+            raise WorkspaceError(f"git {args[0]} timed out") from None
+        code = process.returncode or 0
+        stdout, stderr = out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
+        if check and code != 0:
+            raise WorkspaceError(f"git {args[0]} failed", stderr=stderr[-2000:])
+        return code, stdout, stderr
+
+    async def rev_parse(self, cwd: Path, ref: str) -> str | None:
+        code, out, _ = await self.git(
+            cwd, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", check=False
+        )
+        return out.strip() if code == 0 else None
+
+    # --- repository and branches ----------------------------------------------------------------
+
+    async def ensure_repo(self, org_id: UUID, project_id: UUID) -> Path:
+        """Create the project repository with an initial commit on ``main`` (idempotent)."""
+        repo = self.repo_dir(org_id, project_id)
+        if (repo / ".git").is_dir():
+            return repo
+        repo.mkdir(parents=True, exist_ok=True)
+        self.worktrees_dir(org_id, project_id).mkdir(parents=True, exist_ok=True)
+        await self.git(repo, "init", "--initial-branch=main", "--quiet")
+        await self.git(
+            repo, "commit", "--allow-empty", "--quiet", "-m", "Initial commit", author="workspace"
+        )
+        return repo
+
+    async def ensure_run_branch(self, org_id: UUID, project_id: UUID, run_no: int) -> str:
+        """``aif/run/<n>`` from ``main`` if missing, checked out in ``worktrees/_run-<n>``."""
+        repo = await self.ensure_repo(org_id, project_id)
+        branch = run_branch(run_no)
+        path = self.worktrees_dir(org_id, project_id) / f"_run-{run_no}"
+        if await self.rev_parse(repo, branch) is None:
+            await self.git(repo, "branch", branch, "main")
+        if not path.exists():
+            await self.git(repo, "worktree", "add", "--quiet", str(path), branch)
+        head = await self.rev_parse(repo, branch)
+        assert head is not None
+        return head
+
+    def run_worktree(self, org_id: UUID, project_id: UUID, run_no: int) -> Path:
+        return self.worktrees_dir(org_id, project_id) / f"_run-{run_no}"
+
+    async def add_worktree(
+        self,
+        org_id: UUID,
+        project_id: UUID,
+        *,
+        run_no: int,
+        task_id: UUID,
+        task_key: str,
+        attempt: int,
+    ) -> Worktree:
+        """A fresh attempt worktree at the run-branch head (08 §A15.2 steps 1-2).
+
+        Re-adding the same attempt (recovery after a lost worker, 08 §A14) resets it to the
+        recorded base: uncommitted writes are discarded.
+        """
+        repo = await self.ensure_repo(org_id, project_id)
+        base = await self.ensure_run_branch(org_id, project_id, run_no)
+        branch = attempt_branch(run_no, task_key, attempt)
+        path = self.worktrees_dir(org_id, project_id) / f"{UUID(str(task_id))}-a{attempt}"
+        if path.exists():
+            await self.remove_worktree(org_id, project_id, path)
+        await self.git(repo, "worktree", "add", "--quiet", "-B", branch, str(path), base)
+        return Worktree(path=path, branch=branch, base_commit=base)
+
+    async def remove_worktree(self, org_id: UUID, project_id: UUID, path: Path) -> None:
+        """Remove the worktree; its branch is kept for forensics (08 §A10 step 6)."""
+        repo = self.repo_dir(org_id, project_id)
+        code, _, _ = await self.git(repo, "worktree", "remove", "--force", str(path), check=False)
+        if code != 0 and await asyncio.to_thread(path.exists):
+            await asyncio.to_thread(shutil.rmtree, path, True)
+        await self.git(repo, "worktree", "prune", check=False)
+
+    # --- commits and merges ---------------------------------------------------------------------
+
+    async def commit_attempt(
+        self,
+        worktree: Worktree,
+        *,
+        role: str,
+        title: str,
+        task_id: UUID,
+        attempt: int,
+        agent_execution_id: UUID | None = None,
+    ) -> str | None:
+        """Commit everything in the worktree (08 §A15.2 step 4); None when nothing changed."""
+        await self.git(worktree.path, "add", "--all")
+        code, _, _ = await self.git(worktree.path, "diff", "--cached", "--quiet", check=False)
+        if code == 0:
+            return None
+        lines = [f"[{role}] {title}", "", f"Task: {task_id}", f"Attempt: {attempt}"]
+        if agent_execution_id is not None:
+            lines.append(f"Agent-Execution: {agent_execution_id}")
+        await self.git(worktree.path, "commit", "--quiet", "-m", "\n".join(lines), author=role)
+        sha = await self.rev_parse(worktree.path, "HEAD")
+        assert sha is not None
+        return sha
+
+    async def merge_attempt(
+        self, org_id: UUID, project_id: UUID, *, run_no: int, branch: str, title: str
+    ) -> MergeResult:
+        """Merge an attempt branch into the run branch (08 §A15.2 step 6, §A15.3).
+
+        Fast-forward when possible, otherwise ``--no-ff -X patience``. A textual conflict is
+        aborted and reported; the run branch is left unchanged.
+        """
+        key = (UUID(str(org_id)), UUID(str(project_id)))
+        lock = self._merge_locks.setdefault(key, asyncio.Lock())
+        async with lock:
+            await self.ensure_run_branch(org_id, project_id, run_no)
+            run_tree = self.run_worktree(org_id, project_id, run_no)
+            code, _, _ = await self.git(
+                run_tree, "merge", "--ff-only", "--quiet", branch, check=False
+            )
+            if code == 0:
+                return MergeResult(True, await self.rev_parse(run_tree, "HEAD"), fast_forward=True)
+            code, _, _ = await self.git(
+                run_tree,
+                "merge",
+                "--no-ff",
+                "-X",
+                "patience",
+                "--quiet",
+                "-m",
+                f"Merge {branch}: {title}",
+                branch,
+                author="integrator",
+                check=False,
+            )
+            if code == 0:
+                return MergeResult(True, await self.rev_parse(run_tree, "HEAD"))
+            _, out, _ = await self.git(
+                run_tree, "diff", "--name-only", "--diff-filter=U", check=False
+            )
+            await self.git(run_tree, "merge", "--abort", check=False)
+            conflicts = tuple(line for line in out.splitlines() if line)
+            return MergeResult(False, await self.rev_parse(run_tree, "HEAD"), conflicts=conflicts)
+
+    # --- history and checkpoints ----------------------------------------------------------------
+
+    async def diff(
+        self, org_id: UUID, project_id: UUID, base: str, head: str, paths: tuple[str, ...] = ()
+    ) -> str:
+        repo = self.repo_dir(org_id, project_id)
+        _, out, _ = await self.git(
+            repo, "diff", "--no-color", "--no-ext-diff", base, head, "--", *paths
+        )
+        return out
+
+    async def log(self, org_id: UUID, project_id: UUID, ref: str, limit: int = 20) -> list[Commit]:
+        repo = self.repo_dir(org_id, project_id)
+        _, out, _ = await self.git(
+            repo,
+            "log",
+            f"--max-count={max(1, min(limit, 200))}",
+            "--format=%H%x1f%an%x1f%s%x1f%cI",
+            ref,
+        )
+        commits = []
+        for line in out.splitlines():
+            sha, author, subject, when = line.split("\x1f")
+            commits.append(Commit(sha, author, subject, when))
+        return commits
+
+    async def tag(
+        self, org_id: UUID, project_id: UUID, name: str, commit: str, message: str
+    ) -> None:
+        """Annotated, immutable tags: an existing tag is never moved (08 §A15.5, §A16)."""
+        if not name.startswith(("aif/cp/", "aif/baseline")):
+            msg = f"tag {name!r} is outside the checkpoint namespace"
+            raise WorkspaceError(msg)
+        repo = self.repo_dir(org_id, project_id)
+        if await self.rev_parse(repo, f"refs/tags/{name}") is not None:
+            msg = f"tag {name} exists and is immutable"
+            raise WorkspaceError(msg)
+        await self.git(repo, "tag", "--annotate", "-m", message, name, commit, author="workspace")

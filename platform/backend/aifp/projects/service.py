@@ -23,6 +23,7 @@ from aifp.core.ids import uuid7
 from aifp.core.pagination import decode_cursor, encode_cursor, invalid_cursor
 from aifp.iam import audit
 from aifp.iam.audit import RequestMeta
+from aifp.iam.grants import scope_for
 from aifp.iam.models import OrganizationMember, User
 from aifp.iam.policy import (
     OrgPermission,
@@ -30,11 +31,13 @@ from aifp.iam.policy import (
     ProjectPermission,
     ProjectRole,
     Visibility,
+    cap_org_role,
+    cap_project_role,
     effective_project_role,
     org_can,
     project_can,
 )
-from aifp.iam.service import now_utc, org_role, require_org, slugify
+from aifp.iam.service import membership_role, now_utc, org_role, require_org, slugify
 from aifp.projects.models import Project, ProjectMember
 
 RESTORE_WINDOW = timedelta(days=7)  # 13 §2.5
@@ -86,21 +89,24 @@ async def load_access(
     org_id = await project_org(session, project_id)
     if org_id is None:
         raise not_found()
-    role_in_org = await org_role(session, user_id, org_id)
-    if role_in_org is None:
+    membership = await membership_role(session, user_id, org_id)
+    if membership is None:
         raise not_found()
     await set_org(session, org_id)
     project = await session.get(Project, project_id)
     if project is None or (project.deleted_at is not None and not include_deleted):
         raise not_found()
+    scope = scope_for(session, user_id)
     role = effective_project_role(
-        role_in_org,
+        membership,
         await _explicit_role(session, project_id, user_id),
         Visibility(project.visibility),
+        scope,
     )
-    if role is None:
+    capped_org_role = cap_org_role(membership, scope)
+    if role is None or capped_org_role is None:
         raise not_found()
-    return ProjectAccess(project=project, org_role=role_in_org, role=role)
+    return ProjectAccess(project=project, org_role=capped_org_role, role=role)
 
 
 def require(access: ProjectAccess, permission: ProjectPermission) -> None:
@@ -169,7 +175,10 @@ async def create_project(
         details={"name": project.name, "mode": project.mode},
     )
     await session.refresh(project)
-    return ProjectAccess(project=project, org_role=role_in_org, role=ProjectRole.MAINTAINER)
+    # The creator is a maintainer; an API token still acts at its capped role (13 §1.3).
+    acting = cap_project_role(ProjectRole.MAINTAINER, scope_for(session, user_id))
+    assert acting is not None
+    return ProjectAccess(project=project, org_role=role_in_org, role=acting)
 
 
 async def list_projects(
@@ -185,6 +194,10 @@ async def list_projects(
     cursor: str | None,
 ) -> ProjectPage:
     _, role_in_org = await require_org(session, user_id, org_id, OrgPermission.VIEW)
+    scope = scope_for(session, user_id)
+    if scope is not None:
+        # Project roles derive from the uncapped membership and are capped per project (13 §1.3).
+        role_in_org = await membership_role(session, user_id, org_id) or role_in_org
     sees_all = role_in_org in {OrgRole.OWNER, OrgRole.ADMIN}
     explicit = (
         select(ProjectMember.project_id, ProjectMember.role)
@@ -220,6 +233,7 @@ async def list_projects(
             role_in_org,
             ProjectRole(explicit_role) if explicit_role else None,
             Visibility(project.visibility),
+            scope,
         )
         if role is not None:
             items.append((project, role))

@@ -26,5 +26,5 @@ ALTER DEFAULT PRIVILEGES FOR ROLE aifp_owner IN SCHEMA public
     GRANT SELECT ON TABLES TO aifp_readonly;
 ALTER DEFAULT PRIVILEGES FOR ROLE aifp_owner IN SCHEMA public
     GRANT USAGE, SELECT ON SEQUENCES TO aifp_app, aifp_system;
-ALTER DEFAULT PRIVILEGES FOR ROLE aifp_owner IN SCHEMA public
-    GRANT EXECUTE ON FUNCTIONS TO aifp_app, aifp_system;
+-- No default EXECUTE grants: every callable function (e.g. SECURITY DEFINER helpers) is granted
+-- explicitly, and revoked from PUBLIC, by the migration that creates it.

@@ -106,11 +106,14 @@ def env_vars() -> dict[str, str]:
     base = f"{HOST}:{PORT}/{DATABASE}"
     app = f"postgresql+asyncpg://aifp_app:aifp_app_dev@{base}"
     owner = f"postgresql+asyncpg://{OWNER}:aifp_owner_dev@{base}"
+    system = f"postgresql+asyncpg://aifp_system:aifp_system_dev@{base}"
     return {
         "AIFP_TEST_DATABASE_URL": app,
         "AIFP_TEST_DATABASE_MIGRATION_URL": owner,
+        "AIFP_TEST_DATABASE_SYSTEM_URL": system,
         "AIFP_DATABASE_URL": app,
         "AIFP_DATABASE_MIGRATION_URL": owner,
+        "AIFP_DATABASE_SYSTEM_URL": system,
     }
 
 

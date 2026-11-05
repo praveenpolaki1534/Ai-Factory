@@ -15,17 +15,46 @@ from aifp import __version__
 from aifp.api import health
 from aifp.api.errors import register_error_handlers
 from aifp.api.middleware import RequestContextMiddleware
-from aifp.api.v1 import auth, orgs, projects
+from aifp.api.v1 import (
+    admin,
+    auth,
+    budgets,
+    documents,
+    events,
+    invitations,
+    orgs,
+    projects,
+    providers,
+    registry,
+    runs,
+    tokens,
+    usage,
+)
 from aifp.core.db import create_engine, create_sessionmaker, expected_migration_heads
 from aifp.core.logging import configure_logging, get_logger
+from aifp.core.mailer import create_mailer
+from aifp.core.objectstore import S3ObjectStore, create_object_store
 from aifp.core.ratelimit import TokenBucketLimiter
-from aifp.core.readiness import ReadinessCheck, database_check, migrations_check
+from aifp.core.readiness import (
+    ReadinessCheck,
+    database_check,
+    migrations_check,
+    object_store_check,
+)
+from aifp.core.sealing import Sealer, SealingError, sealer_from_settings
 from aifp.core.settings import Settings, get_settings, unknown_env_keys
+from aifp.events.broker import EventBroker, asyncpg_dsn
+from aifp.llm.service import EndpointPolicy
 
 log = get_logger(__name__)
 
 API_PREFIX = "/api/v1"
 MIN_SESSION_SECRET_LENGTH = 32
+# 13 §1.9-style limit for provider calls made on a user's behalf; tests poll the worker this long.
+CREDENTIAL_TESTS_PER_MIN_PER_ORG = 10
+CREDENTIAL_TEST_WAIT_S = 20.0
+# Reset, verification and invitation emails per recipient per hour (mailbox-flooding guard).
+MAILS_PER_HOUR_PER_RECIPIENT = 5
 
 
 def create_app(
@@ -48,23 +77,31 @@ def create_app(
             f"{MIN_SESSION_SECRET_LENGTH} characters is required"
         )
         raise RuntimeError(msg)
+    sealer = _sealer(settings)
     engine = create_engine(
         settings.database_url,
         pool_size=settings.db_pool_size,
         max_overflow=settings.db_max_overflow,
     )
+    object_store = create_object_store(settings)
+    broker = EventBroker(asyncpg_dsn(settings.database_url.get_secret_value()))
     if readiness_checks is None:
         readiness_checks = {
             "database": database_check(engine),
             "migrations": migrations_check(engine, expected_migration_heads()),
+            "object_store": object_store_check(object_store),
         }
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         log.info("api.startup", version=__version__, env=settings.env.value)
+        if isinstance(object_store, S3ObjectStore) and settings.is_dev_like:
+            await object_store.ensure_bucket()  # local/ci MinIO; real buckets are provisioned
+        await broker.start()
         try:
             yield
         finally:
+            await broker.stop()
             await engine.dispose()
             log.info("api.shutdown")
 
@@ -80,15 +117,65 @@ def create_app(
     app.state.engine = engine
     app.state.sessionmaker = create_sessionmaker(engine)
     app.state.readiness_checks = readiness_checks
+    app.state.object_store = object_store
+    app.state.event_broker = broker
+    app.state.sse_streams = {}
     app.state.auth_limiter = TokenBucketLimiter(settings.rate_limit_login_per_min, per_seconds=60)
+    app.state.upload_limiter = TokenBucketLimiter(
+        settings.rate_limit_uploads_per_hour, per_seconds=3600
+    )
+    app.state.sealer = sealer
+    app.state.endpoint_policy = EndpointPolicy(allow_private=settings.allow_private_provider_urls)
+    app.state.credential_test_limiter = TokenBucketLimiter(
+        CREDENTIAL_TESTS_PER_MIN_PER_ORG, per_seconds=60
+    )
+    app.state.credential_test_wait_s = CREDENTIAL_TEST_WAIT_S
+    app.state.mailer = create_mailer(settings)
+    app.state.mail_tasks = set()
+    app.state.mail_limiter = TokenBucketLimiter(MAILS_PER_HOUR_PER_RECIPIENT, per_seconds=3600)
 
     app.add_middleware(RequestContextMiddleware)
     register_error_handlers(app)
     app.include_router(health.router)
 
     v1 = APIRouter(prefix=API_PREFIX)
+    v1.include_router(tokens.router)
     v1.include_router(auth.router)
     v1.include_router(orgs.router)
+    v1.include_router(invitations.router)
     v1.include_router(projects.router)
+    v1.include_router(documents.router)
+    v1.include_router(events.router)
+    v1.include_router(providers.router)  # before registry: /models/providers is a literal path
+    v1.include_router(registry.router)
+    v1.include_router(admin.router)
+    v1.include_router(budgets.router)
+    v1.include_router(usage.router)
+    v1.include_router(runs.router)
     app.include_router(v1)
     return app
+
+
+def _sealer(settings: Settings) -> Sealer | None:
+    """The api seals with the KEK public key and must never hold a private key (09 SC-14)."""
+    if settings.master_key is not None or settings.master_key_previous is not None:
+        if not settings.is_dev_like:
+            msg = (
+                "AIFP_MASTER_KEY must not be configured for the api: only the worker unseals "
+                "(09 SC-14). Give the api AIFP_MASTER_PUBLIC_KEY only."
+            )
+            raise RuntimeError(msg)
+        log.warning(
+            "settings.api_has_private_kek", hint="only the worker should get AIFP_MASTER_KEY"
+        )
+    try:
+        sealer = sealer_from_settings(settings)
+    except SealingError as exc:
+        msg = f"AIFP_MASTER_PUBLIC_KEY is unusable: {exc}"
+        raise RuntimeError(msg) from exc
+    if sealer is None:
+        if not settings.is_dev_like:
+            msg = "AIFP_MASTER_PUBLIC_KEY (or AIFP_MASTER_PUBLIC_KEY_FILE) is required"
+            raise RuntimeError(msg)
+        log.warning("settings.credential_sealing_disabled", missing="AIFP_MASTER_PUBLIC_KEY")
+    return sealer

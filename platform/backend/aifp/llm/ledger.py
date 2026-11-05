@@ -1,0 +1,122 @@
+"""Usage ledger writer: one ``model_usage`` row per transport call (05 §4.6, 06 §7.1, §12).
+
+Failed calls get a row too, priced at whatever usage the provider reported. The row stays
+``settlement_status = 'pending'`` until the budget manager settles its reservation (the
+reservation id is in ``metadata.reservation_id``, which the reaper uses to mark orphans
+``settlement_missing``).
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from decimal import Decimal
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from aifp.core.ids import uuid7
+from aifp.llm.types import Usage
+
+_INSERT = text(
+    "INSERT INTO model_usage (id, organization_id, project_id, run_id, task_id, "
+    "agent_execution_id, model_config_id, provider, model, tier, effort, call_kind, "
+    "routing_reason, reason_codes, served_by_fallback, retry_no, input_tokens, output_tokens, "
+    "cache_read_input_tokens, cache_write_5m_input_tokens, cache_write_1h_input_tokens, "
+    "reasoning_tokens, estimated_cost_usd, cost_usd, usage_source, latency_ms, status, error_code, "
+    "stop_reason, provider_request_id, cache_plan, prompt_sha256, metadata) VALUES (:id, :org, "
+    ":project, :run, :task, :exec, "
+    ":model_config_id, :provider, :model, :tier, :effort, :call_kind, :routing_reason, "
+    ":reason_codes, :served_by_fallback, :retry_no, :input_tokens, :output_tokens, :cache_read, "
+    ":cache_write_5m, :cache_write_1h, :reasoning, :estimated, :cost, :usage_source, :latency, "
+    ":status, :error_code, :stop_reason, :request_id, CAST(:cache_plan AS jsonb), :prompt_sha256, "
+    "CAST(:metadata AS jsonb))"
+)
+
+
+@dataclass(frozen=True, slots=True)
+class UsageRow:
+    organization_id: UUID
+    model_config_id: UUID
+    provider: str
+    model: str
+    tier: str
+    status: str  # success | retryable_error | fatal_error | cancelled
+    project_id: UUID | None = None
+    run_id: UUID | None = None
+    task_id: UUID | None = None
+    agent_execution_id: UUID | None = None
+    effort: str | None = None
+    call_kind: str = "generate"
+    routing_reason: str = "default"
+    reason_codes: tuple[str, ...] = ()
+    served_by_fallback: bool = False
+    retry_no: int = 0
+    usage: Usage | None = None
+    estimated_cost_usd: Decimal = Decimal(0)
+    cost_usd: Decimal = Decimal(0)
+    latency_ms: int | None = None
+    error_code: str | None = None
+    stop_reason: str | None = None
+    provider_request_id: str | None = None
+    cache_plan: dict[str, str] | None = None  # 07 §3.4, from the CachePlanner
+    prompt_sha256: bytes | None = None  # role-scoped prefix fingerprint (07 §11.2 prefix churn)
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def usage_source(self) -> str:
+        if self.usage is None:
+            return "unknown"
+        return "provider" if self.usage.source == "reported" else "estimated"
+
+    @property
+    def tokens(self) -> int:
+        if self.usage is None:
+            return 0
+        return self.usage.prompt_tokens + self.usage.output_tokens
+
+
+async def record_usage(session: AsyncSession, row: UsageRow) -> UUID:
+    usage = row.usage or Usage(input_tokens=0, output_tokens=0)
+    usage_id = uuid7()
+    await session.execute(
+        _INSERT,
+        {
+            "id": usage_id,
+            "org": row.organization_id,
+            "project": row.project_id,
+            "run": row.run_id,
+            "task": row.task_id,
+            "exec": row.agent_execution_id,
+            "model_config_id": row.model_config_id,
+            "provider": row.provider,
+            "model": row.model,
+            "tier": row.tier,
+            "effort": row.effort,
+            "call_kind": row.call_kind,
+            "routing_reason": row.routing_reason,
+            "reason_codes": list(row.reason_codes),
+            "served_by_fallback": row.served_by_fallback,
+            "retry_no": row.retry_no,
+            "input_tokens": usage.input_tokens,
+            "output_tokens": usage.output_tokens,
+            "cache_read": usage.cache_read_input_tokens,
+            "cache_write_5m": usage.cache_write_5m_tokens,
+            "cache_write_1h": usage.cache_write_1h_tokens,
+            "reasoning": usage.reasoning_tokens,
+            "estimated": row.estimated_cost_usd,
+            "cost": row.cost_usd,
+            "usage_source": row.usage_source,
+            "latency": row.latency_ms,
+            "status": row.status,
+            "error_code": row.error_code,
+            "stop_reason": row.stop_reason,
+            "request_id": row.provider_request_id,
+            "cache_plan": json.dumps(row.cache_plan) if row.cache_plan else None,
+            "prompt_sha256": row.prompt_sha256,
+            "metadata": json.dumps(row.metadata, default=str),
+        },
+    )
+    return usage_id

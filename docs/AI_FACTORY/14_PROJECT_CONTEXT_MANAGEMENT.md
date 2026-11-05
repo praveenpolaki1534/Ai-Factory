@@ -49,6 +49,13 @@ Logical schema (DDL in 05): `id, organization_id, project_id, kind, scope_key, c
 
 New versions are appended; `supersedes_id` links to the prior version. Rows are never updated in place, except for `checkpoint_id` back-filling at checkpoint time.
 
+**Implementation status (P2 slice 4).** `aifp/context/memory.py` provides `put`, `current`, `current_of_kinds` and `history`.
+- `put` appends version n+1 under a row lock on the current entry and flips the old row's `is_current` in the same transaction.
+- Identical content and `source_refs` return the current entry unchanged.
+- The database grants enforce append-only use (05 §4.5).
+- `aifp/context/builder.py` maps current entries to context layers per §4. `unified_spec` maps to L5; `task_status` is not context material.
+- Not yet: the writers per kind (§5, P3), the ProjectionWriter, and checkpoint back-filling.
+
 ## 3. Sources of truth by question
 
 | Agent needs to know… | Read from | Tool |

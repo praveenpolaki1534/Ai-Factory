@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
+from typing import Protocol
 
 from sqlalchemy import text
 from sqlalchemy.exc import ProgrammingError
@@ -55,6 +56,18 @@ def database_check(engine: AsyncEngine) -> ReadinessCheck:
     async def check() -> CheckResult:
         async with engine.connect() as conn:
             await conn.execute(text("SELECT 1"))
+        return CheckResult(ok=True)
+
+    return check
+
+
+class _Checkable(Protocol):
+    async def check(self) -> None: ...
+
+
+def object_store_check(store: _Checkable) -> ReadinessCheck:
+    async def check() -> CheckResult:
+        await store.check()
         return CheckResult(ok=True)
 
     return check

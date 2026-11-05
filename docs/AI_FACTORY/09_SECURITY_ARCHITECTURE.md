@@ -207,10 +207,16 @@ Each control has an ID (`SC-nn`), the phase in which it becomes mandatory (`[Pn]
 - Policy: minimum 12 characters, maximum 128. Reject passwords found in an offline breached-password list (top 1M, shipped as a hashed bloom filter). No composition rules. Unicode NFKC normalisation before hashing.
   - *Status (P1 slice 1):* length limits, NFKC and the case-insensitive breached check are implemented in `aifp/core/security.py`. The shipped list is a small seed of common long passwords (`aifp/core/data/breached_passwords.txt`). **Open:** replace it with the top-1M bloom filter before external Beta (licence-compatible source to be chosen).
 - Password reset: single-use token (32 random bytes, SHA-256 stored), 30 min expiry, invalidates all sessions on success.
+  - *Status (P1 slice 5):* implemented in `aifp/iam/recovery.py` and `tokens.py`, with the same token scheme for email verification (24 h) and invitations (7 days).
+  - Tokens travel in the URL fragment and the request body only.
+  - The token row is locked while it is used, so it works exactly once.
+  - The forgot-password endpoint answers `204` for unknown accounts too and sends mail after the response. The one remaining difference is a database insert for known accounts (sub-millisecond); equalising it is not planned.
+  - Mail bodies never reach logs; the dev "console" mailer writes `.eml` files.
 
 **SC-02 Login protection [P1]**
 - Per account: after 5 failures in 15 min, add an exponential delay (1 s → 30 s cap) and send a notification email. Per IP: 20 failures/h → 429 for 1 h.
 - Identical error message and timing for unknown user vs. bad password (dummy argon2 verify for unknown users).
+- *Status (P1):* after 5 consecutive failures the account is locked for 15 minutes (`429` + `Retry-After`). The exponential delay is not implemented. Since slice 5 the owner gets a lockout notification email; it is sent as a detached task, because the error response skips request background tasks. The per-IP rule uses the auth rate limit (13 §1.9).
 - MFA (TOTP, then WebAuthn) — **Later [P9+]**. SSO/OIDC — **Later** (ADR-012).
 
 **SC-03 Sessions and API tokens [P1]**
@@ -218,6 +224,11 @@ Each control has an ID (`SC-nn`), the phase in which it becomes mandatory (`[Pn]
 - Cookie: `__Host-aifp_session`; `Secure; HttpOnly; SameSite=Lax; Path=/`; no `Domain` attribute (host-only).
 - Lifetime: idle timeout 8 h, absolute 7 days. The ID is rotated on login, password change and role change. Logout and "sign out everywhere" delete server-side rows.
 - Personal API tokens: format `aifp_pat_<32 random bytes base64url>`. SHA-256 stored, shown once. Scopes: `read`, `write`, `admin`. Expiry required, ≤ 90 days. `last_used_at` and `last_used_ip` recorded. Sent as `Authorization: Bearer`. CSRF does not apply to bearer requests; bearer tokens are never accepted from cookies.
+- *Status (P1, slice 6):* implemented as specified (13 §2.3, 05 §4.1).
+  - Tokens are bound to one organization (other organizations answer 404) and capped by scope where roles are resolved. A `read` token may use only safe methods.
+  - Tokens never carry platform-admin rights and cannot create tokens, organizations or invitation acceptances, or manage the account or sessions.
+  - The app role cannot read `token_hash` or change an issued token's scopes, organization or expiry (column grants). Lookup goes through a SECURITY DEFINER function by hash.
+  - `last_used_*` is written at most once a minute or on an address change. Removing a member revokes their tokens. Actions taken with a token are audited as `actor_type = 'api_token'`.
 
 **SC-04 CSRF [P1]**
 - Signed double-submit: cookie `__Host-aifp_csrf` (not HttpOnly) = `HMAC-SHA256(AIFP_SESSION_SECRET, session_id)`. Unsafe methods (POST/PUT/PATCH/DELETE) on cookie-authenticated requests must send the same value in `X-CSRF-Token`.
@@ -330,12 +341,15 @@ CREATE POLICY tenant_isolation ON projects
   - `worker` holds the **private** key (`AIFP_MASTER_KEY`). It is the only service that can *unseal*, consistent with 03 §5.
 - Stored columns (exact DDL in 05): `ciphertext`, `nonce`, `wrapped_dek`, `kek_id`, `fingerprint` (last 4 chars + SHA-256 prefix for display), `created_by`, `rotated_at`.
 - Applies to: `provider_credentials`, project environment secrets, remembered Git credentials.
+- *Status (P1 slice 3):* implemented in `aifp/core/sealing.py` for `provider_credentials` (`cryptography`; DEK and nonce fresh per seal; the fingerprint is `…<last 4> <sha256[:8]>`, last 4 omitted under 16 characters). AAD uses an empty `organization_id` for platform rows. PEM values accept literal `\n` escapes for single-line env files; the `*_FILE` variants are preferred. `api` refuses to start outside local/ci when given a private key or no public key; `worker` refuses a key that is not the public key's pair. Integration tests verify the column grants for every sealed column in the catalog and unseal a stored row with real keys.
 
 **SC-15 Write-only credential API [P2]**
 - Credentials can be created, replaced, tested (`POST …/test` performs a minimal provider call from `worker` and returns status only) and deleted. `GET` returns metadata only (`provider`, `label`, `fingerprint`, `status`, `last_tested_at`). There is no endpoint, log line, event or export that returns plaintext.
+- *Status (P1 slice 3, ahead of P2):* the API in 13 §2.22 is write-only (`api_key` is `writeOnly` in OpenAPI; 422 messages never include it). The test is a `credential_test` job: `api` enqueues it and waits up to 20 s; the worker unseals, calls the Anthropic Models API with SDK retries off, and stores a verdict. Provider error text is never stored or returned, only fixed messages and the HTTP status. A verdict is discarded if the key was rotated while the test ran. Job error text is redacted before it is written to `jobs.last_error`.
 
 **SC-16 Decrypt-at-use [P2]**
 - The LLM gateway unseals a key immediately before a provider call, holds it only in the request scope, and never passes it to agent context, tools, sandboxes or events. `worker` containers disable core dumps (`ulimit -c 0`, `PR_SET_DUMPABLE=0`).
+- *Status (P1 slice 3):* the worker sets `RLIMIT_CORE=0` and `PR_SET_DUMPABLE=0` at startup (`aifp.main_worker.harden_process`), and the dev compose file sets `ulimits.core: 0`. The credential test is the only unseal path so far.
 
 **SC-17 Rotation [P2, runbooks P8]**
 - KEK rotation: generate a new key pair (`kek_id` +1) and deploy the new public key to `api` and both private keys to `worker`. A background job re-wraps all DEKs (payloads are not re-encrypted). The old private key is retired after the job reports 0 rows on the old `kek_id`.
@@ -422,6 +436,7 @@ v1 implementation: in-process token buckets per `api` instance for request rates
 - Normalise to NFC, `/` separators. Detect case-insensitive collisions (reject, because they break on macOS/Windows exports).
 - Nested archives are **not** auto-extracted. They are stored as opaque files and flagged.
 - Extraction happens in the worker into a fresh staging directory, then the tree is committed as the git **baseline** (ADR-008).
+- *Status (P1):* at upload, every ZIP-based file (`.zip`, DOCX/XLSX) has its central directory checked against these rules: entry count, declared total and per-entry ratio, path rules (absolute, drive letters, `..`, NUL, length, depth, reserved names), symlink and special-file types, encrypted entries, and case-insensitive collisions. Nested archives are counted. Nothing is extracted in P1. The **stream-counted** decompression limits apply when extraction lands in P5, so archives whose headers lie are caught there. Non-archive uploads that end in a valid ZIP end-of-central-directory record are rejected as polyglots (SC-24). Code: `aifp/documents/sniff.py`.
 
 **SC-26 Parser safety [P1 → P8]**
 - XML-based formats (DOCX/XLSX/SVG-in-docs): XML parsing with entity resolution and DTD loading disabled (`resolve_entities=False`, `no_network=True`, `load_dtd=False`; `defusedxml` where the library allows).
@@ -614,6 +629,7 @@ Approvals expire after 72 h (run stays `waiting_approval`). Agents can *request*
 - Orgs choose which providers are allowed (`routing_policies`). The router never sends an org's data to a provider not on its list.
 - The UI discloses that project content is sent to the selected providers. Provider retention/zero-retention terms are **configured per org from the provider's own contract**. The platform does not claim zero retention on anyone's behalf.
 - Self-hosted (Ollama/OpenAI-compatible) endpoints are validated like Git URLs (SC-29) unless the admin explicitly marks the host as an internal endpoint (audited).
+- *Status (P1 slice 3):* `aifp/core/netguard.py` applies SC-29 rules 1–3 to `model_providers.base_url` on save and again in the worker before each test call. The host allowlist (rule 2) is Git-only. `https` only, with no credentials, query or fragment, no IP literals, and no resolved address in the blocked ranges. `is_internal_endpoint: true` lifts the address and scheme rules (allowing `http`) and is accepted only when `AIFP_ALLOW_PRIVATE_PROVIDER_URLS=true`; it is recorded in the `provider.create` audit row. Credential-like headers are rejected in `config.default_headers`. **Open (P2):** the SDK resolves the name again when it connects, so DNS rebinding between the check and the call remains possible until the LLM gateway transport pins the checked address.
 
 ### 7.14 Audit logging
 

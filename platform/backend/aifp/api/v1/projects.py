@@ -6,11 +6,13 @@ pause/resume/lifecycle (P3), ``active_run``/``current_version`` values (P3), Ide
 
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Header, Query, Response, status
 from pydantic import BaseModel, Field
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from aifp.api.deps import DbDep, MetaDep, PrincipalDep
 from aifp.api.etag import etag_for, require_if_match
@@ -20,6 +22,8 @@ from aifp.core.errors import field_error
 from aifp.core.pagination import DEFAULT_LIMIT, MAX_LIMIT
 from aifp.iam import service as iam_service
 from aifp.iam.policy import ProjectRole
+from aifp.iam.service import Principal
+from aifp.llm import budget
 from aifp.projects import service
 from aifp.projects.models import Project
 
@@ -69,6 +73,8 @@ class ProjectCreate(RequestModel):
     autonomy: Autonomy = "supervised"
     visibility: VisibilityValue = "private"
     settings: ProjectSettings = Field(default_factory=ProjectSettings)
+    # The project budget (13 §2.5); default: the org's default_project_budget_usd, else USD 25.
+    budget_usd: Annotated[Decimal, Field(ge=0, max_digits=14, decimal_places=6)] | None = None
 
 
 class ProjectPatch(RequestModel):
@@ -137,23 +143,30 @@ def _out(project: Project, role: ProjectRole, documents: int) -> ProjectOut:
     )
 
 
+async def _default_org(db: AsyncSession, principal: Principal) -> UUID | None:
+    """13 §1.4: the user's default organization; an API token's own organization (§1.2)."""
+    if principal.grant is not None:
+        return principal.grant.organization_id
+    return (await iam_service.get_user(db, principal.user_id)).default_organization_id
+
+
 @router.post("", status_code=status.HTTP_201_CREATED, response_model=ProjectOut)
 async def create_project(
     body: ProjectCreate, response: Response, db: DbDep, principal: PrincipalDep, meta: MetaDep
 ) -> ProjectOut:
-    data = body.model_dump(exclude={"organization_id"})
+    data = body.model_dump(exclude={"organization_id", "budget_usd"})
     data["settings"] = body.settings.model_dump(exclude_none=True)
     async with tenant_transaction(db, user_id=principal.user_id):
-        org_id = (
-            body.organization_id
-            or (await iam_service.get_user(db, principal.user_id)).default_organization_id
-        )
+        org_id = body.organization_id or await _default_org(db, principal)
         if org_id is None:
             raise field_error(
                 "organization_id", "No organization selected and no default organization"
             )
         access = await service.create_project(
             db, user_id=principal.user_id, org_id=org_id, data=data, meta=meta
+        )
+        await budget.ensure_chain(
+            db, org_id=org_id, project_id=access.project.id, project_limit_usd=body.budget_usd
         )
         response.headers["Location"] = f"/api/v1/projects/{access.project.id}"
         response.headers["ETag"] = etag_for(access.project.id, access.project.updated_at)
@@ -173,9 +186,7 @@ async def list_projects(
     cursor: Annotated[str | None, Query(max_length=1024)] = None,
 ) -> Page[ProjectOut]:
     async with tenant_transaction(db, user_id=principal.user_id):
-        selected = (
-            org_id or (await iam_service.get_user(db, principal.user_id)).default_organization_id
-        )
+        selected = org_id or await _default_org(db, principal)
         if selected is None:
             return Page(items=[])
         page = await service.list_projects(

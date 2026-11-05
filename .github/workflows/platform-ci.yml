@@ -88,6 +88,7 @@ jobs:
         env:
           AIFP_TEST_DATABASE_URL: postgresql+asyncpg://aifp_app:aifp_app_dev@localhost:5432/aifp
           AIFP_TEST_DATABASE_MIGRATION_URL: postgresql+asyncpg://aifp_owner:aifp_owner_dev@localhost:5432/aifp
+          AIFP_TEST_DATABASE_SYSTEM_URL: postgresql+asyncpg://aifp_system:aifp_system_dev@localhost:5432/aifp
           AIFP_REQUIRE_INTEGRATION: "1"
 
   sandbox-runner:
@@ -176,6 +177,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.3.3
+      - name: Generate throwaway dev secrets (session secret, credential KEK pair)
+        run: uv run --project platform/backend python platform/deploy/scripts/dev_secrets.py
       - name: Validate compose file
         run: docker compose -f platform/deploy/docker-compose.dev.yml config --quiet
       - name: Build and start

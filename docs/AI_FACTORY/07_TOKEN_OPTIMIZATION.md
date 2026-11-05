@@ -60,7 +60,7 @@ Rules:
 
 | Provider | Mechanism | Placement |
 |---|---|---|
-| Anthropic | Explicit `cache_control` on content blocks, **max 4 breakpoints**, prefix order `tools → system → messages`; optional top-level automatic caching for the growing tail | BP1 on the last L1 system block, BP2 on the last L3 system block, BP3 on the last block of user#1, BP4 via top-level automatic caching (moves with the conversation). The adapter checks that the prefix before each explicit breakpoint is ≥ the model's `min_cacheable_tokens` (512 on current 5.x models); a breakpoint on a shorter prefix is dropped (it would silently not cache) and the slot reused. |
+| Anthropic | Explicit `cache_control` on content blocks, **max 4 breakpoints**, prefix order `tools → system → messages`; optional top-level automatic caching for the growing tail | BP1 on the last L1 system block, BP2 on the last L3 system block, BP3 on the last block of user#1, BP4 via top-level automatic caching (moves with the conversation). The CachePlanner (§3.8) checks that the prefix before each explicit breakpoint is ≥ the model's `min_cacheable_tokens` (512 on current 5.x models); a breakpoint on a shorter prefix is dropped (it would silently not cache) and the slot reused. |
 | OpenAI | Provider-side automatic prefix caching | Layout alone; no markers. Thresholds and reporting field **verified at onboarding** (06 §4.2). |
 | Gemini | Implicit caching and/or explicit cache objects | Layout alone in v1; explicit cache objects only if verified and enabled per model (06 §4.3). |
 | OpenAI-compatible | Unknown / server-specific (e.g. vLLM prefix caching) | Layout alone; savings are measured, never assumed. |
@@ -88,7 +88,7 @@ The deciding quantity is the **start-to-start gap between requests sharing the p
 
 Constraint: a longer-TTL entry must come before shorter-TTL entries in the prefix. The layout satisfies this naturally (BP1/BP2 may be 1h; BP3/BP4 are always 5m). The adapter rejects any configuration that violates it.
 
-The `CachePlanner` (in `aifp/llm/gateway.py`) records each decision in `model_usage.cache_plan` (e.g. `{"bp1":"1h","bp2":"5m","bp3":"5m","auto":"5m"}`) so TTL policy can be evaluated against observed reads.
+The `CachePlanner` (`aifp/llm/caching.py`, called by the gateway) records each decision in `model_usage.cache_plan` (e.g. `{"bp1":"1h","bp2":"5m","bp3":"5m","auto":"5m"}`) so TTL policy can be evaluated against observed reads.
 
 ### 3.5 Warm-up and keep-alive
 
@@ -98,7 +98,7 @@ The `CachePlanner` (in `aifp/llm/gateway.py`) records each decision in `model_us
 
 ### 3.6 Silent cache invalidators (review checklist)
 
-Every PR touching prompt assembly runs `tests/llm/test_prefix_stability.py`, which renders the same task twice and asserts byte-identical output up to BP3. Checklist:
+Every PR touching prompt assembly runs `tests/unit/test_prefix_stability.py`, which renders the same task twice and asserts byte-identical output up to BP3. Checklist:
 
 | Invalidator | Prevention |
 |---|---|
@@ -117,6 +117,26 @@ Every PR touching prompt assembly runs `tests/llm/test_prefix_stability.py`, whi
 - Every response's `cache_read_input_tokens` and `cache_creation_input_tokens` (or the provider equivalent) is stored in `model_usage`.
 - **Alert:** a role whose second-and-later calls in an attempt show `cache_read_input_tokens == 0` on more than 20% of attempts over 1 hour indicates an invalidator.
 - The agent monitor shows per-call cached vs uncached input, so engineers can see caching working.
+
+### 3.8 Implementation status (P2 slice 4)
+
+**Done:**
+- `aifp/llm/caching.py`, the CachePlanner. Before the call, the gateway plans the breakpoints separately for each model in the fallback chain:
+  - **Capability.** `explicit` keeps block markers, and `both` also keeps the top-level tail marker. `automatic`, `none` and `unknown` send no markers.
+  - **Minimum prefix.** A breakpoint whose estimated prefix is below `min_cacheable_tokens` is dropped. The estimate uses no safety margin, so a borderline breakpoint is kept; one that does not cache costs nothing.
+  - **TTL.** BP3 and the tail are always 5m. A 1h breakpoint is lowered to 5m when it would follow a 5m one.
+  - **Breakpoint limit.** Extras over the model's limit are dropped from the end: the tail first, then BP3.
+- `CacheHint.slot` (`bp1`/`bp2`/`bp3`) names a breakpoint. Unlabelled hints get slots by position.
+- `cache_plan` is recorded per usage row, for example `{"bp1":"5m","bp3":"5m","auto":"dropped:below_min_prefix"}`. `prompt_sha256` is the role-prefix fingerprint: tools plus system through BP1, without the markers.
+- The adapter rejects a 1h breakpoint after a 5m one.
+- The prefix-stability test passes. It renders the same task with shuffled inputs and changed L6, and checks that the bytes up to BP2 stay identical and the BP3 hash changes. A second project shares the BP1 bytes.
+
+**Not yet:**
+- 1h TTL decisions: the scheduler's reuse rule (P3).
+- Fan-out warm-up (P3).
+- `prefix_tokens` from the counting endpoint (§6).
+- The cache-read alert (§3.7).
+- The live smoke: two calls, the second showing `cache_read_input_tokens > 0`. It needs a real key and the owner's approval.
 
 ## 4. Context layers (reference)
 
@@ -262,6 +282,29 @@ The conversation inside an attempt grows with tool results. The `HistoryManager`
 4. **Attempt summary checkpoint.** If after clearing the history still exceeds 85%, the attempt ends with a structured `task.report` of status `partial`, and a fresh attempt continues from the summary plus the workspace state. This counts as a continuation, not a retry, so it doesn't consume a retry slot, but it does consume task budget.
 5. Provider-side compaction and context editing (Anthropic betas) are capability-flagged and **off in v1**. They may replace step 3 in P10 if evals show equal success at lower cost.
 
+### 5.8 Implementation status (P2 basic)
+
+**Done:** `aifp/context/builder.py`:
+- `context_budget`: §5.2 caps per task type, safety 2% of the model's input window (minimum 2k).
+- `assemble`, the §5.3 selection:
+  - Items are deduplicated by key, keeping the best representation.
+  - L1 is always included. Over 6k tokens is a playbook bug and raises.
+  - Required items are lowered to `excerpt` at most, otherwise `ContextOverflow` is raised.
+  - Each layer is filled within its quota through the ladder, and leftover space then upgrades the most valuable compressed or omitted items.
+- `build_context`, the layout:
+  - L1–L3 go into system blocks, with BP1 after L1 and BP2 after L3 (or after L2 when there is no L3).
+  - L4–L6 go into the first user message, with BP3 on its last block.
+  - Order is stable by `(layer, key)`.
+  - The output includes the §5.4 manifest, with prefix hashes at each breakpoint.
+- `memory_item` maps current `project_memory` entries to layers (14 §4).
+
+**Not yet** (P3):
+- Candidates and their cheaper representations are supplied by the caller. Retrieval (14 §8) and generated excerpts/pointers are not built yet.
+- §5.5 containment and MinHash deduplication.
+- The HistoryManager (§5.7).
+- The `ContextTooLarge` rebuild (§5.6).
+- Storing manifests in `agent_executions.context_manifest`, which waits for that table.
+
 ## 6. Token estimation [P2]
 
 | Source | When |
@@ -346,6 +389,21 @@ For a task with budget `B_task`:
 
 This implements acceptance scenario **AS-08** and test suite **TS-O**.
 
+### 7.6a Implementation status (P2 slice 3)
+
+`platform/backend/aifp/llm/budget.py` implements §7.1 (organization monthly, project lifetime and task chains, created on first use with the defaults), §7.3 reserve, §7.4 settle and release plus the one-minute reaper, the §7.5 retry budget (`scope = retry`), the §7.6 policy of the innermost exhausted scope (carried by `BudgetDenied.policy`), and `budget.warning` / `budget.exhausted` events once per crossing.
+
+Notes:
+- **Estimate.** The reservation estimate is the router's 06 §8.2 upper bound: heuristic input (§6) plus `max_tokens` output, with no assumed cache-read share yet.
+- **Concurrency.** Fifty concurrent reservations never exceed a limit, and twenty concurrent gateway calls overspend by at most one in-flight reservation (P2 exit 3); both are tested against PostgreSQL.
+- **Exhausted budgets.** Once spend reaches the limit, further reservations are refused, even for an estimate of zero.
+- **Raising a limit.** It lifts `exhausted_at` and re-arms warnings from the level the spend is now at. A limit below what is already spent is refused (`422`).
+- **Not yet:**
+  - run budgets and `approvals` for `pause_for_approval` (P3; the gateway raises `BudgetDenied` with that policy and the orchestrator will create the approval);
+  - the per-role and per-run limits of §7.2;
+  - the loop guards of §7.7;
+  - a cache-read share in the estimate.
+
 ### 7.7 Infinite-loop prevention
 
 | Guard | Default | Action |
@@ -393,6 +451,24 @@ Alternative form for multi-hunk changes: `{ "path": …, "expected_sha256": …,
 - `fs.write_new` is allowed only for paths that do not exist. On an existing path it returns `exists` and directs the model to `fs.apply_patch`.
 - **Whole-file replacement** through `fs.apply_patch` (a single edit whose `search` covers the entire file) is allowed without justification for files ≤ 200 lines. For larger files, `rewrite_reason` is required. Rewrites changing > 50% of a > 200-line file are counted in the `rewrite_ratio` metric and flagged in code review.
 - Structural edits (rename symbol across files, add import, insert method) may later be expressed as an `ast_edits` variant of `fs.apply_patch` using tree-sitter queries. [Later]
+
+### 8.4a Implementation status (P3 slice 2)
+
+**Done:** `aifp/workspace/files.py`:
+- the optimistic `expected_sha256`;
+- exact matching with `occurrence`;
+- a unique whitespace- and line-ending-normalised match, flagged `normalized_match`;
+- the three closest candidates on `no_match`;
+- `ambiguous_match` with line numbers;
+- `rewrite_reason` required to replace all of a file over 200 lines;
+- `+n/−m` counts;
+- atomic per-file writes;
+- `fs.write_new` only for paths that don't exist.
+
+**Not yet:**
+- **Syntax check.** It covers Python (`ast`) and JSON only: an edit is rejected when a file that parsed before no longer parses. The tree-sitter check for other languages comes later.
+- **Unified-diff input** is not supported yet.
+- **Diff artifact.** The task's diff stored as a `task_artifacts` row comes with the task executor.
 
 ### 8.4 Why it matters
 
@@ -460,6 +536,20 @@ All figures come from the ledger. The UI never computes cost from token counts i
   where `ctx_est` is the task type's typical initial context, `ĉ` the expected cache share (from project or org history, default 0.5 for agent loops), `T̂` the expected turns per attempt for the task type, `out_est` the expected output per turn and `Â` the expected attempts (default 1.3). All defaults are learned from history per task type. The UI shows a **range** (p25–p75 of the historical distribution), not a single number.
 - **Remaining-to-completion estimate** updates after each task completes: actual spend + estimate for remaining tasks.
 - Accuracy is tracked as a KPI (§2).
+
+### 11.5 Implementation status (P2 slice 4)
+
+**Done:**
+- **Rollup.** `aifp/analytics/rollup.py` runs as a worker maintenance task every 60 s, one worker at a time. It reads new `model_usage` rows past the watermark in `maintenance_watermarks`, plus a 5-minute overlap that catches rows committed late. It then recomputes every touched group and upserts it, so the job is idempotent.
+  - `agent_role` comes from `model_usage.metadata.agent_role`.
+  - `tier` is the highest tier in the group.
+  - Days are UTC.
+- **Project reports.** `GET /projects/{id}/usage` and `/cost` read `model_usage` live (13 §2.21).
+- **Organization report.** `GET /orgs/{id}/usage` reads the rollups.
+- **Cache savings.** They use each model's base list rates and the §11.2 formula, including the cache-write premium. A model without input prices, or a self-hosted one, contributes none.
+- **UI.** An "AI usage" card on the project page.
+
+**Not yet:** cost per completed feature, retry cost share, estimate accuracy and prefix churn views (they need runs and tasks, P3/P4), the estimator calibration job (§6), and the dashboards (§11.3, P4/P9).
 
 ## 12. Phase plan
 

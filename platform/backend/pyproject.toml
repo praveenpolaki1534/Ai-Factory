@@ -6,11 +6,16 @@ readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "alembic>=1.20.1",
+    "anthropic>=2.4.0",
     "argon2-cffi>=25.1.0",
     "asyncpg>=0.32.0",
+    "boto3>=1.43.123",
+    "cryptography>=50.0.2",
     "fastapi>=0.162.0",
     "pydantic>=2.14.2",
     "pydantic-settings>=2.16.2",
+    "python-multipart>=0.0.33",
+    "pyyaml>=6.0.3",
     "sqlalchemy[asyncio]>=2.1.8",
     "structlog>=26.1.0",
     "uvicorn[standard]>=0.54.0",
@@ -25,15 +30,18 @@ packages = ["aifp"]
 
 [dependency-groups]
 dev = [
+    "boto3-stubs[s3]>=1.43.123",
     "httpx>=0.28.1",
     "hypothesis>=6.170.14",
     "import-linter>=2.15",
+    "moto[s3,server]>=5.2.5",
     "mypy>=2.4.1",
     "pytest>=9.2.0",
     "pytest-asyncio>=1.4.1.post1",
     "pytest-cov>=7.1.0",
     "pytest-xdist>=3.8.0",
     "ruff>=0.17.3",
+    "types-pyyaml>=6.0",
 ]
 
 # ---------------------------------------------------------------------------
@@ -59,6 +67,7 @@ known-first-party = ["aifp", "tests"]
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S", "PLR2004"]
 "migrations/**" = ["ERA001", "E501"]  # SQL DDL reads better unwrapped
+"aifp/llm/types.py" = ["N818"]  # error names follow 06 §3.3 (RateLimited, Refused, …)
 
 [tool.ruff.format]
 quote-style = "double"
@@ -118,15 +127,30 @@ include_external_packages = true
 name = "Layering: entrypoints -> api -> domains -> core"
 type = "layers"
 layers = [
-  "aifp.main_api",
+  "aifp.main_api | aifp.main_worker",
   "aifp.api",
+  "aifp.agents",
+  "aifp.orchestrator",
+  "aifp.tools",
+  "aifp.context | aifp.analytics",
+  "aifp.documents | aifp.llm | aifp.workspace",
   "aifp.projects",
   "aifp.iam",
+  "aifp.events | aifp.jobs",
   "aifp.core",
 ]
 
 [[tool.importlinter.contracts]]
 name = "Domains and core stay framework-agnostic (no FastAPI/Starlette)"
 type = "forbidden"
-source_modules = ["aifp.core", "aifp.iam", "aifp.projects"]
+source_modules = [
+  "aifp.core", "aifp.iam", "aifp.projects", "aifp.documents", "aifp.events", "aifp.jobs",
+  "aifp.llm", "aifp.context", "aifp.analytics", "aifp.orchestrator", "aifp.tools",
+  "aifp.workspace", "aifp.agents", "aifp.main_worker",
+]
 forbidden_modules = ["fastapi", "starlette", "uvicorn"]
+
+[[tool.mypy.overrides]]
+# asyncpg ships no type information; it is used directly only for LISTEN (aifp.events.broker).
+module = ["asyncpg", "asyncpg.*"]
+ignore_missing_imports = true

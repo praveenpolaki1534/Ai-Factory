@@ -456,6 +456,27 @@ Validation beyond the schema (performed by code):
 - `requirements[].key` must exist in the project's `project_requirements`;
 - `impl_status: implemented` is provisional until the gates and `requirements_coverage` confirm it (08 §B4).
 
+### 7.6 Implementation status (P3 slice 3)
+
+**Done:**
+- **Definitions.** `platform/playbooks/agents.yaml` holds all 16 definitions in one file rather than one file per role. Tools come from the §4.2 groups (`@read`, `@write`, `@exec`, `@probe`, `@control`), and `write_scope` narrows where a role may write: architect, testing, devops and documentation.
+  - `aifp/agents/definitions.py` seeds them as immutable `agent_definitions` rows through `python -m aifp.manage seed`. The executor also seeds when it finds them missing.
+- **Playbooks.** `platform/playbooks/common/platform-rules.md` and `roles/<role>.md` are the platform playbooks.
+  - `aifp/agents/playbooks.py` (`PlaybookLoader`) selects the manifest's sections, including headings nested inside another selected section. It refuses sources whose hashes have drifted, applies the §6.2 rewrites (interactive prompts are replaced inside code fences too), adds the tool glossary, and renders deterministically.
+  - **Budget.** It keeps the 6,000-token budget: sources are kept in priority order while they fit, and the rendered `sources` list says which were included. Every role currently renders between about 1,200 and 5,900 tokens.
+- **Runtime.** `aifp/agents/runtime.py` runs the §7.2 loop and the §7.3 stop conditions. The report envelope (§7.5) is the `task.report` input.
+  - `changed_files` must equal the worktree diff. A mismatch or an invalid report is returned once (and recorded in the transcript), and a second failure is `output_invalid`.
+  - Budget denials and provider failures end the attempt as infrastructure outcomes, which are not counted.
+- **Persistence.** `aifp/agents/store.py` persists the transcript per turn, plus the tool audit and the `agent.step` and `agent.tool_call` events.
+
+**Not yet:**
+- golden snapshot files and per-stack (`stacks/*.md`) sources;
+- per-role payload schemas (§11) — `role_payload` is a free object for now;
+- the `self_checks` and requirement-key checks (they need sandbox execs and requirements);
+- in-attempt stagnation;
+- history compaction (07 §5.7);
+- continuation attempts.
+
 ## 8. ToolGateway
 
 ### 8.1 Tool specification
@@ -524,6 +545,27 @@ Truncation is always explicit (a `[truncated: …]` marker with a pointer), neve
 | `web.research` calls | 15 (research role only) |
 | `human.ask` per attempt | 1 (it ends the attempt) |
 | `fs.delete` | 10 (overridable per definition) |
+
+### 8.6 Implementation status (P3 slice 2)
+
+**Done:**
+- `aifp/tools/specs.py`: the workspace tools (`fs.read`, `fs.list`, `fs.search`, `fs.write_new`, `fs.apply_patch`, `fs.move`, `fs.delete`, `git.diff`, `git.log`) and the control tools (`task.report`, `task.request_change`, `human.ask`). Inputs are pydantic models with `additionalProperties: false`, and `llm_tools()` returns them sorted by canonical name.
+- `aifp/tools/gateway.py` runs §8.2 steps 1–8:
+  - authorisation against the effective tool set (`permission_denied`);
+  - schema validation (`invalid_input` with the problems);
+  - the §8.3 path policy (`path_denied`); `.git` and secret files are blocked for reads too;
+  - the lease check for writes (`lease_conflict` with the holder's task and role when another task leases the path);
+  - the §8.5 call limits (`limit_exceeded`);
+  - execution, with reads in one turn running concurrently and writes in call order;
+  - explicit truncation;
+  - an audit sink for every call, denials included.
+- `aifp/workspace/paths.py` holds the path policy and the lease glob semantics (`**`, `*`, `?`, `[…]`; a literal directory covers its contents).
+
+**Not yet:**
+- persisting audits as `agent_messages` and `agent.tool_call` events (the agent runtime does this, E3.3);
+- task grants and mode policy in the effective tool set;
+- the remaining tools (`code.*`, `context.*`, `exec.*`, `http.request`, `db.query`, `browser.check`, `web.research`, `doc.read_chunk`);
+- the per-tool timeouts.
 
 ## 9. Communication
 
@@ -645,6 +687,8 @@ The enum is the **planner-emittable** subset of the canonical `task_type` vocabu
 | V7 | Σ `estimate.tokens` ≤ 80% of remaining project budget | Warn; raise `budget_overrun` approval if over 100% |
 | V8 | Every leaf task reaches a checkpoint; a final checkpoint covers all tasks | Auto-fix: add the final checkpoint |
 | V9 | Mode B/C: no task owns the baseline source mirror; destructive DB tasks are flagged for `destructive_db_change` approval | Reject / flag |
+
+**Implementation status (P3 slice 1).** `aifp/orchestrator/plan.py` implements V1 (with a role/task-type compatibility table whose first role is the routing default), V2, V4 and V8. Rejections list every problem as `V<n> <key>: …`. V3, V5, V6, V7 and V9 need requirements, adapters and budgets in the planner context and arrive with the planner (E3.10). A `final_validation` dependency is rejected until the gate engine inserts that task.
 
 The planner gets at most **2 repair rounds** with the validator's messages. A third failure ends the run as `failed` with reason `planning_failed`. The validated graph is inserted in a single transaction together with the `run.planned` event (08 §A5).
 

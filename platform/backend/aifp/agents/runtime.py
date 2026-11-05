@@ -1,0 +1,395 @@
+"""The agent runtime loop: one attempt of one role on one task (04 §7).
+
+1. Context: L1 is the rendered role playbook; L2/L3 come from project memory; L5 is the task;
+   L6 the previous attempt's failure for a retry (07 §5, 14 §4). Tools are the role's allowlist
+   intersected with the implemented tools, sorted by name (07 §3.1).
+2. Per turn: check cancellation, call the model through the LLM gateway (route, budget, ledger),
+   persist the assistant message, run the tool calls through the ToolGateway (audited), and send
+   every tool result back in one user message.
+3. Stop conditions (04 §7.3):
+
+   - a valid ``task.report`` → ``reported``. The report's ``changed_files`` must equal the worktree
+     diff; an invalid report is returned to the model once, a second one is ``output_invalid``;
+   - ``human.ask`` → ``needs_human_input``; ``task.request_change`` → ``change_request``;
+   - 40 tool turns → ``turn_limit``; two nudges without tool calls → ``no_report``; output cut off
+     twice → ``output_truncated``; a refusal after fallbacks → ``provider_refusal``;
+   - a budget denial → ``budget_denied``; other provider failures → ``infra`` (not counted);
+   - cancellation of the run → ``cancelled``.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from decimal import Decimal
+from enum import StrEnum
+from typing import Any, Literal
+from uuid import UUID
+
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from aifp.agents.definitions import AgentDef
+from aifp.agents.playbooks import PlaybookLoader
+from aifp.agents.store import ExecutionStore
+from aifp.context import memory
+from aifp.context.builder import ContextItem, build_context, memory_item
+from aifp.context.memory import MemoryKind
+from aifp.core.db import tenant_transaction
+from aifp.llm.caching import canonical_json
+from aifp.llm.gateway import CallContext, LLMGateway
+from aifp.llm.router import CapabilityNeeds
+from aifp.llm.types import (
+    BudgetDenied,
+    ContentBlock,
+    LLMError,
+    LLMRequest,
+    Message,
+    Refused,
+    Role,
+    StopReason,
+)
+from aifp.tools.gateway import LeaseHolder, ToolCall, ToolContext, ToolGateway, ToolResult
+from aifp.tools.specs import TOOLS, llm_tools
+from aifp.workspace.service import WorkspaceService, Worktree
+
+CONTEXT_WINDOW = 200_000  # sized for the smallest routed window; caps are far below (07 §5.2)
+MAX_OUTPUT_TOKENS = 16_000
+NO_TOOL_NUDGE = "Submit your result by calling task.report."
+TRUNCATED_NUDGE = "Your output was cut off. Continue concisely; submit with task.report."
+L2_KINDS = (MemoryKind.PROJECT_SUMMARY, MemoryKind.CONVENTION, MemoryKind.GLOSSARY)
+L3_KINDS = (MemoryKind.ARCHITECTURE_SUMMARY, MemoryKind.DECISION)
+
+
+class Outcome(StrEnum):
+    REPORTED = "reported"
+    NEEDS_HUMAN_INPUT = "needs_human_input"
+    CHANGE_REQUEST = "change_request"
+    FAILED = "failed"
+    INFRA = "infra"
+    BUDGET_DENIED = "budget_denied"
+    CANCELLED = "cancelled"
+
+
+@dataclass
+class AttemptContext:
+    organization_id: UUID
+    project_id: UUID
+    run_id: UUID
+    run_no: int
+    task_id: UUID
+    task_key: str
+    task_type: str
+    title: str
+    spec: dict[str, Any]
+    owned_paths: tuple[str, ...]
+    gates: tuple[str, ...]
+    requirement_keys: tuple[str, ...]
+    attempt_no: int
+    execution_id: UUID
+    definition: AgentDef
+    worktree: Worktree
+    complexity_score: int = 0
+    last_error: dict[str, Any] | None = None
+    other_leases: tuple[LeaseHolder, ...] = ()
+
+
+@dataclass
+class AttemptResult:
+    outcome: Outcome
+    report: dict[str, Any] | None = None
+    question: dict[str, Any] | None = None
+    change_request: dict[str, Any] | None = None
+    error_class: str | None = None
+    error_message: str | None = None
+    tool_turns: int = 0
+    tool_calls: int = 0
+    cost_usd: Decimal = Decimal(0)
+    model_config_id: UUID | None = None
+    tier: str | None = None
+    effort: str | None = None
+    route: dict[str, Any] | None = None
+    manifest: dict[str, Any] = field(default_factory=dict)
+
+
+def task_text(ctx: AttemptContext) -> str:
+    lines = [
+        f"Task: {ctx.title}",
+        f"Key: {ctx.task_key}",
+        f"Type: {ctx.task_type}",
+        f"Attempt: {ctx.attempt_no}",
+        "",
+        "Goal:",
+        str(ctx.spec.get("goal", "")).strip(),
+        "",
+        "You own (may write): " + (", ".join(ctx.owned_paths) or "nothing (read-only task)"),
+        "Gates run after your report: " + (", ".join(ctx.gates) or "none"),
+    ]
+    if ctx.requirement_keys:
+        lines.append("Requirements: " + ", ".join(ctx.requirement_keys))
+    if ctx.spec.get("retry_note"):
+        lines += ["", "Note from the user for this retry:", str(ctx.spec["retry_note"])]
+    return "\n".join(lines)
+
+
+async def changed_files(workspace: WorkspaceService, worktree: Worktree) -> list[str]:
+    """Paths that differ from the attempt's base commit, untracked files included."""
+    await workspace.git(worktree.path, "add", "--all")
+    _, out, _ = await workspace.git(
+        worktree.path, "diff", "--cached", "--name-only", "--no-renames", worktree.base_commit
+    )
+    return sorted(line for line in out.splitlines() if line)
+
+
+class AgentRuntime:
+    def __init__(
+        self,
+        *,
+        sessions: async_sessionmaker[AsyncSession],
+        llm: LLMGateway,
+        workspace: WorkspaceService,
+        tools: ToolGateway | None = None,
+        playbooks: PlaybookLoader | None = None,
+    ) -> None:
+        self.sessions = sessions
+        self.llm = llm
+        self.workspace = workspace
+        self.tools = tools or ToolGateway()
+        self.playbooks = playbooks or PlaybookLoader()
+
+    async def _context_items(self, ctx: AttemptContext) -> list[ContextItem]:
+        playbook = self.playbooks.render(ctx.definition.role)
+        items = [ContextItem.of("L1", f"playbook:{ctx.definition.role}", playbook.text)]
+        async with (
+            self.sessions() as session,
+            tenant_transaction(session, user_id=None, org_id=ctx.organization_id),
+        ):
+            entries = await memory.current_of_kinds(session, ctx.project_id, (*L2_KINDS, *L3_KINDS))
+        items += [memory_item(entry) for entry in entries]
+        items.append(ContextItem.of("L5", f"task:{ctx.task_key}", task_text(ctx), required=True))
+        if ctx.last_error:
+            digest = canonical_json({"previous_attempt_failure": ctx.last_error})
+            items.append(ContextItem.of("L6", "failure_digest", digest, priority=0.9))
+        return items
+
+    async def run_attempt(
+        self,
+        ctx: AttemptContext,
+        store: ExecutionStore,
+        cancelled: Callable[[], Awaitable[bool]],
+    ) -> AttemptResult:
+        allowed = frozenset(ctx.definition.tools) & frozenset(TOOLS)
+        specs = llm_tools(allowed)
+        built = build_context(
+            await self._context_items(ctx),
+            task_type=ctx.task_type,
+            max_input_tokens=CONTEXT_WINDOW,
+            max_tokens=MAX_OUTPUT_TOKENS,
+            tools=specs,
+        )
+        result = AttemptResult(Outcome.FAILED, manifest=built.manifest)
+        tool_ctx = ToolContext(
+            workspace=self.workspace,
+            worktree=ctx.worktree,
+            org_id=ctx.organization_id,
+            project_id=ctx.project_id,
+            run_no=ctx.run_no,
+            task_id=ctx.task_id,
+            role=ctx.definition.role,
+            allowed_tools=allowed,
+            lease_globs=ctx.owned_paths,
+            write_scope=ctx.definition.write_scope,
+            other_leases=ctx.other_leases,
+            audit=store,
+        )
+        await store.message(
+            "system",
+            {
+                "playbook_role": ctx.definition.role,
+                "prefix_sha256": built.manifest["prefix_sha256"],
+            },
+        )
+        await store.message(
+            "user", {"text": "\n\n".join(b.text or "" for b in built.first_user_message.content)}
+        )
+        messages: list[Message] = [built.first_user_message]
+        nudges = truncations = report_failures = 0
+        failure: Literal["quality", "infrastructure"] | None = (
+            "quality" if ctx.attempt_no > 1 else None
+        )
+
+        def finish(
+            outcome: Outcome, error_class: str | None = None, message: str | None = None
+        ) -> AttemptResult:
+            result.outcome, result.error_class, result.error_message = outcome, error_class, message
+            return result
+
+        while True:
+            if await cancelled():
+                return finish(Outcome.CANCELLED, "cancelled")
+            request = LLMRequest(
+                model_config_id="routed",
+                system=built.system_blocks,
+                messages=tuple(messages),
+                tools=specs,
+                tool_choice="auto",
+                stream=False,
+                request_cache_ttl="5m",
+            )
+            call = CallContext(
+                organization_id=ctx.organization_id,
+                task_type=ctx.task_type,
+                project_id=ctx.project_id,
+                run_id=ctx.run_id,
+                task_id=ctx.task_id,
+                agent_execution_id=ctx.execution_id,
+                agent_role=ctx.definition.role,
+                complexity_score=ctx.complexity_score,
+                attempt_no=min(ctx.attempt_no, 3),
+                failure=failure,
+                needs=CapabilityNeeds(tools=True),
+            )
+            try:
+                answer = await self.llm.call(call, request)
+            except BudgetDenied as exc:
+                return finish(Outcome.BUDGET_DENIED, "budget_denied", exc.message)
+            except Refused as exc:
+                return finish(Outcome.FAILED, "provider_refusal", exc.message)
+            except LLMError as exc:
+                return finish(Outcome.INFRA, "provider_transient", f"{exc.code}: {exc.message}")
+            result.cost_usd += answer.cost_usd
+            decision = answer.decision
+            result.model_config_id = result.model_config_id or decision.model_config_id
+            result.tier, result.effort = decision.tier, decision.effort
+            result.route = result.route or {
+                "model": decision.model_id,
+                "tier": decision.tier,
+                "effort": decision.effort,
+                "reason_codes": list(decision.reason_codes),
+                "fallback_chain": [str(m) for m in decision.fallback_chain],
+            }
+            response = answer.response
+            await store.message(
+                "assistant",
+                [_block_json(b) for b in response.content],
+                tokens=response.usage.output_tokens,
+            )
+            await store.event(
+                "agent.step",
+                {
+                    "turn": result.tool_turns,
+                    "model": response.provider_model_id,
+                    "cost_usd": str(answer.cost_usd),
+                    "stop_reason": response.stop_reason.value,
+                },
+            )
+            if response.stop_reason is StopReason.REFUSAL:
+                return finish(Outcome.FAILED, "provider_refusal", "the model declined the task")
+            calls = [
+                ToolCall(str(b.data["id"]), str(b.data["name"]), b.data.get("input"))
+                for b in response.tool_calls
+                if b.data
+            ]
+            messages.append(Message(Role.ASSISTANT, response.content))
+            if not calls:
+                if response.stop_reason is StopReason.MAX_TOKENS:
+                    truncations += 1
+                    if truncations > 1:
+                        return finish(Outcome.FAILED, "output_truncated", "output cut off twice")
+                    messages.append(Message.user(TRUNCATED_NUDGE))
+                    continue
+                nudges += 1
+                if nudges > 2:
+                    return finish(Outcome.FAILED, "no_report", "no task.report after two nudges")
+                messages.append(Message.user(NO_TOOL_NUDGE))
+                await store.message("user", {"text": NO_TOOL_NUDGE})
+                continue
+
+            results = await self.tools.call_many(tool_ctx, calls)
+            result.tool_calls += len(calls)
+            outcome = await self._control(ctx, calls, results, result, store)
+            if outcome is not None:
+                if outcome == "invalid_report":
+                    report_failures += 1
+                    if report_failures > 1:
+                        return finish(
+                            Outcome.FAILED, "output_invalid", "the report was invalid twice"
+                        )
+                else:
+                    return finish(outcome)
+            elif any(r.name == "task.report" and r.is_error for r in results):
+                report_failures += 1
+                if report_failures > 1:
+                    return finish(Outcome.FAILED, "output_invalid", "the report was invalid twice")
+            messages.append(
+                Message(
+                    Role.USER,
+                    tuple(
+                        ContentBlock.of_tool_result(r.call_id, r.as_text(), is_error=r.is_error)
+                        for r in results
+                    ),
+                )
+            )
+            result.tool_turns += 1
+            if result.tool_turns >= ctx.definition.max_tool_turns:
+                return finish(
+                    Outcome.FAILED,
+                    "turn_limit",
+                    f"{ctx.definition.max_tool_turns} tool turns without a report",
+                )
+
+    async def _control(
+        self,
+        ctx: AttemptContext,
+        calls: list[ToolCall],
+        results: list[ToolResult],
+        result: AttemptResult,
+        store: ExecutionStore,
+    ) -> Outcome | Literal["invalid_report"] | None:
+        """Act on control tools. May replace an invalid report's result in ``results``."""
+        for i, tool_result in enumerate(results):
+            if tool_result.control == "ask":
+                result.question = tool_result.content
+                return Outcome.NEEDS_HUMAN_INPUT
+            if tool_result.control == "request_change":
+                result.change_request = tool_result.content
+                return Outcome.CHANGE_REQUEST
+            if tool_result.control == "report":
+                report = tool_result.content
+                actual = await changed_files(self.workspace, ctx.worktree)
+                claimed = sorted(set(report.get("changed_files") or []))
+                if claimed != actual:
+                    results[i] = ToolResult(
+                        calls[i].id,
+                        calls[i].name,
+                        {
+                            "error": "invalid_report",
+                            "message": "changed_files must equal your diff; correct it and "
+                            "call task.report again",
+                            "actual_changed_files": actual,
+                        },
+                        is_error=True,
+                        error_code="invalid_report",
+                    )
+                    # The transcript records what the model was actually told.
+                    await store.message(
+                        "tool_result",
+                        results[i].content,
+                        tool_name=calls[i].name,
+                        tool_call_id=calls[i].id,
+                        is_error=True,
+                    )
+                    return "invalid_report"
+                result.report = report
+                return Outcome.REPORTED
+        return None
+
+
+def _block_json(block: ContentBlock) -> dict[str, Any]:
+    out: dict[str, Any] = {"type": block.type}
+    if block.text is not None:
+        out["text"] = block.text
+    if block.data is not None and block.type in {"tool_use", "tool_result"}:
+        out["data"] = block.data
+    if block.type in {"thinking", "opaque"}:
+        out["redacted"] = True  # provider blocks are kept in the live history, not the transcript
+    return out

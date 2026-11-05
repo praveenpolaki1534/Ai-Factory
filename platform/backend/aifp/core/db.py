@@ -63,6 +63,15 @@ async def set_org(session: AsyncSession, org_id: UUID | None) -> None:
     )
 
 
+async def set_platform_admin(session: AsyncSession) -> None:
+    """Allow writes to platform registry rows for this transaction (0007 ``platform_admin_*``).
+
+    Call only after checking ``users.is_platform_admin`` for the caller: RLS trusts this setting
+    the way it trusts ``app.org_id``.
+    """
+    await session.execute(text("SELECT set_config('app.platform_admin', 'on', true)"))
+
+
 @asynccontextmanager
 async def tenant_transaction(
     session: AsyncSession, *, user_id: UUID | None, org_id: UUID | None = None

@@ -1,0 +1,304 @@
+"""Task-graph validation (04 §10.2-10.3) and critical paths (08 §A5).
+
+Implemented rules:
+
+- **V1** schema (04 §10.2), unique keys, and ``task_type`` compatible with ``role``;
+- **V2** every ``depends_on`` and checkpoint ``after`` key exists, and the graph is acyclic
+  (Kahn's algorithm);
+- **V4** auto-fix: two tasks that could run concurrently (no path between them) with intersecting
+  ``owned_paths`` get an ``order`` edge; the lower-priority task waits (ties: the later one);
+- **V8** auto-fix: a ``final`` checkpoint after every leaf task is added when missing.
+
+V3 (requirement coverage), V5 (adapter shared files), V6 (adapter gates), V7 (budget) and V9
+(baseline protection) need requirements, adapters and budgets in the planner context; they arrive
+with the planner (E3.10). ``final_validation`` is inserted by the system and cannot be referenced
+until the gate engine exists.
+
+Critical path: ``weight(task) + max(critical_path(dependents))`` with weights s = 1, m = 2,
+l = 4 (default m), so tasks that unlock long chains are dispatched first.
+"""
+
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from aifp.orchestrator.globs import any_intersect
+
+EdgeKind = Literal["hard", "order", "on_failure"]
+
+PLANNER_ROLES = (
+    "requirements_analyst",
+    "research",
+    "architect",
+    "database",
+    "uiux",
+    "frontend_dev",
+    "backend_dev",
+    "integrator",
+    "migration",
+    "testing",
+    "debugging",
+    "code_review",
+    "devops",
+    "documentation",
+    "security",
+)
+GATE_TYPES = (
+    "requirements_coverage",
+    "install",
+    "compile",
+    "db_migration",
+    "backend_start",
+    "frontend_start",
+    "unit_tests",
+    "api_tests",
+    "integration_tests",
+    "e2e_tests",
+    "regression_tests",
+    "security",
+    "code_review",
+    "build",
+    "runtime",
+    "equivalence",
+)
+# V1: which roles may take each planner-emittable task type. The first role is the routing
+# default (06 §6.4, seed/routing.yaml).
+TASK_ROLES: dict[str, tuple[str, ...]] = {
+    "extract_requirements": ("requirements_analyst",),
+    "research_stack": ("research",),
+    "design_architecture": ("architect",),
+    "design_database": ("database",),
+    "design_ui": ("uiux",),
+    "scaffold": ("integrator", "backend_dev", "frontend_dev", "devops", "architect"),
+    "implement_backend": ("backend_dev",),
+    "implement_frontend": ("frontend_dev",),
+    "implement_db_migration": ("database", "backend_dev"),
+    "integrate": ("integrator",),
+    "generate_tests": ("testing",),
+    "debug_failure": ("debugging",),
+    "review_code": ("code_review",),
+    "security_review": ("security",),
+    "generate_devops": ("devops",),
+    "generate_docs": ("documentation",),
+    "extract_app_model": ("migration", "requirements_analyst"),
+    "migrate_module": ("migration",),
+    "impact_analysis": ("architect", "research", "requirements_analyst"),
+}
+WEIGHTS = {"s": 1, "m": 2, "l": 4}
+MAX_TASKS = 200
+
+
+class _Estimate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    complexity: Literal["s", "m", "l"] | None = None
+    tokens: int | None = Field(default=None, ge=0)
+
+
+class PlannedTask(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    key: str = Field(pattern=r"^[a-z0-9][a-z0-9._-]{1,79}$")
+    role: Literal[PLANNER_ROLES]  # type: ignore[valid-type]
+    task_type: Literal[tuple(TASK_ROLES)]  # type: ignore[valid-type]
+    title: str = Field(min_length=1, max_length=160)
+    spec: str = Field(max_length=8000)
+    requirements: tuple[str, ...] = Field(default=())
+    owned_paths: tuple[str, ...] = Field(max_length=40)
+    read_paths: tuple[str, ...] = Field(default=(), max_length=80)
+    depends_on: tuple[str, ...]
+    gates: tuple[Literal[GATE_TYPES], ...]  # type: ignore[valid-type]
+    priority: int = Field(ge=0, le=100)
+    estimate: _Estimate | None = None
+    condition: dict[str, Any] | None = None
+
+
+class Checkpoint(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    name: str = Field(min_length=1, max_length=80)
+    after: tuple[str, ...]
+    gates: tuple[str, ...] = ()
+
+
+class TaskGraph(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    schema_version: Literal[1]
+    tasks: tuple[PlannedTask, ...] = Field(max_length=MAX_TASKS)
+    checkpoints: tuple[Checkpoint, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class Edge:
+    task: str  # the dependent
+    depends_on: str
+    kind: EdgeKind = "hard"
+
+
+@dataclass(frozen=True, slots=True)
+class ValidatedPlan:
+    tasks: tuple[PlannedTask, ...]
+    edges: tuple[Edge, ...]
+    checkpoints: tuple[Checkpoint, ...]
+    critical_path: dict[str, int]
+    notes: tuple[str, ...] = ()
+
+    def snapshot(self) -> dict[str, Any]:
+        """The ``execution_runs.plan`` document (RunPlan)."""
+        return {
+            "version": 1,
+            "tasks": [t.model_dump(mode="json") for t in self.tasks],
+            "edges": [{"from": e.depends_on, "to": e.task, "kind": e.kind} for e in self.edges],
+            "checkpoints": [c.model_dump(mode="json") for c in self.checkpoints],
+            "notes": list(self.notes),
+        }
+
+
+@dataclass
+class PlanRejectedError(Exception):
+    """The graph violates a rejecting rule; ``problems`` go back to the planner as feedback."""
+
+    problems: list[str] = field(default_factory=list)
+
+    def __str__(self) -> str:
+        return "; ".join(self.problems)
+
+
+def _schema(raw: object) -> TaskGraph:
+    try:
+        return TaskGraph.model_validate(raw)
+    except ValidationError as exc:
+        problems = [
+            f"{'.'.join(str(p) for p in error['loc']) or 'graph'}: {error['msg']}"
+            for error in exc.errors()[:20]
+        ]
+        raise PlanRejectedError(problems) from None
+
+
+def topological_order(keys: list[str], edges: list[Edge]) -> list[str] | None:
+    """Kahn's algorithm, stable by the original order; None when there is a cycle."""
+    index = {key: i for i, key in enumerate(keys)}
+    indegree = dict.fromkeys(keys, 0)
+    dependents: dict[str, list[str]] = {key: [] for key in keys}
+    for edge in edges:
+        indegree[edge.task] += 1
+        dependents[edge.depends_on].append(edge.task)
+    queue = deque(sorted((k for k in keys if indegree[k] == 0), key=index.__getitem__))
+    order: list[str] = []
+    while queue:
+        key = queue.popleft()
+        order.append(key)
+        for child in sorted(dependents[key], key=index.__getitem__):
+            indegree[child] -= 1
+            if indegree[child] == 0:
+                queue.append(child)
+    return order if len(order) == len(keys) else None
+
+
+def critical_paths(tasks: tuple[PlannedTask, ...], edges: list[Edge]) -> dict[str, int]:
+    keys = [t.key for t in tasks]
+    order = topological_order(keys, edges)
+    assert order is not None  # validated before
+    weight = {
+        t.key: WEIGHTS.get((t.estimate.complexity if t.estimate else None) or "m", 2) for t in tasks
+    }
+    dependents: dict[str, list[str]] = {key: [] for key in keys}
+    for edge in edges:
+        dependents[edge.depends_on].append(edge.task)
+    path: dict[str, int] = {}
+    for key in reversed(order):
+        path[key] = weight[key] + max((path[child] for child in dependents[key]), default=0)
+    return path
+
+
+def validate(raw: object) -> ValidatedPlan:
+    graph = _schema(raw)
+    problems: list[str] = []
+    notes: list[str] = []
+    keys = [t.key for t in graph.tasks]
+    if not keys:
+        problems.append("tasks: the plan has no tasks")
+    duplicates = sorted({k for k in keys if keys.count(k) > 1})
+    if duplicates:
+        problems.append(f"V1 duplicate task keys: {', '.join(duplicates)}")
+    for task in graph.tasks:
+        if task.role not in TASK_ROLES[task.task_type]:
+            allowed = ", ".join(TASK_ROLES[task.task_type])
+            problems.append(
+                f"V1 {task.key}: role {task.role} cannot do {task.task_type} ({allowed})"
+            )
+    known = set(keys)
+    edges: list[Edge] = []
+    for task in graph.tasks:
+        for dep in dict.fromkeys(task.depends_on):
+            if dep == "final_validation":
+                problems.append(f"V2 {task.key}: final_validation is not available yet")
+            elif dep == task.key:
+                problems.append(f"V2 {task.key}: a task cannot depend on itself")
+            elif dep not in known:
+                problems.append(f"V2 {task.key}: unknown dependency {dep}")
+            else:
+                edges.append(Edge(task.key, dep))
+    for checkpoint in graph.checkpoints:
+        missing = [k for k in checkpoint.after if k not in known]
+        if missing:
+            problems.append(f"V2 checkpoint {checkpoint.name}: unknown tasks {', '.join(missing)}")
+    if problems:
+        raise PlanRejectedError(problems)
+    if topological_order(keys, edges) is None:
+        raise PlanRejectedError(["V2 the dependency graph has a cycle"])
+
+    edges += _serialize_overlaps(graph.tasks, edges, notes)
+    checkpoints = list(graph.checkpoints)
+    has_dependents = {e.depends_on for e in edges}
+    leaves = [k for k in keys if k not in has_dependents]
+    if not any(c.name == "final" and set(leaves) <= set(c.after) for c in checkpoints):
+        checkpoints = [c for c in checkpoints if c.name != "final"]
+        checkpoints.append(Checkpoint(name="final", after=tuple(leaves)))
+        notes.append("V8 added the final checkpoint after every leaf task")
+    return ValidatedPlan(
+        tasks=graph.tasks,
+        edges=tuple(edges),
+        checkpoints=tuple(checkpoints),
+        critical_path=critical_paths(graph.tasks, edges),
+        notes=tuple(notes),
+    )
+
+
+def _serialize_overlaps(
+    tasks: tuple[PlannedTask, ...], edges: list[Edge], notes: list[str]
+) -> list[Edge]:
+    """V4: order edges between concurrent tasks whose owned paths intersect."""
+    keys = [t.key for t in tasks]
+    descendants: dict[str, set[str]] = {k: set() for k in keys}
+    ancestors: dict[str, set[str]] = {k: set() for k in keys}
+
+    def connect(before: str, after: str) -> None:
+        for up in (*ancestors[before], before):
+            for down in (*descendants[after], after):
+                descendants[up].add(down)
+                ancestors[down].add(up)
+
+    order = topological_order(keys, edges)
+    assert order is not None
+    for key in reversed(order):  # build the closure from the sinks up
+        for edge in edges:
+            if edge.depends_on == key:
+                connect(key, edge.task)
+    added: list[Edge] = []
+    for i, first in enumerate(tasks):
+        for second in tasks[i + 1 :]:
+            a, b = first.key, second.key
+            if b in descendants[a] or a in descendants[b]:
+                continue
+            if not first.owned_paths or not second.owned_paths:
+                continue
+            if not any_intersect(first.owned_paths, second.owned_paths):
+                continue
+            # The lower-priority task waits; on a tie, the later one.
+            before, after = (a, b) if first.priority >= second.priority else (b, a)
+            added.append(Edge(after, before, "order"))
+            connect(before, after)
+            notes.append(f"V4 {after} waits for {before}: their owned paths overlap")
+    return added
