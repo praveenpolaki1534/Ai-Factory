@@ -135,6 +135,11 @@ class Settings(BaseSettings):
     # --- workspaces (03 §9, 08 §A15, 09 SC-11) ---
     # Git workspaces: {root}/{org_id}/{project_id}/{repo,worktrees}. Worker and sandbox-runner only.
     workspace_root: str = "/srv/aifp/workspaces"
+    # Where gates (and later exec tools) run commands (08 Part C):
+    # none = gates report not_run; runner = the hardened sandbox-runner (AIFP_SANDBOX_RUNNER_URL);
+    # local = plain subprocesses in the worktree, for development and CI only (never production).
+    sandbox_backend: Literal["none", "local", "runner"] = "none"
+    sandbox_runner_url: str | None = None
 
     # --- object store (ADR-014, 12 §8) ---
     object_store: ObjectStoreKind = ObjectStoreKind.LOCAL
@@ -188,6 +193,17 @@ class Settings(BaseSettings):
     smtp_username: str | None = None
     smtp_password: SecretStr | None = None
     smtp_security: SmtpSecurity = SmtpSecurity.STARTTLS
+
+    @model_validator(mode="after")
+    def _sandbox_backend(self) -> Settings:
+        # The local backend runs generated code as host processes: development and CI only.
+        if self.sandbox_backend == "local" and self.env not in {Environment.LOCAL, Environment.CI}:
+            msg = f"AIFP_SANDBOX_BACKEND=local is not allowed when AIFP_ENV={self.env.value}"
+            raise ValueError(msg)
+        if self.sandbox_backend == "runner" and not self.sandbox_runner_url:
+            msg = "AIFP_SANDBOX_BACKEND=runner needs AIFP_SANDBOX_RUNNER_URL"
+            raise ValueError(msg)
+        return self
 
     @model_validator(mode="after")
     def _production_safety(self) -> Settings:

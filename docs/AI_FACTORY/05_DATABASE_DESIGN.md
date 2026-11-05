@@ -1577,6 +1577,8 @@ CREATE TABLE quality_gate_results (
 CREATE INDEX ix_quality_gate_results__run_gate ON quality_gate_results (run_id, gate_type, created_at DESC);
 CREATE INDEX ix_quality_gate_results__commit ON quality_gate_results (project_id, commit_sha, gate_type);
 ```
+Implemented in `0010` (P3 slice 5). It adds `sandbox_execs.output_excerpt`, the last 16 KiB of a command's output, until logs are archived to object storage. `aifp_app` cannot delete `sandbox_execs` rows or change `quality_gate_results` rows. The requirements tables moved to `0011`.
+
 Purpose: evidence-backed gate outcomes. "Latest per gate type" uses `DISTINCT ON (gate_type) … ORDER BY gate_type, created_at DESC`. Except for the two computed gates, a `pass`/`warn`/`fail` row cannot exist without at least one exec record.
 
 ### 4.8 Migration and delivery [P6 migration, P4 basic export, P9 delivery]
@@ -1991,8 +1993,8 @@ Migrations are linear (no branches) and live in `platform/backend/migrations/ver
 | 0007 | `llm_registry_ledger` | `model_configurations`, `routing_policies`, `model_usage`, `token_usage`, `budgets`, `cost_records`; platform-admin write policies, scope/visibility triggers, ledger grants (§4.6) | P2 ✅ |
 | 0008 | `memory` | `project_memory` (append-only grants for `aifp_app`), `maintenance_watermarks` (system-only progress markers for worker maintenance jobs) (§4.5) | P2 ✅ |
 | 0009 | `orchestration` | `agent_definitions`, `execution_runs`, `execution_tasks`, `task_dependencies`, `agent_executions`, `agent_messages` (partitioned), `task_artifacts`, `approvals`, `human_questions`, `file_leases`; deferred FKs to runs, budgets, model configs, routing policies (§4.4) | P3 ✅ |
-| 0010 | `requirements_architecture` | `project_requirements`, `requirement_links`, `project_architectures`, `project_modules` | P3 |
-| 0011 | `execution_quality` | `sandbox_environments`, `sandbox_execs`, `test_runs`, `test_results`, `quality_gate_results` | P3 |
+| 0010 | `execution_quality` | `sandbox_environments`, `sandbox_execs` (plus `output_excerpt`), `test_runs`, `test_results`, `quality_gate_results`; `aifp_app` cannot delete execs or change gate results (§4.7) | P3 ✅ |
+| 0011 | `requirements_architecture` | `project_requirements`, `requirement_links`, `project_architectures`, `project_modules`. Moved after the execution tables, which P3 needs first | P4 |
 | 0012 | `code_index` | `codebase_indexes`, `code_files` (incl. scan columns, populated P5), `code_symbols`, `code_edges`, `embeddings` (ANN indexes created on demand) | P3 (basic index; full extractors P5) |
 | 0013 | `preview_export_secrets` | `preview_sessions`, `export_jobs`, `project_env_secrets` | P4 |
 | 0014 | `source_credentials` | `project_sources`: `history_fetched`, `credential_*` columns + grants, `import_report`, `auth_kind` CHECK extended to `token_remembered` | P5 |

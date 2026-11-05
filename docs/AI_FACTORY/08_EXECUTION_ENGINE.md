@@ -571,6 +571,20 @@ Debug tasks follow the **Canonical Regression-First Policy** (aif-fix). Each att
 
 ---
 
+## B7. Implementation status (P3 slice 5)
+
+**Done:** `aifp/gates/runner.py` (`GateRunner`) runs the `install`, `compile`, `unit_tests` and `backend_start` gates.
+- **Status from evidence only (B3):**
+  - `pass` needs exit code 0 and, for tests, a parsed JUnit report with at least one test and no failures or errors;
+  - `not_run` covers a missing sandbox backend, a missing adapter, a failed prerequisite (`compile`), no tests collected, and installs on an unisolated backend;
+  - `error` covers timeouts.
+- **Records:** every command is a `sandbox_execs` row. Every result is a gate result v2 row bound to its commit, plus `test_runs` and `test_results` rows for test gates.
+- **In the executor:** the task's own gates run on the attempt commit before the merge (§A15.2 step 5).
+  - A `fail` is a counted failure. Its fingerprint uses the gate type, the first blocker and the failing tests, and the gate results go into `last_error` for the next attempt.
+  - An `error` is an infrastructure retry.
+
+**Not yet:** the remaining gate types, checkpoint and final scopes, flaky re-runs, coverage, gate summaries by a model, and the debugging loop (B5).
+
 # Part C — Sandboxes [P3 MVP, P7 complete]
 
 ## C1. `sandbox-runner` responsibilities
@@ -691,6 +705,24 @@ During an active run, runtime errors on checkpoint/final sandboxes feed gate res
 `POST /v1/sandboxes` checks host capacity: Σ reserved CPU ≤ allocatable × 1.5 (CPU overcommit), Σ reserved memory ≤ allocatable × 1.0, free disk ≥ 20%. On refusal it returns `429 capacity_exhausted` with `retry_after_s`. The worker treats this as `sandbox_unavailable` (infra backoff, A8). The org and project quotas in C6 are checked by the worker before calling the runner.
 
 ---
+
+## C12. Implementation status (P3 slice 5)
+
+**Done:**
+- **The interface.** `aifp/sandbox/client.py` defines the `SandboxClient` interface. `aifp/sandbox/service.py` (`SandboxService`) records `sandbox_environments` rows and a `sandbox_execs` row for every command.
+- **`AIFP_SANDBOX_BACKEND`** selects the backend:
+  - `none` (default): gates report `not_run`;
+  - `local`: plain subprocesses in the attempt worktree. The settings refuse it outside `local` and `ci` environments, and the worker logs a warning;
+  - `runner`: the hardened container runner described in this part. It needs `AIFP_SANDBOX_RUNNER_URL`, and its client is not built yet.
+- **The local backend has no isolation.** It runs only fixed adapter commands:
+  - `python` is the worker's interpreter;
+  - environment variables come from an allowlist, so no worker secrets reach commands;
+  - output is captured up to 1 MiB per stream, and timeouts kill the process;
+  - installs are never run on it.
+
+**Not yet:**
+- the sandbox-runner service and its client, images, hardening, egress proxy, services, quotas and the reaper (E3.7). The Docker engine on the current development machine does not work, so these must be built and verified on a host or CI runner with Docker;
+- `exec.*` agent tools, which are offered only on isolated sandboxes.
 
 # Part D — Live preview [P4 basic, P7 complete]
 
@@ -872,6 +904,18 @@ Shared files (integrator-owned) per adapter, for example: `react-vite-ts` → `p
 - Connection details are injected as `DATABASE_URL` (random credentials per sandbox).
 - Baseline data (Mode B/C): when the imported repository includes seed/fixture data or a user-uploaded dump, the `db_migration` and `regression_tests` gates restore it into the sidecar first (`pg_restore` / `mysql < dump`), so destructive-change detection and regression comparisons run against realistic data.
 - SQLite projects use a file under `/workspace/.aifp-data/`, which is excluded from export.
+
+## E4a. Implementation status (P3 slice 5)
+
+**Done:** `aifp/adapters/fastapi.py`, the FastAPI adapter v0.
+- **Detection:** `app/main.py` exists, or `pyproject.toml`/`requirements.txt` mention fastapi.
+- **Commands:**
+  - install: `pip install -r requirements.txt`, in isolated sandboxes only;
+  - compile: `python -m compileall -q app`;
+  - tests: `pytest` with a JUnit report;
+  - dev server: `uvicorn app.main:app` on 127.0.0.1, probed at `/health`.
+
+`aifp/adapters/base.py` holds the protocol and the JUnit parser, which is size-capped and gives per-test outcomes. Other adapters arrive in P4.
 
 ## E5. Adding an adapter
 

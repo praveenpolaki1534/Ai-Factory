@@ -1,0 +1,109 @@
+"""Gates v0 building blocks (08 Parts B, C, E): JUnit parsing, the FastAPI adapter, the sandbox
+backend guard and the local development backend."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
+
+from aifp.adapters import detect
+from aifp.adapters.base import parse_junit
+from aifp.adapters.fastapi import FastAPIAdapter
+from aifp.core.settings import Environment, Settings
+from aifp.gates.runner import GateOutcome
+from aifp.sandbox.client import LocalProcessSandbox, create_sandbox_client
+
+JUNIT = """<?xml version="1.0" encoding="utf-8"?>
+<testsuites><testsuite name="pytest" tests="4">
+  <testcase classname="tests.test_items" name="test_list" time="0.010"/>
+  <testcase classname="tests.test_items" name="test_create" time="0.020">
+    <failure message="assert 422 == 201">AssertionError</failure></testcase>
+  <testcase classname="tests.test_items" name="test_skip" time="0">
+    <skipped message="later"/></testcase>
+  <testcase classname="tests.test_health" name="test_health" time="0.005">
+    <error message="fixture boom"/></testcase>
+</testsuite></testsuites>
+"""
+
+
+def test_junit_reports_are_parsed(tmp_path: Path) -> None:
+    path = tmp_path / "junit.xml"
+    path.write_text(JUNIT)
+    report = parse_junit(path)
+    assert report is not None
+    assert (report.total, report.passed, report.failed, report.skipped, report.errored) == (
+        4, 1, 1, 1, 1,
+    )  # fmt: skip
+    failed = next(c for c in report.cases if c.status == "failed")
+    assert failed.test_id == "tests.test_items::test_create"
+    assert failed.file_path == "tests/test_items.py"
+    assert failed.failure_message == "assert 422 == 201"
+    assert parse_junit(tmp_path / "missing.xml") is None
+    (tmp_path / "bad.xml").write_text("<not closed")
+    assert parse_junit(tmp_path / "bad.xml") is None
+
+
+def test_fastapi_adapter_detects_and_builds_commands(tmp_path: Path) -> None:
+    assert detect(tmp_path) is None
+    (tmp_path / "requirements.txt").write_text("fastapi==0.162.0\nuvicorn\n")
+    adapter = detect(tmp_path)
+    assert isinstance(adapter, FastAPIAdapter)
+    assert adapter.compile_cmd() == ["python", "-m", "compileall", "-q", "app"]
+    tests = adapter.test_cmd(tmp_path / "r.xml")
+    assert tests.argv[:3] == ["python", "-m", "pytest"]
+    assert f"--junitxml={tmp_path / 'r.xml'}" in tests.argv
+    dev = adapter.dev_cmd(8123)
+    assert dev[:4] == ["python", "-m", "uvicorn", "app.main:app"]
+    assert dev[dev.index("--port") + 1] == "8123"
+    assert dev[dev.index("--host") + 1] == "127.0.0.1"
+
+
+def test_local_backend_is_refused_outside_development() -> None:
+    assert Settings(env=Environment.LOCAL, sandbox_backend="local").sandbox_backend == "local"
+    with pytest.raises(ValidationError, match="not allowed"):
+        Settings(env=Environment.STAGING, sandbox_backend="local", cookie_secure=True)
+    with pytest.raises(ValidationError, match="SANDBOX_RUNNER_URL"):
+        Settings(env=Environment.LOCAL, sandbox_backend="runner")
+    assert create_sandbox_client("none") is None
+    with pytest.raises(RuntimeError, match=r"E3\.7"):
+        create_sandbox_client("runner")
+
+
+async def test_local_backend_runs_with_an_env_allowlist_and_timeouts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AIFP_TEST_SECRET", "do-not-leak")
+    sandbox = LocalProcessSandbox()
+    script = "import os,sys; print(os.environ.get('AIFP_TEST_SECRET')); print(sys.executable)"
+    result = await sandbox.exec(tmp_path, ["python", "-c", script], env={"EXTRA": "1"})
+    assert (result.status, result.exit_code) == ("exited", 0)
+    lines = result.stdout.split()
+    assert lines[0] == "None"  # worker variables never reach the command
+    assert lines[1].lower() == sys.executable.lower()  # "python" is the worker's interpreter
+    failing = await sandbox.exec(tmp_path, ["python", "-c", "raise SystemExit(3)"])
+    assert failing.exit_code == 3
+    slow = await sandbox.exec(
+        tmp_path, ["python", "-c", "import time; time.sleep(30)"], timeout_s=1
+    )
+    assert (slow.status, slow.exit_code) == ("timed_out", None)
+
+
+def test_gate_result_v2_shape() -> None:
+    outcome = GateOutcome(
+        "unit_tests",
+        "fail",
+        blockers=[{"id": "unit-1", "severity": "error", "file": "tests/test_a.py", "summary": "x"}],
+        exit_code=1,
+        command=["pytest"],
+        duration_ms=10,
+    )
+    result = outcome.result_v2()
+    assert result["schema_version"] == 2
+    assert result["blocking"] is True
+    assert result["affected_files"] == ["tests/test_a.py"]
+    assert result["evidence"]["exit_code"] == 1
+    assert result["suggested_next"]["role"] == "debugging"
+    assert GateOutcome("compile", "not_run", reason="no sandbox").result_v2()["blocking"] is False

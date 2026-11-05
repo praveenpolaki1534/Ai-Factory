@@ -37,6 +37,7 @@ from aifp.core.sealing import (
     load_public_key,
 )
 from aifp.core.settings import Settings, get_settings, unknown_env_keys
+from aifp.gates.runner import GateRunner
 from aifp.jobs.worker import (
     Handler,
     JobContext,
@@ -51,6 +52,8 @@ from aifp.llm.gateway import LLMGateway
 from aifp.llm.health import CircuitBreaker
 from aifp.llm.providers import CredentialProviders
 from aifp.orchestrator import jobs as orchestrator_jobs
+from aifp.sandbox.client import create_sandbox_client
+from aifp.sandbox.service import SandboxService
 from aifp.workspace.service import WorkspaceService
 
 log = get_logger(__name__)
@@ -151,6 +154,12 @@ def build_worker(
         "allow_private_provider_urls": settings.allow_private_provider_urls,
         "workspace": WorkspaceService(settings.workspace_root),
     }
+    sandbox = create_sandbox_client(settings.sandbox_backend)
+    if sandbox is not None and not sandbox.isolated:
+        log.warning("worker.sandbox_unisolated", backend=settings.sandbox_backend)
+    services["gates"] = GateRunner(
+        app_sessions, SandboxService(app_sessions, sandbox) if sandbox is not None else None
+    )
     if keyring is not None:
         services["playbooks"] = PlaybookLoader()
         # One gateway per worker process: adapters are cached per credential version and the

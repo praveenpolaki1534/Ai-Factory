@@ -1,0 +1,106 @@
+"""The adapter protocol and machine-readable test reports (08 §E1, §B3 rule 8).
+
+Commands are argv lists, never shell strings. Test counts come only from parsed reports: a JUnit
+XML file the test command writes, never the agent's words or console text.
+"""
+
+from __future__ import annotations
+
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Literal, Protocol
+
+MAX_REPORT_BYTES = 5 * 1024 * 1024
+SuiteKind = Literal["unit", "api", "integration", "e2e", "regression", "frontend"]
+
+
+@dataclass(frozen=True, slots=True)
+class TestCommand:
+    argv: list[str]
+    framework: str
+    suite_kind: SuiteKind
+
+
+@dataclass(frozen=True, slots=True)
+class TestCase:
+    test_id: str
+    name: str
+    file_path: str | None
+    status: Literal["passed", "failed", "skipped", "error"]
+    duration_ms: int | None
+    failure_message: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class TestReport:
+    total: int
+    passed: int
+    failed: int
+    skipped: int
+    errored: int
+    duration_ms: int | None
+    cases: tuple[TestCase, ...] = field(default=())
+
+
+class TechnologyAdapter(Protocol):
+    key: str
+    health_path: str
+
+    def detect(self, root: Path) -> bool: ...
+
+    def install_cmd(self) -> list[str] | None: ...
+
+    def compile_cmd(self) -> list[str]: ...
+
+    def test_cmd(self, report_path: Path, scope: SuiteKind = "unit") -> TestCommand: ...
+
+    def dev_cmd(self, port: int) -> list[str]: ...
+
+
+def parse_junit(path: Path) -> TestReport | None:
+    """A JUnit XML report (pytest, vitest, jest), or None when missing or unreadable."""
+    if not path.is_file() or path.stat().st_size > MAX_REPORT_BYTES:
+        return None
+    try:
+        root = ET.fromstring(path.read_bytes())  # noqa: S314 - size-capped, produced by the test run
+    except ET.ParseError:
+        return None
+    cases: list[TestCase] = []
+    total_time = 0.0
+    for case in root.iter("testcase"):
+        classname = case.get("classname", "")
+        name = case.get("name", "")
+        file_path = case.get("file") or (classname.replace(".", "/") + ".py" if classname else None)
+        status: Literal["passed", "failed", "skipped", "error"] = "passed"
+        message: str | None = None
+        for child, outcome in (("failure", "failed"), ("error", "error"), ("skipped", "skipped")):
+            node = case.find(child)
+            if node is not None:
+                status = outcome  # type: ignore[assignment]
+                message = (node.get("message") or node.text or "")[:4096] or None
+                break
+        seconds = float(case.get("time") or 0)
+        total_time += seconds
+        cases.append(
+            TestCase(
+                test_id=f"{classname}::{name}" if classname else name,
+                name=name,
+                file_path=file_path,
+                status=status,
+                duration_ms=round(seconds * 1000),
+                failure_message=message,
+            )
+        )
+    count = {
+        s: sum(1 for c in cases if c.status == s) for s in ("passed", "failed", "skipped", "error")
+    }
+    return TestReport(
+        total=len(cases),
+        passed=count["passed"],
+        failed=count["failed"],
+        skipped=count["skipped"],
+        errored=count["error"],
+        duration_ms=round(total_time * 1000),
+        cases=tuple(cases),
+    )

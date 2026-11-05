@@ -1,0 +1,50 @@
+"""FastAPI adapter v0 (08 §E3, 10 E3.10): Python backends with FastAPI, pytest and uvicorn.
+
+- detect: ``app/main.py`` exists, or ``pyproject.toml`` / ``requirements.txt`` mention fastapi;
+- install: ``pip install -r requirements.txt`` (only in an isolated sandbox with the egress proxy);
+- compile: ``python -m compileall -q app``;
+- tests: ``pytest`` with a JUnit report (no cache directory, so the worktree stays clean);
+- dev server: ``uvicorn app.main:app`` on 127.0.0.1; the start probe is ``GET /health``.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from aifp.adapters.base import SuiteKind, TestCommand
+
+
+class FastAPIAdapter:
+    key = "fastapi"
+    health_path = "/health"
+
+    def detect(self, root: Path) -> bool:
+        if (root / "app" / "main.py").is_file():
+            return True
+        for name in ("pyproject.toml", "requirements.txt"):
+            path = root / name
+            if (
+                path.is_file()
+                and "fastapi" in path.read_text(encoding="utf-8", errors="ignore").lower()
+            ):
+                return True
+        return False
+
+    def install_cmd(self) -> list[str] | None:
+        return ["python", "-m", "pip", "install", "--no-input", "-r", "requirements.txt"]
+
+    def compile_cmd(self) -> list[str]:
+        return ["python", "-m", "compileall", "-q", "app"]
+
+    def test_cmd(self, report_path: Path, scope: SuiteKind = "unit") -> TestCommand:
+        argv = [
+            "python", "-m", "pytest", "-q", "-p", "no:cacheprovider",
+            f"--junitxml={report_path}", "tests",
+        ]  # fmt: skip
+        return TestCommand(argv=argv, framework="pytest", suite_kind=scope)
+
+    def dev_cmd(self, port: int) -> list[str]:
+        return [
+            "python", "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1",
+            "--port", str(port), "--no-access-log",
+        ]  # fmt: skip

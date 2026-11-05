@@ -42,6 +42,7 @@ from aifp.agents.store import ExecutionStore
 from aifp.core.db import tenant_transaction
 from aifp.core.ids import uuid7
 from aifp.core.logging import get_logger
+from aifp.gates.runner import GateRunner
 from aifp.jobs.queue import Job
 from aifp.jobs.worker import Handler, JobContext, PermanentJobError
 from aifp.llm.gateway import LLMGateway
@@ -66,8 +67,10 @@ class TaskExecutor:
         system_sessions: async_sessionmaker[AsyncSession] | None,
         runtime: AgentRuntime,
         workspace: WorkspaceService,
+        gates: GateRunner | None = None,
         worker_id: str = "worker",
     ) -> None:
+        self.gates = gates
         self.sessions = sessions
         self.system_sessions = system_sessions
         self.runtime = runtime
@@ -346,7 +349,15 @@ class TaskExecutor:
         )
         return None
 
-    async def _failed(self, org: UUID, ctx: AttemptContext, result: AttemptResult) -> None:
+    async def _failed(
+        self,
+        org: UUID,
+        ctx: AttemptContext,
+        result: AttemptResult,
+        *,
+        error: dict[str, Any] | None = None,
+        fingerprint: str | None = None,
+    ) -> None:
         error_class = result.error_class or "tool_error"
         message = result.error_message or error_class
         await self._outcome(
@@ -355,8 +366,8 @@ class TaskExecutor:
             AttemptOutcome(
                 "failed",
                 error_class=error_class,
-                error={"message": message},
-                fingerprint=error_fingerprint(error_class, message),
+                error={"message": message, **(error or {})},
+                fingerprint=fingerprint or error_fingerprint(error_class, message),
                 retryable=error_class != "provider_refusal",
             ),
         )
@@ -399,6 +410,52 @@ class TaskExecutor:
         )
         merged: str | None = worktree.base_commit if ctx.owned_paths else None
         diff = ""
+        if self.gates is not None and ctx.gates:
+            # The task's own gates run on the attempt commit before the merge (08 §A15.2 step 5).
+            outcomes = await self.gates.run(
+                organization_id=org,
+                project_id=ctx.project_id,
+                run_id=ctx.run_id,
+                task_id=ctx.task_id,
+                gates=list(ctx.gates),
+                workdir=worktree.path,
+                commit_sha=commit or worktree.base_commit,
+                attempt=ctx.attempt_no,
+            )
+            if any(o.status == "error" for o in outcomes):
+                result.outcome, result.error_class = Outcome.INFRA, "sandbox_unavailable"
+                result.error_message = "a gate hit an infrastructure error"
+                await self._outcome(
+                    org,
+                    ctx.task_id,
+                    AttemptOutcome(
+                        "infra",
+                        error_class="sandbox_unavailable",
+                        error={"message": result.error_message},
+                    ),
+                )
+                return commit
+            failed = [o for o in outcomes if o.status == "fail"]
+            if failed:
+                first = failed[0]
+                summaries = [b.get("summary", "") for o in failed for b in o.blockers]
+                result.outcome, result.error_class = Outcome.FAILED, "tool_error"
+                result.error_message = (
+                    f"gate {first.gate_type} failed: " + "; ".join(summaries[:5])
+                )[:1000]
+                await self._failed(
+                    org,
+                    ctx,
+                    result,
+                    error={"gates": [o.result_v2() for o in failed]},
+                    fingerprint=error_fingerprint(
+                        "gate_failed",
+                        summaries[0] if summaries else first.gate_type,
+                        gate_type=first.gate_type,
+                        failing_tests=[b["test_id"] for b in first.blockers if b.get("test_id")],
+                    ),
+                )
+                return commit
         if commit is not None:
             async with (
                 self.sessions() as session,
@@ -569,6 +626,7 @@ async def task_execute(job: Job, ctx: JobContext) -> None:
                 sessions=ctx.app_sessions, llm=gateway, workspace=workspace, playbooks=playbooks
             ),
             workspace=workspace,
+            gates=ctx.services.get("gates"),
         )
     await executor.execute(job.organization_id, run_id, task_id, attempt_no, infra_retry)
 

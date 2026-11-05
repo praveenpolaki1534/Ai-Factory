@@ -27,6 +27,9 @@ uv run python scripts/export_openapi.py    # refresh openapi.json after API chan
 | `aifp/analytics/` | The `token_usage` rollup run by the worker every minute (`rollup.py`) and the usage and cost reports (`usage.py`) |
 | `aifp/agents/` | Agents (04): definitions from `platform/playbooks/agents.yaml` (`definitions.py`), the `PlaybookLoader` (`playbooks.py`), the agent runtime loop (`runtime.py`), transcript and audit persistence (`store.py`), the `task_execute` executor (`executor.py`) and the planner job (`planner.py`) |
 | `aifp/workspace/` | Git workspaces (08 §A15): `WorkspaceService` (repository, run branches, attempt worktrees, commits, merges, tags), the path policy and lease globs (`paths.py`), and bounded file operations with `fs.apply_patch` (`files.py`) |
+| `aifp/sandbox/` | Where commands run (08 Part C): the `SandboxClient` interface and the development-only local backend (`client.py`), and the execution evidence (`service.py`) |
+| `aifp/adapters/` | Technology adapters (08 Part E): the protocol and the JUnit parser (`base.py`), and the FastAPI adapter (`fastapi.py`) |
+| `aifp/gates/` | The gate runner (08 Part B): evidence-only gate results v2, test runs and test results (`runner.py`) |
 | `aifp/tools/` | Agent tools (04 §8): tool definitions (`specs.py`) and the `ToolGateway` enforcement pipeline (`gateway.py`) |
 | `aifp/orchestrator/` | The orchestration engine (08 Part A): run and task state machines (`states.py`), plan validation and critical paths (`plan.py`), the pure scheduler (`scheduler.py`), glob leases (`globs.py`), error fingerprints (`fingerprint.py`), run and task operations (`service.py`), the orchestrator tick (`tick.py`) and the `run_orchestrate` job (`jobs.py`) |
 | `aifp/manage.py` | Operator commands, as `aifp_system`: `python -m aifp.manage seed` (registry and routing seed, idempotent) and `platform-admin <email> [--revoke]`, both audited |

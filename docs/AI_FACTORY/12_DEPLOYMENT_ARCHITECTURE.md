@@ -456,6 +456,7 @@ Settings are loaded with `pydantic-settings` (backend, sandbox-runner) and a zod
 | `AIFP_S3_ENDPOINT`, `AIFP_S3_REGION`, `AIFP_S3_BUCKET`, `AIFP_S3_ACCESS_KEY_ID`, `AIFP_S3_SECRET_ACCESS_KEY` | — | api, worker | S3-compatible store (SigV4, path-style). In `local`/`ci` the api creates a missing bucket at startup |
 | `AIFP_S3_PUBLIC_ENDPOINT` | = `AIFP_S3_ENDPOINT` | api | Browser-reachable endpoint used only to sign download URLs (dev: `http://localhost:9000` while the api reaches MinIO as `http://minio:9000`) |
 | `AIFP_SIGNED_URL_TTL_S` / `AIFP_EXPORT_URL_TTL_H` | `900` / `24` | api | Object downloads / exports (03 §9) |
+| `AIFP_SANDBOX_BACKEND` | `none` | worker | Where gate commands run: `none` (gates report `not_run`), `runner` (with `AIFP_SANDBOX_RUNNER_URL`, the hardened sandbox-runner) or `local` (development and CI only; refused elsewhere; no isolation) |
 | `AIFP_WORKSPACE_ROOT` | `/srv/aifp/workspaces` | worker, sandbox-runner | Mount point of `aifp-workspaces`. Used by `WorkspaceService` since P3 slice 2. Windows development hosts need a short path, because git worktrees hit the 260-character path limit |
 | `AIFP_WORKSPACE_VOLUME` | `aifp-workspaces` | sandbox-runner | Volume name for sandbox `volume-subpath` mounts |
 | `AIFP_WORKER_CONCURRENCY` | `8` | worker | Async job slots per process |

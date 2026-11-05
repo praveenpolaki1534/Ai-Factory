@@ -131,8 +131,8 @@ layers = [
   "aifp.api",
   "aifp.agents",
   "aifp.orchestrator",
-  "aifp.tools",
-  "aifp.context | aifp.analytics",
+  "aifp.tools | aifp.gates",
+  "aifp.context | aifp.analytics | aifp.sandbox | aifp.adapters",
   "aifp.documents | aifp.llm | aifp.workspace",
   "aifp.projects",
   "aifp.iam",
@@ -146,7 +146,8 @@ type = "forbidden"
 source_modules = [
   "aifp.core", "aifp.iam", "aifp.projects", "aifp.documents", "aifp.events", "aifp.jobs",
   "aifp.llm", "aifp.context", "aifp.analytics", "aifp.orchestrator", "aifp.tools",
-  "aifp.workspace", "aifp.agents", "aifp.main_worker",
+  "aifp.workspace", "aifp.agents", "aifp.gates", "aifp.sandbox", "aifp.adapters",
+  "aifp.main_worker",
 ]
 forbidden_modules = ["fastapi", "starlette", "uvicorn"]
 

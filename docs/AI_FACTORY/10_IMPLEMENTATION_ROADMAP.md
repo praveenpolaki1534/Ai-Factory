@@ -327,6 +327,19 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - plan approval, re-plan and triage;
     - `/analyze`.
   - **Blocked here:** this development machine's Docker engine does not work (Docker Desktop returns HTTP 500), so the sandbox slice must be developed and verified where Docker or CI runners are available.
+- **Status, slice 5 of P3, "sandbox interface, FastAPI adapter, gates v0" (E3.8, E3.10 adapter, E3.7 interface):**
+  - **Done** (08 §B7, §C12, §E4a; 05 rev 0010):
+    - the execution and quality tables;
+    - the `SandboxClient` interface, with `none` and the development-only `local` backend;
+    - the FastAPI adapter v0;
+    - `GateRunner` for `install`, `compile`, `unit_tests` and `backend_start`, with evidence-only status and gate result v2 rows, test runs and per-test results;
+    - task gates in the executor before merge, where a failing gate becomes a counted failure with the evidence as its digest.
+  - **Result:** on a development backend, the M1 path now includes real evidence. A FastAPI service written by an agent compiles, its pytest suite runs and is parsed, and the app starts and answers `/health` before the work merges. This is shown in the integration suite with scripted providers.
+  - **Not in this slice:**
+    - the container sandbox-runner (E3.7, blocked here on Docker);
+    - `exec.*` tools;
+    - checkpoint and final gates and the checkpoint tag;
+    - the debugging loop (E3.9).
 
 ---
 

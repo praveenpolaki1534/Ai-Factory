@@ -1,0 +1,181 @@
+"""SandboxService: commands with their evidence rows (05 §4.7, 08 §C2).
+
+Every command gets a ``sandbox_execs`` row written at start and updated once at exit with the
+status, exit code, byte counts, duration and a bounded output excerpt. Results that cite a
+command (gate results, self-checks) point at these ids; exit codes are read from here, never from
+model text (08 §B3).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from uuid import UUID
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from aifp.core.db import tenant_transaction
+from aifp.core.ids import uuid7
+from aifp.sandbox.client import ExecResult, SandboxClient
+
+SANDBOX_TTL = timedelta(hours=4)
+EXCERPT_CHARS = 16_000
+
+
+@dataclass(frozen=True, slots=True)
+class SandboxRef:
+    id: UUID
+    organization_id: UUID
+    project_id: UUID
+    run_id: UUID | None
+    task_id: UUID | None
+    workdir: Path
+
+
+class SandboxService:
+    def __init__(self, sessions: async_sessionmaker[AsyncSession], client: SandboxClient) -> None:
+        self.sessions = sessions
+        self.client = client
+
+    async def open(
+        self,
+        *,
+        organization_id: UUID,
+        project_id: UUID,
+        workdir: Path,
+        kind: str,
+        run_id: UUID | None = None,
+        task_id: UUID | None = None,
+        agent_execution_id: UUID | None = None,
+    ) -> SandboxRef:
+        sandbox_id = uuid7()
+        now = datetime.now(UTC)
+        async with (
+            self.sessions() as session,
+            tenant_transaction(session, user_id=None, org_id=organization_id),
+        ):
+            await session.execute(
+                text(
+                    "INSERT INTO sandbox_environments (id, organization_id, project_id, run_id, "
+                    "task_id, agent_execution_id, kind, image, runner_host, status, "
+                    "workspace_path, started_at, expires_at) VALUES (:id, :org, :project, :run, "
+                    ":task, :exec, :kind, :image, :host, 'ready', :path, :now, :expires)"
+                ),
+                {
+                    "id": sandbox_id,
+                    "org": organization_id,
+                    "project": project_id,
+                    "run": run_id,
+                    "task": task_id,
+                    "exec": agent_execution_id,
+                    "kind": kind,
+                    "image": "local-process" if not self.client.isolated else "aifp/sbx-python312",
+                    "host": self.client.host,
+                    "path": str(workdir),
+                    "now": now,
+                    "expires": now + SANDBOX_TTL,
+                },
+            )
+        return SandboxRef(sandbox_id, organization_id, project_id, run_id, task_id, workdir)
+
+    async def close(self, ref: SandboxRef) -> None:
+        async with (
+            self.sessions() as session,
+            tenant_transaction(session, user_id=None, org_id=ref.organization_id),
+        ):
+            await session.execute(
+                text(
+                    "UPDATE sandbox_environments SET status = 'destroyed', stopped_at = now(), "
+                    "destroyed_at = now() WHERE id = :id"
+                ),
+                {"id": ref.id},
+            )
+
+    async def record_start(
+        self,
+        ref: SandboxRef,
+        argv: list[str],
+        *,
+        origin: str,
+        timeout_s: int,
+        gate_type: str | None = None,
+        gate_scope: str | None = None,
+    ) -> UUID:
+        exec_id = uuid7()
+        async with (
+            self.sessions() as session,
+            tenant_transaction(session, user_id=None, org_id=ref.organization_id),
+        ):
+            await session.execute(
+                text(
+                    "INSERT INTO sandbox_execs (id, organization_id, project_id, sandbox_id, "
+                    "run_id, task_id, origin, gate_type, gate_scope, argv, timeout_s) VALUES "
+                    "(:id, :org, :project, :sandbox, :run, :task, :origin, :gate, :scope, :argv, "
+                    ":timeout)"
+                ),
+                {
+                    "id": exec_id,
+                    "org": ref.organization_id,
+                    "project": ref.project_id,
+                    "sandbox": ref.id,
+                    "run": ref.run_id,
+                    "task": ref.task_id,
+                    "origin": origin,
+                    "gate": gate_type,
+                    "scope": gate_scope,
+                    "argv": argv,
+                    "timeout": timeout_s,
+                },
+            )
+        return exec_id
+
+    async def record_end(self, ref: SandboxRef, exec_id: UUID, result: ExecResult) -> None:
+        excerpt = result.output_tail[-EXCERPT_CHARS:]
+        async with (
+            self.sessions() as session,
+            tenant_transaction(session, user_id=None, org_id=ref.organization_id),
+        ):
+            await session.execute(
+                text(
+                    "UPDATE sandbox_execs SET status = :status, exit_code = :code, "
+                    "timed_out = :timed_out, output_truncated = :cut, stdout_bytes = :out, "
+                    "stderr_bytes = :err, output_excerpt = :excerpt, ended_at = now(), "
+                    "duration_ms = :ms WHERE id = :id AND status = 'running'"
+                ),
+                {
+                    "id": exec_id,
+                    "status": result.status,
+                    "code": result.exit_code,
+                    "timed_out": result.status == "timed_out",
+                    "cut": result.output_truncated,
+                    "out": result.stdout_bytes,
+                    "err": result.stderr_bytes,
+                    "excerpt": excerpt,
+                    "ms": result.duration_ms,
+                },
+            )
+
+    async def exec(
+        self,
+        ref: SandboxRef,
+        argv: list[str],
+        *,
+        origin: str,
+        timeout_s: int = 900,
+        gate_type: str | None = None,
+        gate_scope: str | None = None,
+        env: dict[str, str] | None = None,
+    ) -> tuple[UUID, ExecResult]:
+        exec_id = await self.record_start(
+            ref,
+            argv,
+            origin=origin,
+            timeout_s=timeout_s,
+            gate_type=gate_type,
+            gate_scope=gate_scope,
+        )
+        result = await self.client.exec(ref.workdir, argv, env=env, timeout_s=timeout_s)
+        await self.record_end(ref, exec_id, result)
+        return exec_id, result

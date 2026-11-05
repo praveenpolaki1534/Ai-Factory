@@ -275,6 +275,11 @@ The doubles live in `platform/backend/aifp/llm/testing/`:
   - a rejected graph repaired with the validator's feedback (`task_graph` artifacts per round);
   - three rejections failing the run with `planning_failed`;
   - run-start validation, permissions and `run_already_active`.
+- Since P3 slice 5:
+  - `tests/unit/test_gates.py` covers JUnit parsing, FastAPI detection and commands, the guard that refuses the local backend outside development, the local backend's environment allowlist (no worker variables), exit codes and timeouts, and the gate result v2 shape.
+  - `tests/integration/test_gates_runtime.py` runs a scripted agent that writes a FastAPI service with tests; the gates run as real local processes:
+    - compile, pytest (two tests parsed from JUnit) and the start probe pass, the work merges, and the execs, test runs, test results and gate rows are stored;
+    - a failing test fails the attempt; the gate result in `last_error` names the test, and nothing merges.
 
 ## 5. Fixtures catalogue (`platform/fixtures/`)
 
