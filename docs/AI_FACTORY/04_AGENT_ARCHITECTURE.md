@@ -692,6 +692,18 @@ The enum is the **planner-emittable** subset of the canonical `task_type` vocabu
 
 The planner gets at most **2 repair rounds** with the validator's messages. A third failure ends the run as `failed` with reason `planning_failed`. The validated graph is inserted in a single transaction together with the `run.planned` event (08 §A5).
 
+### 10.4 Implementation status (P3 slice 4)
+
+**Done:** `aifp/agents/planner.py`.
+- **Trigger.** The tick enqueues `run_plan` while a planning run (`build`, `plan`, `feature`, `modernize`, `migrate`) has no plan. The job is deduplicated per run.
+- **Context.** The orchestrator playbook (L1), project memory (L2/L3), and a planning brief (L5): the request, the project's documents, the P3 scope (backend-only FastAPI under `app/` and `tests/`) and the graph rules.
+- **The call.** One structured-output call with task type `generate_task_graph`. The provider schema keeps only types, enums and required fields; the §10.2–10.3 rules are checked in code.
+- **Repairs.** A rejected graph goes back with the validator's problems, at most twice. A third rejection fails the run with `planning_failed` and the problems in `execution_runs.error`. Every answer is kept as a `task_graph` artifact (revision per round).
+- **Result.** A `build` run gets its tasks inserted. A `plan` run keeps the validated plan and completes, so `/execute` can build from it.
+- **Provider failures.** A transient failure retries the job; its last attempt fails the run instead of leaving it in planning.
+
+**Not yet:** re-planning and triage (§10.1 rows 2–5), plan approval (08 §A12), the planner's own `agent_executions` record (that table needs a task), and the V3/V5–V7/V9 rules.
+
 ## 11. Per-role output contracts (`role_payload`)
 
 Schemas live in `platform/backend/aifp/agents/schemas/`. Abbreviated shapes:

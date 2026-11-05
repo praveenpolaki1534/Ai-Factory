@@ -316,6 +316,17 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - the `task_execute` executor: worktree, attempt, commit, merge under the project's lock, artifacts, and outcomes back to the scheduler.
   - **Result:** a dispatched task now runs end to end: scheduler, worktree, model turns through the LLM gateway, tools through the ToolGateway, commit and merge, a completed task, and a completed run. This is shown in the integration suite with scripted providers.
   - **Not in this slice:** sandboxes and `exec.*` (E3.7), gates (E3.8), self-correction (E3.9), the planner and run-start endpoints (E3.10), golden playbook snapshots, and per-role payload schemas.
+- **Status, slice 4 of P3, "planner and run start" (E3.10, without the FastAPI adapter):**
+  - **Done** (04 §10.4, 13 §2.9):
+    - the `run_plan` job: the orchestrator role produces a task graph with structured output, validated in code, with two repair rounds and `planning_failed`;
+    - `POST /plan` for plan-only runs;
+    - `POST /execute`, building from a plan run or end to end from a prompt.
+  - **Result:** the M1 demo path now works up to code merged into the run branch. A prompt is planned into tasks, the tasks run as agents in worktrees, and the work is merged. What remains is running `pytest` in a sandbox and the gates.
+  - **Not in this slice:**
+    - the `TechnologyAdapter` and FastAPI adapter (they come with the sandbox, E3.7);
+    - plan approval, re-plan and triage;
+    - `/analyze`.
+  - **Blocked here:** this development machine's Docker engine does not work (Docker Desktop returns HTTP 500), so the sandbox slice must be developed and verified where Docker or CI runners are available.
 
 ---
 

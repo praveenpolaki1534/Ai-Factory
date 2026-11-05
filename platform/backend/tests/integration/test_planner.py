@@ -1,0 +1,249 @@
+"""Planner and run start (04 §10, 13 §2.9): plan-only runs, building from a plan, end-to-end
+build from a prompt, repair rounds with validator feedback, planning_failed, and API checks.
+Scripted providers stand in for the model; nothing calls a real provider."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from dataclasses import dataclass, field
+from typing import Any
+from uuid import UUID
+
+import pytest
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from aifp.agents.definitions import seed_agent_definitions
+from aifp.agents.planner import Planner, run_plan
+from aifp.core.db import tenant_transaction
+from aifp.jobs.queue import Job
+from aifp.jobs.worker import JobContext
+from aifp.llm.types import ContentBlock, LLMRequest, LLMResponse, StopReason
+from aifp.orchestrator import service
+from aifp.orchestrator.models import ExecutionRun
+from aifp.orchestrator.tick import tick
+from tests.integration.conftest import ApiUser, Users, add_org_member, owner_sql
+from tests.integration.test_budget_gateway import (  # noqa: F401 - fixtures
+    FixedUsage,
+    app_sessions,
+    gateway,
+    system_sessions,
+    verify_all,
+)
+from tests.integration.test_registry import seed
+
+MODELS = ("claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-1")
+PROMPT = "Create a FastAPI service with /health and an in-memory /items CRUD, with tests."
+
+
+def graph(*, cycle: bool = False) -> dict[str, Any]:
+    tasks = [
+        {"key": "scaffold", "role": "integrator", "task_type": "scaffold", "title": "Scaffold",
+         "spec": "FastAPI app skeleton with /health.", "requirements": [],
+         "owned_paths": ["app/main.py", "app/__init__.py", "pyproject.toml", "requirements.txt"],
+         "depends_on": ["items-tests"] if cycle else [], "gates": ["compile"], "priority": 90,
+         "estimate": {"complexity": "s"}},
+        {"key": "items-api", "role": "backend_dev", "task_type": "implement_backend",
+         "title": "Items CRUD", "spec": "In-memory /items CRUD.", "requirements": [],
+         "owned_paths": ["app/items/**"], "depends_on": ["scaffold"], "gates": ["compile"],
+         "priority": 70},
+        {"key": "items-tests", "role": "testing", "task_type": "generate_tests",
+         "title": "Items tests", "spec": "pytest for /health and /items.", "requirements": [],
+         "owned_paths": ["tests/**"], "depends_on": ["items-api"], "gates": ["unit_tests"],
+         "priority": 60},
+    ]  # fmt: skip
+    return {"schema_version": 1, "tasks": tasks, "checkpoints": []}
+
+
+@dataclass
+class Answers(FixedUsage):
+    answers: list[str] = field(default_factory=list)
+    requests: list[LLMRequest] = field(default_factory=list)
+
+    async def call(self, req: LLMRequest) -> LLMResponse:
+        self.requests.append(req)
+        self.calls += 1
+        await asyncio.sleep(0)
+        text = self.answers.pop(0) if self.answers else "{}"
+        return LLMResponse(
+            content=(ContentBlock.of_text(text),),
+            stop_reason=StopReason.END_TURN,
+            stop_details=None,
+            usage=self.usage,
+            provider_model_id=self.model or req.model_config_id,
+            provider_request_id=f"req-{self.calls}",
+            latency_ms=2,
+        )
+
+
+@dataclass
+class World:
+    user: ApiUser
+    project: UUID
+    sessions: async_sessionmaker[AsyncSession]
+    provider: Answers
+    planner: Planner
+    owner_url: str
+    users: Users
+
+    @property
+    def base(self) -> str:
+        return f"/api/v1/projects/{self.project}"
+
+    async def tick(self, run_id: UUID) -> str:
+        async with (
+            self.sessions() as s,
+            tenant_transaction(s, user_id=None, org_id=self.user.org_id),
+        ):
+            return (await tick(s, run_id)).status
+
+    async def plan_job(self, run_id: UUID, attempts: int = 1) -> None:
+        job = Job(
+            1, self.user.org_id, "agents", "run_plan", {"run_id": str(run_id)}, attempts, 5, 0
+        )
+        await run_plan(
+            job, JobContext(app_sessions=self.sessions, services={"planner": self.planner})
+        )
+
+    async def owner_sql(self, sql: str) -> list[Any]:
+        return await owner_sql(self.owner_url, sql)
+
+    async def owner_sql_jobs(self, job_type: str) -> list[str]:
+        rows = await owner_sql(
+            self.owner_url, "SELECT dedupe_key FROM jobs WHERE job_type = :t", {"t": job_type}
+        )
+        return [r[0] for r in rows]
+
+    async def user_viewer(self) -> ApiUser:
+        viewer = await self.users.register("viewer@runs.test", "Elsewhere")
+        await add_org_member(self.owner_url, self.user.org_id, viewer.id, "member")
+        grant = await self.user.put(f"{self.base}/members/{viewer.id}", json={"role": "viewer"})
+        assert grant.status_code in {200, 201}, grant.text
+        return viewer
+
+    async def run(self, run_id: UUID) -> ExecutionRun:
+        async with (
+            self.sessions() as s,
+            tenant_transaction(s, user_id=None, org_id=self.user.org_id),
+        ):
+            return await service.get_run(s, self.project, run_id)
+
+
+@pytest.fixture
+async def world(
+    users: Users,
+    db_urls: tuple[str, str],
+    system_url: str,
+    app_sessions: async_sessionmaker[AsyncSession],  # noqa: F811
+    system_sessions: async_sessionmaker[AsyncSession],  # noqa: F811
+) -> World:
+    await seed(system_url)
+    await verify_all(db_urls[1])
+    async with system_sessions() as session, session.begin():
+        await seed_agent_definitions(session)
+    user = await users.register("planner@runs.test", "Planner Co")
+    project = await user.post("/api/v1/projects", json={"name": "Items", "mode": "build"})
+    provider = Answers()
+    planner = Planner(
+        sessions=app_sessions, llm=gateway(app_sessions, dict.fromkeys(MODELS, provider))
+    )
+    return World(
+        user, UUID(project.json()["id"]), app_sessions, provider, planner, db_urls[1], users
+    )
+
+
+async def test_plan_run_then_execute_builds_from_the_plan(world: World) -> None:
+    w = world
+    headers = {"Idempotency-Key": "plan-1"}
+    started = await w.user.post(f"{w.base}/plan", json={"prompt": PROMPT}, headers=headers)
+    assert started.status_code == 202, started.text
+    body = started.json()
+    assert (body["kind"], body["status"]) == ("plan", "queued")
+    again = await w.user.post(f"{w.base}/plan", json={"prompt": PROMPT}, headers=headers)
+    assert again.json()["id"] == body["id"]  # same Idempotency-Key, same run
+    run_id = UUID(body["id"])
+
+    assert await w.tick(run_id) == "running"
+    [job] = await w.owner_sql_jobs("run_plan")
+    assert job == f"plan:{run_id}"
+
+    w.provider.answers = [json.dumps(graph())]
+    await w.plan_job(run_id)
+    planned = await w.run(run_id)
+    assert planned.plan_version == 1
+    assert [t["key"] for t in (planned.plan or {})["tasks"]] == [
+        "scaffold",
+        "items-api",
+        "items-tests",
+    ]
+    # The planner saw the orchestrator playbook, the request and the structured-output schema.
+    request = w.provider.requests[0]
+    assert request.output_schema is not None
+    assert "You are the orchestrator agent" in (request.system[0].text or "")
+    assert PROMPT in (request.messages[0].content[-1].text or "")
+    assert await w.tick(run_id) == "completed"  # a plan run stores the plan and ends
+
+    build = await w.user.post(f"{w.base}/execute", json={})
+    assert build.status_code == 202, build.text
+    build_id = UUID(build.json()["id"])
+    assert build.json()["plan_version"] == 1  # built from the latest plan run
+    await w.tick(build_id)
+    tasks = (await w.user.get(f"{w.base}/tasks", params={"run_id": str(build_id)})).json()["items"]
+    assert {t["key"]: t["status"] for t in tasks} == {
+        "scaffold": "running",
+        "items-api": "pending",
+        "items-tests": "pending",
+    }
+
+
+async def test_rejected_graph_is_repaired_with_validator_feedback(world: World) -> None:
+    w = world
+    started = await w.user.post(f"{w.base}/execute", json={"prompt": PROMPT})
+    run_id = UUID(started.json()["id"])
+    assert started.json()["kind"] == "build"
+    await w.tick(run_id)
+    w.provider.answers = [json.dumps(graph(cycle=True)), json.dumps(graph())]
+    await w.plan_job(run_id)
+    assert w.provider.calls == 2
+    feedback = w.provider.requests[1].messages[-1].content[0].text or ""
+    assert "V2 the dependency graph has a cycle" in feedback
+    run = await w.run(run_id)
+    assert run.plan_version == 1
+    revisions = await w.owner_sql(
+        "SELECT revision FROM task_artifacts WHERE type = 'task_graph' ORDER BY revision"
+    )
+    assert [r[0] for r in revisions] == [1, 2]
+    await w.tick(run_id)
+    tasks = (await w.user.get(f"{w.base}/tasks", params={"status": "running"})).json()["items"]
+    assert [t["key"] for t in tasks] == ["scaffold"]
+
+
+async def test_three_rejections_fail_the_run(world: World) -> None:
+    w = world
+    started = await w.user.post(f"{w.base}/execute", json={"prompt": PROMPT})
+    run_id = UUID(started.json()["id"])
+    await w.tick(run_id)
+    w.provider.answers = ["not json", json.dumps(graph(cycle=True)), json.dumps({"tasks": []})]
+    await w.plan_job(run_id)
+    run = await w.run(run_id)
+    assert (run.status, run.failure_reason) == ("failed", "planning_failed")
+    assert run.error is not None
+    assert run.error["problems"]
+    assert await w.tick(run_id) == "failed"
+
+
+async def test_run_start_validation_and_permissions(world: World) -> None:
+    w = world
+    missing = await w.user.post(f"{w.base}/execute", json={})
+    assert missing.status_code == 422
+    assert missing.json()["errors"][0]["loc"] == ["body", "prompt"]
+    assert (await w.user.post(f"{w.base}/execute", json={"budget_usd": 5})).status_code == 422
+    viewer = await w.user_viewer()
+    assert (await viewer.post(f"{w.base}/plan", json={"prompt": PROMPT})).status_code == 403
+    first = await w.user.post(f"{w.base}/plan", json={"prompt": PROMPT})
+    assert first.status_code == 202
+    busy = await w.user.post(f"{w.base}/execute", json={"prompt": PROMPT})
+    assert busy.status_code == 409
+    assert busy.json()["type"].endswith("run_already_active")
+    not_a_plan = await w.user.post(f"{w.base}/execute", json={"plan_run_id": first.json()["id"]})
+    assert not_a_plan.status_code == 409  # still active, and not completed

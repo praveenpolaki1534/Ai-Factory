@@ -528,6 +528,18 @@ POST /api/v1/projects/{project_id}/execute
 → 202 Run { "kind": "build", "status": "queued", "git_branch": "aif/run/4", … }
 ```
 
+**Implementation notes (P3 slice 4).**
+- **Implemented:** `POST /plan` and `POST /execute`, both `202 Run` with `project:start_run` (editors and maintainers).
+- **Idempotency.** `Idempotency-Key` is optional; a repeated key returns the same run.
+- **`/plan`.** Body `{prompt?, document_ids?}`. It creates a `plan` run; the planner stores a validated graph and the run completes.
+- **`/execute`.** Body `{plan_run_id?, prompt?, document_ids?}`. It creates a `build` run:
+  - with `plan_run_id`, from that completed plan run (re-validated and inserted at once);
+  - with a prompt or documents, end to end, with the planner as its first step;
+  - with neither, from the latest completed plan run, else `422` (`loc ["body","prompt"]`, type `missing_plan_or_prompt`).
+  - A run that has no completed plan is `409 invalid_state_transition`.
+- **Not yet:** `options`, `budget_usd` and storing the prompt as a project document. The prompt stays in the run's `params` until P4 ingestion. `/analyze` is not implemented yet either.
+- **Errors.** `409 run_already_active` while another run is active.
+
 ### 2.10 Runs [P3]
 
 | Method | Path | Role | Description |

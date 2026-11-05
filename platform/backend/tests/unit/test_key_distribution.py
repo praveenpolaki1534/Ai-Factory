@@ -81,7 +81,12 @@ def test_worker_key_checks(pems: tuple[tuple[str, str], tuple[str, str]]) -> Non
     assert ring.kek_ids == {1}
     with pytest.raises(RuntimeError, match="unusable"):
         load_keyring(Settings(master_key=SecretStr("garbage")))
-    assert set(UNSEAL_HANDLERS) == {"credential_test", "classify_document", "task_execute"}
+    assert set(UNSEAL_HANDLERS) == {
+        "credential_test",
+        "classify_document",
+        "task_execute",
+        "run_plan",
+    }
 
 
 async def test_worker_builds_a_gateway_only_with_a_key_ring(

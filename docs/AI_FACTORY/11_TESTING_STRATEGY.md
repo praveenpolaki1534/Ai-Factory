@@ -270,6 +270,11 @@ The doubles live in `platform/backend/aifp/llm/testing/`:
     - a task runs end to end: a lease conflict, an invalid report returned to the model, a corrected report, commit and merge, the execution record, transcript, usage attribution, artifacts and events, and the run completing;
     - `human.ask` puts the task in `waiting` with a question;
     - no report is a counted failure that retries, and a stale job does nothing.
+- Since P3 slice 4, `tests/integration/test_planner.py` covers, with scripted providers:
+  - a plan run (idempotency key, the planner job, the stored plan, completion), then `/execute` building from it;
+  - a rejected graph repaired with the validator's feedback (`task_graph` artifacts per round);
+  - three rejections failing the run with `planning_failed`;
+  - run-start validation, permissions and `run_already_active`.
 
 ## 5. Fixtures catalogue (`platform/fixtures/`)
 

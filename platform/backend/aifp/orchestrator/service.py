@@ -49,6 +49,9 @@ from aifp.orchestrator.states import (
 R, T = RunStatus, TaskStatus
 ORCHESTRATE_JOB = "run_orchestrate"
 TASK_EXECUTE_JOB = "task_execute"
+PLAN_JOB = "run_plan"
+# Run kinds whose first step is the planner (04 §10.1).
+PLANNING_KINDS = frozenset({"build", "plan", "feature", "modernize", "migrate"})
 WAKEUP_CHANNEL = "run_wakeup"
 RETRY_BACKOFF_S = {2: 10.0, 3: 60.0}  # before counted attempt n
 INFRA_BACKOFF_S = (5.0, 15.0, 45.0, 120.0, 300.0)

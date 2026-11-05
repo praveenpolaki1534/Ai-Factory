@@ -23,6 +23,7 @@ import tempfile
 from pathlib import Path
 
 from aifp.agents import executor as agent_executor
+from aifp.agents import planner as agent_planner
 from aifp.agents.playbooks import PlaybookLoader
 from aifp.analytics.rollup import rollup_token_usage
 from aifp.context import classify
@@ -67,6 +68,7 @@ UNSEAL_HANDLERS: dict[str, Handler] = {
     **llm_tasks.HANDLERS,
     **classify.HANDLERS,
     **agent_executor.HANDLERS,
+    **agent_planner.HANDLERS,
 }
 
 

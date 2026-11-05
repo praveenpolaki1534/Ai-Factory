@@ -14,7 +14,8 @@
    were skipped, else ``failed`` (``all_blocked``; the final-validation gate refines this later).
 7. Derive the run phase and the project status from the running task types (08 §A4).
 
-A run without a plan stays ``running`` in phase ``planning`` until the planner inserts one.
+A run without a plan stays ``running`` in phase ``planning``; the tick enqueues the planner job
+(``run_plan``, deduplicated) for planning kinds. A ``plan`` run completes once its plan is stored.
 """
 
 from __future__ import annotations
@@ -39,6 +40,8 @@ from aifp.orchestrator.scheduler import (
     decide,
 )
 from aifp.orchestrator.service import (
+    PLAN_JOB,
+    PLANNING_KINDS,
     TASK_EXECUTE_JOB,
     emit_run,
     release_leases,
@@ -296,6 +299,17 @@ async def tick(
         done = await _pause(session, run, tasks, now)
         return TickResult(run.status, active=not done)
     if run.plan_version == 0:
+        if run.kind in PLANNING_KINDS:
+            # The planner job (04 §10); deduplicated while one is queued or running.
+            await queue.enqueue(
+                session,
+                job_type=PLAN_JOB,
+                payload={"run_id": str(run.id)},
+                organization_id=run.organization_id,
+                queue="agents",
+                dedupe_key=f"plan:{run.id}",
+                priority=70,
+            )
         await _project_status(session, run)
         return TickResult(run.status, active=True)
 

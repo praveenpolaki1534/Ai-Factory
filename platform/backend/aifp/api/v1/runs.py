@@ -2,9 +2,13 @@
 
 Read endpoints need ``project:view``; cancel, pause, resume and task retry need
 ``project:control_run`` (editors and maintainers). Control endpoints answer ``202`` with the run
-or task as it is now: the orchestrator applies the request on its next tick. Starting runs
-(``/analyze``, ``/plan``, ``/execute``) arrives with the planner (E3.10); task diffs, artifacts
-and ``skip`` arrive with the workspace and requirements slices.
+or task as it is now: the orchestrator applies the request on its next tick.
+
+Starting runs (13 §2.9) needs ``project:start_run``: ``/plan`` creates a plan-only run (the
+planner stores a validated graph and the run completes); ``/execute`` creates a ``build`` run
+from a completed plan run (``plan_run_id``, else the latest one) or, given a prompt or documents,
+plans and builds end to end. ``Idempotency-Key`` returns the same run for a repeated request.
+``/analyze``, task diffs, artifacts and ``skip`` arrive with later slices.
 """
 
 from __future__ import annotations
@@ -13,16 +17,18 @@ from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Query, status
+from fastapi import APIRouter, Header, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from aifp.api.deps import DbDep, PrincipalDep
 from aifp.api.v1.schemas import RequestModel
 from aifp.core.db import tenant_transaction
+from aifp.core.errors import ProblemCode, conflict, field_error
 from aifp.iam.policy import ProjectPermission
 from aifp.orchestrator import service
 from aifp.orchestrator.models import ExecutionRun, ExecutionTask, TaskDependency
+from aifp.orchestrator.plan import PlanRejectedError, validate
 from aifp.orchestrator.states import NON_TERMINAL_RUN
 from aifp.projects.service import load_access, require
 
@@ -145,6 +151,29 @@ class CancelIn(RequestModel):
 
 class PauseIn(RequestModel):
     mode: Literal["soft", "now"] = "soft"
+
+
+class PlanIn(RequestModel):
+    prompt: str | None = Field(default=None, max_length=20_000)
+    document_ids: list[UUID] | None = Field(default=None, max_length=200)
+
+
+class ExecuteIn(RequestModel):
+    plan_run_id: UUID | None = None
+    prompt: str | None = Field(default=None, max_length=20_000)
+    document_ids: list[UUID] | None = Field(default=None, max_length=200)
+
+
+IdempotencyKey = Annotated[str | None, Header(alias="Idempotency-Key", max_length=200)]
+
+
+def _params(prompt: str | None, document_ids: list[UUID] | None) -> dict[str, Any]:
+    params: dict[str, Any] = {}
+    if prompt and prompt.strip():
+        params["prompt"] = prompt.strip()
+    if document_ids is not None:
+        params["document_ids"] = [str(d) for d in document_ids]
+    return params
 
 
 class RetryIn(RequestModel):
@@ -395,3 +424,98 @@ async def retry_task(
         task = await service.get_task(db, project_id, task_id)
         task = await service.retry_task(db, task, tier_hint=body.tier_hint, note=body.note)
         return await _task_detail(db, task)
+
+
+@router.post(
+    "/projects/{project_id}/plan", response_model=RunOut, status_code=status.HTTP_202_ACCEPTED
+)
+async def start_plan(
+    project_id: UUID,
+    body: PlanIn,
+    db: DbDep,
+    principal: PrincipalDep,
+    idempotency_key: IdempotencyKey = None,
+) -> RunOut:
+    async with tenant_transaction(db, user_id=principal.user_id):
+        access = await load_access(db, user_id=principal.user_id, project_id=project_id)
+        require(access, ProjectPermission.START_RUN)
+        run = await service.create_run(
+            db,
+            organization_id=access.project.organization_id,
+            project_id=project_id,
+            kind="plan",
+            params=_params(body.prompt, body.document_ids),
+            requested_by=principal.user_id,
+            idempotency_key=idempotency_key,
+        )
+        return _run(run)
+
+
+@router.post(
+    "/projects/{project_id}/execute", response_model=RunOut, status_code=status.HTTP_202_ACCEPTED
+)
+async def start_execute(
+    project_id: UUID,
+    body: ExecuteIn,
+    db: DbDep,
+    principal: PrincipalDep,
+    idempotency_key: IdempotencyKey = None,
+) -> RunOut:
+    async with tenant_transaction(db, user_id=principal.user_id):
+        access = await load_access(db, user_id=principal.user_id, project_id=project_id)
+        require(access, ProjectPermission.START_RUN)
+        params = _params(body.prompt, body.document_ids)
+        source: ExecutionRun | None = None
+        if body.plan_run_id is not None:
+            source = await service.get_run(db, project_id, body.plan_run_id)
+        elif not params:
+            source = await db.scalar(
+                select(ExecutionRun)
+                .where(
+                    ExecutionRun.project_id == project_id,
+                    ExecutionRun.kind == "plan",
+                    ExecutionRun.status == "completed",
+                    ExecutionRun.plan_version > 0,
+                )
+                .order_by(ExecutionRun.run_no.desc())
+                .limit(1)
+            )
+            if source is None:
+                raise field_error(
+                    "prompt", "Give a prompt or documents, or plan first", "missing_plan_or_prompt"
+                )
+        if source is not None and (
+            source.kind != "plan" or source.status != "completed" or not source.plan
+        ):
+            raise conflict(
+                "That run has no completed plan to build from", ProblemCode.INVALID_STATE_TRANSITION
+            )
+        if source is not None:
+            params["plan_run_id"] = str(source.id)
+        run = await service.create_run(
+            db,
+            organization_id=access.project.organization_id,
+            project_id=project_id,
+            kind="build",
+            params=params,
+            requested_by=principal.user_id,
+            idempotency_key=idempotency_key,
+        )
+        if source is not None and source.plan and run.plan_version == 0:
+            snapshot = source.plan
+            graph = {
+                "schema_version": 1,
+                "tasks": snapshot.get("tasks", []),
+                "checkpoints": [
+                    c for c in snapshot.get("checkpoints", []) if c.get("name") != "final"
+                ],
+            }
+            try:
+                plan = validate(graph)
+            except PlanRejectedError as exc:  # the validator changed since the plan was made
+                raise conflict(
+                    f"The stored plan no longer validates: {exc}",
+                    ProblemCode.INVALID_STATE_TRANSITION,
+                ) from exc
+            await service.insert_plan(db, run, plan)
+        return _run(run)
