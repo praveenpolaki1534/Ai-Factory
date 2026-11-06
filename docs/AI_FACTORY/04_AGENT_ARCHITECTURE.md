@@ -735,6 +735,51 @@ Build plans get the final-checkpoint gates `compile`, `unit_tests` and `backend_
 
 **Not yet:** re-planning and triage (§10.1 rows 2–5), plan approval (08 §A12), the planner's own `agent_executions` record (that table needs a task), and the V3/V5–V7/V9 rules.
 
+### 10.5 Implementation status (P3 slice 11): triage and re-plan
+
+**Done:** `aifp/orchestrator/replan.py` (triggers, rules, applying) and `aifp/agents/triage.py` (the `run_triage` job).
+
+- **Triggers.** The tick asks for a triage round when a mandatory task failed or blocked since the last round (a new task, or a new attempt of a known one), and either:
+  - the run is stuck: nothing is ready, running, retrying or waiting (row 5, cause `blocked_run`); or
+  - at least 30% of the tasks at one dependency depth failed or are blocked (row 3, cause `layer_failures`). Independent work keeps running meanwhile.
+
+  Row 4 arrives the same way: an integrator that cannot resolve a conflict fails its resolution task, which blocks the task waiting for it (08 §A15.3). Debugging tasks belong to their checkpoint (08 §B5) and are not triaged.
+- **Limits.** At most 2 rounds per run. While a round is pending the run does not fail. A round that nobody answers within 15 minutes is dropped.
+- **The call.** One structured-output call by the `orchestrator` role, routed like planning (`generate_task_graph`), because its answer is a re-plan diff:
+  - context: the orchestrator playbook, project memory (known issues included), the request, and every task with its status, attempts, dependencies, blocked reason and last error;
+  - answer: a `triage_report` with a diagnosis per failing task, a summary and a `decision`, which is either `no_replan` or `replan` with a `replan_diff`.
+
+  A rejected diff goes back with the problems, at most twice, like the planner's (§10.3). Every answer is kept as a `triage_report` artifact.
+- **The diff.** Completed tasks are immutable, and running and waiting tasks are fixed.
+  - `add`: new tasks (cause `replan`) with the planner's task schema.
+  - `modify`: a pending, ready, retrying, failed or blocked task, with only the fields that change (`title`, `spec`, `owned_paths`, `depends_on`, `gates`, `priority`). It goes back to `pending` with 3 more attempts (at most 10 in all) and a new failure history. The tasks it blocked reopen with it. A failed task with no field changes is retried as it is.
+  - `remove`: open tasks are cancelled; failed ones stay failed as history. Neither stays mandatory.
+- **Rules (code).** Rejections name the rule:
+  - **R1** the diff is not empty and the run stays within 200 tasks;
+  - **R2** added keys are new, and the role can do the task type;
+  - **R3** changed and removed tasks exist, are editable, are named once, and have attempts left;
+  - **R4** dependencies exist, and no task depends on a removed or still-failed task;
+  - **R5** the graph stays acyclic;
+  - **R6** every failed or blocked task ends up reopened or removed.
+
+  Overlapping paths need no V4 edge: file leases serialise such tasks at dispatch (08 §A7.2).
+- **Applying.** The answer is checked again under the run lock and applied in one transaction:
+  - `plan_version + 1`;
+  - edges rewritten for the added and changed tasks;
+  - critical paths recomputed;
+  - the plan document updated: removed keys leave the checkpoints, new leaves join `final`, and a note is added;
+  - a `replan_diff` artifact;
+  - the events `task.created` (cause `replan`), `task.status_changed` (`replanned`, `upstream_replanned`) and `run.replanned`.
+
+  A diff that no longer fits the graph is refused, never half applied. Reopened tasks see the triage's diagnosis in their task text.
+- **Outcome.** `no_replan`, no valid answer, or a timeout records the round in `execution_runs.summary.triage`. A run that is still stuck then fails with `all_blocked`, and the last round is copied into `execution_runs.error.triage`.
+
+**Not yet:**
+- user-requested re-plans after requirement changes (row 2; requirements arrive in P4);
+- plan approval of re-plans (08 §A12): a valid re-plan applies at once;
+- triage questions for the user (`human.ask` has no answer API yet);
+- the per-task `failure_triage` classification (06 §8).
+
 ## 11. Per-role output contracts (`role_payload`)
 
 Schemas live in `platform/backend/aifp/agents/schemas/`. Abbreviated shapes:

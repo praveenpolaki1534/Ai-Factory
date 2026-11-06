@@ -86,6 +86,7 @@ def test_worker_key_checks(pems: tuple[tuple[str, str], tuple[str, str]]) -> Non
         "classify_document",
         "task_execute",
         "run_plan",
+        "run_triage",
     }
 
 

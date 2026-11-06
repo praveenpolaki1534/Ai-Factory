@@ -311,6 +311,13 @@ The doubles live in `platform/backend/aifp/llm/testing/`:
   - **An owner that waits for the requester.** Its follow-up has no dependency and runs at once instead of deadlocking.
   - **Unowned and invalid paths.** An unowned path goes to an integrator. A request for `.git` only is a counted failure, and a failed follow-up blocks the requester.
   - **A real merge conflict.** It is made by committing to the run branch while the attempt runs. The integrator's resolution merges, and the original task completes with that commit, still on attempt 1.
+- Since P3 slice 11, triage and re-plan (04 §10.5):
+  - `tests/unit/test_replan.py` checks the R1–R6 rules on a failed chain: reopening and transitive unblocking, a retry as it is, replacing a failed task with new tasks, cancelling a removed open task, the attempt ceiling, and debugging tasks left out.
+  - `tests/integration/test_triage.py`:
+    - **A stuck run.** It is triaged instead of failing. A narrowed task reopens with 3 more attempts, sees the diagnosis, and the run completes.
+    - **A layer failure while other work runs.** A first answer that leaves a task blocked is repaired with the R6 feedback. The failed task is replaced by two new tasks, and the blocked dependent is re-pointed and reopened. The running task is untouched.
+    - **`no_replan`.** The run fails with `all_blocked` and the triage on record.
+    - **Timeouts, stale answers and limits.** An unanswered round times out, a late answer is stale, three invalid answers mean no re-plan, and there is no third round.
 
 ## 5. Fixtures catalogue (`platform/fixtures/`)
 

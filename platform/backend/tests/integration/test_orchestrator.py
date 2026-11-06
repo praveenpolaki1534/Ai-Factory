@@ -19,9 +19,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from aifp.core.db import create_sessionmaker, tenant_transaction
 from aifp.core.errors import ProblemError
 from aifp.jobs.worker import JobContext, Worker, WorkerConfig
-from aifp.orchestrator import jobs, service
+from aifp.orchestrator import jobs, replan, service
 from aifp.orchestrator.models import ExecutionRun, ExecutionTask, FileLease
 from aifp.orchestrator.plan import validate
+from aifp.orchestrator.replan import TriageReport
 from aifp.orchestrator.service import AttemptOutcome
 from aifp.orchestrator.tick import TickResult, tick
 from tests.integration.conftest import ApiUser, Users, add_org_member, owner_sql
@@ -320,6 +321,15 @@ async def test_failed_mandatory_task_fails_the_run(
     fatal = AttemptOutcome("failed", error_class="output_invalid", retryable=False)
     await ctx.outcome(run.id, "api", fatal, T0)
     result = await ctx.tick(run.id, T0 + timedelta(seconds=1))
+    assert result.status == "running"  # the stuck run is triaged first (04 §10.1)
+    assert (await ctx.get_run(run.id)).summary["triage"]["pending"]["cause"] == "blocked_run"
+
+    async def no_replan(s: AsyncSession) -> None:
+        answer = TriageReport(decision="no_replan", summary="Nothing to change.")
+        assert await replan.settle(s, run.id, 1, answer) == "no_replan"
+
+    await ctx.tx(no_replan)
+    result = await ctx.tick(run.id, T0 + timedelta(seconds=2))
     assert result.status == "failed"
     assert (await ctx.get_run(run.id)).failure_reason == "all_blocked"
     api = (await ctx.tasks(run.id))["api"]

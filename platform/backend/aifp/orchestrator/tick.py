@@ -13,8 +13,9 @@
 6. Checkpoints (:mod:`aifp.orchestrator.checkpoints`): enqueue due checkpoint gates and settle
    debugging cycles. Finish the run when every task is terminal: ``completed`` when all mandatory
    tasks completed or were skipped and, if the plan gates its final checkpoint, that checkpoint
-   passed (08 §B6); ``failed`` with ``mandatory_gate_failed`` when a checkpoint failed, else
-   ``all_blocked``.
+   passed (08 §B6); ``failed`` with ``mandatory_gate_failed`` when a checkpoint failed.
+   Failing tasks first get a triage round (:mod:`aifp.orchestrator.replan`, 04 §10.1) that may
+   re-plan; a run that is still stuck after it fails with ``all_blocked``.
 7. Derive the run phase and the project status from the running task types (08 §A4).
 
 A run without a plan stays ``running`` in phase ``planning``; the tick enqueues the planner job
@@ -33,7 +34,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from aifp.core.ids import uuid7
 from aifp.jobs import queue
-from aifp.orchestrator import checkpoints, followups
+from aifp.orchestrator import checkpoints, followups, replan
 from aifp.orchestrator.models import ExecutionRun, ExecutionTask, FileLease, TaskDependency
 from aifp.orchestrator.scheduler import (
     ConditionContext,
@@ -325,11 +326,14 @@ async def tick(
     # Tasks waiting on change-request or conflict follow-ups resume, complete or block first,
     # so a resumed task is scheduled in this same tick (04 §9.3, 08 §A15.3).
     await followups.advance(session, run, tasks, now)
-    edges = await session.execute(
-        select(
-            TaskDependency.task_id, TaskDependency.depends_on_task_id, TaskDependency.kind
-        ).where(TaskDependency.run_id == run.id)
-    )
+    edges = [
+        (row[0], row[1], row[2])
+        for row in await session.execute(
+            select(
+                TaskDependency.task_id, TaskDependency.depends_on_task_id, TaskDependency.kind
+            ).where(TaskDependency.run_id == run.id)
+        )
+    ]
     leases = await session.execute(
         select(FileLease.task_id, FileLease.path_glob).where(
             FileLease.project_id == run.project_id,
@@ -378,7 +382,12 @@ async def tick(
         await _finish(session, run, R.FAILED, now, "mandatory_gate_failed")
     elif gated == "completed" or (gated is None and decision.outcome == "completed"):
         await _finish(session, run, R.COMPLETED, now)
+    elif await replan.observe(session, run, tasks, edges, decision.outcome, now):
+        await _advance_phase(session, run, tasks)  # a triage round is pending (04 §10.1)
     elif gated is None and decision.outcome in {"failed", "stuck"}:
+        last = replan.state_of(run).get("last")
+        if last:
+            run.error = {**(run.error or {}), "triage": last}
         await _finish(session, run, R.FAILED, now, "all_blocked")
     else:
         await _advance_phase(session, run, tasks)

@@ -387,6 +387,18 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - non-blocking change requests and turn-boundary notices to running owners;
     - shared-file and dependency micro-tasks;
     - re-plan triage (04 §10.1 rows 2–5).
+- **Status, slice 11 of P3, "triage and re-plan" (04 §10.1 rows 3–5, 08 §A6.3):**
+  - **Done** (04 §10.5):
+    - a failing run is triaged before it fails. This happens when it is stuck, or when 30% of the tasks at one dependency depth failed or blocked. At most 2 rounds per run, each dropped after 15 minutes without an answer;
+    - the orchestrator role diagnoses the failures and either declines or proposes a re-plan diff. The diff can add tasks, change pending, ready, retrying, failed or blocked tasks (which reopens them with fresh attempts, together with what they blocked), or remove such tasks;
+    - the diff is checked by rules R1–R6 with two repair rounds, then applied under the run lock in one transaction with a new plan version, a `replan_diff` artifact and events. Completed, running and waiting work is never touched;
+    - a run that is still stuck fails with `all_blocked` and the triage on record.
+  - **Result:** a task that fails three times no longer ends the run on its own. The orchestrator can narrow it, retry it, or replace it with smaller tasks, and the run continues to completion. This is shown in the integration suite with a scripted orchestrator and agents.
+  - **Not in this slice:**
+    - re-plans requested by the user after requirement changes (row 2, with the P4 requirements);
+    - plan approval of re-plans (08 §A12);
+    - triage questions for the user;
+    - per-task `failure_triage`.
 
 ---
 

@@ -158,6 +158,12 @@ def task_text(ctx: AttemptContext) -> str:
         lines.append("Requirements: " + ", ".join(ctx.requirement_keys))
     if ctx.spec.get("retry_note"):
         lines += ["", "Note from the user for this retry:", str(ctx.spec["retry_note"])]
+    if ctx.spec.get("replan_note"):
+        lines += [
+            "",
+            "The plan was changed after a triage (04 §10.1):",
+            str(ctx.spec["replan_note"]),
+        ]
     requests = [r for r in ctx.spec.get("change_requests") or [] if r.get("kind") == "change"]
     if requests:
         lines += ["", "Your earlier change requests (04 §9.3):"]

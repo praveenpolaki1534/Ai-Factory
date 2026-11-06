@@ -117,6 +117,12 @@ stateDiagram-v2
 
 **Propagation:** when a task becomes `failed` or `blocked`, all transitive dependents with `hard` edges become `blocked` (reason `dependency_<status>:<key>`). The exception is a dependent whose condition is `on_failure`, which becomes eligible instead (A13). Requirements linked only to blocked tasks get `impl_status = blocked` at final validation.
 
+**Reopening:** `failed` and `blocked` are terminal for the scheduler. Only two paths bring such a task back, outside the diagram's transitions:
+- the manual retry (13 §2.11) moves it to `ready`;
+- a re-plan (04 §10.5) moves it to `pending`.
+
+Either way, the dependents it blocked go back to `pending`. A re-plan that removes a task cancels it, or leaves a failed one as it is, and makes it non-mandatory.
+
 ## A4. Project status derivation
 
 `projects.status` is updated in the same transaction as run phase changes:
@@ -211,6 +217,8 @@ async def tick(run_id: UUID) -> None:
         elif nothing_running_or_ready(run):
             await triage_blocked(run)            # planner triage (04 §10.1) → re-plan, questions, or failed(all_blocked)
 ```
+
+**`triage_blocked` (P3 slice 11, 04 §10.5).** A failing mandatory task triggers a triage round when the run is stuck or when 30% of the tasks at one dependency depth failed or blocked. The run does not fail while a round is pending; the round's re-plan may reopen, replace or remove tasks. A run that is still stuck afterwards fails with `all_blocked`, with the last triage in `execution_runs.error`.
 
 Invariants checked on every tick (violations raise `internal_error` and pause the run):
 - no two `running` tasks in a project hold intersecting leases;
@@ -364,7 +372,8 @@ Idempotency keys: `task_execute` is `task_id:attempt_no`; each side-effect step 
 - **On a conflicting merge.** The executor aborts the merge and keeps the attempt branch. It stores the report and diff, and inserts `resolve-<task>-a<n>` (`integrator`, `integrate`, cause `conflict_resolution`). That task owns the task's paths plus the conflicting ones and runs the task's gates. Its spec carries the attempt's diff (up to 6,000 characters) and the conflicting paths.
 - **Completion.** The task waits (`change_request`). It completes (`waiting → completed`) with the resolution's merge commit and its own report, and gets its execution summary.
 - **A conflicting resolution** is a counted failure: it retries on the newer run-branch head.
-- **Not yet:** the lockfile and generated-file rule, and re-plan triage after repeated conflicts.
+- **Repeated conflicts (P3 slice 11).** A resolution that keeps failing ends `failed` and blocks the original task. That brings the run to triage (04 §10.5), which may re-plan the affected tasks.
+- **Not yet:** the lockfile and generated-file rule, and a triage trigger on the second conflict itself rather than on the resolution's failure.
 
 ### A15.4 Integration checkpoints
 When all tasks listed in a checkpoint's `after` set complete, the orchestrator enqueues `gate_run` on the run-branch head in a **fresh** sandbox with the checkpoint's gates (default: `install`, `compile`, `db_migration`, `backend_start`, `frontend_start`, `integration_tests`). On pass it creates the checkpoint tag and a `project_versions` row. On fail it enters the self-correction loop (B5) scoped to the checkpoint.
@@ -389,7 +398,7 @@ Each row stores the commit SHA, run, label, a gate summary (statuses of the gate
 ## A17. Event emission
 
 - Events are written in the **same transaction** as the state change they describe (03 §10), with a minimal payload (IDs, old/new status, short summary). Large content is referenced by ID.
-- Orchestration event types: `run.created`, `run.plan_ready`, `run.status_changed`, `run.phase_changed`, `task.created`, `task.status_changed`, `task.lease_acquired`, `task.lease_released`, `task.committed`, `agent.step`, `agent.tool_call`, `agent.message` (truncated), `llm.usage`, `gate.started`, `gate.completed`, `approval.requested`, `approval.decided`, `budget.warning`, `budget.exhausted`, `project.checkpoint_created`, `sandbox.*`, `preview.*`, `log.lines` (batched ≤ 10 lines or 250 ms).
+- Orchestration event types: `run.created`, `run.plan_ready`, `run.status_changed`, `run.phase_changed`, `run.triage_requested`, `run.triaged`, `run.replanned` (04 §10.5), `task.created`, `task.status_changed`, `task.lease_acquired`, `task.lease_released`, `task.committed`, `agent.step`, `agent.tool_call`, `agent.message` (truncated), `llm.usage`, `gate.started`, `gate.completed`, `approval.requested`, `approval.decided`, `budget.warning`, `budget.exhausted`, `project.checkpoint_created`, `sandbox.*`, `preview.*`, `log.lines` (batched ≤ 10 lines or 250 ms).
 - Consumers (SSE, analytics rollups) must be idempotent on event ID. Ordering is by event ID within a project.
 
 ---

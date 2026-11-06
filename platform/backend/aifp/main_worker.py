@@ -24,6 +24,7 @@ from pathlib import Path
 
 from aifp.agents import executor as agent_executor
 from aifp.agents import planner as agent_planner
+from aifp.agents import triage as agent_triage
 from aifp.agents.playbooks import PlaybookLoader
 from aifp.analytics.rollup import rollup_token_usage
 from aifp.context import classify
@@ -73,6 +74,7 @@ UNSEAL_HANDLERS: dict[str, Handler] = {
     **classify.HANDLERS,
     **agent_executor.HANDLERS,
     **agent_planner.HANDLERS,
+    **agent_triage.HANDLERS,
 }
 
 
