@@ -354,6 +354,13 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
 
     A bug that only the final tests catch is fixed by a debugging task on its second cycle.
   - **Still open for M1:** the container sandbox (E3.7), the live demo with a real model (it needs the owner's key and approval), and the execution UI wiring (E3.11, frontend session).
+- **Status, slice 7 of P3, "project context and agent tools" (E3.12, rest of E3.4):**
+  - **Done:**
+    - the `.ai-factory/` projection (14 §10): DESCRIPTION, ARCHITECTURE, RULES and the run plan in the CLI formats. It is committed on the run branch before checkpoint gates run, so checkpoint tags and `main` carry it;
+    - checkpoint versions record the memory snapshot (14 §11);
+    - `context.get_spec`, `context.get_architecture` and `context.get_decisions` over project memory;
+    - `exec.run` and `exec.logs`, with the 09 SC-39 command policy, evidence rows and archived output. They are offered only on isolated sandboxes (08 §C12), so they become usable with the container runner.
+  - **Not in this slice:** `code.*` (it needs the index, P5), `exec.start_service`, `exec.stop_service` and the container runner (E3.7), and the remaining projection files.
 
 ---
 

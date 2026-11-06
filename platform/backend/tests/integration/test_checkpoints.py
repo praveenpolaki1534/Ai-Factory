@@ -4,10 +4,13 @@ scripted agents and gates running as local development processes. No real model 
 from __future__ import annotations
 
 import hashlib
+import json
 from typing import Any
 from uuid import UUID
 
 from aifp.agents.runtime import Outcome
+from aifp.context import memory
+from aifp.context.memory import MemoryKind
 from aifp.core.db import tenant_transaction
 from aifp.gates.runner import GateRunner
 from aifp.jobs.queue import Job
@@ -43,6 +46,16 @@ async def plan_with_final(w: World, *, task_gates: list[str]) -> None:
         run = await service.get_run(s, w.project, w.run_id, lock=True)
         await service.insert_plan(s, run, validate(graph))
     await w.tick()
+
+
+async def show(w: World, spec: str) -> str:
+    repo = w.executor.workspace.repo_dir(w.org, w.project)
+    _, out, _ = await w.executor.workspace.git(repo, "show", spec)
+    return out
+
+
+def snapshot(value: Any) -> Any:
+    return json.loads(value) if isinstance(value, str) else value
 
 
 async def run_row(w: World) -> ExecutionRun:
@@ -83,6 +96,14 @@ async def test_final_checkpoint_passes_tags_and_completes(world: World) -> None:
     assert run.status == "running"  # all tasks done; waiting for the final gates (08 §B6)
     jobs = await owner_sql(w.owner_url, "SELECT dedupe_key FROM jobs WHERE job_type = 'gate_run'")
     assert [j[0] for j in jobs] == [f"{w.run_id}:final:0"]
+    async with w.sessions() as s, tenant_transaction(s, user_id=None, org_id=w.org):
+        summary = await memory.put(
+            s,
+            organization_id=w.org,
+            project_id=w.project,
+            kind=MemoryKind.PROJECT_SUMMARY,
+            content="Shop sells things.",
+        )
 
     state = await run_final_gates(w, w.executor.gates)
     assert state["status"] == "passed"
@@ -93,9 +114,17 @@ async def test_final_checkpoint_passes_tags_and_completes(world: World) -> None:
     assert await workspace_.rev_parse(repo, "refs/tags/aif/cp/1/final") == head
     assert await workspace_.rev_parse(repo, "main") == head
     [version] = await owner_sql(
-        w.owner_url, "SELECT kind, git_ref, commit_sha, version_no FROM project_versions"
+        w.owner_url,
+        "SELECT kind, git_ref, commit_sha, version_no, memory_snapshot FROM project_versions",
     )
-    assert tuple(version) == ("run_final", "aif/cp/1/final", head, 1)
+    assert tuple(version[:4]) == ("run_final", "aif/cp/1/final", head, 1)
+    assert snapshot(version[4]) == {"project_summary:": str(summary.id)}  # 14 §11
+
+    # The validated, tagged commit carries the `.ai-factory/` projection (14 §10, E3.12).
+    assert await show(w, f"{head}:.ai-factory/DESCRIPTION.md") == "# Shop\n\nShop sells things.\n"
+    _, subject, _ = await workspace_.git(repo, "log", "-1", "--format=%s", head)
+    assert subject.strip() == "chore(ai-factory): update project context"
+    assert "- [x] Task 1: service\n" in await show(w, f"{head}:.ai-factory/plans/1-plan.md")
 
     await w.tick()
     run = await run_row(w)
@@ -170,6 +199,11 @@ async def test_failing_final_gate_is_fixed_by_a_debugging_task(world: World) -> 
     await w.tick()  # the debugging task finished: the final checkpoint runs again
     state = await run_final_gates(w, w.executor.gates)
     assert state["status"] == "passed"
+    plan_md = await show(w, f"{state['commit']}:.ai-factory/plans/1-plan.md")
+    assert plan_md.endswith(
+        "### Phase 2: Fixes from checkpoint validation\n"
+        "- [x] Task 2: Fix the failing unit_tests gate at final\n"
+    )
     await w.tick()
     assert (await run_row(w)).status == "completed"
     history = await owner_sql(

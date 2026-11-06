@@ -35,6 +35,7 @@ from aifp.context import memory
 from aifp.context.builder import ContextItem, build_context, memory_item
 from aifp.context.memory import MemoryKind
 from aifp.core.db import tenant_transaction
+from aifp.core.objectstore import ObjectStore
 from aifp.llm.caching import canonical_json
 from aifp.llm.gateway import CallContext, LLMGateway
 from aifp.llm.router import CapabilityNeeds
@@ -48,8 +49,10 @@ from aifp.llm.types import (
     Role,
     StopReason,
 )
+from aifp.sandbox.service import SandboxService
+from aifp.tools.exec_tools import ExecAccess
 from aifp.tools.gateway import LeaseHolder, ToolCall, ToolContext, ToolGateway, ToolResult
-from aifp.tools.specs import TOOLS, llm_tools
+from aifp.tools.specs import EXEC_TOOLS, TOOLS, llm_tools
 from aifp.workspace.service import WorkspaceService, Worktree
 
 CONTEXT_WINDOW = 200_000  # sized for the smallest routed window; caps are far below (07 §5.2)
@@ -149,12 +152,31 @@ class AgentRuntime:
         workspace: WorkspaceService,
         tools: ToolGateway | None = None,
         playbooks: PlaybookLoader | None = None,
+        sandboxes: SandboxService | None = None,
+        object_store: ObjectStore | None = None,
     ) -> None:
         self.sessions = sessions
         self.llm = llm
         self.workspace = workspace
         self.tools = tools or ToolGateway()
         self.playbooks = playbooks or PlaybookLoader()
+        self.sandboxes = sandboxes
+        self.object_store = object_store
+
+    def _exec_access(self, ctx: AttemptContext) -> ExecAccess | None:
+        """exec.* only on an isolated sandbox (08 §C12); never on the local development backend."""
+        if self.sandboxes is None or not self.sandboxes.client.isolated:
+            return None
+        return ExecAccess(
+            sandboxes=self.sandboxes,
+            store=self.object_store,
+            organization_id=ctx.organization_id,
+            project_id=ctx.project_id,
+            run_id=ctx.run_id,
+            task_id=ctx.task_id,
+            agent_execution_id=ctx.execution_id,
+            workdir=ctx.worktree.path,
+        )
 
     async def _context_items(self, ctx: AttemptContext) -> list[ContextItem]:
         playbook = self.playbooks.render(ctx.definition.role)
@@ -177,7 +199,23 @@ class AgentRuntime:
         store: ExecutionStore,
         cancelled: Callable[[], Awaitable[bool]],
     ) -> AttemptResult:
+        sandbox = self._exec_access(ctx)
+        try:
+            return await self._run_attempt(ctx, store, cancelled, sandbox)
+        finally:
+            if sandbox is not None:
+                await sandbox.close()
+
+    async def _run_attempt(
+        self,
+        ctx: AttemptContext,
+        store: ExecutionStore,
+        cancelled: Callable[[], Awaitable[bool]],
+        sandbox: ExecAccess | None,
+    ) -> AttemptResult:
         allowed = frozenset(ctx.definition.tools) & frozenset(TOOLS)
+        if sandbox is None:
+            allowed -= EXEC_TOOLS  # not even described to the model (09 SC-39)
         specs = llm_tools(allowed)
         built = build_context(
             await self._context_items(ctx),
@@ -200,6 +238,8 @@ class AgentRuntime:
             write_scope=ctx.definition.write_scope,
             other_leases=ctx.other_leases,
             audit=store,
+            sessions=self.sessions,
+            sandbox=sandbox,
         )
         await store.message(
             "system",

@@ -598,7 +598,7 @@ Debug tasks follow the **Canonical Regression-First Policy** (aif-fix). Each att
 - **Run completion.** A run whose final checkpoint has gates completes only after that checkpoint passed. Build plans from the planner get the final gates `compile`, `unit_tests` and `backend_start` unless the planner chose others. Plans whose final checkpoint has no gates complete as before.
 
 **Not yet:**
-- the regression-first evidence refs for debugging reports (they need `exec.*`);
+- the regression-first evidence refs for debugging reports (they need `exec.*` on an isolated sandbox);
 - budget checks between cycles;
 - warm-up of a fresh sandbox per checkpoint, which needs the container runner;
 - the requirements-coverage gate;
@@ -741,7 +741,9 @@ During an active run, runtime errors on checkpoint/final sandboxes feed gate res
 
 **Not yet:**
 - the sandbox-runner service and its client, images, hardening, egress proxy, services, quotas and the reaper (E3.7). The Docker engine on the current development machine does not work, so these must be built and verified on a host or CI runner with Docker;
-- `exec.*` agent tools, which are offered only on isolated sandboxes.
+- `exec.start_service` and `exec.stop_service`, and the runner's log streaming and gzip archive.
+
+Since P3 slice 7, `exec.run` and `exec.logs` exist (04 §8.6). They are offered only on isolated sandboxes, so agents never get them on the local backend.
 
 # Part D — Live preview [P4 basic, P7 complete]
 

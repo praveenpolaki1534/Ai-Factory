@@ -31,7 +31,10 @@ from typing import Any, Literal, Protocol
 from uuid import UUID
 
 from pydantic import ValidationError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from aifp.tools import context_tools, exec_tools
+from aifp.tools.exec_tools import ExecAccess
 from aifp.tools.specs import TOOLS, ToolDef
 from aifp.workspace import files
 from aifp.workspace.files import FileOpError
@@ -103,6 +106,8 @@ class ToolContext:
     write_scope: tuple[str, ...] = ()  # the role's write scope (04 §4.2); empty = leases only
     other_leases: tuple[LeaseHolder, ...] = ()
     audit: AuditSink | None = None
+    sessions: async_sessionmaker[AsyncSession] | None = None  # project memory (context.*)
+    sandbox: ExecAccess | None = None  # an isolated sandbox (exec.*); None on the local backend
     counts: Counter[str] = field(default_factory=Counter)
 
 
@@ -231,6 +236,8 @@ class ToolGateway:
             raw = [data["path"]]
         elif tool.name == "git.diff":
             raw = list(data.get("paths") or [])
+        elif tool.name == "exec.run" and data.get("cwd") not in {None, "", "."}:
+            raw = [data["cwd"]]
         paths = [check_relative(p) for p in raw]
         for path in paths:
             if in_git_dir(path):
@@ -243,6 +250,8 @@ class ToolGateway:
             data["path"] = paths[0]
         elif tool.name == "fs.move":
             data["source"], data["destination"] = paths
+        elif tool.name == "exec.run" and paths:
+            data["cwd"] = paths[0]
         return paths
 
     async def _execute(
@@ -301,5 +310,15 @@ class ToolGateway:
                 ctx.org_id, ctx.project_id, ctx.worktree.branch, data["limit"]
             )
             return {"commits": [asdict(c) for c in commits]}
+        if name.startswith("context."):
+            if ctx.sessions is None:
+                raise FileOpError("unavailable", "project memory is not available to this task")
+            return await context_tools.call(ctx.sessions, ctx.org_id, ctx.project_id, name, data)
+        if name in {"exec.run", "exec.logs"}:
+            if ctx.sandbox is None:
+                raise FileOpError("unavailable", "commands need an isolated sandbox")
+            if name == "exec.run":
+                return await exec_tools.run(ctx.sandbox, data)
+            return await exec_tools.logs(ctx.sandbox, data)
         msg = f"no backend for {name}"
         raise FileOpError("not_implemented", msg)

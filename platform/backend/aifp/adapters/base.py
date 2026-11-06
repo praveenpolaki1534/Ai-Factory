@@ -46,6 +46,7 @@ class TestReport:
 class TechnologyAdapter(Protocol):
     key: str
     health_path: str
+    exec_commands: frozenset[str]  # argv[0] allowlist for agent exec.* tools (09 SC-39)
 
     def detect(self, root: Path) -> bool: ...
 

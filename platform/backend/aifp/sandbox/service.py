@@ -102,6 +102,8 @@ class SandboxService:
         timeout_s: int,
         gate_type: str | None = None,
         gate_scope: str | None = None,
+        cwd: str = ".",
+        agent_execution_id: UUID | None = None,
     ) -> UUID:
         exec_id = uuid7()
         async with (
@@ -111,9 +113,9 @@ class SandboxService:
             await session.execute(
                 text(
                     "INSERT INTO sandbox_execs (id, organization_id, project_id, sandbox_id, "
-                    "run_id, task_id, origin, gate_type, gate_scope, argv, timeout_s) VALUES "
-                    "(:id, :org, :project, :sandbox, :run, :task, :origin, :gate, :scope, :argv, "
-                    ":timeout)"
+                    "run_id, task_id, agent_execution_id, origin, gate_type, gate_scope, argv, "
+                    "cwd, timeout_s) VALUES (:id, :org, :project, :sandbox, :run, :task, :agent, "
+                    ":origin, :gate, :scope, :argv, :cwd, :timeout)"
                 ),
                 {
                     "id": exec_id,
@@ -122,14 +124,27 @@ class SandboxService:
                     "sandbox": ref.id,
                     "run": ref.run_id,
                     "task": ref.task_id,
+                    "agent": agent_execution_id,
                     "origin": origin,
                     "gate": gate_type,
                     "scope": gate_scope,
                     "argv": argv,
+                    "cwd": cwd,
                     "timeout": timeout_s,
                 },
             )
         return exec_id
+
+    async def set_log_ref(self, ref: SandboxRef, exec_id: UUID, log_ref: str) -> None:
+        """Point the exec at its archived full output (08 §C7)."""
+        async with (
+            self.sessions() as session,
+            tenant_transaction(session, user_id=None, org_id=ref.organization_id),
+        ):
+            await session.execute(
+                text("UPDATE sandbox_execs SET log_ref = :log WHERE id = :id"),
+                {"id": exec_id, "log": log_ref},
+            )
 
     async def record_end(self, ref: SandboxRef, exec_id: UUID, result: ExecResult) -> None:
         excerpt = result.output_tail[-EXCERPT_CHARS:]
@@ -167,6 +182,8 @@ class SandboxService:
         gate_type: str | None = None,
         gate_scope: str | None = None,
         env: dict[str, str] | None = None,
+        cwd: str = ".",
+        agent_execution_id: UUID | None = None,
     ) -> tuple[UUID, ExecResult]:
         exec_id = await self.record_start(
             ref,
@@ -175,7 +192,9 @@ class SandboxService:
             timeout_s=timeout_s,
             gate_type=gate_type,
             gate_scope=gate_scope,
+            cwd=cwd,
+            agent_execution_id=agent_execution_id,
         )
-        result = await self.client.exec(ref.workdir, argv, env=env, timeout_s=timeout_s)
+        result = await self.client.exec(ref.workdir, argv, cwd=cwd, env=env, timeout_s=timeout_s)
         await self.record_end(ref, exec_id, result)
         return exec_id, result

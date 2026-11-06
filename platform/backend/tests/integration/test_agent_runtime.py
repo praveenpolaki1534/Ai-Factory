@@ -8,7 +8,7 @@ import asyncio
 import shutil
 import stat
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -42,11 +42,15 @@ from tests.integration.test_registry import seed
 MODELS = ("claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-1")
 
 
+ToolTurn = list[tuple[str, dict[str, Any]]]
+
+
 @dataclass
 class Scripted(FixedUsage):
-    """Answers each model call with the next scripted turn: tool calls or plain text."""
+    """Answers each model call with the next scripted turn: tool calls, plain text, or a function
+    of the request (to use a value from an earlier tool result, such as an ``exec_ref``)."""
 
-    turns: list[list[tuple[str, dict[str, Any]]] | str] = field(default_factory=list)
+    turns: list[ToolTurn | str | Callable[[LLMRequest], ToolTurn]] = field(default_factory=list)
     requests: list[LLMRequest] = field(default_factory=list)
 
     async def call(self, req: LLMRequest) -> LLMResponse:
@@ -54,6 +58,8 @@ class Scripted(FixedUsage):
         self.calls += 1
         await asyncio.sleep(0)
         turn = self.turns.pop(0) if self.turns else "I am done."
+        if callable(turn):
+            turn = turn(req)
         if isinstance(turn, str):
             content: tuple[ContentBlock, ...] = (ContentBlock.of_text(turn),)
             stop = StopReason.END_TURN

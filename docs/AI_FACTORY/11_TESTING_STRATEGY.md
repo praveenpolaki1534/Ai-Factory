@@ -286,6 +286,15 @@ The doubles live in `platform/backend/aifp/llm/testing/`:
     - a bug only the final tests catch inserts a debugging task, which a scripted debugging agent fixes with `fs.apply_patch`; the gates pass on cycle 2 and the run completes;
     - gates that cannot run (no sandbox) fail the run with `mandatory_gate_failed` and no version.
   - `tests/unit/test_orchestrator_core.py` checks that V8 keeps the planner's final gates.
+- Since P3 slice 7:
+  - Unit:
+    - `tests/unit/test_projection.py`: byte-identical renders; the CLI full-plan format with phases; the request verbatim; the DESCRIPTION fallback; optional files.
+    - `tests/unit/test_workspace_tools.py`: the projection is one commit, there is none when nothing changed, only `.ai-factory/` paths are written, and untracked files stay out.
+    - `tests/unit/test_exec_policy.py`: allowed and denied commands (shells, inline code, URLs, credential-like options, installs, paths as argv[0]), the adapter allowlist, and head/tail clipping.
+  - Integration:
+    - `test_checkpoints.py`: the tagged final commit carries the projection; a debugging task appears in the plan file; the version records the memory snapshot.
+    - `test_context_tools.py`: a scripted agent reads spec sections, the closest module summary and filtered decisions, and gets a clear answer when nothing is recorded.
+    - `test_exec_tools.py`: on the local backend `exec.*` is not offered. On an isolated test double, `exec.run` returns the head and tail with a marker, `exec.logs` returns the omitted bytes, policy denials come back as errors, and the sandbox closes with the attempt.
 
 ## 5. Fixtures catalogue (`platform/fixtures/`)
 

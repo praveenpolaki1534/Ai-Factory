@@ -21,9 +21,13 @@ import asyncio
 import os
 import re
 import shutil
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID
+
+from aifp.workspace.paths import check_relative
+from aifp.workspace.projection import COMMIT_MESSAGE, PROJECTION_DIR
 
 GIT_TIMEOUT_S = 120.0
 PROTECTED_TAG = "aif/baseline"
@@ -293,6 +297,45 @@ class WorkspaceService:
         sha = await self.rev_parse(repo, "main")
         assert sha is not None
         return sha
+
+    async def commit_context(
+        self, org_id: UUID, project_id: UUID, run_no: int, files: Mapping[str, bytes]
+    ) -> str | None:
+        """Write the ``.ai-factory/`` projection on the run branch as one commit (14 §10.3).
+
+        The single writer of ``.ai-factory/``: agents are denied it by the path policy. Only the
+        given files are written and staged; anything else in the run worktree is left alone. Returns
+        the new commit, or None when the files already match (rendering is deterministic). Callers
+        hold the project's merge advisory lock, as for merges.
+        """
+        for rel in files:
+            if check_relative(rel).split("/", 1)[0] != PROJECTION_DIR:
+                msg = f"{rel!r} is outside {PROJECTION_DIR}/"
+                raise WorkspaceError(msg)
+        key = (UUID(str(org_id)), UUID(str(project_id)))
+        lock = self._merge_locks.setdefault(key, asyncio.Lock())
+        async with lock:
+            await self.ensure_run_branch(org_id, project_id, run_no)
+            tree = self.run_worktree(org_id, project_id, run_no)
+
+            def write() -> None:
+                for rel, data in sorted(files.items()):
+                    target = tree / rel
+                    if target.is_file() and target.read_bytes() == data:
+                        continue
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(data)
+
+            await asyncio.to_thread(write)
+            paths = sorted(files)
+            await self.git(tree, "add", "--", *paths)
+            code, _, _ = await self.git(
+                tree, "diff", "--cached", "--quiet", "--", *paths, check=False
+            )
+            if code == 0:
+                return None
+            await self.git(tree, "commit", "--quiet", "-m", COMMIT_MESSAGE, "--", *paths)
+            return await self.rev_parse(tree, "HEAD")
 
     # --- history and checkpoints ----------------------------------------------------------------
 

@@ -17,6 +17,8 @@ from aifp.adapters.base import SuiteKind, TestCommand
 class FastAPIAdapter:
     key = "fastapi"
     health_path = "/health"
+    # Executables agents may run through exec.* on an isolated sandbox (09 SC-39).
+    exec_commands = frozenset({"python", "python3", "pytest", "alembic", "ruff", "mypy"})
 
     def detect(self, root: Path) -> bool:
         if (root / "app" / "main.py").is_file():

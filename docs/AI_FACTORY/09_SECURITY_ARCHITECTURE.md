@@ -580,6 +580,17 @@ Resource values come from 00 §3.5 (`2 vCPU, 4 GiB, 512 PIDs`) and may be lowere
 - **`web.research`:** `research` role only; domain allowlist (org-configurable; default: official docs domains of supported frameworks); no credentials; responses pass through SC-38 scanning before entering context.
 - Every tool call is persisted (`agent_messages`) with redacted arguments and an outcome code.
 
+**Implementation status (P3 slice 7).** `aifp/sandbox/policy.py` applies the command rules to `exec.run`:
+- argv[0] is a bare name on the detected adapter's allowlist; before a stack exists, every adapter's list applies;
+- shells, privilege tools, container and network clients, and `git` are always denied;
+- no inline code, no URLs;
+- no credential-like options or `NAME=value` assignments, and no `-u`/`-p`/`-P`/`-H`;
+- no installs: dependencies go through `task.report.deps_requested` and the platform's install steps.
+
+One deliberate narrowing of the CLI's `safeArgv`: the credential pattern is applied to option and variable names, not to plain positional arguments. Without the shell, those are inert, and `pytest tests/test_auth.py` names a file, not a credential.
+
+The tools are offered only on isolated sandboxes. The policy is a guard rail; the sandbox is the boundary.
+
 ### 7.13 LLM-specific defences
 
 **SC-37 Untrusted content handling and instruction hierarchy [P3]**

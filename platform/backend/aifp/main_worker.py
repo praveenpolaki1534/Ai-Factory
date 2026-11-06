@@ -158,9 +158,10 @@ def build_worker(
     sandbox = create_sandbox_client(settings.sandbox_backend)
     if sandbox is not None and not sandbox.isolated:
         log.warning("worker.sandbox_unisolated", backend=settings.sandbox_backend)
-    services["gates"] = GateRunner(
-        app_sessions, SandboxService(app_sessions, sandbox) if sandbox is not None else None
-    )
+    sandboxes = SandboxService(app_sessions, sandbox) if sandbox is not None else None
+    # Gates and agent exec.* share one service; agents get exec.* only when it is isolated.
+    services["sandboxes"] = sandboxes
+    services["gates"] = GateRunner(app_sessions, sandboxes)
     if keyring is not None:
         services["playbooks"] = PlaybookLoader()
         # One gateway per worker process: adapters are cached per credential version and the

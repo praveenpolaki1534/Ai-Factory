@@ -564,8 +564,20 @@ Truncation is always explicit (a `[truncated: …]` marker with a pointer), neve
 **Not yet:**
 - persisting audits as `agent_messages` and `agent.tool_call` events (the agent runtime does this, E3.3);
 - task grants and mode policy in the effective tool set;
-- the remaining tools (`code.*`, `context.*`, `exec.*`, `http.request`, `db.query`, `browser.check`, `web.research`, `doc.read_chunk`);
+- the remaining tools (`code.*`, `context.*`, `exec.*`, `http.request`, `db.query`, `browser.check`, `web.research`, `doc.read_chunk`); slice 7 added some of them, see below;
 - the per-tool timeouts.
+
+**Since P3 slice 7:**
+- **Project memory.** `context.get_spec`, `context.get_architecture` and `context.get_decisions` (`aifp/tools/context_tools.py`) read current project memory in the attempt's tenant (14 §3):
+  - the `unified_spec` sections that mention the given requirement keys, and the keys not found;
+  - the architecture summary, or the closest summarised module of a path;
+  - decisions, filtered by text.
+
+  They read memory until the requirement and architecture tables arrive in P4.
+- **Commands.** `exec.run` and `exec.logs` (`aifp/tools/exec_tools.py`) are offered **only when the attempt has an isolated sandbox** (08 §C12). On the local development backend they are left out of the tool list, so the model never sees them.
+  - `exec.run` checks the 09 SC-39 command policy (`aifp/sandbox/policy.py`) against the stack adapter's allowlist. It opens the attempt's sandbox on first use and closes it with the attempt, writes a `sandbox_execs` row with origin `agent_tool`, and archives the full output to the object store (`log_ref`). The result carries the exit metadata and the head 4 KiB and tail 12 KiB of output with an explicit marker (§8.4). At most 30 calls per attempt.
+  - `exec.logs` reads byte ranges of that archive, for the project's own commands only.
+- **Still not built:** `code.*`, `exec.start_service`, `exec.stop_service`, `http.request`, `db.query`, `browser.check`, `web.research`, `doc.read_chunk`, and the security role's scanner-only command list.
 
 ## 9. Communication
 

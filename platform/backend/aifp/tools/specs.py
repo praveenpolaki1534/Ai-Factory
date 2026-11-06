@@ -1,9 +1,11 @@
 """Tool definitions (04 §8.1): input models, side effects, permissions, limits.
 
-Implemented now: the workspace tools (``fs.*``, ``git.diff``, ``git.log``) and the control tools
-(``task.report``, ``task.request_change``, ``human.ask``) that end or redirect an attempt.
-``code.*``, ``context.*``, ``exec.*``, ``http.request``, ``db.query``, ``browser.check``,
-``web.research`` and ``doc.read_chunk`` arrive with the index, sandbox and research slices.
+Implemented now: the workspace tools (``fs.*``, ``git.diff``, ``git.log``), the project-memory
+tools (``context.*``, 14 §3), ``exec.run`` and ``exec.logs`` (offered only on isolated sandboxes,
+:data:`EXEC_TOOLS`) and the control tools (``task.report``, ``task.request_change``,
+``human.ask``) that end or redirect an attempt. ``code.*``, ``exec.start_service``,
+``exec.stop_service``, ``http.request``, ``db.query``, ``browser.check``, ``web.research`` and
+``doc.read_chunk`` arrive with the index, container-runner and research slices.
 
 Descriptions are stable text: they are part of the cached prompt prefix (07 §3.1).
 """
@@ -11,7 +13,7 @@ Descriptions are stable text: they are part of the cached prompt prefix (07 §3.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -74,6 +76,51 @@ class GitDiffIn(_Input):
 
 class GitLogIn(_Input):
     limit: int = Field(default=20, ge=1, le=100)
+
+
+RequirementKey = Annotated[str, Field(pattern=r"^REQ-[0-9]{3,5}$")]
+
+
+class SpecIn(_Input):
+    requirement_keys: list[RequirementKey] = Field(
+        default_factory=list,
+        max_length=20,
+        description="Only the parts that mention these keys, e.g. REQ-0001. Empty: everything.",
+    )
+
+
+class ArchitectureIn(_Input):
+    module: str | None = Field(
+        default=None,
+        max_length=300,
+        description="A module path such as backend/app/orders, for that module's summary.",
+    )
+
+
+class DecisionsIn(_Input):
+    query: str | None = Field(
+        default=None, max_length=200, description="Only decisions containing this text."
+    )
+    limit: int = Field(default=20, ge=1, le=50)
+
+
+class ExecRunIn(_Input):
+    argv: list[str] = Field(
+        min_length=1,
+        max_length=64,
+        description='Command and arguments, run without a shell, e.g. ["pytest", "-q", "tests"].',
+    )
+    cwd: str = Field(default=".", description="Workspace-relative directory to run in.")
+    timeout_s: int = Field(default=300, ge=1, le=900)
+
+
+class ExecLogsIn(_Input):
+    exec_ref: str = Field(
+        pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        description="The exec_ref of an exec.run result.",
+    )
+    offset: int = Field(default=0, ge=0, description="Byte offset into the full output.")
+    length: int = Field(default=16_384, ge=1, le=16_384)
 
 
 class RequirementStatus(_Input):
@@ -236,6 +283,52 @@ TOOLS: dict[str, ToolDef] = {
             parallel_safe=True,
         ),
         ToolDef(
+            "context.get_spec",
+            "Read the project's unified specification: requirements and their acceptance "
+            "criteria. Pass requirement keys to get only the parts that mention them.",
+            SpecIn,
+            "read",
+            "context.read",
+            parallel_safe=True,
+        ),
+        ToolDef(
+            "context.get_architecture",
+            "Read the project's architecture summary, or one module's summary. Without a module "
+            "it also lists the modules that have summaries.",
+            ArchitectureIn,
+            "read",
+            "context.read",
+            parallel_safe=True,
+        ),
+        ToolDef(
+            "context.get_decisions",
+            "List the project's recorded decisions (ADR-lite), newest identifiers last.",
+            DecisionsIn,
+            "read",
+            "context.read",
+            parallel_safe=True,
+        ),
+        ToolDef(
+            "exec.run",
+            "Run a command in your sandbox, in the workspace, without a shell or network. Returns "
+            "the exit code and the head and tail of the output; page the rest with exec.logs.",
+            ExecRunIn,
+            "exec",
+            "sandbox.exec",
+            timeout_s=900,
+            max_result_bytes=24 * 1024,
+            max_calls=30,
+        ),
+        ToolDef(
+            "exec.logs",
+            "Read a range of the full output of an earlier exec.run.",
+            ExecLogsIn,
+            "read",
+            "sandbox.exec",
+            parallel_safe=True,
+            max_result_bytes=24 * 1024,
+        ),
+        ToolDef(
             "task.report",
             "Finish the task with your report. Ends the attempt.",
             ReportIn,
@@ -259,6 +352,10 @@ TOOLS: dict[str, ToolDef] = {
         ),
     )
 }
+
+
+# Offered only when the attempt has an isolated sandbox (08 §C12): never on the local backend.
+EXEC_TOOLS = frozenset(name for name, tool in TOOLS.items() if tool.permission == "sandbox.exec")
 
 
 def llm_tools(names: frozenset[str] | set[str]) -> tuple[ToolSpec, ...]:

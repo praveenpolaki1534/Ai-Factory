@@ -54,7 +54,7 @@ New versions are appended; `supersedes_id` links to the prior version. Rows are 
 - Identical content and `source_refs` return the current entry unchanged.
 - The database grants enforce append-only use (05 §4.5).
 - `aifp/context/builder.py` maps current entries to context layers per §4. `unified_spec` maps to L5; `task_status` is not context material.
-- Not yet: the writers per kind (§5, P3), the ProjectionWriter, and checkpoint back-filling.
+- Not yet: the writers per kind (§5, P3) and checkpoint back-filling of `checkpoint_id`. The ProjectionWriter (§10) and checkpoint memory snapshots (§11) arrived in P3 slice 7.
 
 ## 3. Sources of truth by question
 
@@ -265,11 +265,25 @@ Master-prompt §8 suggests a file-based layout. In this platform these items liv
 - **Imported repositories that already contain `.ai-factory/`** (projects previously set up with the CLI): on import, those files are read as **user-provided L2/L3 sources**. They are injection-scanned like any untrusted document (09) and stored as memory versions with `source_refs` pointing to the baseline commit. The baseline stays untouched. Later projections overwrite them on the run branch only, and the diff against baseline is visible in the version compare view.
 - Projections are deterministic renderings of memory. Re-rendering the same memory versions yields byte-identical files, so no commit is made when nothing changed.
 
+**Implementation status (P3 slice 7, E3.12).**
+- **Rendering.** `aifp/workspace/projection.py` renders four files in the CLI formats:
+  - `DESCRIPTION.md`, from `project_summary`, or from the project row while there is none;
+  - `ARCHITECTURE.md`;
+  - `RULES.md`;
+  - `plans/<run_no>-<slug>.md`. The request stays verbatim under `## Original Request`. Tasks are grouped into phases by dependency depth, with checkboxes from their status, and tasks inserted during the run (debugging) come last.
+- **Writing.** `WorkspaceService.commit_context` is the single writer. It makes one `chore(ai-factory): update project context` commit on the run branch, stages only the projected files, and makes no commit when they are unchanged.
+- **When.** The `gate_run` job projects before it runs a checkpoint's gates, under the project's merge lock. The validated, tagged commit therefore includes `.ai-factory/`, and the final checkpoint carries it to `main`.
+- **Not yet:**
+  - `ROADMAP.md`, `requirements.md`, `decisions.md` and module summaries;
+  - reading an imported repository's existing `.ai-factory/`;
+  - projecting runs whose final checkpoint has no gates.
+
 ## 11. Versioned memory and checkpoints
 
 - Each `project_versions` checkpoint records a **memory snapshot**: the `(kind, scope_key) → memory id` map in effect at that commit. Index rows don't need snapshots, because they are keyed by content hash and re-derivable from the commit.
 - **Restore checkpoint:** the workspace resets to the checkpoint commit on a new branch (the baseline and later history are preserved; 08). Memory pointers revert to the snapshot. The live index is incrementally re-synced by diffing the current head against the checkpoint commit.
 - **Compare versions:** memory diffs (e.g. decisions added, requirements changed) are shown next to code diffs.
+- Since P3 slice 7, checkpoints fill `project_versions.memory_snapshot` as `"<kind>:<scope_key>" → memory id`. Restore and compare are not built yet.
 
 ## 12. Resumability [P3]
 

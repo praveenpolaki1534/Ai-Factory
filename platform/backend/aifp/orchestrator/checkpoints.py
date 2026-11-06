@@ -10,7 +10,8 @@ every task in ``after`` is done; ``final`` once every task is done. State lives 
   debugging task back into ``pending`` (or ``failed`` when the debugging task did not complete),
   and decides the run: a run whose final checkpoint has gates completes only after it ``passed``
   (08 §B6); any ``failed`` checkpoint fails the run with ``mandatory_gate_failed``.
-- **The job** (:func:`gate_run`) runs the gates on the run worktree's head, then:
+- **The job** (:func:`gate_run`) first commits the ``.ai-factory/`` projection on the run branch
+  (14 §10, nothing when unchanged), runs the gates on the run worktree's head, then:
 
   - all ``pass``/``warn``: an immutable tag ``aif/cp/<run_no>/<name>`` and a ``project_versions``
     row (``integration``, or ``run_final`` for ``final``, which also fast-forwards ``main`` and
@@ -36,6 +37,7 @@ from uuid import UUID
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from aifp.context import memory
 from aifp.core.db import tenant_transaction
 from aifp.core.ids import uuid7
 from aifp.core.logging import get_logger
@@ -44,6 +46,7 @@ from aifp.gates.runner import GateOutcome, GateRunner
 from aifp.jobs import queue
 from aifp.jobs.queue import Job
 from aifp.jobs.worker import Handler, JobContext, PermanentJobError
+from aifp.orchestrator import projection
 from aifp.orchestrator.fingerprint import error_fingerprint
 from aifp.orchestrator.models import ExecutionRun, ExecutionTask
 from aifp.orchestrator.service import emit_run, wake
@@ -144,8 +147,9 @@ async def _version(
     await session.execute(
         text(
             "INSERT INTO project_versions (id, organization_id, project_id, version_no, kind, "
-            "git_ref, commit_sha, run_id, label, gate_summary) VALUES (:id, :org, :project, :no, "
-            ":kind, :ref, :sha, :run, :label, CAST(:gates AS jsonb))"
+            "git_ref, commit_sha, run_id, label, gate_summary, memory_snapshot) VALUES (:id, "
+            ":org, :project, :no, :kind, :ref, :sha, :run, :label, CAST(:gates AS jsonb), "
+            "CAST(:memory AS jsonb))"
         ),
         {
             "id": version_id,
@@ -158,6 +162,8 @@ async def _version(
             "run": run.id,
             "label": label,
             "gates": json.dumps(gate_summary),
+            # The memory versions in effect at this commit (14 §11).
+            "memory": json.dumps(await memory.snapshot(session, run.project_id)),
         },
     )
     await events.emit(
@@ -236,7 +242,10 @@ async def gate_run(job: Job, ctx: JobContext) -> None:
         owned = sorted(
             {p for t in (run.plan or {}).get("tasks", []) for p in t.get("owned_paths", [])}
         )
+        context = await projection.gather(session, run)
 
+    # `.ai-factory/` is projected before the gates, so the validated commit is the tagged one.
+    await projection.write(ctx.app_sessions, workspace, org, run, context)
     head = await workspace.ensure_run_branch(org, project_id, run_no)
     outcomes = await gates.run(
         organization_id=org,

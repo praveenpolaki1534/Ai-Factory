@@ -97,6 +97,16 @@ async def current_of_kinds(
     return list(rows)
 
 
+async def snapshot(session: AsyncSession, project_id: UUID) -> dict[str, str]:
+    """``"<kind>:<scope_key>" → memory id`` of every current entry (14 §11), for checkpoints."""
+    rows = await session.execute(
+        select(ProjectMemory.kind, ProjectMemory.scope_key, ProjectMemory.id)
+        .where(ProjectMemory.project_id == project_id, ProjectMemory.is_current)
+        .order_by(ProjectMemory.kind, ProjectMemory.scope_key)
+    )
+    return {f"{kind}:{scope}": str(entry_id) for kind, scope, entry_id in rows}
+
+
 async def history(
     session: AsyncSession, project_id: UUID, kind: MemoryKind, scope_key: str = ""
 ) -> list[ProjectMemory]:

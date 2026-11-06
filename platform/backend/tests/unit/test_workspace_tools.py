@@ -285,6 +285,34 @@ async def test_conflicting_merge_is_aborted_and_hooks_never_run(
     assert status == ""  # aborted cleanly
 
 
+async def test_context_projection_is_one_commit_and_only_when_changed(
+    workspace: WorkspaceService,
+) -> None:
+    await workspace.ensure_run_branch(ORG, PROJECT, 4)
+    run_tree = workspace.run_worktree(ORG, PROJECT, 4)
+    (run_tree / "leftover.txt").write_bytes(b"from a gate\n")  # untracked; must not be committed
+    files_v1 = {
+        ".ai-factory/DESCRIPTION.md": b"# Items\n",
+        ".ai-factory/plans/4-items.md": b"- [ ] Task 1: Scaffold\n",
+    }
+    sha = await workspace.commit_context(ORG, PROJECT, 4, files_v1)
+    assert sha is not None
+    log = await workspace.log(ORG, PROJECT, "aif/run/4", 1)
+    assert (log[0].subject, log[0].author) == (
+        "chore(ai-factory): update project context",
+        "AI Factory",
+    )
+    _, shown, _ = await workspace.git(run_tree, "show", "--name-only", "--format=", "HEAD")
+    assert shown.split() == [".ai-factory/DESCRIPTION.md", ".ai-factory/plans/4-items.md"]
+    assert await workspace.commit_context(ORG, PROJECT, 4, files_v1) is None  # unchanged
+    files_v2 = {**files_v1, ".ai-factory/plans/4-items.md": b"- [x] Task 1: Scaffold\n"}
+    assert await workspace.commit_context(ORG, PROJECT, 4, files_v2) not in {None, sha}
+    with pytest.raises(WorkspaceError, match="outside"):
+        await workspace.commit_context(ORG, PROJECT, 4, {"app/main.py": b"x"})
+    _, status, _ = await workspace.git(run_tree, "status", "--porcelain")
+    assert status.strip() == "?? leftover.txt"
+
+
 # --- gateway --------------------------------------------------------------------------------
 
 

@@ -63,6 +63,10 @@ class ObjectStore(Protocol):
         """The first ``max_bytes`` of an object (all of it when shorter)."""
         ...
 
+    async def read_range(self, key: str, offset: int, length: int) -> tuple[bytes, int]:
+        """Up to ``length`` bytes from ``offset``, and the object's total size."""
+        ...
+
     async def presigned_download_url(
         self, key: str, *, filename: str, content_type: str, ttl_s: int
     ) -> str | None:
@@ -118,6 +122,20 @@ class LocalObjectStore:
         def read() -> bytes:
             with path.open("rb") as handle:
                 return handle.read(max(0, max_bytes))
+
+        try:
+            return await asyncio.to_thread(read)
+        except OSError as exc:
+            raise ObjectStoreError(f"read failed: {type(exc).__name__}") from exc
+
+    async def read_range(self, key: str, offset: int, length: int) -> tuple[bytes, int]:
+        path = self._path(key)
+
+        def read() -> tuple[bytes, int]:
+            with path.open("rb") as handle:
+                size = os.fstat(handle.fileno()).st_size
+                handle.seek(max(0, offset))
+                return handle.read(max(0, length)), size
 
         try:
             return await asyncio.to_thread(read)
@@ -194,6 +212,25 @@ class S3ObjectStore:
                 Bucket=self.bucket, Key=key, Range=f"bytes=0-{max_bytes - 1}"
             )
             return response["Body"].read(max_bytes)
+
+        try:
+            return await asyncio.to_thread(read)
+        except Exception as exc:
+            raise ObjectStoreError(f"read failed: {type(exc).__name__}") from exc
+
+    async def read_range(self, key: str, offset: int, length: int) -> tuple[bytes, int]:
+        validate_key(key)
+
+        def read() -> tuple[bytes, int]:
+            size = int(self.client.head_object(Bucket=self.bucket, Key=key)["ContentLength"])
+            start = max(0, offset)
+            if length <= 0 or start >= size:
+                return b"", size  # S3 answers 416 for a range past the end
+            end = min(size, start + length) - 1
+            response = self.client.get_object(
+                Bucket=self.bucket, Key=key, Range=f"bytes={start}-{end}"
+            )
+            return response["Body"].read(end - start + 1), size
 
         try:
             return await asyncio.to_thread(read)

@@ -1,0 +1,174 @@
+"""``exec.run`` and ``exec.logs`` (04 §8.4, 08 §C7, 09 SC-39).
+
+Offered only when the attempt has an **isolated** sandbox (08 §C12): the agent runtime leaves them
+out of the tool list on the local development backend, so the model never sees them there.
+
+- ``exec.run`` checks the command policy (:mod:`aifp.sandbox.policy`, argv[0] against the stack
+  adapter's allowlist), opens the attempt's sandbox on first use, runs the command with a
+  ``sandbox_execs`` evidence row (origin ``agent_tool``), archives the full output to the object
+  store (``log_ref``) and returns the exit metadata with the head 4 KiB and tail 12 KiB of output.
+- ``exec.logs`` pages through that archive by byte range; commands of other projects are not
+  visible (the row must belong to this project, and RLS scopes it to the tenant).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import text
+
+from aifp.adapters import exec_commands
+from aifp.core.db import tenant_transaction
+from aifp.core.objectstore import ObjectStore, project_key
+from aifp.sandbox.client import ExecResult
+from aifp.sandbox.policy import CommandDeniedError, check
+from aifp.sandbox.service import SandboxRef, SandboxService
+from aifp.workspace.files import FileOpError
+
+HEAD_BYTES = 4 * 1024
+TAIL_BYTES = 12 * 1024
+
+
+@dataclass
+class ExecAccess:
+    """One attempt's sandbox, opened lazily on the first command and closed with the attempt."""
+
+    sandboxes: SandboxService
+    store: ObjectStore | None
+    organization_id: UUID
+    project_id: UUID
+    run_id: UUID | None
+    task_id: UUID | None
+    agent_execution_id: UUID | None
+    workdir: Path
+    ref: SandboxRef | None = None
+
+    async def sandbox(self) -> SandboxRef:
+        if self.ref is None:
+            self.ref = await self.sandboxes.open(
+                organization_id=self.organization_id,
+                project_id=self.project_id,
+                workdir=self.workdir,
+                kind="task",
+                run_id=self.run_id,
+                task_id=self.task_id,
+                agent_execution_id=self.agent_execution_id,
+            )
+        return self.ref
+
+    async def close(self) -> None:
+        if self.ref is not None:
+            ref, self.ref = self.ref, None
+            await self.sandboxes.close(ref)
+
+
+def combined(result: ExecResult) -> bytes:
+    out = result.stdout.encode("utf-8", "replace")
+    if result.stderr:
+        out += b"\n--- stderr ---\n" + result.stderr.encode("utf-8", "replace")
+    return out
+
+
+def clip(output: bytes) -> str:
+    """Head + tail with an explicit marker (04 §8.4); never a silent cut."""
+    if len(output) <= HEAD_BYTES + TAIL_BYTES:
+        return output.decode("utf-8", "replace")
+    omitted = len(output) - HEAD_BYTES - TAIL_BYTES
+    marker = (
+        f"\n[truncated: {omitted} bytes omitted; read them with exec.logs "
+        f"offset={HEAD_BYTES} length=16384]\n"
+    )
+    head = output[:HEAD_BYTES].decode("utf-8", "ignore")
+    tail = output[-TAIL_BYTES:].decode("utf-8", "ignore")
+    return head + marker + tail
+
+
+async def _archive(access: ExecAccess, ref: SandboxRef, exec_id: UUID, output: bytes) -> str | None:
+    if access.store is None:
+        return None
+    key = project_key(access.organization_id, access.project_id, "exec-logs", f"{exec_id}.log")
+
+    def spill() -> Path:
+        with tempfile.NamedTemporaryFile(prefix="aifp-exec-", suffix=".log", delete=False) as fh:
+            fh.write(output)
+            return Path(fh.name)
+
+    path = await asyncio.to_thread(spill)
+    try:
+        await access.store.put_file(key, path, content_type="text/plain; charset=utf-8")
+    finally:
+        await asyncio.to_thread(path.unlink, missing_ok=True)
+    await access.sandboxes.set_log_ref(ref, exec_id, key)
+    return key
+
+
+async def run(access: ExecAccess, data: dict[str, Any]) -> dict[str, Any]:
+    argv = [str(a) for a in data["argv"]]
+    cwd = str(data.get("cwd") or ".")
+    try:
+        check(argv, exec_commands(access.workdir))
+    except CommandDeniedError as exc:
+        raise FileOpError("command_denied", str(exc)) from exc
+    ref = await access.sandbox()
+    exec_id, result = await access.sandboxes.exec(
+        ref,
+        argv,
+        origin="agent_tool",
+        timeout_s=int(data["timeout_s"]),
+        cwd=cwd,
+        agent_execution_id=access.agent_execution_id,
+    )
+    output = combined(result)
+    archived = await _archive(access, ref, exec_id, output)
+    return {
+        "exec_ref": str(exec_id),
+        "status": result.status,
+        "exit_code": result.exit_code,
+        "duration_ms": result.duration_ms,
+        "output": clip(output),
+        "output_bytes": len(output),
+        "capture_truncated": result.output_truncated,
+        "archived": archived is not None,
+    }
+
+
+async def logs(access: ExecAccess, data: dict[str, Any]) -> dict[str, Any]:
+    exec_id = UUID(str(data["exec_ref"]))
+    offset, length = int(data["offset"]), int(data["length"])
+    async with (
+        access.sandboxes.sessions() as session,
+        tenant_transaction(session, user_id=None, org_id=access.organization_id),
+    ):
+        row = (
+            await session.execute(
+                text(
+                    "SELECT log_ref, output_excerpt FROM sandbox_execs "
+                    "WHERE id = :id AND project_id = :project"
+                ),
+                {"id": exec_id, "project": access.project_id},
+            )
+        ).first()
+    if row is None:
+        raise FileOpError("not_found", "no command with that exec_ref in this project")
+    log_ref, excerpt = row
+    if log_ref is None or access.store is None:
+        return {
+            "exec_ref": str(exec_id),
+            "archived": False,
+            "excerpt": excerpt or "",
+            "message": "the full output was not archived; this is its end",
+        }
+    chunk, size = await access.store.read_range(str(log_ref), offset, length)
+    end = offset + len(chunk)
+    return {
+        "exec_ref": str(exec_id),
+        "offset": offset,
+        "content": chunk.decode("utf-8", "replace"),
+        "total_bytes": size,
+        "next_offset": end if end < size else None,
+    }

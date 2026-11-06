@@ -623,7 +623,12 @@ async def task_execute(job: Job, ctx: JobContext) -> None:
             sessions=ctx.app_sessions,
             system_sessions=ctx.system_sessions,
             runtime=AgentRuntime(
-                sessions=ctx.app_sessions, llm=gateway, workspace=workspace, playbooks=playbooks
+                sessions=ctx.app_sessions,
+                llm=gateway,
+                workspace=workspace,
+                playbooks=playbooks,
+                sandboxes=ctx.services.get("sandboxes"),
+                object_store=ctx.services.get("object_store"),
             ),
             workspace=workspace,
             gates=ctx.services.get("gates"),
