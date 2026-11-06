@@ -445,10 +445,13 @@ async def run_attempt(ctx: AttemptContext) -> AttemptResult:
                        "required": ["ecosystem", "name", "version_spec", "dev"],
                        "properties": { "ecosystem": {"enum": ["npm","pypi","composer","nuget","maven"]},
                                        "name": {"type":"string"}, "version_spec": {"type":"string"}, "dev": {"type":"boolean"} } } },
+    "learnings":     { "type": "array", "items": { "type": "string", "maxLength": 300 }, "maxItems": 5 },
     "role_payload":  { "type": "object" }
   }
 }
 ```
+
+`learnings` feeds the role's `agent_note` memory (14 §9.2). It was added in P3 slice 8; the field is optional.
 
 Validation beyond the schema (performed by code):
 - every `self_checks[].exec_ref` must exist in `sandbox_execs` for **this** agent execution. The `exit_code` is read from the record, never from the report;

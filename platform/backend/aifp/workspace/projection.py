@@ -8,6 +8,7 @@ with ``/aif-implement`` and the other ``/aif-*`` skills:
   (the ``/aif`` layout: title, Overview, Tech Stack);
 - ``ARCHITECTURE.md`` from ``architecture_summary`` memory, when the architect has written one;
 - ``RULES.md`` from ``convention`` memory (the ``/aif-rules`` layout);
+- ``decisions.md`` from ``decision`` memory (a platform file the CLI ignores, 14 §9.1);
 - ``plans/<run_no>-<slug>.md``: the run plan in the CLI full-plan format, with the request
   verbatim under ``## Original Request``, tasks with ``(depends on …)`` and checkboxes from the
   task status.
@@ -18,6 +19,7 @@ makes no commit (14 §10.3). Nothing here reads the clock, the database or the f
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -50,6 +52,7 @@ class ProjectionInput:
     project_summary: str | None = None
     architecture_summary: str | None = None
     conventions: tuple[tuple[str, str], ...] = ()  # (scope_key, content), sorted by scope
+    decisions: tuple[tuple[str, str], ...] = ()  # (D-NNNN, content), sorted by id
     original_request: str | None = None
     tasks: tuple[PlanTask, ...] = ()
 
@@ -103,6 +106,46 @@ def rules(inp: ProjectionInput) -> str:
         if scope not in {"", "project"}:
             lines += ["", f"### {scope}"]
         lines += ["", body]
+    return _md("\n".join(lines))
+
+
+def _record(content: str) -> dict[str, Any] | None:
+    try:
+        value = json.loads(content)
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def decisions(inp: ProjectionInput) -> str:
+    lines = [
+        "# Decisions",
+        "",
+        "> Decisions and assumptions recorded while building this project (ADR-lite).",
+    ]
+    for scope, content in inp.decisions:
+        record = _record(content)
+        if record is None:
+            lines += ["", f"## {scope}", "", content.strip()]
+            continue
+        lines += ["", f"## {scope}: {record.get('title', '')}", ""]
+        lines.append(f"- Status: {record.get('status', 'accepted')}")
+        lines.append(f"- Decision: {record.get('decision', '')}")
+        if record.get("context"):
+            lines.append(f"- Context: {record['context']}")
+        origin = f"{record.get('proposed_by', '')}"
+        if record.get("task"):
+            origin += f" (task {record['task']}, run {record.get('run_no', '?')})"
+        lines.append(f"- Proposed by: {origin}")
+        for label, key in (
+            ("Supersedes", "supersedes"),
+            ("Superseded by", "superseded_by"),
+            ("Conflicts with", "conflicts_with"),
+        ):
+            if record.get(key):
+                lines.append(f"- {label}: {record[key]}")
+        if record.get("assumption"):
+            lines.append("- Assumption: yes")
     return _md("\n".join(lines))
 
 
@@ -183,6 +226,8 @@ def render(inp: ProjectionInput) -> dict[str, bytes]:
         )
     if any(content.strip() for _, content in inp.conventions):
         files[f"{PROJECTION_DIR}/RULES.md"] = rules(inp)
+    if inp.decisions:
+        files[f"{PROJECTION_DIR}/decisions.md"] = decisions(inp)
     if inp.tasks:
         files[plan_path(inp)] = plan(inp)
     return {path: text.encode("utf-8") for path, text in sorted(files.items())}

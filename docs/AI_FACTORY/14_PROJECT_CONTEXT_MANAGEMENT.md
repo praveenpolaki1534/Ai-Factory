@@ -54,7 +54,9 @@ New versions are appended; `supersedes_id` links to the prior version. Rows are 
 - Identical content and `source_refs` return the current entry unchanged.
 - The database grants enforce append-only use (05 §4.5).
 - `aifp/context/builder.py` maps current entries to context layers per §4. `unified_spec` maps to L5; `task_status` is not context material.
-- Not yet: the writers per kind (§5, P3) and checkpoint back-filling of `checkpoint_id`. The ProjectionWriter (§10) and checkpoint memory snapshots (§11) arrived in P3 slice 7.
+- The ProjectionWriter (§10) and checkpoint memory snapshots (§11) arrived in P3 slice 7.
+- The writers for `execution_summary`, `decision`, `agent_note` and `known_issue` arrived in P3 slice 8 (§5).
+- Not yet: the other writers (`project_summary`, `architecture_summary`, `module_summary` need their producing tasks) and checkpoint back-filling of `checkpoint_id`.
 
 ## 3. Sources of truth by question
 
@@ -99,6 +101,12 @@ Rules:
 - **Nothing summarizes the repository wholesale after a task.** Only files changed by the task's commit enter the invalidation pipeline. Most invalidations are cleared lazily.
 - Summaries record their inputs' hashes in `source_refs`, so staleness is computable without an LLM.
 - A stale summary is never presented as current. The ContextBuilder labels it `(summary of <path>@<older commit>; file changed since)` or prefers an excerpt.
+
+**Implementation status (P3 slice 8).** `aifp/context/writers.py` holds deterministic templates; none of them calls an LLM.
+- **Execution summary** (`task:<task_id>`). Written when a task completes, in the same step as its report artifact. It records the summary, the files changed, the merged commit, the gates that passed, decision ids and follow-ups.
+- **Known issue** (`checkpoint:<name>`). Opened by the `gate_run` job when a checkpoint's gates fail or cannot run. When the checkpoint passes, a new version marks it `resolved` with the commit, written before the checkpoint's memory snapshot.
+- **Concurrency.** Writers that number or merge entries take the project's `memory:<project>` advisory lock, so concurrent task completions cannot collide.
+- **Not yet:** issues for tasks that end blocked or failed, and the file and module summary pipeline (§7, P5).
 
 ## 6. Unified specification from multiple documents [P4]
 
@@ -228,6 +236,19 @@ The pattern is the same as the CLI's QA `agent-context.md` / `agent-history.md`:
 - At most 50 notes per role per project; least-recently-used notes are pruned. Notes are included in L2 for that role.
 - Notes are project-scoped. They never cross projects. (Cross-project learning is a P10 proposal with explicit opt-in, modelled on the CLI's `aif-transfer` anonymization rules.)
 
+**Implementation status (P3 slice 8).**
+- **Decisions.**
+  - `task.report.decisions` become `D-NNNN` records, stored as canonical JSON in the §9.1 shape. Repeats of a recorded decision are not stored again.
+  - The architect's decisions are accepted. When one has the title of an accepted decision but a different choice, it supersedes that decision, which gets a new version marked `superseded`.
+  - Another role's decision is accepted by the orchestrator, unless an accepted decision has the same title and a different choice. Then it stays `proposed`, with `conflicts_with`.
+  - L3 carries a decision index (ids, titles, status); bodies are read with `context.get_decisions`. The decisions are projected to `.ai-factory/decisions.md`.
+  - Not yet: semantic contradiction checks beyond equal titles, user acceptance at plan approval, and decision bodies retrieved into L5.
+- **Notes.**
+  - `task.report.learnings` (04 §7.5) merge into the role's note list, at most 50 per role. A repeated note moves to the end, and the oldest are pruned.
+  - Notes carrying secret material are dropped: the log redaction patterns, plus `NAME=value` with a sensitive name.
+  - L2 carries only the attempt's own role's notes.
+  - The "non-speculative, with evidence" rule is asked of agents in the field description; code does not check it yet.
+
 ## 10. `.ai-factory/` workspace projection (ADR-015)
 
 ### 10.1 Files
@@ -274,7 +295,7 @@ Master-prompt §8 suggests a file-based layout. In this platform these items liv
 - **Writing.** `WorkspaceService.commit_context` is the single writer. It makes one `chore(ai-factory): update project context` commit on the run branch, stages only the projected files, and makes no commit when they are unchanged.
 - **When.** The `gate_run` job projects before it runs a checkpoint's gates, under the project's merge lock. The validated, tagged commit therefore includes `.ai-factory/`, and the final checkpoint carries it to `main`.
 - **Not yet:**
-  - `ROADMAP.md`, `requirements.md`, `decisions.md` and module summaries;
+  - `ROADMAP.md`, `requirements.md` and module summaries (`decisions.md` arrived in P3 slice 8);
   - reading an imported repository's existing `.ai-factory/`;
   - projecting runs whose final checkpoint has no gates.
 
@@ -304,6 +325,13 @@ Run and task states, the DAG and leases (08); every agent turn (`agent_messages`
 | **Workspace volume loss** (disaster) | DB + object store | The workspace is restored from the last checkpoint's git bundle, archived to the object store at every checkpoint. Work after that checkpoint is re-planned from DB state. RPO = last checkpoint. |
 
 **"Agents understand what was previously implemented"**: on any resume, the plan's completed tasks, their execution summaries, current gate states and open known issues are in L6 for each new attempt. The plan projection shows the same state to humans. This implements **AS-07** / **TS-N**.
+
+**Implementation status (P3 slice 8).** Every attempt's L6 carries:
+- the execution summaries of the tasks it depends on. A task inserted during the run (debugging) has no planned dependencies, so it gets the summaries of the run's completed tasks instead;
+- the project's open known issues;
+- the last failure on a retry.
+
+Not yet: the digest of an interrupted attempt (turns, `wip` diff) and the previous attempt's context-manifest drops.
 
 ## 13. Multi-project isolation
 

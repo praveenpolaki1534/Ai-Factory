@@ -295,6 +295,13 @@ The doubles live in `platform/backend/aifp/llm/testing/`:
     - `test_checkpoints.py`: the tagged final commit carries the projection; a debugging task appears in the plan file; the version records the memory snapshot.
     - `test_context_tools.py`: a scripted agent reads spec sections, the closest module summary and filtered decisions, and gets a clear answer when nothing is recorded.
     - `test_exec_tools.py`: on the local backend `exec.*` is not offered. On an isolated test double, `exec.run` returns the head and tail with a marker, `exec.logs` returns the omitted bytes, policy denials come back as errors, and the sandbox closes with the attempt.
+- Since P3 slice 8:
+  - `tests/unit/test_memory_writers.py`: the execution-summary template, secret screening of notes, the decision index line, the open and resolved issue states, and `decisions.md`.
+  - `tests/integration/test_project_memory.py`:
+    - two dependent tasks: the second one's first model call contains the first one's summary (L6), the decision index (L3) and its role's notes (L2), and never a rejected secret;
+    - repeated and conflicting decisions;
+    - architect supersession and the 50-note cap.
+  - `test_checkpoints.py`: a failed final checkpoint opens a known issue; the debugging agent sees it with the run's summaries; the pass resolves it.
 
 ## 5. Fixtures catalogue (`platform/fixtures/`)
 

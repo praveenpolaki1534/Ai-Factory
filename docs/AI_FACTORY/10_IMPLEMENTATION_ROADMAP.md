@@ -361,6 +361,14 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - `context.get_spec`, `context.get_architecture` and `context.get_decisions` over project memory;
     - `exec.run` and `exec.logs`, with the 09 SC-39 command policy, evidence rows and archived output. They are offered only on isolated sandboxes (08 §C12), so they become usable with the container runner.
   - **Not in this slice:** `code.*` (it needs the index, P5), `exec.start_service`, `exec.stop_service` and the container runner (E3.7), and the remaining projection files.
+- **Status, slice 8 of P3, "project memory during a run" (14 §5, §9, §12):**
+  - **Done:**
+    - execution summaries from task reports;
+    - ADR-lite decisions with repeats, conflicts and architect supersession, projected to `decisions.md`;
+    - role notes from `task.report.learnings`, screened for secrets and capped at 50;
+    - known issues opened and resolved by checkpoints;
+    - each attempt's context now carries its role's notes (L2), a decision index (L3), and its upstream summaries and open issues (L6). Agents see what was already built and what is broken (AS-07).
+  - **Not in this slice:** the interrupted-attempt digest, issues for blocked tasks, and summaries produced by LLM tasks (project, architecture and module summaries).
 
 ---
 

@@ -161,6 +161,12 @@ class ReportIn(_Input):
     blockers: list[str] = Field(default_factory=list)
     follow_ups: list[str] = Field(default_factory=list)
     deps_requested: list[DependencyRequest] = Field(default_factory=list)
+    learnings: list[Annotated[str, Field(max_length=300)]] = Field(
+        default_factory=list,
+        max_length=5,
+        description="Reusable facts for your role on this project, with evidence (a command or "
+        "a file). No secrets.",
+    )
     role_payload: dict[str, Any] = Field(default_factory=dict)
 
 

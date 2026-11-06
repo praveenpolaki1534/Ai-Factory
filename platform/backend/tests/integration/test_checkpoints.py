@@ -58,6 +58,16 @@ def snapshot(value: Any) -> Any:
     return json.loads(value) if isinstance(value, str) else value
 
 
+async def known_issue(w: World) -> dict[str, Any]:
+    [row] = await owner_sql(
+        w.owner_url,
+        "SELECT content FROM project_memory WHERE kind = 'known_issue' AND is_current "
+        "AND scope_key = 'checkpoint:final'",
+    )
+    value: dict[str, Any] = json.loads(row[0])
+    return value
+
+
 async def run_row(w: World) -> ExecutionRun:
     async with w.sessions() as s, tenant_transaction(s, user_id=None, org_id=w.org):
         return await service.get_run(s, w.project, w.run_id)
@@ -118,7 +128,10 @@ async def test_final_checkpoint_passes_tags_and_completes(world: World) -> None:
         "SELECT kind, git_ref, commit_sha, version_no, memory_snapshot FROM project_versions",
     )
     assert tuple(version[:4]) == ("run_final", "aif/cp/1/final", head, 1)
-    assert snapshot(version[4]) == {"project_summary:": str(summary.id)}  # 14 §11
+    memory_map = snapshot(version[4])  # 14 §11: the memory versions in effect at the commit
+    service_id = (await w.task("service")).id
+    assert set(memory_map) == {"project_summary:", f"execution_summary:task:{service_id}"}
+    assert memory_map["project_summary:"] == str(summary.id)
 
     # The validated, tagged commit carries the `.ai-factory/` projection (14 §10, E3.12).
     assert await show(w, f"{head}:.ai-factory/DESCRIPTION.md") == "# Shop\n\nShop sells things.\n"
@@ -164,8 +177,10 @@ async def test_failing_final_gate_is_fixed_by_a_debugging_task(world: World) -> 
     )  # fmt: skip
     assert debug.owned_paths == ["app/**", "tests/**"]
     assert "test_create_and_list" in debug.spec["goal"]
+    assert (await known_issue(w))["status"] == "open"  # 14 §5
 
     await w.tick()  # dispatches the debugging task
+    first_debug_call = len(w.provider.requests)
     w.provider.turns = [
         [
             (
@@ -195,10 +210,17 @@ async def test_failing_final_gate_is_fixed_by_a_debugging_task(world: World) -> 
     ]
     assert await w.execute("debug-final-1") is Outcome.REPORTED
     assert (await w.task("debug-final-1")).status == "completed"
+    # The debugging agent saw what was built and what is broken (14 §4 L6, §12).
+    request = w.provider.requests[first_debug_call]
+    seen = "\n".join(b.text or "" for b in (*request.system, *request.messages[0].content))
+    assert "### service: service" in seen
+    assert "checkpoint final failed: unit_tests" in seen
 
     await w.tick()  # the debugging task finished: the final checkpoint runs again
     state = await run_final_gates(w, w.executor.gates)
     assert state["status"] == "passed"
+    issue = await known_issue(w)
+    assert (issue["status"], issue["resolved_commit"]) == ("resolved", state["commit"])
     plan_md = await show(w, f"{state['commit']}:.ai-factory/plans/1-plan.md")
     assert plan_md.endswith(
         "### Phase 2: Fixes from checkpoint validation\n"

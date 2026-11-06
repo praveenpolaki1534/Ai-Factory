@@ -23,6 +23,9 @@ every task in ``after`` is done; ``final`` once every task is done. State lives 
     gate evidence and wait for it (08 §B5);
   - ``error``: the job retries under the infrastructure policy.
 
+  A failure (``fail`` or ``not_run``) opens a ``known_issue`` (``checkpoint:<name>``) in project
+  memory; the checkpoint's next pass resolves it (14 §5), so later attempts see what is broken.
+
 Plans with gate-less checkpoints complete as before; the planner gives build plans default final
 gates (``compile``, ``unit_tests``, ``backend_start``).
 """
@@ -37,7 +40,7 @@ from uuid import UUID
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from aifp.context import memory
+from aifp.context import memory, writers
 from aifp.core.db import tenant_transaction
 from aifp.core.ids import uuid7
 from aifp.core.logging import get_logger
@@ -291,8 +294,11 @@ async def gate_run(job: Job, ctx: JobContext) -> None:
             return
         state["gates"] = summary
         state["commit"] = head
+        await writers.lock(session, run.project_id)  # known issues (14 §5)
+        issue = writers.IssueScope(run.organization_id, run.project_id, name, run_no)
         if not failed and not not_run:
             final = name == "final"
+            await writers.resolve_issue(session, issue, commit=head)  # before the snapshot
             version = await _version(
                 session,
                 run,
@@ -313,8 +319,19 @@ async def gate_run(job: Job, ctx: JobContext) -> None:
         elif not_run and not failed:
             reasons = "; ".join(f"{o.gate_type}: {o.reason}" for o in not_run)
             state.update(status="failed", reason=f"mandatory gates not run ({reasons})")
+            await writers.open_issue(
+                session, issue, summary=state["reason"], gates=summary, commit=head
+            )
         else:
             blockers = [b.get("summary", "") for o in failed for b in o.blockers]
+            await writers.open_issue(
+                session,
+                issue,
+                summary=f"checkpoint {name} failed: {', '.join(o.gate_type for o in failed)}",
+                gates=summary,
+                blockers=blockers,
+                commit=head,
+            )
             fingerprint = error_fingerprint(
                 "checkpoint_failed",
                 blockers[0] if blockers else failed[0].gate_type,

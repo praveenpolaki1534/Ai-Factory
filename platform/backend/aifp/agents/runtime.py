@@ -26,12 +26,13 @@ from enum import StrEnum
 from typing import Any, Literal
 from uuid import UUID
 
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from aifp.agents.definitions import AgentDef
 from aifp.agents.playbooks import PlaybookLoader
 from aifp.agents.store import ExecutionStore
-from aifp.context import memory
+from aifp.context import memory, writers
 from aifp.context.builder import ContextItem, build_context, memory_item
 from aifp.context.memory import MemoryKind
 from aifp.core.db import tenant_transaction
@@ -60,7 +61,31 @@ MAX_OUTPUT_TOKENS = 16_000
 NO_TOOL_NUDGE = "Submit your result by calling task.report."
 TRUNCATED_NUDGE = "Your output was cut off. Continue concisely; submit with task.report."
 L2_KINDS = (MemoryKind.PROJECT_SUMMARY, MemoryKind.CONVENTION, MemoryKind.GLOSSARY)
-L3_KINDS = (MemoryKind.ARCHITECTURE_SUMMARY, MemoryKind.DECISION)
+L3_KINDS = (MemoryKind.ARCHITECTURE_SUMMARY,)  # decisions enter L3 as an index (14 §4)
+
+
+async def _upstream(session: AsyncSession, ctx: AttemptContext) -> list[UUID]:
+    """Tasks whose execution summaries this attempt should see (14 §4 L6, §12): the ones it
+    depends on, or, for a task inserted during the run (debugging), the run's completed tasks."""
+    rows = await session.execute(
+        text("SELECT depends_on_task_id FROM task_dependencies WHERE task_id = :t"),
+        {"t": ctx.task_id},
+    )
+    upstream = [row[0] for row in rows]
+    if upstream:
+        return upstream
+    cause = await session.scalar(
+        text("SELECT inserted_cause FROM execution_tasks WHERE id = :t"), {"t": ctx.task_id}
+    )
+    if cause in {None, "plan"}:
+        return []
+    rows = await session.execute(
+        text(
+            "SELECT id FROM execution_tasks WHERE run_id = :r AND status = 'completed' AND id <> :t"
+        ),
+        {"r": ctx.run_id, "t": ctx.task_id},
+    )
+    return [row[0] for row in rows]
 
 
 class Outcome(StrEnum):
@@ -179,6 +204,8 @@ class AgentRuntime:
         )
 
     async def _context_items(self, ctx: AttemptContext) -> list[ContextItem]:
+        """L1 playbook; L2 project memory and this role's notes; L3 architecture and the decision
+        index; L5 the task; L6 what earlier tasks did, open known issues and the last failure."""
         playbook = self.playbooks.render(ctx.definition.role)
         items = [ContextItem.of("L1", f"playbook:{ctx.definition.role}", playbook.text)]
         async with (
@@ -186,8 +213,40 @@ class AgentRuntime:
             tenant_transaction(session, user_id=None, org_id=ctx.organization_id),
         ):
             entries = await memory.current_of_kinds(session, ctx.project_id, (*L2_KINDS, *L3_KINDS))
+            note = await memory.current(
+                session, ctx.project_id, MemoryKind.AGENT_NOTE, ctx.definition.role
+            )
+            decisions = await memory.current_of_kinds(
+                session, ctx.project_id, (MemoryKind.DECISION,)
+            )
+            summaries = await memory.current_in(
+                session,
+                ctx.project_id,
+                MemoryKind.EXECUTION_SUMMARY,
+                [f"task:{t}" for t in await _upstream(session, ctx)],
+            )
+            issues = await memory.current_of_kinds(
+                session, ctx.project_id, (MemoryKind.KNOWN_ISSUE,)
+            )
         items += [memory_item(entry) for entry in entries]
+        if note is not None:
+            items.append(memory_item(note, priority=0.6))
+        if decisions:
+            index = "\n".join(
+                f"- {writers.decision_line(d.scope_key, d.content)}" for d in decisions
+            )
+            items.append(
+                ContextItem.of(
+                    "L3",
+                    "decision_index",
+                    "Recorded decisions (read one with context.get_decisions):\n" + index,
+                    source_ref="project_memory/decision",
+                    priority=0.6,
+                )
+            )
         items.append(ContextItem.of("L5", f"task:{ctx.task_key}", task_text(ctx), required=True))
+        items += [memory_item(s, priority=0.7) for s in summaries]  # what is already built (§12)
+        items += [memory_item(i, priority=0.8) for i in issues if writers.is_open(i.content)]
         if ctx.last_error:
             digest = canonical_json({"previous_attempt_failure": ctx.last_error})
             items.append(ContextItem.of("L6", "failure_digest", digest, priority=0.9))

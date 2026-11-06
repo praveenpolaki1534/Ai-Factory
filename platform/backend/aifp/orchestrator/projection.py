@@ -1,8 +1,9 @@
 """Feeds the ``.ai-factory/`` projection (14 §10, E3.12) from the database and writes it.
 
 :func:`gather` reads what the renderer needs in the caller's tenant transaction: the project row,
-current ``project_summary`` / ``architecture_summary`` / ``convention`` memory, the run's request
-(a build made from a plan run takes the plan run's request) and its tasks with their status.
+current ``project_summary`` / ``architecture_summary`` / ``convention`` / ``decision`` memory,
+the run's request (a build made from a plan run takes the plan run's request) and its tasks with
+their status.
 :func:`write` takes the project's merge lock and commits the rendering on the run branch, so
 checkpoint gates validate, and checkpoint tags point at, a commit that includes it.
 """
@@ -26,6 +27,7 @@ PROJECTED_KINDS = (
     MemoryKind.PROJECT_SUMMARY,
     MemoryKind.ARCHITECTURE_SUMMARY,
     MemoryKind.CONVENTION,
+    MemoryKind.DECISION,
 )
 
 
@@ -93,6 +95,7 @@ async def gather(session: AsyncSession, run: ExecutionRun) -> ProjectionInput:
         project_summary=summary[0][1] if summary else None,
         architecture_summary=architecture[0][1] if architecture else None,
         conventions=tuple(sorted(by_kind.get(MemoryKind.CONVENTION.value, []))),
+        decisions=tuple(sorted(by_kind.get(MemoryKind.DECISION.value, []))),
         original_request=await _request(session, run),
         tasks=tuple(tasks),
     )

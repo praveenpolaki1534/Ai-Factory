@@ -10,8 +10,10 @@
 5. **Apply the outcome** (08 §A8, §A15.2):
 
    - a ``completed`` report: commit the worktree, merge into the run branch under the project's
-     merge lock, record ``merged_commit``, complete the task, and store the report and the diff as
-     ``task_artifacts``. A task that owns paths but changed nothing completes at its base commit;
+     merge lock, record ``merged_commit``, complete the task, store the report and the diff as
+     ``task_artifacts``, and write project memory from the report: the execution summary, its
+     decisions and the role's learnings (14 §5, §9). A task that owns paths but changed nothing
+     completes at its base commit;
    - a ``partial``/``blocked``/``failed`` report, ``turn_limit``, ``no_report``, ``output_invalid``,
      a refusal or a merge conflict: a counted failure with an error fingerprint;
    - ``human.ask``: a ``human_questions`` row and the task ``waiting`` (``human_input``);
@@ -39,6 +41,7 @@ from aifp.agents.definitions import definition_id, load_definitions, seed_agent_
 from aifp.agents.playbooks import PlaybookLoader
 from aifp.agents.runtime import AgentRuntime, AttemptContext, AttemptResult, Outcome
 from aifp.agents.store import ExecutionStore
+from aifp.context import writers
 from aifp.core.db import tenant_transaction
 from aifp.core.ids import uuid7
 from aifp.core.logging import get_logger
@@ -410,6 +413,7 @@ class TaskExecutor:
         )
         merged: str | None = worktree.base_commit if ctx.owned_paths else None
         diff = ""
+        gates_passed: tuple[str, ...] = ()
         if self.gates is not None and ctx.gates:
             # The task's own gates run on the attempt commit before the merge (08 §A15.2 step 5).
             outcomes = await self.gates.run(
@@ -456,6 +460,7 @@ class TaskExecutor:
                     ),
                 )
                 return commit
+            gates_passed = tuple(o.gate_type for o in outcomes if o.status in {"pass", "warn"})
         if commit is not None:
             async with (
                 self.sessions() as session,
@@ -477,6 +482,7 @@ class TaskExecutor:
             merged = merge.commit
             diff = await self.workspace.diff(org, ctx.project_id, worktree.base_commit, commit)
         await self._artifacts(org, ctx, result.report or {}, diff)
+        await self._remember(org, ctx, result.report or {}, merged, gates_passed)
         await self._outcome(
             org,
             ctx.task_id,
@@ -484,6 +490,37 @@ class TaskExecutor:
             merged_commit=merged,
         )
         return commit
+
+    async def _remember(
+        self,
+        org: UUID,
+        ctx: AttemptContext,
+        report: dict[str, Any],
+        merged: str | None,
+        gates_passed: tuple[str, ...],
+    ) -> None:
+        """Execution summary, decisions and role notes from the validated report (14 §5, §9)."""
+        facts = writers.TaskFacts(
+            task_id=ctx.task_id,
+            task_key=ctx.task_key,
+            title=ctx.title,
+            role=ctx.definition.role,
+            run_no=ctx.run_no,
+            merged_commit=merged,
+            gates_passed=gates_passed,
+            agent_execution_id=ctx.execution_id,
+        )
+        async with (
+            self.sessions() as session,
+            tenant_transaction(session, user_id=None, org_id=org),
+        ):
+            await writers.record_completion(
+                session,
+                organization_id=org,
+                project_id=ctx.project_id,
+                facts=facts,
+                report=report,
+            )
 
     async def _artifacts(
         self, org: UUID, ctx: AttemptContext, report: dict[str, Any], diff: str
