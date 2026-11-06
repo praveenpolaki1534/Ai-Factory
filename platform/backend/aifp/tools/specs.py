@@ -343,7 +343,8 @@ TOOLS: dict[str, ToolDef] = {
         ),
         ToolDef(
             "task.request_change",
-            "Ask the owner of files you may not write to change them. Ends the attempt.",
+            "Ask the owner of files you may not write to change them. Ends the attempt; the "
+            "task resumes with a new attempt once the change has merged.",
             RequestChangeIn,
             "control",
             "task.control",

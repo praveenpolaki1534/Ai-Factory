@@ -120,6 +120,7 @@ class AttemptContext:
     last_error: dict[str, Any] | None = None
     other_leases: tuple[LeaseHolder, ...] = ()
     continuation: dict[str, Any] | None = None  # digest of an interrupted attempt (14 §12.2)
+    inserted_cause: str = "plan"  # plan, debug, change_request, conflict_resolution, ...
 
 
 @dataclass
@@ -157,6 +158,15 @@ def task_text(ctx: AttemptContext) -> str:
         lines.append("Requirements: " + ", ".join(ctx.requirement_keys))
     if ctx.spec.get("retry_note"):
         lines += ["", "Note from the user for this retry:", str(ctx.spec["retry_note"])]
+    requests = [r for r in ctx.spec.get("change_requests") or [] if r.get("kind") == "change"]
+    if requests:
+        lines += ["", "Your earlier change requests (04 §9.3):"]
+        for r in requests:
+            lines.append(
+                f"- {', '.join(r.get('paths', []))}: {r.get('status', 'open')} "
+                f"(follow-ups {', '.join(r.get('follow_ups', [])) or 'none'})"
+            )
+        lines.append("Merged changes are on your base commit; continue the task with them.")
     return "\n".join(lines)
 
 

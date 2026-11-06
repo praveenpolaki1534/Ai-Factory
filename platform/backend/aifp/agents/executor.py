@@ -22,11 +22,15 @@
      ``task_artifacts``, and write project memory from the report: the execution summary, its
      decisions and the role's learnings (14 §5, §9). A task that owns paths but changed nothing
      completes at its base commit;
-   - a ``partial``/``blocked``/``failed`` report, ``turn_limit``, ``no_report``, ``output_invalid``,
-     a refusal or a merge conflict: a counted failure with an error fingerprint;
+   - a merge conflict: an ``integrator`` conflict-resolution task gets the attempt's diff and the
+     task waits (``change_request``); it completes when the resolution merges (08 §A15.3). A
+     conflict-resolution task that conflicts again is a counted failure;
+   - a ``partial``/``blocked``/``failed`` report, ``turn_limit``, ``no_report``, ``output_invalid``
+     or a refusal: a counted failure with an error fingerprint;
    - ``human.ask``: a ``human_questions`` row and the task ``waiting`` (``human_input``);
-   - ``task.request_change``: the task ``waiting`` (``change_request``), the request kept in
-     ``last_error`` until change-request follow-ups exist;
+   - ``task.request_change``: follow-up tasks for the files' owners and the task ``waiting``
+     (``change_request``) until they merge, then a new attempt that is not counted (04 §9.3,
+     :mod:`aifp.orchestrator.followups`); an impossible request is a counted failure;
    - provider trouble or a budget denial: an infrastructure retry (not counted);
    - cancellation: the execution is ``cancelled``; the orchestrator settles the task.
 
@@ -58,7 +62,7 @@ from aifp.gates.runner import GateRunner
 from aifp.jobs.queue import Job
 from aifp.jobs.worker import Handler, JobContext, PermanentJobError
 from aifp.llm.gateway import LLMGateway
-from aifp.orchestrator import service
+from aifp.orchestrator import followups, service
 from aifp.orchestrator.fingerprint import error_fingerprint
 from aifp.orchestrator.models import ExecutionRun, ExecutionTask, FileLease
 from aifp.orchestrator.service import TASK_EXECUTE_JOB, AttemptOutcome
@@ -170,6 +174,7 @@ class TaskExecutor:
                 "last_error": task.last_error if attempt_no > 1 else None,
                 "role": task.role,
                 "base_commit": task.base_commit,
+                "inserted_cause": task.inserted_cause,
             }
             lost = await self._mark_lost(session, task, attempt_no)
             executions = await session.scalar(
@@ -292,6 +297,7 @@ class TaskExecutor:
             last_error=snapshot["last_error"],
             other_leases=other_leases,
             continuation=continuation,
+            inserted_cause=snapshot["inserted_cause"],
         )
         store = ExecutionStore(self.sessions, org, project_id, run_id, task_id, execution_id)
 
@@ -540,17 +546,7 @@ class TaskExecutor:
         if result.outcome is Outcome.NEEDS_HUMAN_INPUT:
             await self._ask(org, ctx, result)
         elif result.outcome is Outcome.CHANGE_REQUEST:
-            async with (
-                self.sessions() as session,
-                tenant_transaction(session, user_id=None, org_id=org),
-            ):
-                await session.execute(
-                    text("UPDATE execution_tasks SET last_error = CAST(:e AS jsonb) WHERE id = :t"),
-                    {"e": json.dumps({"change_request": result.change_request}), "t": ctx.task_id},
-                )
-            await self._outcome(
-                org, ctx.task_id, AttemptOutcome("waiting", wait_reason="change_request")
-            )
+            await self._request_change(org, ctx, result)
         elif result.outcome in {Outcome.INFRA, Outcome.BUDGET_DENIED}:
             await self._outcome(
                 org,
@@ -588,6 +584,84 @@ class TaskExecutor:
                 retryable=error_class != "provider_refusal",
             ),
         )
+
+    async def _request_change(self, org: UUID, ctx: AttemptContext, result: AttemptResult) -> None:
+        """Follow-up tasks for the files' owners; the task waits until they merge (04 §9.3)."""
+        problem: str | None = None
+        async with (
+            self.sessions() as session,
+            tenant_transaction(session, user_id=None, org_id=org),
+        ):
+            task = await session.scalar(
+                select(ExecutionTask).where(ExecutionTask.id == ctx.task_id).with_for_update()
+            )
+            run = await session.scalar(select(ExecutionRun).where(ExecutionRun.id == ctx.run_id))
+            if task is None or run is None:
+                return
+            try:
+                created = await followups.request_change(
+                    session, run, task, result.change_request or {}
+                )
+            except followups.ChangeRequestError as exc:
+                problem = str(exc)
+            else:
+                try:
+                    await service.record_outcome(
+                        session, task, AttemptOutcome("waiting", wait_reason="change_request")
+                    )
+                except InvalidTransitionError:
+                    log.info("executor.outcome_skipped", task_id=str(task.id), status=task.status)
+                    return
+                await service.wake(session, run.id)
+                log.info(
+                    "executor.change_requested",
+                    task=ctx.task_key,
+                    follow_ups=[t.task_key for t in created],
+                )
+        if problem is not None:
+            result.outcome, result.error_class = Outcome.FAILED, "tool_error"
+            result.error_message = f"change request not possible: {problem}"
+            await self._failed(org, ctx, result)
+
+    async def _conflict(
+        self,
+        org: UUID,
+        ctx: AttemptContext,
+        result: AttemptResult,
+        conflicts: tuple[str, ...],
+        diff: str,
+        commit: str,
+    ) -> None:
+        """A conflicting merge: an integrator resolves it; the task completes when that merges
+        (08 §A15.3). The attempt branch is kept for the resolution's reference."""
+        async with (
+            self.sessions() as session,
+            tenant_transaction(session, user_id=None, org_id=org),
+        ):
+            task = await session.scalar(
+                select(ExecutionTask).where(ExecutionTask.id == ctx.task_id).with_for_update()
+            )
+            run = await session.scalar(select(ExecutionRun).where(ExecutionRun.id == ctx.run_id))
+            if task is None or run is None:
+                return
+            follow = await followups.open_conflict(
+                session,
+                run,
+                task,
+                conflicts=conflicts,
+                diff=diff,
+                attempt_commit=commit,
+                report=result.report or {},
+            )
+            try:
+                await service.record_outcome(
+                    session, task, AttemptOutcome("waiting", wait_reason="change_request")
+                )
+            except InvalidTransitionError:
+                log.info("executor.outcome_skipped", task_id=str(task.id), status=task.status)
+                return
+            await service.wake(session, run.id)
+        log.info("executor.merge_conflict", task=ctx.task_key, resolution=follow.task_key)
 
     async def _ask(self, org: UUID, ctx: AttemptContext, result: AttemptResult) -> None:
         question = result.question or {}
@@ -694,9 +768,15 @@ class TaskExecutor:
                     org, ctx.project_id, run_no=ctx.run_no, branch=worktree.branch, title=ctx.title
                 )
             if not merge.merged:
-                result.outcome, result.error_class = Outcome.FAILED, "tool_error"
-                result.error_message = "merge conflict in " + ", ".join(merge.conflicts)
-                await self._failed(org, ctx, result)
+                if ctx.inserted_cause == "conflict_resolution":
+                    # A resolution that conflicts again retries on the newer run-branch head.
+                    result.outcome, result.error_class = Outcome.FAILED, "tool_error"
+                    result.error_message = "merge conflict in " + ", ".join(merge.conflicts)
+                    await self._failed(org, ctx, result)
+                    return commit
+                diff = await self.workspace.diff(org, ctx.project_id, worktree.base_commit, commit)
+                await self._artifacts(org, ctx, result.report or {}, diff)
+                await self._conflict(org, ctx, result, merge.conflicts, diff, commit)
                 return commit
             merged = merge.commit
             diff = await self.workspace.diff(org, ctx.project_id, worktree.base_commit, commit)

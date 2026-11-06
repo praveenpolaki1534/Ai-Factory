@@ -69,7 +69,8 @@ TASK_TRANSITIONS: dict[TaskStatus, frozenset[TaskStatus]] = {
         {T.COMPLETED, T.RETRYING, T.WAITING, T.FAILED, T.BLOCKED, T.CANCELLED, T.READY}
     ),
     T.RETRYING: frozenset({T.READY, T.CANCELLED}),
-    T.WAITING: frozenset({T.READY, T.BLOCKED, T.CANCELLED}),
+    # → completed: the task's merge conflict was resolved and merged by its follow-up (08 §A15.3).
+    T.WAITING: frozenset({T.READY, T.BLOCKED, T.CANCELLED, T.COMPLETED}),
     T.COMPLETED: frozenset(),
     T.FAILED: frozenset(),
     T.BLOCKED: frozenset(),

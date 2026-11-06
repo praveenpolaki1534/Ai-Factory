@@ -33,7 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from aifp.core.ids import uuid7
 from aifp.jobs import queue
-from aifp.orchestrator import checkpoints
+from aifp.orchestrator import checkpoints, followups
 from aifp.orchestrator.models import ExecutionRun, ExecutionTask, FileLease, TaskDependency
 from aifp.orchestrator.scheduler import (
     ConditionContext,
@@ -322,6 +322,9 @@ async def tick(
         text("SELECT pg_advisory_xact_lock(hashtextextended(CAST(:p AS text), 0))"),
         {"p": str(run.project_id)},
     )
+    # Tasks waiting on change-request or conflict follow-ups resume, complete or block first,
+    # so a resumed task is scheduled in this same tick (04 §9.3, 08 §A15.3).
+    await followups.advance(session, run, tasks, now)
     edges = await session.execute(
         select(
             TaskDependency.task_id, TaskDependency.depends_on_task_id, TaskDependency.kind

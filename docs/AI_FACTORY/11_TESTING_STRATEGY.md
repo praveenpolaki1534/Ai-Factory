@@ -306,6 +306,11 @@ The doubles live in `platform/backend/aifp/llm/testing/`:
   - the continuation saves a `[wip]` commit, sees the digest (tool calls, files, diff), and merges the work as attempt 1;
   - the third loss of an attempt becomes a `retrying` infrastructure retry;
   - a stalled worker woken after a continuation completed the task applies nothing.
+- Since P3 slice 10, `tests/integration/test_followups.py`:
+  - **A change request to a completed owner.** The follow-up is created in the owner's role, depends on the owner and merges the change. The requester resumes as attempt 2 of 4, sees its request marked merged, and completes.
+  - **An owner that waits for the requester.** Its follow-up has no dependency and runs at once instead of deadlocking.
+  - **Unowned and invalid paths.** An unowned path goes to an integrator. A request for `.git` only is a counted failure, and a failed follow-up blocks the requester.
+  - **A real merge conflict.** It is made by committing to the run branch while the attempt runs. The integrator's resolution merges, and the original task completes with that commit, still on attempt 1.
 
 ## 5. Fixtures catalogue (`platform/fixtures/`)
 

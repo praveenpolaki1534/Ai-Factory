@@ -378,6 +378,15 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - reconciling a worker lost during the merge step;
     - a recovery scan for task jobs whose queue deliveries ran out;
     - the sandbox-runner reconciliation (E3.7).
+- **Status, slice 10 of P3, "change requests and merge conflicts" (04 §9.3, 08 §A15.3):**
+  - **Done:**
+    - `task.request_change` inserts follow-up tasks for the files' owners, or an integrator when nobody owns them. The requester waits and resumes with an uncounted attempt once they merge;
+    - a merge conflict inserts an integrator conflict-resolution task with the attempt's diff. The original task completes with the resolution's merge;
+    - a failed follow-up blocks the task that waits for it.
+  - **Not in this slice:**
+    - non-blocking change requests and turn-boundary notices to running owners;
+    - shared-file and dependency micro-tasks;
+    - re-plan triage (04 §10.1 rows 2–5).
 
 ---
 

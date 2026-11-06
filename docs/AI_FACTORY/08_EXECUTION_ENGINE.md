@@ -86,7 +86,8 @@ stateDiagram-v2
     retrying --> ready: retry_at reached
     running --> waiting: human_input / approval / change_request
     waiting --> ready: answered / approved / change merged
-    waiting --> blocked: question timeout / approval rejected (task-level)
+    waiting --> blocked: question timeout / approval rejected / follow-up failed (task-level)
+    waiting --> completed: its merge conflict was resolved and merged (A15.3)
     running --> failed: attempts exhausted / non-retryable
     running --> blocked: stagnation (fingerprint repeat)
     running --> cancelled
@@ -359,6 +360,12 @@ Idempotency keys: `task_execute` is `task_id:attempt_no`; each side-effect step 
 - **Lockfiles and generated files** (adapter-declared: `package-lock.json`, `pnpm-lock.yaml`, `uv.lock`, `poetry.lock`, `composer.lock`, generated API clients) are never merged textually. The merge takes the run-branch version, then the integrator's deterministic `adapter.install_cmd()` / regeneration step rewrites them and commits.
 - **Other textual conflicts:** abort the merge, keep the attempt branch, and insert a `conflict_resolution` task (`integrator`, `task_type = integrate`) with both diffs and the conflict hunks. The original task becomes `waiting` (`wait_reason = change_request`) and completes when the resolution merges. Repeated conflicts on the same paths (two or more) trigger re-plan triage (04 §10.1).
 
+**Implementation status (P3 slice 10).**
+- **On a conflicting merge.** The executor aborts the merge and keeps the attempt branch. It stores the report and diff, and inserts `resolve-<task>-a<n>` (`integrator`, `integrate`, cause `conflict_resolution`). That task owns the task's paths plus the conflicting ones and runs the task's gates. Its spec carries the attempt's diff (up to 6,000 characters) and the conflicting paths.
+- **Completion.** The task waits (`change_request`). It completes (`waiting → completed`) with the resolution's merge commit and its own report, and gets its execution summary.
+- **A conflicting resolution** is a counted failure: it retries on the newer run-branch head.
+- **Not yet:** the lockfile and generated-file rule, and re-plan triage after repeated conflicts.
+
 ### A15.4 Integration checkpoints
 When all tasks listed in a checkpoint's `after` set complete, the orchestrator enqueues `gate_run` on the run-branch head in a **fresh** sandbox with the checkpoint's gates (default: `install`, `compile`, `db_migration`, `backend_start`, `frontend_start`, `integration_tests`). On pass it creates the checkpoint tag and a `project_versions` row. On fail it enters the self-correction loop (B5) scoped to the checkpoint.
 
@@ -456,14 +463,14 @@ Each row stores the commit SHA, run, label, a gate summary (statuses of the gate
 - **Outcomes** (§A8, §A15.2):
   - **A completed report:** commit, merge under the project's advisory merge lock, then complete the task with `merged_commit`. The report and the diff are stored as `task_artifacts`.
   - **No changes:** a task that owns paths but changed nothing completes at its base commit.
-  - **Counted failures:** a merge conflict, a `partial`/`blocked`/`failed` report, `no_report`, `turn_limit`, `output_invalid` and refusals. Each gets an error fingerprint.
-  - **Waiting:** `human.ask` adds a `human_questions` row and sets the task `waiting` (`human_input`). `task.request_change` sets `waiting` (`change_request`) and keeps the request in `last_error`.
+  - **Counted failures:** a `partial`/`blocked`/`failed` report, `no_report`, `turn_limit`, `output_invalid` and refusals. Each gets an error fingerprint. Since slice 10, a merge conflict is not one of them; it gets a conflict-resolution task (§A15.3).
+  - **Waiting:** `human.ask` adds a `human_questions` row and sets the task `waiting` (`human_input`). Since slice 10, `task.request_change` creates follow-up tasks and sets `waiting` (`change_request`) until they merge (04 §9.3).
   - **Not counted:** provider trouble and budget denials go to the infrastructure backoff.
 - **Afterwards:** the execution row gets its tokens (summed from `model_usage`), cost, route and context manifest, and the worktree is removed (its branch is kept).
 
 **Not yet:**
-- `conflict_resolution` and change-request follow-up tasks;
-- lost-attempt recovery (`worker_lost`, `wip_commit`);
+- `conflict_resolution` and change-request follow-up tasks (built in P3 slice 10);
+- lost-attempt recovery (`worker_lost`, `wip_commit`) (built in P3 slice 9);
 - the gates after a merge (Part B);
 - the budget-policy reaction to `budget_denied` (it is treated as an infrastructure retry for now).
 

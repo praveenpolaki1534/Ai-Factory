@@ -622,6 +622,20 @@ writer A (task TA) needs to change path P owned by task TB
        else:        TA continues; the change merges later; integration gates catch residual issues
 ```
 
+**Implementation status (P3 slice 10).** `aifp/orchestrator/followups.py` implements the flow.
+- **Paths.** Requested paths are checked first: `.git`, `.ai-factory` and secret files are dropped.
+- **Owners.** Each path's owner is the run task whose globs cover it: planned tasks first, then the most specific glob. The requester itself and failed, blocked, cancelled or skipped tasks don't count.
+- **Follow-ups.**
+  - One follow-up per owner, in the owner's role and task type, owning exactly the requested paths and running the owner's gates. Its key is `cr-<task>-<n>`.
+  - It depends on the owner, so a still-running owner finishes first. v0 has no turn-boundary notice.
+  - An owner that itself depends on the requester, directly or transitively, is not waited for: that would deadlock. Its follow-up runs at once, and the owner later builds on the changed file.
+  - Paths nobody can take go to an `integrator` follow-up.
+- **Waiting and resuming.** The requester waits (`change_request`). When its follow-ups complete, it gets a new attempt that is not counted (`max_attempts` + 1). The attempt's task text lists the earlier requests and their status.
+- **Failures.** A follow-up that fails, blocks or is cancelled blocks the requester (`follow_up_<status>:<key>`). A request with no usable path, or a fourth request, is a counted failure.
+- **Not yet:**
+  - non-blocking requests (every request ends the attempt, and work done before it is redone by the next attempt);
+  - the `adapter.shared_files()` and `deps_requested` micro-tasks.
+
 ### 9.4 `human.ask` flow
 
 - Input: `{question, options[≤5], default_option, impact, blocking_requirements[]}`.
