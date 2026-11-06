@@ -2,6 +2,14 @@
 
 1. **Claim the attempt.** The task must still be ``running`` with the dispatched attempt number and
    infra-retry count; otherwise the job is stale and exits (a cancelled or re-dispatched task).
+   **Recovery (08 §A14, 14 §12.2):** if the task's current execution is still ``running``, the job
+   came back after its lease expired and that worker is gone. The execution becomes
+   ``interrupted``/``worker_lost``, uncommitted work in its worktree is saved as a ``[wip]`` commit
+   on the attempt branch, and a ``continuation`` execution (same attempt number, not a retry)
+   carries on in that worktree with a required L6 digest of what was already done. The first two
+   losses of an attempt are free; the third becomes a counted ``worker_lost`` infrastructure
+   retry. A stalled worker that wakes up after being replaced applies nothing (fencing on the
+   task's current execution).
 2. **Record the execution:** an ``agent_executions`` row pinned to the role's definition version,
    playbook sha256 and manifest version; ``current_agent_execution_id`` on the task.
 3. **Prepare the worktree** at the run-branch head; ``base_commit`` and ``worktree_ref`` go on the
@@ -45,6 +53,7 @@ from aifp.context import writers
 from aifp.core.db import tenant_transaction
 from aifp.core.ids import uuid7
 from aifp.core.logging import get_logger
+from aifp.events import service as events
 from aifp.gates.runner import GateRunner
 from aifp.jobs.queue import Job
 from aifp.jobs.worker import Handler, JobContext, PermanentJobError
@@ -60,6 +69,25 @@ from aifp.workspace.service import WorkspaceService, Worktree
 log = get_logger(__name__)
 LEASE_RENEW_S = 20.0
 FAILED_REPORT = {"partial", "blocked", "failed"}
+FREE_WORKER_LOSSES = 2  # 08 §A14: an attempt's first worker losses continue without counting
+DIGEST_CALLS = 20
+DIGEST_DIFF_CHARS = 6000
+
+
+def _describe_call(name: str, content: Any) -> str:
+    """``fs.write_new app/items.py`` for the continuation digest."""
+    data = json.loads(content) if isinstance(content, str) else content
+    args = (data or {}).get("input") or {}
+    if not isinstance(args, dict):
+        return name
+    target = args.get("path") or args.get("source")
+    if target:
+        return f"{name} {target}"
+    if isinstance(args.get("argv"), list):
+        return f"{name} {' '.join(str(a) for a in args['argv'])[:160]}"
+    if name == "task.report":
+        return f"{name} ({args.get('status', '')})"
+    return name
 
 
 class TaskExecutor:
@@ -141,7 +169,9 @@ class TaskExecutor:
                 "complexity_score": task.complexity_score or 0,
                 "last_error": task.last_error if attempt_no > 1 else None,
                 "role": task.role,
+                "base_commit": task.base_commit,
             }
+            lost = await self._mark_lost(session, task, attempt_no)
             executions = await session.scalar(
                 text("SELECT count(*) FROM agent_executions WHERE task_id = :t"), {"t": task_id}
             )
@@ -157,6 +187,26 @@ class TaskExecutor:
             other_leases = tuple(LeaseHolder(r[0], r[1], r[2]) for r in leases)
 
         project_id = snapshot["project_id"]
+        resumed: Worktree | None = None
+        continuation: dict[str, Any] | None = None
+        continues: UUID | None = None
+        if lost is not None:
+            continues, losses = lost
+            resumed, continuation = await self._recover(
+                org, task_id, attempt_no, continues, snapshot
+            )
+            if losses > FREE_WORKER_LOSSES:
+                # 08 §A14: the first losses of an attempt are free; after that it is infra trouble.
+                await self._outcome(
+                    org,
+                    task_id,
+                    AttemptOutcome(
+                        "infra",
+                        error_class="worker_lost",
+                        error={"message": f"the worker was lost {losses} times in this attempt"},
+                    ),
+                )
+                return None
         def_id = await self._definition_row(definition.role, definition.version, org)
         playbook = self.runtime.playbooks.render(definition.role)
         execution_id = uuid7()
@@ -167,10 +217,11 @@ class TaskExecutor:
             await session.execute(
                 text(
                     "INSERT INTO agent_executions (id, organization_id, project_id, run_id, "
-                    "task_id, execution_no, attempt_no, attempt_kind, role, agent_definition_id, "
+                    "task_id, execution_no, attempt_no, attempt_kind, "
+                    "continues_agent_execution_id, role, agent_definition_id, "
                     "definition_version, manifest_version, status, playbook_sha256, worker_id) "
-                    "VALUES (:id, :org, :project, :run, :task, :no, :attempt, :kind, :role, :def, "
-                    ":ver, :manifest, 'running', :sha, :worker)"
+                    "VALUES (:id, :org, :project, :run, :task, :no, :attempt, :kind, :continues, "
+                    ":role, :def, :ver, :manifest, 'running', :sha, :worker)"
                 ),
                 {
                     "id": execution_id,
@@ -180,7 +231,10 @@ class TaskExecutor:
                     "task": task_id,
                     "no": int(executions or 0) + 1,
                     "attempt": attempt_no,
-                    "kind": "initial" if attempt_no == 1 else "retry",
+                    "kind": "continuation"
+                    if continues is not None
+                    else ("initial" if attempt_no == 1 else "retry"),
+                    "continues": continues,
                     "role": definition.role,
                     "def": def_id,
                     "ver": definition.version,
@@ -194,7 +248,7 @@ class TaskExecutor:
                 {"e": execution_id, "t": task_id},
             )
 
-        worktree = await self.workspace.add_worktree(
+        worktree = resumed or await self.workspace.add_worktree(
             org,
             project_id,
             run_no=snapshot["run_no"],
@@ -237,19 +291,179 @@ class TaskExecutor:
             complexity_score=snapshot["complexity_score"],
             last_error=snapshot["last_error"],
             other_leases=other_leases,
+            continuation=continuation,
         )
         store = ExecutionStore(self.sessions, org, project_id, run_id, task_id, execution_id)
+
+        async def stop() -> bool:
+            # Checked before every model call: a cancelled run, or a replaced (fenced) execution.
+            if await self._cancelled(org, run_id):
+                return True
+            return not await self._still_current(org, task_id, execution_id)
+
         renew = asyncio.create_task(self._renew_leases(org, task_id))
         try:
-            result = await self.runtime.run_attempt(
-                ctx, store, lambda: self._cancelled(org, run_id)
-            )
+            result = await self.runtime.run_attempt(ctx, store, stop)
         finally:
             renew.cancel()
+        if not await self._still_current(org, task_id, execution_id):
+            # This worker stalled long enough for its job to be re-claimed, and a continuation
+            # replaced it (08 §A14). Nothing is applied; the worktree belongs to the continuation.
+            log.warning("executor.superseded", task_id=str(task_id), execution=str(execution_id))
+            return None
         attempt_commit = await self._apply(org, ctx, result, worktree)
         await self._finish_execution(org, execution_id, result, attempt_commit)
         await self.workspace.remove_worktree(org, project_id, worktree.path)
         return result.outcome
+
+    async def _mark_lost(
+        self, session: AsyncSession, task: ExecutionTask, attempt_no: int
+    ) -> tuple[UUID, int] | None:
+        """The task's current execution is still ``running`` while its job is being claimed again:
+        the job lease expired, so the worker that ran it is gone (08 §A14). Mark it
+        ``interrupted``/``worker_lost`` and return it with the losses so far on this attempt, when
+        the attempt can be continued (the same attempt number)."""
+        if task.current_agent_execution_id is None:
+            return None
+        previous = (
+            await session.execute(
+                text(
+                    "SELECT id, attempt_no FROM agent_executions WHERE id = :e "
+                    "AND status = 'running' FOR UPDATE"
+                ),
+                {"e": task.current_agent_execution_id},
+            )
+        ).first()
+        if previous is None:
+            return None
+        await session.execute(
+            text(
+                "UPDATE agent_executions SET status = 'interrupted', error_class = 'worker_lost', "
+                "completed_at = now() WHERE id = :e"
+            ),
+            {"e": previous[0]},
+        )
+        await events.emit(
+            session,
+            organization_id=task.organization_id,
+            project_id=task.project_id,
+            run_id=task.run_id,
+            task_id=task.id,
+            type="agent.interrupted",
+            data={"agent_execution_id": str(previous[0]), "reason": "worker_lost"},
+        )
+        if previous[1] != attempt_no:
+            return None
+        losses = await session.scalar(
+            text(
+                "SELECT count(*) FROM agent_executions WHERE task_id = :t AND attempt_no = :a "
+                "AND status = 'interrupted'"
+            ),
+            {"t": task.id, "a": attempt_no},
+        )
+        return previous[0], int(losses or 0)
+
+    async def _recover(
+        self,
+        org: UUID,
+        task_id: UUID,
+        attempt_no: int,
+        interrupted: UUID,
+        snapshot: dict[str, Any],
+    ) -> tuple[Worktree | None, dict[str, Any]]:
+        """Keep the interrupted attempt's work and describe it for the continuation (14 §12.2).
+
+        Uncommitted changes in the attempt worktree become a ``[wip]`` commit on the attempt
+        branch; the continuation runs in the same worktree against the original base commit, so
+        the report is checked and the merge made over all of the attempt's work.
+        """
+        project_id: UUID = snapshot["project_id"]
+        base: str | None = snapshot.get("base_commit")
+        tree: Worktree | None = None
+        if base:
+            tree = await self.workspace.resume_worktree(
+                org,
+                project_id,
+                run_no=snapshot["run_no"],
+                task_id=task_id,
+                task_key=snapshot["task_key"],
+                attempt=attempt_no,
+                base_commit=base,
+            )
+        wip: str | None = None
+        files: list[str] = []
+        diff = ""
+        if tree is not None and base:
+            wip = await self.workspace.commit_wip(
+                tree,
+                role=snapshot["role"],
+                title=snapshot["title"],
+                task_id=task_id,
+                attempt=attempt_no,
+                interrupted_execution_id=interrupted,
+            )
+            head = await self.workspace.rev_parse(tree.path, "HEAD")
+            if head is not None and head != base:
+                _, names, _ = await self.workspace.git(
+                    tree.path, "diff", "--name-only", "--no-renames", base, head
+                )
+                files = sorted(line for line in names.splitlines() if line)
+                diff = await self.workspace.diff(org, project_id, base, head)
+        async with (
+            self.sessions() as session,
+            tenant_transaction(session, user_id=None, org_id=org),
+        ):
+            if wip is not None:
+                await session.execute(
+                    text("UPDATE agent_executions SET wip_commit = :w WHERE id = :e"),
+                    {"w": wip, "e": interrupted},
+                )
+            turns = await session.scalar(
+                text(
+                    "SELECT count(*) FROM agent_messages WHERE agent_execution_id = :e "
+                    "AND type = 'assistant'"
+                ),
+                {"e": interrupted},
+            )
+            rows = await session.execute(
+                text(
+                    "SELECT tool_name, content FROM agent_messages WHERE agent_execution_id = :e "
+                    "AND type = 'tool_call' ORDER BY seq DESC LIMIT :n"
+                ),
+                {"e": interrupted, "n": DIGEST_CALLS},
+            )
+            calls = [_describe_call(str(r[0]), r[1]) for r in rows][::-1]
+        if len(diff) > DIGEST_DIFF_CHARS:
+            diff = diff[:DIGEST_DIFF_CHARS] + "\n[truncated: read the files or use git.diff]"
+        digest = {
+            "execution_id": str(interrupted),
+            "model_turns": int(turns or 0),
+            "workspace_kept": tree is not None,
+            "wip_commit": wip,
+            "files_changed": files,
+            "recent_tool_calls": calls,
+            "diff": diff,
+        }
+        log.info(
+            "executor.continuation",
+            task_id=str(task_id),
+            interrupted=str(interrupted),
+            workspace_kept=tree is not None,
+            files=len(files),
+        )
+        return tree, digest
+
+    async def _still_current(self, org: UUID, task_id: UUID, execution_id: UUID) -> bool:
+        """Fencing: only the task's current execution may apply an outcome (08 §A14)."""
+        async with (
+            self.sessions() as session,
+            tenant_transaction(session, user_id=None, org_id=org),
+        ):
+            current = await session.scalar(
+                text("SELECT current_agent_execution_id FROM execution_tasks WHERE id = :t"),
+                {"t": task_id},
+            )
+        return bool(current == execution_id)
 
     async def _cancelled(self, org: UUID, run_id: UUID) -> bool:
         async with (
@@ -411,6 +625,11 @@ class TaskExecutor:
             attempt=ctx.attempt_no,
             agent_execution_id=ctx.execution_id,
         )
+        if commit is None:
+            # A continuation whose work is all in the interrupted run's [wip] commit (14 §12.2).
+            head = await self.workspace.rev_parse(worktree.path, "HEAD")
+            if head is not None and head != worktree.base_commit:
+                commit = head
         merged: str | None = worktree.base_commit if ctx.owned_paths else None
         diff = ""
         gates_passed: tuple[str, ...] = ()
@@ -602,7 +821,7 @@ class TaskExecutor:
                                  COALESCE(sum(cache_read_input_tokens), 0) AS cache_read,
                                  COALESCE(sum(cache_write_input_tokens), 0) AS cache_write
                           FROM model_usage WHERE agent_execution_id = :id) u
-                    WHERE agent_executions.id = :id
+                    WHERE agent_executions.id = :id AND agent_executions.status = 'running'
                     """
                 ),
                 {

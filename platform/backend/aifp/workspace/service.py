@@ -200,8 +200,9 @@ class WorkspaceService:
     ) -> Worktree:
         """A fresh attempt worktree at the run-branch head (08 §A15.2 steps 1-2).
 
-        Re-adding the same attempt (recovery after a lost worker, 08 §A14) resets it to the
-        recorded base: uncommitted writes are discarded.
+        Re-adding an existing attempt worktree resets it to the run-branch head; uncommitted writes
+        are discarded. A lost worker's attempt is normally continued instead
+        (:meth:`resume_worktree`, :meth:`commit_wip`); the reset is the fallback.
         """
         repo = await self.ensure_repo(org_id, project_id)
         base = await self.ensure_run_branch(org_id, project_id, run_no)
@@ -211,6 +212,63 @@ class WorkspaceService:
             await self.remove_worktree(org_id, project_id, path)
         await self.git(repo, "worktree", "add", "--quiet", "-B", branch, str(path), base)
         return Worktree(path=path, branch=branch, base_commit=base)
+
+    async def resume_worktree(
+        self,
+        org_id: UUID,
+        project_id: UUID,
+        *,
+        run_no: int,
+        task_id: UUID,
+        task_key: str,
+        attempt: int,
+        base_commit: str,
+    ) -> Worktree | None:
+        """The attempt's existing worktree, for a continuation after a lost worker (14 §12.2).
+
+        None when it is gone (another host, a cleaned volume) or not on the attempt branch; the
+        caller then starts from a fresh worktree.
+        """
+        path = self.worktrees_dir(org_id, project_id) / f"{UUID(str(task_id))}-a{attempt}"
+        if not await asyncio.to_thread(path.is_dir):
+            return None
+        branch = attempt_branch(run_no, task_key, attempt)
+        code, out, _ = await self.git(path, "rev-parse", "--abbrev-ref", "HEAD", check=False)
+        if code != 0 or out.strip() != branch:
+            return None
+        return Worktree(path=path, branch=branch, base_commit=base_commit)
+
+    async def commit_wip(
+        self,
+        worktree: Worktree,
+        *,
+        role: str,
+        title: str,
+        task_id: UUID,
+        attempt: int,
+        interrupted_execution_id: UUID,
+    ) -> str | None:
+        """Save an interrupted attempt's uncommitted work on its branch (14 §12.2); None if clean.
+
+        The worker that held the attempt is gone (its job lease expired), so a lock file it left
+        in the worktree's git directory is stale and removed first.
+        """
+        _, gitdir, _ = await self.git(worktree.path, "rev-parse", "--absolute-git-dir")
+        await asyncio.to_thread((Path(gitdir.strip()) / "index.lock").unlink, missing_ok=True)
+        await self.git(worktree.path, "add", "--all")
+        code, _, _ = await self.git(worktree.path, "diff", "--cached", "--quiet", check=False)
+        if code == 0:
+            return None
+        lines = [
+            f"[wip] [{role}] {title}",
+            "",
+            f"Task: {task_id}",
+            f"Attempt: {attempt}",
+            f"Agent-Execution: {interrupted_execution_id}",
+            "Interrupted: worker_lost",
+        ]
+        await self.git(worktree.path, "commit", "--quiet", "-m", "\n".join(lines), author=role)
+        return await self.rev_parse(worktree.path, "HEAD")
 
     async def remove_worktree(self, org_id: UUID, project_id: UUID, path: Path) -> None:
         """Remove the worktree; its branch is kept for forensics (08 §A10 step 6)."""

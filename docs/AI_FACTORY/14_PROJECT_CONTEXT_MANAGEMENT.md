@@ -331,7 +331,9 @@ Run and task states, the DAG and leases (08); every agent turn (`agent_messages`
 - the project's open known issues;
 - the last failure on a retry.
 
-Not yet: the digest of an interrupted attempt (turns, `wip` diff) and the previous attempt's context-manifest drops.
+- Since P3 slice 9, a continuation after a lost worker gets a **required** L6 item, so the 14 §4 invariant holds. It carries the interrupted run's model turns, its last tool calls, the files changed, whether the workspace was kept (and the `wip` commit), and the diff so far (up to 6,000 characters).
+
+Not yet: the previous attempt's context-manifest drops.
 
 ## 13. Multi-project isolation
 

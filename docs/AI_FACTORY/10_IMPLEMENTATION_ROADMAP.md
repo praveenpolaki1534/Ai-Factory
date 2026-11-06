@@ -369,6 +369,15 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - known issues opened and resolved by checkpoints;
     - each attempt's context now carries its role's notes (L2), a decision index (L3), and its upstream summaries and open issues (L6). Agents see what was already built and what is broken (AS-07).
   - **Not in this slice:** the interrupted-attempt digest, issues for blocked tasks, and summaries produced by LLM tasks (project, architecture and module summaries).
+- **Status, slice 9 of P3, "recovery of interrupted attempts" (08 §A14, 14 §12.2):**
+  - **Done:**
+    - a lost worker's attempt continues instead of starting over. Its uncommitted work becomes a `[wip]` commit, and the continuation runs in the same worktree with a required L6 digest (tool calls, files, diff). It counts as a continuation, not a retry;
+    - the third loss of an attempt becomes a counted infrastructure retry;
+    - fencing: a stalled worker replaced by a continuation stops at its next turn and applies nothing.
+  - **Not in this slice:**
+    - reconciling a worker lost during the merge step;
+    - a recovery scan for task jobs whose queue deliveries ran out;
+    - the sandbox-runner reconciliation (E3.7).
 
 ---
 

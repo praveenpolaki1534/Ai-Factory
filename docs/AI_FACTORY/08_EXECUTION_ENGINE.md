@@ -309,7 +309,7 @@ The only sources of truth are Postgres and the git workspace. Every recovery pat
 
 | Failure | Detection | Recovery |
 |---|---|---|
-| Worker dies during `task_execute` | Job lease expiry | Attempt marked `failed` / `worker_lost` (not counted for the first 2 occurrences). Worktree reset to `base_commit` (uncommitted writes discarded), leases released, task → `retrying` with infra backoff. LLM costs already incurred stay in `cost_records` ("failed request cost"). |
+| Worker dies during `task_execute` | Job lease expiry; the re-claimed job finds the task's current execution still `running` | The execution is marked `interrupted` / `worker_lost`. Uncommitted writes in the attempt worktree are saved as a `[wip]` commit on the attempt branch. A **continuation** (same attempt number, not counted as a retry) resumes in that worktree with a digest of the interrupted work in L6 (14 §12.2). The first 2 losses of an attempt are free; the third is a counted `worker_lost` infra retry (task → `retrying` with infra backoff, fresh worktree). If the worktree is gone, the continuation starts fresh and the digest says so. LLM costs already incurred stay in `cost_records` ("failed request cost"). |
 | Worker dies during merge | `task_execute` re-claimed in the `merging` step | Compare the run-branch head with `execution_tasks.merged_commit`. If the merge commit exists and is recorded, finish the status transition. If it exists but is not recorded, record it. If absent, redo the merge (A15). Merges are recorded **before** the status change (two-step write). |
 | Worker dies in `run_orchestrate` | Lease expiry | The next claimer re-runs `tick()` from DB state. All tick steps are idempotent. |
 | `api` restart | Clients disconnect | SSE clients reconnect with `Last-Event-ID` and are backfilled from `run_events` (03 §10). No run impact. |
@@ -317,6 +317,18 @@ The only sources of truth are Postgres and the git workspace. Every recovery pat
 | `sandbox-runner` restart | Health check fails, then recovers | On start it reconciles Docker containers by label (`aifp.sandbox_id`) against `sandbox_environments`: adopt known ones, destroy unknown ones. Running execs are reported `lost`, and the affected attempt gets `sandbox_unavailable`. |
 | Postgres restart / failover | Connection errors | Workers retry with backoff. Job leases may expire, which leads to the recovery paths above. |
 | Provider outage | Adapter circuit breaker open (06) | Router uses a fallback model. Without one, attempts get `provider_transient` infra backoff; after 5 tries the task fails (`infra_exhausted`). |
+
+**Fencing.** Only the task's current execution may apply an outcome. A worker that stalled long enough for its job to be re-claimed is replaced. It stops at its next turn, and it never merges, records an outcome or removes the worktree.
+
+**Implementation status (P3 slice 9).** The worker-loss row and fencing are built in the task executor (`aifp/agents/executor.py`) and `WorkspaceService.resume_worktree` / `commit_wip`:
+- an `agent.interrupted` event is emitted for each loss;
+- `agent_executions` records `attempt_kind = continuation`, `continues_agent_execution_id` and `wip_commit`;
+- a continuation whose work is all in the `[wip]` commit merges that commit.
+
+Not yet:
+- the `merging`-step reconciliation row above;
+- a recovery scan for task jobs that exhausted their queue deliveries;
+- the sandbox-runner reconciliation.
 
 Idempotency keys: `task_execute` is `task_id:attempt_no`; each side-effect step inside an attempt is `(agent_execution_id, step_no)`; merges record `(task_id, merged_commit)`; checkpoints are unique on `(project_id, tag)`.
 

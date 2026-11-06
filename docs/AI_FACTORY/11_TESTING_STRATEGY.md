@@ -302,6 +302,10 @@ The doubles live in `platform/backend/aifp/llm/testing/`:
     - repeated and conflicting decisions;
     - architect supersession and the 50-note cap.
   - `test_checkpoints.py`: a failed final checkpoint opens a known issue; the debugging agent sees it with the run's summaries; the pass resolves it.
+- Since P3 slice 9, `tests/integration/test_recovery.py` simulates a lost worker as the platform sees it. The model call never returns and the job coroutine is cancelled, so the execution stays `running` with uncommitted writes. The tests cover:
+  - the continuation saves a `[wip]` commit, sees the digest (tool calls, files, diff), and merges the work as attempt 1;
+  - the third loss of an attempt becomes a `retrying` infrastructure retry;
+  - a stalled worker woken after a continuation completed the task applies nothing.
 
 ## 5. Fixtures catalogue (`platform/fixtures/`)
 

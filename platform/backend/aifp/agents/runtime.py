@@ -119,6 +119,7 @@ class AttemptContext:
     complexity_score: int = 0
     last_error: dict[str, Any] | None = None
     other_leases: tuple[LeaseHolder, ...] = ()
+    continuation: dict[str, Any] | None = None  # digest of an interrupted attempt (14 §12.2)
 
 
 @dataclass
@@ -156,6 +157,28 @@ def task_text(ctx: AttemptContext) -> str:
         lines.append("Requirements: " + ", ".join(ctx.requirement_keys))
     if ctx.spec.get("retry_note"):
         lines += ["", "Note from the user for this retry:", str(ctx.spec["retry_note"])]
+    return "\n".join(lines)
+
+
+def continuation_text(digest: dict[str, Any]) -> str:
+    """What an interrupted attempt already did, so the continuation does not redo it (14 §12.2)."""
+    kept = digest.get("workspace_kept", False)
+    lines = [
+        "Your previous run of this attempt was interrupted (the worker was lost) after "
+        f"{digest.get('model_turns', 0)} model turns. This is a continuation, not a retry.",
+        "Its changes are in your worktree (commit "
+        f"{str(digest.get('wip_commit') or 'none')[:12]}); continue from them instead of "
+        "starting over."
+        if kept
+        else "Its workspace changes could not be recovered; the worktree starts fresh.",
+    ]
+    files = digest.get("files_changed") or []
+    lines.append("Files changed so far: " + (", ".join(files) or "none"))
+    calls = digest.get("recent_tool_calls") or []
+    if calls:
+        lines += ["Its last tool calls:", *(f"- {c}" for c in calls)]
+    if digest.get("diff"):
+        lines += ["Diff so far against your base commit:", "```diff", digest["diff"], "```"]
     return "\n".join(lines)
 
 
@@ -250,6 +273,18 @@ class AgentRuntime:
         if ctx.last_error:
             digest = canonical_json({"previous_attempt_failure": ctx.last_error})
             items.append(ContextItem.of("L6", "failure_digest", digest, priority=0.9))
+        if ctx.continuation is not None:
+            # Required: the first message must say what this attempt already did (14 §4 invariant).
+            items.append(
+                ContextItem.of(
+                    "L6",
+                    "interrupted_attempt",
+                    continuation_text(ctx.continuation),
+                    source_ref=f"agent_executions/{ctx.continuation.get('execution_id', '')}",
+                    priority=1.0,
+                    required=True,
+                )
+            )
         return items
 
     async def run_attempt(

@@ -88,6 +88,7 @@ class ExecutionTask(Base):
     tier_hint: Mapped[str | None] = mapped_column(Text)
     base_commit: Mapped[str | None] = mapped_column(Text)
     merged_commit: Mapped[str | None] = mapped_column(Text)
+    current_agent_execution_id: Mapped[UUID | None] = mapped_column()  # FK, DB-enforced
     result: Mapped[dict[str, Any] | None] = mapped_column(NULLABLE_JSON)
     error_fingerprint: Mapped[str | None] = mapped_column(Text)
     last_error: Mapped[dict[str, Any] | None] = mapped_column(NULLABLE_JSON)
