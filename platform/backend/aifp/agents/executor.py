@@ -17,11 +17,14 @@
 4. **Run** the :class:`~aifp.agents.runtime.AgentRuntime`.
 5. **Apply the outcome** (08 §A8, §A15.2):
 
-   - a ``completed`` report: commit the worktree, merge into the run branch under the project's
-     merge lock, record ``merged_commit``, complete the task, store the report and the diff as
-     ``task_artifacts``, and write project memory from the report: the execution summary, its
-     decisions and the role's learnings (14 §5, §9). A task that owns paths but changed nothing
-     completes at its base commit;
+   - a ``completed`` report: commit the worktree and run the task's gates; then write the landing
+     receipt (the report and the attempt commit on the execution), merge into the run branch
+     under the project's merge lock, record ``merged_commit`` before any status change, store the
+     report and the diff as ``task_artifacts``, write project memory from the report (the
+     execution summary, its decisions and the role's learnings, 14 §5, §9) and complete the
+     task. A task that owns paths but changed nothing completes at its base commit. **A job that
+     comes back to an execution with a receipt** (its worker died while landing) finishes the
+     landing without the model: a merge already made is found, not repeated (08 §A14);
    - a merge conflict: an ``integrator`` conflict-resolution task gets the attempt's diff and the
      task waits (``change_request``); it completes when the resolution merges (08 §A15.3). A
      conflict-resolution task that conflicts again is a counted failure;
@@ -35,7 +38,8 @@
    - cancellation: the execution is ``cancelled``; the orchestrator settles the task.
 
 6. Finish the execution row (status, error, tokens, cost, route) and remove the worktree (its
-   branch is kept).
+   branch is kept). A job that finds its task already settled closes an execution its worker
+   left open after applying the outcome.
 """
 
 from __future__ import annotations
@@ -49,7 +53,12 @@ from uuid import UUID
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from aifp.agents.definitions import definition_id, load_definitions, seed_agent_definitions
+from aifp.agents.definitions import (
+    AgentDef,
+    definition_id,
+    load_definitions,
+    seed_agent_definitions,
+)
 from aifp.agents.playbooks import PlaybookLoader
 from aifp.agents.runtime import AgentRuntime, AttemptContext, AttemptResult, Outcome
 from aifp.agents.store import ExecutionStore
@@ -68,7 +77,7 @@ from aifp.orchestrator.models import ExecutionRun, ExecutionTask, FileLease
 from aifp.orchestrator.service import TASK_EXECUTE_JOB, AttemptOutcome
 from aifp.orchestrator.states import InvalidTransitionError
 from aifp.tools.gateway import LeaseHolder
-from aifp.workspace.service import WorkspaceService, Worktree
+from aifp.workspace.service import MergeResult, WorkspaceService, Worktree, attempt_branch
 
 log = get_logger(__name__)
 LEASE_RENEW_S = 20.0
@@ -152,7 +161,16 @@ class TaskExecutor:
                 or task.attempt_count != attempt_no
                 or task.infra_retry_count != infra_retry
             ):
-                log.info("executor.stale_job", task_id=str(task_id), attempt=attempt_no)
+                closed = task is not None and await self._close_dangling(session, task, attempt_no)
+                log.info(
+                    "executor.stale_job", task_id=str(task_id), attempt=attempt_no, closed=closed
+                )
+                if closed and task is not None:
+                    path = self.workspace.worktrees_dir(org, task.project_id) / (
+                        f"{task_id}-a{attempt_no}"
+                    )
+                    if await asyncio.to_thread(path.is_dir):
+                        await self.workspace.remove_worktree(org, task.project_id, path)
                 return None
             run = await session.scalar(select(ExecutionRun).where(ExecutionRun.id == run_id))
             assert run is not None
@@ -176,7 +194,8 @@ class TaskExecutor:
                 "base_commit": task.base_commit,
                 "inserted_cause": task.inserted_cause,
             }
-            lost = await self._mark_lost(session, task, attempt_no)
+            receipt = await self._receipt(session, task, attempt_no)
+            lost = None if receipt is not None else await self._mark_lost(session, task, attempt_no)
             executions = await session.scalar(
                 text("SELECT count(*) FROM agent_executions WHERE task_id = :t"), {"t": task_id}
             )
@@ -192,6 +211,11 @@ class TaskExecutor:
             other_leases = tuple(LeaseHolder(r[0], r[1], r[2]) for r in leases)
 
         project_id = snapshot["project_id"]
+        if receipt is not None:
+            # The lost worker had passed its gates: finish the landing, do not run the model again.
+            return await self._land_receipt(
+                org, run_id, task_id, attempt_no, receipt, snapshot, definition
+            )
         resumed: Worktree | None = None
         continuation: dict[str, Any] | None = None
         continues: UUID | None = None
@@ -368,6 +392,158 @@ class TaskExecutor:
             {"t": task.id, "a": attempt_no},
         )
         return previous[0], int(losses or 0)
+
+    async def _receipt(
+        self, session: AsyncSession, task: ExecutionTask, attempt_no: int
+    ) -> tuple[UUID, str | None, dict[str, Any]] | None:
+        """The current execution's landing receipt when its worker died after the gates passed:
+        ``(execution, attempt commit, report)``; None otherwise (08 §A14)."""
+        if task.current_agent_execution_id is None or task.base_commit is None:
+            return None
+        row = (
+            await session.execute(
+                text(
+                    "SELECT id, attempt_commit, output FROM agent_executions WHERE id = :e "
+                    "AND status = 'running' AND attempt_no = :a AND output IS NOT NULL FOR UPDATE"
+                ),
+                {"e": task.current_agent_execution_id, "a": attempt_no},
+            )
+        ).first()
+        if row is None:
+            return None
+        commit = row[1].strip() if row[1] else None
+        return row[0], commit, dict(row[2])
+
+    async def _land_receipt(
+        self,
+        org: UUID,
+        run_id: UUID,
+        task_id: UUID,
+        attempt_no: int,
+        receipt: tuple[UUID, str | None, dict[str, Any]],
+        snapshot: dict[str, Any],
+        definition: AgentDef,
+    ) -> Outcome:
+        """Finish an attempt whose worker died while landing it (08 §A14 "worker dies during
+        merge"): the merge is found or redone, then artifacts, memory and the outcome."""
+        execution_id, commit, report = receipt
+        project_id: UUID = snapshot["project_id"]
+        base: str = snapshot["base_commit"]
+        tree = await self.workspace.resume_worktree(
+            org,
+            project_id,
+            run_no=snapshot["run_no"],
+            task_id=task_id,
+            task_key=snapshot["task_key"],
+            attempt=attempt_no,
+            base_commit=base,
+        )
+        worktree = tree or Worktree(
+            path=self.workspace.worktrees_dir(org, project_id) / f"{task_id}-a{attempt_no}",
+            branch=attempt_branch(snapshot["run_no"], snapshot["task_key"], attempt_no),
+            base_commit=base,
+        )
+        ctx = AttemptContext(
+            organization_id=org,
+            project_id=project_id,
+            run_id=run_id,
+            run_no=snapshot["run_no"],
+            task_id=task_id,
+            task_key=snapshot["task_key"],
+            task_type=snapshot["task_type"],
+            title=snapshot["title"],
+            spec=snapshot["spec"],
+            owned_paths=snapshot["owned_paths"],
+            gates=snapshot["gates"],
+            requirement_keys=snapshot["requirement_keys"],
+            attempt_no=attempt_no,
+            execution_id=execution_id,
+            definition=definition,
+            worktree=worktree,
+            inserted_cause=snapshot["inserted_cause"],
+        )
+        result = AttemptResult(outcome=Outcome.REPORTED, report=report)
+        log.info("executor.landing_recovered", task_id=str(task_id), execution=str(execution_id))
+        await self._land(org, ctx, result, worktree, commit, await self._gates_passed(ctx))
+        async with (
+            self.sessions() as session,
+            tenant_transaction(session, user_id=None, org_id=org),
+        ):
+            status = "failed" if result.outcome is Outcome.FAILED else "reported"
+            await self._close(session, execution_id, status)
+        if tree is not None:
+            await self.workspace.remove_worktree(org, project_id, tree.path)
+        return result.outcome
+
+    async def _gates_passed(self, ctx: AttemptContext) -> tuple[str, ...]:
+        async with (
+            self.sessions() as session,
+            tenant_transaction(session, user_id=None, org_id=ctx.organization_id),
+        ):
+            rows = await session.execute(
+                text(
+                    "SELECT DISTINCT gate_type FROM quality_gate_results WHERE task_id = :t "
+                    "AND scope = 'task' AND attempt = :a AND status IN ('pass', 'warn') "
+                    "ORDER BY gate_type"
+                ),
+                {"t": ctx.task_id, "a": ctx.attempt_no},
+            )
+            return tuple(str(r[0]) for r in rows)
+
+    async def _close_dangling(
+        self, session: AsyncSession, task: ExecutionTask, attempt_no: int
+    ) -> bool:
+        """The attempt's outcome was applied but its worker died before closing the execution
+        (08 §A14): close it to match the task. Never touches another attempt's execution."""
+        if task.status == "running" or task.current_agent_execution_id is None:
+            return False
+        attempt = await session.scalar(
+            text("SELECT attempt_no FROM agent_executions WHERE id = :e AND status = 'running'"),
+            {"e": task.current_agent_execution_id},
+        )
+        if attempt != attempt_no:
+            return False
+        if task.status == "completed" or (
+            task.status == "waiting" and task.wait_reason == "change_request"
+        ):
+            status = "reported"
+        elif task.status == "waiting":
+            status = "needs_human_input"
+        elif task.status == "cancelled":
+            status = "cancelled"
+        else:
+            status = "failed"
+        await self._close(session, task.current_agent_execution_id, status)
+        return True
+
+    @staticmethod
+    async def _close(session: AsyncSession, execution_id: UUID, status: str) -> None:
+        """Close a running execution with its usage totals, and release the task's pointer."""
+        await session.execute(
+            text(
+                """
+                UPDATE agent_executions SET status = :status, completed_at = now(),
+                  input_tokens = u.input, output_tokens = u.output,
+                  cache_read_input_tokens = u.cache_read,
+                  cache_write_input_tokens = u.cache_write, cost_usd = u.cost
+                FROM (SELECT COALESCE(sum(input_tokens), 0) AS input,
+                             COALESCE(sum(output_tokens), 0) AS output,
+                             COALESCE(sum(cache_read_input_tokens), 0) AS cache_read,
+                             COALESCE(sum(cache_write_input_tokens), 0) AS cache_write,
+                             COALESCE(sum(cost_usd), 0) AS cost
+                      FROM model_usage WHERE agent_execution_id = :id) u
+                WHERE agent_executions.id = :id AND agent_executions.status = 'running'
+                """
+            ),
+            {"id": execution_id, "status": status},
+        )
+        await session.execute(
+            text(
+                "UPDATE execution_tasks SET current_agent_execution_id = NULL "
+                "WHERE current_agent_execution_id = :e"
+            ),
+            {"e": execution_id},
+        )
 
     async def _recover(
         self,
@@ -704,8 +880,6 @@ class TaskExecutor:
             head = await self.workspace.rev_parse(worktree.path, "HEAD")
             if head is not None and head != worktree.base_commit:
                 commit = head
-        merged: str | None = worktree.base_commit if ctx.owned_paths else None
-        diff = ""
         gates_passed: tuple[str, ...] = ()
         if self.gates is not None and ctx.gates:
             # The task's own gates run on the attempt commit before the merge (08 §A15.2 step 5).
@@ -754,30 +928,43 @@ class TaskExecutor:
                 )
                 return commit
             gates_passed = tuple(o.gate_type for o in outcomes if o.status in {"pass", "warn"})
+        # The receipt (08 §A14): from here on a lost worker's job finishes this attempt from the
+        # stored report and commit instead of running the model again.
+        await self._write_receipt(org, ctx.execution_id, result.report or {}, commit)
+        await self._land(org, ctx, result, worktree, commit, gates_passed)
+        return commit
+
+    async def _land(
+        self,
+        org: UUID,
+        ctx: AttemptContext,
+        result: AttemptResult,
+        worktree: Worktree,
+        commit: str | None,
+        gates_passed: tuple[str, ...],
+    ) -> None:
+        """Merge, artifacts, memory and the completed outcome (08 §A15.2 steps 6-7).
+
+        Every step can run again after a lost worker: the merge is recorded on the task before
+        the status changes and is found again if it happened, artifacts are stored once per
+        execution, memory writes of the same content are no-ops, and the outcome applies once."""
+        merged = worktree.base_commit if ctx.owned_paths else None
+        diff = ""
         if commit is not None:
-            async with (
-                self.sessions() as session,
-                tenant_transaction(session, user_id=None, org_id=org),
-            ):
-                # The project's merge lock, held while git merges (08 §A15.2 step 6).
-                await session.execute(
-                    text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
-                    {"k": f"merge:{ctx.project_id}"},
-                )
-                merge = await self.workspace.merge_attempt(
-                    org, ctx.project_id, run_no=ctx.run_no, branch=worktree.branch, title=ctx.title
-                )
+            merge = await self._merge(org, ctx, worktree.branch, commit)
+            if merge is None:
+                return  # fenced: another execution owns the task now
             if not merge.merged:
                 if ctx.inserted_cause == "conflict_resolution":
                     # A resolution that conflicts again retries on the newer run-branch head.
                     result.outcome, result.error_class = Outcome.FAILED, "tool_error"
                     result.error_message = "merge conflict in " + ", ".join(merge.conflicts)
                     await self._failed(org, ctx, result)
-                    return commit
+                    return
                 diff = await self.workspace.diff(org, ctx.project_id, worktree.base_commit, commit)
                 await self._artifacts(org, ctx, result.report or {}, diff)
                 await self._conflict(org, ctx, result, merge.conflicts, diff, commit)
-                return commit
+                return
             merged = merge.commit
             diff = await self.workspace.diff(org, ctx.project_id, worktree.base_commit, commit)
         await self._artifacts(org, ctx, result.report or {}, diff)
@@ -788,7 +975,71 @@ class TaskExecutor:
             AttemptOutcome("completed", result=result.report),
             merged_commit=merged,
         )
-        return commit
+
+    async def _merge(
+        self, org: UUID, ctx: AttemptContext, branch: str, commit: str
+    ) -> MergeResult | None:
+        """Merge the attempt under the project's merge lock (08 §A15.2 step 6) and record the
+        merge commit on the task before any status change (the two-step write, 08 §A14).
+
+        An attempt that already landed is not merged again: its recorded merge commit, or where
+        git shows it entered the run branch. None when this execution no longer owns the task."""
+        async with (
+            self.sessions() as session,
+            tenant_transaction(session, user_id=None, org_id=org),
+        ):
+            await session.execute(
+                text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
+                {"k": f"merge:{ctx.project_id}"},
+            )
+            row = (
+                await session.execute(
+                    text(
+                        "SELECT status, current_agent_execution_id, merged_commit "
+                        "FROM execution_tasks WHERE id = :t"
+                    ),
+                    {"t": ctx.task_id},
+                )
+            ).one_or_none()
+            if row is None or row[0] != "running" or row[1] != ctx.execution_id:
+                log.warning("executor.merge_fenced", task_id=str(ctx.task_id))
+                return None
+            if row[2] is not None:
+                return MergeResult(True, row[2])
+            landed = await self.workspace.merged_at(
+                org, ctx.project_id, run_no=ctx.run_no, commit=commit
+            )
+            merge = (
+                MergeResult(True, landed)
+                if landed is not None
+                else await self.workspace.merge_attempt(
+                    org, ctx.project_id, run_no=ctx.run_no, branch=branch, title=ctx.title
+                )
+            )
+            if merge.merged:
+                await session.execute(
+                    text(
+                        "UPDATE execution_tasks SET merged_commit = :m "
+                        "WHERE id = :t AND current_agent_execution_id = :e"
+                    ),
+                    {"m": merge.commit, "t": ctx.task_id, "e": ctx.execution_id},
+                )
+        return merge
+
+    async def _write_receipt(
+        self, org: UUID, execution_id: UUID, report: dict[str, Any], commit: str | None
+    ) -> None:
+        async with (
+            self.sessions() as session,
+            tenant_transaction(session, user_id=None, org_id=org),
+        ):
+            await session.execute(
+                text(
+                    "UPDATE agent_executions SET output = CAST(:o AS jsonb), attempt_commit = :c "
+                    "WHERE id = :e AND status = 'running'"
+                ),
+                {"o": json.dumps(report), "c": commit, "e": execution_id},
+            )
 
     async def _remember(
         self,
@@ -838,6 +1089,15 @@ class TaskExecutor:
             self.sessions() as session,
             tenant_transaction(session, user_id=None, org_id=org),
         ):
+            stored = await session.scalar(
+                text(
+                    "SELECT 1 FROM task_artifacts WHERE agent_execution_id = :e "
+                    "AND type = 'task_report' LIMIT 1"
+                ),
+                {"e": ctx.execution_id},
+            )
+            if stored:  # a recovered attempt landing again (08 §A14): stored once per execution
+                return
             for kind, name, media, body in rows:
                 data = body.encode("utf-8")
                 await session.execute(

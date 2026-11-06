@@ -334,10 +334,21 @@ The only sources of truth are Postgres and the git workspace. Every recovery pat
 - `agent_executions` records `attempt_kind = continuation`, `continues_agent_execution_id` and `wip_commit`;
 - a continuation whose work is all in the `[wip]` commit merges that commit.
 
-Not yet:
-- the `merging`-step reconciliation row above;
-- a recovery scan for task jobs that exhausted their queue deliveries;
-- the sandbox-runner reconciliation.
+**Since P3 slice 12:**
+- **Worker dies while landing an attempt.** A landing receipt is written on the agent execution once the task's own gates pass: the validated report (`output`) and the attempt commit. When the job comes back to an execution with a receipt, it does not run the model again. It finishes the landing:
+  - **merge:** the merge commit is recorded on the task (`merged_commit`) in the merge-lock transaction, before any status change. That is the two-step write. A merge that is recorded, or that git shows on the run branch's first-parent line, is not repeated; one that is missing is redone;
+  - **artifacts** are stored once per execution, and **memory writes** of the same content are no-ops;
+  - **the outcome** applies once.
+
+  A merge left half done in the run worktree (`MERGE_HEAD`, a stale `index.lock`) is undone first; every writer of that worktree holds the project's merge lock.
+- **The outcome was applied but the execution was never closed.** The returning job closes it to match the task (`reported`, `needs_human_input`, `failed` or `cancelled`) and removes the worktree.
+- **Jobs whose deliveries ran out** (`dead`) are settled by the tick (`aifp/orchestrator/recovery.py`), using a partial index on dead jobs (05 rev 0011):
+  - **`task_execute`:** if its workers were lost, an uncounted infrastructure retry (after 5, `infra_exhausted`); if its handler kept failing, the task fails at once and triage takes over (04 §10.5). An execution with a landing receipt is kept, so the retried job lands it.
+  - **`gate_run`:** its checkpoint fails. A pass is never claimed without evidence.
+  - **`run_plan`:** the run fails with `planning_failed`, instead of the planner being queued again on every tick.
+  - **`run_triage`:** its round ends (`job_dead`).
+
+Not yet: the sandbox-runner reconciliation.
 
 Idempotency keys: `task_execute` is `task_id:attempt_no`; each side-effect step inside an attempt is `(agent_execution_id, step_no)`; merges record `(task_id, merged_commit)`; checkpoints are unique on `(project_id, tag)`.
 

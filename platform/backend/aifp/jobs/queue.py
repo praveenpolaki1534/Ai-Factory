@@ -311,6 +311,45 @@ async def reap_expired(session: AsyncSession) -> int:
     return int(result.rowcount)  # type: ignore[attr-defined]
 
 
+@dataclass(frozen=True, slots=True)
+class DeadJob:
+    """A job whose deliveries ran out (08 §A14)."""
+
+    attempts: int
+    last_error: dict[str, Any] | None
+
+    @property
+    def lease_lost(self) -> bool:
+        """Its worker was lost on the last delivery (the reaper killed it)."""
+        return (self.last_error or {}).get("code") == "lease_expired"
+
+    def describe(self) -> str:
+        error = self.last_error or {}
+        if self.lease_lost:
+            return f"its worker was lost on each of {self.attempts} deliveries"
+        detail = f"{error.get('type', 'error')}: {error.get('message', '')}".strip(": ")
+        return f"it failed on each of {self.attempts} deliveries ({detail})"[:500]
+
+
+async def dead_jobs(session: AsyncSession, *, job_type: str, keys: list[str]) -> dict[str, DeadJob]:
+    """The ``dead`` jobs of ``job_type`` among ``keys`` that no active job has replaced.
+
+    Runs in a tenant transaction (policy ``tenant_read``) or as ``aifp_system``."""
+    if not keys:
+        return {}
+    rows = await session.execute(
+        text(
+            "SELECT DISTINCT ON (d.dedupe_key) d.dedupe_key, d.attempts, d.last_error "
+            "FROM jobs d WHERE d.job_type = :t AND d.dedupe_key = ANY(:keys) "
+            "AND d.status = 'dead' AND NOT EXISTS (SELECT 1 FROM jobs a WHERE "
+            "a.job_type = d.job_type AND a.dedupe_key = d.dedupe_key "
+            "AND a.status IN ('queued', 'running')) ORDER BY d.dedupe_key, d.id DESC"
+        ),
+        {"t": job_type, "keys": keys},
+    )
+    return {row.dedupe_key: DeadJob(row.attempts, row.last_error) for row in rows}
+
+
 async def ensure_event_partitions(session: AsyncSession, months_ahead: int = 2) -> int:
     """Create missing ``run_events`` and ``agent_messages`` partitions (05 §6).
 

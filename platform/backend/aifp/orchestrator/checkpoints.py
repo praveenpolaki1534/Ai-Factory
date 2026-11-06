@@ -87,6 +87,19 @@ async def advance(
     by_key = {t.task_key: t for t in tasks}
     states = _states(run)
     changed = False
+    # 08 §A14: a gate job whose deliveries ran out fails its checkpoint; no pass without evidence.
+    running = {
+        f"{run.id}:{name}:{s['cycle']}": name
+        for name, s in states.items()
+        if s["status"] == "running"
+    }
+    for key, job in (
+        await queue.dead_jobs(session, job_type=CHECKPOINT_JOB, keys=list(running))
+    ).items():
+        states[running[key]].update(
+            status="failed", reason=f"the gate job stopped: {job.describe()}"
+        )
+        changed = True
     for checkpoint in checkpoints:
         name = checkpoint["name"]
         state = states.setdefault(name, {"status": "pending", "cycle": 0})

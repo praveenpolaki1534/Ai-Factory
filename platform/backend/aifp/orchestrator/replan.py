@@ -416,12 +416,19 @@ async def observe(
     state = state_of(run)
     pending = state.get("pending")
     if pending:
+        key = f"triage:{run.id}:{pending['round']}"
+        dead = await queue.dead_jobs(session, job_type=TRIAGE_JOB, keys=[key])
         requested = datetime.fromisoformat(pending["requested_at"])
-        if now - requested < TRIAGE_TIMEOUT:
+        if not dead and now - requested < TRIAGE_TIMEOUT:
             return True
-        state = _record(state, pending["round"], "timed_out", "Nobody answered the triage.")
+        decision, why = (
+            ("job_dead", f"The triage job stopped: {dead[key].describe()}.")
+            if dead
+            else ("timed_out", "Nobody answered the triage.")
+        )
+        state = _record(state, pending["round"], decision, why)
         _save(run, state)
-        await emit_run(session, run, "run.triaged", round=pending["round"], decision="timed_out")
+        await emit_run(session, run, "run.triaged", round=pending["round"], decision=decision)
     if run.kind == "plan":
         return False
     failing = _failing(tasks)

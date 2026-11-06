@@ -316,6 +316,7 @@ class WorkspaceService:
         async with lock:
             await self.ensure_run_branch(org_id, project_id, run_no)
             run_tree = self.run_worktree(org_id, project_id, run_no)
+            await self._settle_run_tree(run_tree)
             code, _, _ = await self.git(
                 run_tree, "merge", "--ff-only", "--quiet", branch, check=False
             )
@@ -342,6 +343,46 @@ class WorkspaceService:
             await self.git(run_tree, "merge", "--abort", check=False)
             conflicts = tuple(line for line in out.splitlines() if line)
             return MergeResult(False, await self.rev_parse(run_tree, "HEAD"), conflicts=conflicts)
+
+    async def _settle_run_tree(self, run_tree: Path) -> None:
+        """Undo what a worker that died mid-merge left in the run worktree (08 §A14).
+
+        Every writer of the run worktree holds the project's merge lock, so an in-progress merge
+        or an index lock found here belongs to a dead process."""
+        _, gitdir, _ = await self.git(run_tree, "rev-parse", "--absolute-git-dir")
+        git_path = Path(gitdir.strip())
+        await asyncio.to_thread((git_path / "index.lock").unlink, missing_ok=True)
+        if await asyncio.to_thread((git_path / "MERGE_HEAD").exists):
+            await self.git(run_tree, "merge", "--abort", check=False)
+
+    async def merged_at(
+        self, org_id: UUID, project_id: UUID, *, run_no: int, commit: str
+    ) -> str | None:
+        """Where ``commit`` entered the run branch: itself after a fast-forward, else the merge
+        commit on the branch's first-parent line that brought it in. None if it is not merged."""
+        repo = self.repo_dir(org_id, project_id)
+
+        async def contains(ref: str) -> bool:
+            code, _, _ = await self.git(
+                repo, "merge-base", "--is-ancestor", commit, ref, check=False
+            )
+            return code == 0
+
+        branch = run_branch(run_no)
+        if not await contains(branch):
+            return None
+        _, out, _ = await self.git(repo, "rev-list", "--first-parent", "--reverse", branch)
+        line = out.split()  # oldest first; once one contains the commit, all later ones do
+        if commit in line:
+            return commit
+        low, high = 0, len(line) - 1
+        while low < high:
+            middle = (low + high) // 2
+            if await contains(line[middle]):
+                high = middle
+            else:
+                low = middle + 1
+        return line[low]
 
     async def fast_forward_main(self, org_id: UUID, project_id: UUID, run_no: int) -> str:
         """Move ``main`` to the run-branch head; fast-forward only, never forced (08 §A15.1)."""

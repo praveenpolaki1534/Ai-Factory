@@ -20,6 +20,10 @@
 
 A run without a plan stays ``running`` in phase ``planning``; the tick enqueues the planner job
 (``run_plan``, deduplicated) for planning kinds. A ``plan`` run completes once its plan is stored.
+
+Jobs whose deliveries ran out (``dead``) are settled here too (:mod:`aifp.orchestrator.recovery`,
+08 §A14): a dead ``task_execute`` retries or fails its task, a dead ``run_plan`` fails the run
+with ``planning_failed``, and a dead ``gate_run`` fails its checkpoint.
 """
 
 from __future__ import annotations
@@ -34,7 +38,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from aifp.core.ids import uuid7
 from aifp.jobs import queue
-from aifp.orchestrator import checkpoints, followups, replan
+from aifp.orchestrator import checkpoints, followups, recovery, replan
 from aifp.orchestrator.models import ExecutionRun, ExecutionTask, FileLease, TaskDependency
 from aifp.orchestrator.scheduler import (
     ConditionContext,
@@ -305,6 +309,12 @@ async def tick(
         return TickResult(run.status, active=not done)
     if run.plan_version == 0:
         if run.kind in PLANNING_KINDS:
+            plan_key = f"plan:{run.id}"
+            dead = await queue.dead_jobs(session, job_type=PLAN_JOB, keys=[plan_key])
+            if dead:  # 08 §A14: the planner's deliveries ran out; do not queue it again
+                run.error = {"problems": [f"The planner job stopped: {dead[plan_key].describe()}."]}
+                await _finish(session, run, R.FAILED, now, "planning_failed")
+                return TickResult(run.status, active=False)
             # The planner job (04 §10); deduplicated while one is queued or running.
             await queue.enqueue(
                 session,
@@ -312,7 +322,7 @@ async def tick(
                 payload={"run_id": str(run.id)},
                 organization_id=run.organization_id,
                 queue="agents",
-                dedupe_key=f"plan:{run.id}",
+                dedupe_key=plan_key,
                 priority=70,
             )
         await _project_status(session, run)
@@ -326,6 +336,8 @@ async def tick(
     # Tasks waiting on change-request or conflict follow-ups resume, complete or block first,
     # so a resumed task is scheduled in this same tick (04 §9.3, 08 §A15.3).
     await followups.advance(session, run, tasks, now)
+    # Running tasks whose job died without settling them retry or fail (08 §A14).
+    await recovery.recover_tasks(session, tasks, now)
     edges = [
         (row[0], row[1], row[2])
         for row in await session.execute(

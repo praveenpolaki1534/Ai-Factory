@@ -1577,7 +1577,7 @@ CREATE TABLE quality_gate_results (
 CREATE INDEX ix_quality_gate_results__run_gate ON quality_gate_results (run_id, gate_type, created_at DESC);
 CREATE INDEX ix_quality_gate_results__commit ON quality_gate_results (project_id, commit_sha, gate_type);
 ```
-Implemented in `0010` (P3 slice 5). It adds `sandbox_execs.output_excerpt`, the last 16 KiB of a command's output, until logs are archived to object storage. `aifp_app` cannot delete `sandbox_execs` rows or change `quality_gate_results` rows. The requirements tables moved to `0011`.
+Implemented in `0010` (P3 slice 5). It adds `sandbox_execs.output_excerpt`, the last 16 KiB of a command's output, until logs are archived to object storage. `aifp_app` cannot delete `sandbox_execs` rows or change `quality_gate_results` rows. The requirements tables moved to `0012` (after `0011_job_recovery`).
 
 Purpose: evidence-backed gate outcomes. "Latest per gate type" uses `DISTINCT ON (gate_type) … ORDER BY gate_type, created_at DESC`. Except for the two computed gates, a `pass`/`warn`/`fail` row cannot exist without at least one exec record.
 
@@ -1696,6 +1696,8 @@ CREATE UNIQUE INDEX ux_jobs__dedupe ON jobs (job_type, dedupe_key) WHERE dedupe_
 CREATE INDEX ix_jobs__claim ON jobs (queue, priority DESC, run_after, id) WHERE status = 'queued';
 CREATE INDEX ix_jobs__running_by_org ON jobs (organization_id, job_type) WHERE status = 'running';
 CREATE INDEX ix_jobs__expired_leases ON jobs (lease_expires_at) WHERE status = 'running';
+-- rev 0011: jobs whose deliveries ran out, found by the orchestrator tick (08 §A14)
+CREATE INDEX ix_jobs__dead ON jobs (job_type, dedupe_key) WHERE status = 'dead' AND dedupe_key IS NOT NULL;
 ```
 Purpose: the Postgres job queue (ADR-003). It is accessed only with `aifp_system`. Each job handler then opens a tenant transaction with `app.org_id`.
 
@@ -1705,7 +1707,9 @@ Purpose: the Postgres job queue (ADR-003). It is accessed only with `aifp_system
 |---|---|---|---|
 | `run_orchestrate` | orchestrator | RunService (one per active run) | 08 §A6 |
 | `task_execute` | agents | RunOrchestrator (one per attempt/continuation; dedupe `task_id:attempt_no`) | 08 §A6 |
-| `gate_run` | gates | RunOrchestrator (checkpoint/final gates) | 08 §B |
+| `gate_run` | gates | RunOrchestrator (checkpoint/final gates; dedupe `run_id:checkpoint:cycle`) | 08 §B |
+| `run_plan` | agents | RunOrchestrator (a planning run without a plan; dedupe `plan:run_id`) | 04 §10.4 |
+| `run_triage` | agents | RunOrchestrator (a triage round; dedupe `triage:run_id:round`) | 04 §10.5 |
 | `ingest_document` | ingestion | api (per upload) | 03 §8.1, 14 §6 |
 | `credential_test` | default | api (credential create/rotate, `POST …/test`; dedupe `credential_id:key version`) | 09 SC-15, 13 §2.22 |
 | `index_codebase` | indexing | WorkspaceService (merge/import) | 14 §7 |
@@ -1994,13 +1998,14 @@ Migrations are linear (no branches) and live in `platform/backend/migrations/ver
 | 0008 | `memory` | `project_memory` (append-only grants for `aifp_app`), `maintenance_watermarks` (system-only progress markers for worker maintenance jobs) (§4.5) | P2 ✅ |
 | 0009 | `orchestration` | `agent_definitions`, `execution_runs`, `execution_tasks`, `task_dependencies`, `agent_executions`, `agent_messages` (partitioned), `task_artifacts`, `approvals`, `human_questions`, `file_leases`; deferred FKs to runs, budgets, model configs, routing policies (§4.4) | P3 ✅ |
 | 0010 | `execution_quality` | `sandbox_environments`, `sandbox_execs` (plus `output_excerpt`), `test_runs`, `test_results`, `quality_gate_results`; `aifp_app` cannot delete execs or change gate results (§4.7) | P3 ✅ |
-| 0011 | `requirements_architecture` | `project_requirements`, `requirement_links`, `project_architectures`, `project_modules`. Moved after the execution tables, which P3 needs first | P4 |
-| 0012 | `code_index` | `codebase_indexes`, `code_files` (incl. scan columns, populated P5), `code_symbols`, `code_edges`, `embeddings` (ANN indexes created on demand) | P3 (basic index; full extractors P5) |
-| 0013 | `preview_export_secrets` | `preview_sessions`, `export_jobs`, `project_env_secrets` | P4 |
-| 0014 | `source_credentials` | `project_sources`: `history_fetched`, `credential_*` columns + grants, `import_report`, `auth_kind` CHECK extended to `token_remembered` | P5 |
-| 0015 | `migration` | `migration_jobs`, `migration_reports` | P6 |
-| 0016 | `delivery` | `deployment_jobs`; export kinds extended | P9 |
-| 0017 | `scale` | `model_usage` partitioning, `sandbox_execs` partitioning if needed, covering indexes from production query plans | P10 |
+| 0011 | `job_recovery` | `ix_jobs__dead`: a partial index on `jobs (job_type, dedupe_key) WHERE status = 'dead'`, so the orchestrator finds jobs whose deliveries ran out (08 §A14) | P3 ✅ |
+| 0012 | `requirements_architecture` | `project_requirements`, `requirement_links`, `project_architectures`, `project_modules`. Moved after the execution tables, which P3 needs first | P4 |
+| 0013 | `code_index` | `codebase_indexes`, `code_files` (incl. scan columns, populated P5), `code_symbols`, `code_edges`, `embeddings` (ANN indexes created on demand) | P3 (basic index; full extractors P5) |
+| 0014 | `preview_export_secrets` | `preview_sessions`, `export_jobs`, `project_env_secrets` | P4 |
+| 0015 | `source_credentials` | `project_sources`: `history_fetched`, `credential_*` columns + grants, `import_report`, `auth_kind` CHECK extended to `token_remembered` | P5 |
+| 0016 | `migration` | `migration_jobs`, `migration_reports` | P6 |
+| 0017 | `delivery` | `deployment_jobs`; export kinds extended | P9 |
+| 0018 | `scale` | `model_usage` partitioning, `sandbox_execs` partitioning if needed, covering indexes from production query plans | P10 |
 
 Rules: no destructive change without a two-step migration (expand → migrate → contract across releases). Large backfills run as `maintenance` jobs, not inside Alembic. CI runs `alembic upgrade head`, then `downgrade -1`, then `upgrade head` against a fresh database, and asserts RLS on every tenant table and the sealed-column grants.
 

@@ -285,6 +285,66 @@ async def test_conflicting_merge_is_aborted_and_hooks_never_run(
     assert status == ""  # aborted cleanly
 
 
+async def test_merged_at_finds_where_an_attempt_landed(workspace: WorkspaceService) -> None:
+    await workspace.ensure_run_branch(ORG, PROJECT, 3)
+    shas: dict[str, str] = {}
+    for key in ("first", "second", "third"):
+        tree = await workspace.add_worktree(
+            ORG, PROJECT, run_no=3, task_id=uuid4(), task_key=key, attempt=1
+        )
+        (tree.path / f"{key}.txt").write_text(f"{key}\n")
+        sha = await workspace.commit_attempt(
+            tree, role="backend_dev", title=key, task_id=uuid4(), attempt=1
+        )
+        assert sha is not None
+        shas[key] = sha
+    # "third" is never merged; "first" fast-forwards; "second" gets a merge commit.
+    first = await workspace.merge_attempt(
+        ORG, PROJECT, run_no=3, branch="aif/task/3/first/a1", title="1"
+    )
+    second = await workspace.merge_attempt(
+        ORG, PROJECT, run_no=3, branch="aif/task/3/second/a1", title="2"
+    )
+    assert (first.fast_forward, second.fast_forward) == (True, False)
+    assert await workspace.merged_at(ORG, PROJECT, run_no=3, commit=shas["first"]) == shas["first"]
+    assert await workspace.merged_at(ORG, PROJECT, run_no=3, commit=shas["second"]) == second.commit
+    assert await workspace.merged_at(ORG, PROJECT, run_no=3, commit=shas["third"]) is None
+    # Merging an attempt that already landed changes nothing.
+    again = await workspace.merge_attempt(
+        ORG, PROJECT, run_no=3, branch="aif/task/3/second/a1", title="2"
+    )
+    assert (again.merged, again.commit) == (True, second.commit)
+
+
+async def test_a_merge_left_half_done_by_a_dead_worker_is_undone(
+    workspace: WorkspaceService,
+) -> None:
+    await workspace.ensure_run_branch(ORG, PROJECT, 4)
+    trees = [
+        await workspace.add_worktree(
+            ORG, PROJECT, run_no=4, task_id=uuid4(), task_key=key, attempt=1
+        )
+        for key in ("left", "right", "other")
+    ]
+    for tree, text in zip(trees, ("LEFT\n", "RIGHT\n", "OTHER\n"), strict=True):
+        name = "other.txt" if text == "OTHER\n" else "shared.txt"
+        (tree.path / name).write_text(text)
+        await workspace.commit_attempt(
+            tree, role="backend_dev", title=text, task_id=uuid4(), attempt=1
+        )
+    await workspace.merge_attempt(ORG, PROJECT, run_no=4, branch=trees[0].branch, title="L")
+    run_tree = workspace.run_worktree(ORG, PROJECT, 4)
+    # A worker died in the middle of a conflicting merge, and left an index lock behind.
+    code, _, _ = await workspace.git(run_tree, "merge", "--no-ff", trees[1].branch, check=False)
+    assert code != 0
+    _, gitdir, _ = await workspace.git(run_tree, "rev-parse", "--absolute-git-dir")
+    (Path(gitdir.strip()) / "index.lock").write_text("")
+    merge = await workspace.merge_attempt(ORG, PROJECT, run_no=4, branch=trees[2].branch, title="O")
+    assert merge.merged
+    assert (run_tree / "shared.txt").read_text() == "LEFT\n"
+    assert (run_tree / "other.txt").read_text() == "OTHER\n"
+
+
 async def test_context_projection_is_one_commit_and_only_when_changed(
     workspace: WorkspaceService,
 ) -> None:

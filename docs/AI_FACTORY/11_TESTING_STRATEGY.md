@@ -306,6 +306,12 @@ The doubles live in `platform/backend/aifp/llm/testing/`:
   - the continuation saves a `[wip]` commit, sees the digest (tool calls, files, diff), and merges the work as attempt 1;
   - the third loss of an attempt becomes a `retrying` infrastructure retry;
   - a stalled worker woken after a continuation completed the task applies nothing.
+- Since P3 slice 12, the same file stops a worker at each landing step by making that step never return, and kills jobs by marking them `dead`:
+  - **Lost after the merge.** The returning job completes the task from the receipt. There is no model call, the merge is not repeated, and the report artifact is stored once.
+  - **Lost before the merge.** The merge happens on recovery.
+  - **Lost after completing.** The open execution is closed and the worktree removed.
+  - **Dead jobs.** A dead task job retries the attempt (lost workers) or fails the task (a failing handler), and closes its execution. A dead triage job ends its round, a dead planner job fails the run once, and a dead gate job fails its checkpoint.
+  - `tests/unit/test_workspace_tools.py` covers `merged_at` (fast-forward, merge commit, not merged), re-merging a landed attempt, and undoing a half-done merge with a stale index lock.
 - Since P3 slice 10, `tests/integration/test_followups.py`:
   - **A change request to a completed owner.** The follow-up is created in the owner's role, depends on the owner and merges the change. The requester resumes as attempt 2 of 4, sees its request marked merged, and completes.
   - **An owner that waits for the requester.** Its follow-up has no dependency and runs at once instead of deadlocking.

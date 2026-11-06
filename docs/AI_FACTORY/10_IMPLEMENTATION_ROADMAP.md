@@ -399,6 +399,14 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - plan approval of re-plans (08 §A12);
     - triage questions for the user;
     - per-task `failure_triage`.
+- **Status, slice 12 of P3, "landing recovery and dead jobs" (08 §A14):**
+  - **Done:**
+    - a landing receipt on the agent execution after the task's own gates pass. A worker lost while merging, storing artifacts, writing memory or completing the task is finished from it without another model call. The merge commit is recorded before the status change and never merged twice;
+    - a merge left half done in the run worktree is undone before the next merge;
+    - an execution left open after its outcome was applied is closed when its job returns;
+    - jobs whose deliveries ran out no longer strand their work. A dead task job retries the attempt as infrastructure (lost workers) or fails the task (a failing handler), a dead gate job fails its checkpoint, a dead planner job fails the run once, and a dead triage job ends its round. Migration `0011_job_recovery` indexes dead jobs.
+  - **Result:** no failure of a worker or of the queue leaves a task, checkpoint or plan `running` forever, and work that already merged is never redone. This is shown in the integration suite by stopping workers at each landing step and by killing jobs.
+  - **Not in this slice:** the sandbox-runner reconciliation (E3.7).
 
 ---
 
@@ -409,14 +417,14 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
 | Epic | Tasks |
 |---|---|
 | **E4.1** Ingestion pipeline | Extractors: `pypdf` + `pdfplumber`, `python-docx`, `openpyxl`, CSV, Markdown, JSON/YAML, OpenAPI validation, SQL DDL parsing (`sqlglot`), images → vision description; chunking with source locations; `t1_light` metadata/classification; `security-scan.py` wrapped as a module for injection flags; exact-duplicate detection |
-| **E4.2** Requirements & unified spec | `0010_requirements_architecture`: `project_requirements`, `requirement_links`, `project_architectures`, `project_modules`; requirements analyst outputs (FR/NFR, stories, acceptance criteria, modules); cross-document findings (conflicts, duplicates, missing specs, version differences, API/DB inconsistencies); questions and assumptions; traceability matrix; `impl_status` computation from evidence |
+| **E4.2** Requirements & unified spec | `0012_requirements_architecture`: `project_requirements`, `requirement_links`, `project_architectures`, `project_modules`; requirements analyst outputs (FR/NFR, stories, acceptance criteria, modules); cross-document findings (conflicts, duplicates, missing specs, version differences, API/DB inconsistencies); questions and assumptions; traceability matrix; `impl_status` computation from evidence |
 | **E4.3** Design tasks | Architect (architecture artifact + `ARCHITECTURE.md`), database (schema, migrations, seeds, ORM: SQLAlchemy + Alembic for FastAPI; Prisma for Express/NestJS), contract-first OpenAPI, frontend API client generation from the same spec |
 | **E4.4** Stack adapters | React + Vite + TS, Next.js, FastAPI (full), Express (TS), NestJS, PostgreSQL sidecar, SQLite; app-type templates (§5.3 of 02) as a Should |
 | **E4.5** Role playbooks for generation | `uiux`, `frontend_dev`, `backend_dev`, `integrator`, `testing` (unit/API/frontend), `code_review`, `security` (basic: dependency audit, gitleaks, SAST-lite), `devops` (Dockerfile, Compose, `.env.example`, GitHub Actions), `documentation` |
 | **E4.6** Gates | `db_migration` (apply on fresh DB + downgrade one step), `frontend_start`, `build`, `api_tests`, `integration_tests` (basic), `code_review`, `security` (basic), `requirements_coverage`, `runtime` (basic health + log patterns) |
 | **E4.7** Basic preview | `preview-gateway` v0: single service, signed token, dev domain `*.preview.localhost:8200`; `preview_sessions`; start/stop; idle stop (30 min); iframe in the right panel |
-| **E4.8** Basic export | `0013_preview_export_secrets`: `export_jobs`; `git archive` of a checkpoint → gitleaks secret scan → exclusions (`.env*`, keys, internal `.ai-factory/` files) → README/`.env.example` presence check → ZIP → signed URL |
-| **E4.9** Code index v0 | `0012_code_index`: `codebase_indexes`, `code_files`, `code_symbols`, `code_edges`; tree-sitter for Python, TS/JS/TSX; incremental by content hash; retrieval used by `ContextBuilder` |
+| **E4.8** Basic export | `0014_preview_export_secrets`: `export_jobs`; `git archive` of a checkpoint → gitleaks secret scan → exclusions (`.env*`, keys, internal `.ai-factory/` files) → README/`.env.example` presence check → ZIP → signed URL |
+| **E4.9** Code index v0 | `0013_code_index`: `codebase_indexes`, `code_files`, `code_symbols`, `code_edges`; tree-sitter for Python, TS/JS/TSX; incremental by content hash; retrieval used by `ContextBuilder` |
 | **E4.10** UI | Full Mode A New Project flow; requirements & traceability view; file explorer (Monaco read-only, search, G/M indicators) + diff; cost dashboard; delivery screen (basic); pre-run cost estimate |
 | **E4.11** Add-feature on generated projects | `feature` run kind with impact analysis for projects created in Mode A (FR-MOD-09) |
 | **E4.12** Scenario suites & nightly eval | Replay fixtures and CI suites **TS-A, TS-B, TS-C, TS-I, TS-J, TS-K, TS-L (basic), TS-M (basic)**; nightly real-model eval workflow with budget cap (§11) |
