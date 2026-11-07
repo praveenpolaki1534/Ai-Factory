@@ -436,6 +436,14 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - the per-role and per-run limits (07 §7.2);
     - the loop guards (07 §7.7);
     - history-based estimates.
+- **Status, slice 15 of P3, "loop guards" (07 §7.7, 04 §7.3, 08 §A9):**
+  - **Done** (07 §7.7a):
+    - an attempt ends as a counted failure on a third identical tool call with nothing written in between (`repetition`), eight tool turns without progress (`no_progress`), the same failing command three times (`stagnation`) or 45 minutes (`attempt_timeout`);
+    - every model call of a run is counted (`llm_calls`) when its budget is reserved. Over the project's `max_llm_calls_per_run` (default 3,000) the run pauses with `call_limit`, the refused attempt is given back, and resume is `409` until the limit is raised;
+    - runs show `paused_reason` and `llm_calls`. `openapi.json` is regenerated for the frontend session;
+    - 07's run wall-clock row now matches 08 and the code (`failed` / `wall_clock_exceeded`).
+  - **Result:** no agent loop and no run can spend without bound. A stuck attempt ends within a few turns, and a run stops at its call limit for a person to decide.
+  - **Not in this slice:** the per-role token limits (07 §7.2) and the 2-hour task total (08 §A9).
 
 ---
 

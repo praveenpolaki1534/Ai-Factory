@@ -325,6 +325,17 @@ The doubles live in `platform/backend/aifp/llm/testing/`:
     - **Task and retry budgets.** They block only their task (`task_budget_exhausted`, `retry_budget_exhausted`).
   - `test_planner.py`: starting is `402` under `stop` and allowed under `pause_for_approval`, where the run waits before the planner is queued. A planner refused by the gateway waits for approval and plans after it.
   - `tests/unit/test_budget_denial.py`: when a budget is used up, the denial's fields, and giving back a refused triage round.
+- Since P3 slice 15, loop guards (07 §7.7a):
+  - `tests/unit/test_loop_guards.py`:
+    - a third identical call is `repetition`, but not when a write came between or when the arguments differ only in key order;
+    - control tools are not counted;
+    - eight turns with nothing new are `no_progress`, and volatile exec fields do not make a result new;
+    - the same failing command three times is `stagnation`, even with edits in between;
+    - the attempt wall clock stops before the next model call.
+  - `tests/integration/test_run_guards.py`, with scripted agents:
+    - a repeated `fs.list` ends the attempt as a counted `repetition` failure;
+    - a moved clock stops an attempt before its second model call (`attempt_timeout`);
+    - a run limited to 2 model calls refuses the third before the provider. The run is `paused` with `call_limit` and `llm_calls = 2`, the attempt is given back, and resume is `409` until `PATCH /projects` raises the limit. The run then completes with `llm_calls = 4`.
 - Since P3 slice 10, `tests/integration/test_followups.py`:
   - **A change request to a completed owner.** The follow-up is created in the owner's role, depends on the owner and merges the change. The requester resumes as attempt 2 of 4, sees its request marked merged, and completes.
   - **An owner that waits for the requester.** Its follow-up has no dependency and runs at once instead of deadlocking.

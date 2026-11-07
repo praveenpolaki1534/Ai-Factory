@@ -42,13 +42,14 @@ from aifp.llm.router import CapabilityNeeds
 from aifp.llm.types import (
     AllRoutesFailed,
     BudgetDenied,
+    CallLimitReached,
     LLMError,
     LLMRequest,
     Message,
     OutputSchema,
     Role,
 )
-from aifp.orchestrator import approvals, budgets, service
+from aifp.orchestrator import approvals, budgets, guards, service
 from aifp.orchestrator.checkpoints import DEFAULT_FINAL_GATES
 from aifp.orchestrator.models import ExecutionRun
 from aifp.orchestrator.plan import (
@@ -380,6 +381,18 @@ async def run_plan(job: Job, ctx: JobContext) -> None:
             )
             if run is not None and run.plan_version == 0:
                 await budgets.suspend(session, run, budgets.Denial.of(exc))
+        return
+    except CallLimitReached:
+        # 07 §7.7: the run pauses at its call limit; planning starts again after the resume.
+        async with (
+            ctx.app_sessions() as session,
+            tenant_transaction(session, user_id=None, org_id=org),
+        ):
+            run = await session.scalar(
+                select(ExecutionRun).where(ExecutionRun.id == run_id).with_for_update()
+            )
+            if run is not None and run.plan_version == 0:
+                await guards.pause(session, run)
         return
     except LLMError as exc:
         transient = exc.retryable or (isinstance(exc, AllRoutesFailed) and not exc.unbuildable)

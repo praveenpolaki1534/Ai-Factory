@@ -264,6 +264,8 @@ Invariants checked on every tick (violations raise `internal_error` and pause th
 | Human question | 72 h | Task `blocked`; requirements `needs_human_input` |
 | Sandbox lifetime / preview idle | 4 h / 30 min | Sandbox stopped (C10) / preview stopped (D2) |
 
+**Implementation status (P3 slice 15).** The attempt wall clock is checked before each model call (`attempt_timeout`, a counted failure, 07 §7.7a). The run wall clock, approvals and questions were built earlier. The 2-hour task total is not built yet. The run's model-call limit (07 §7.7) pauses the run with `paused_reason = call_limit`.
+
 ## A10. Cancellation
 
 1. The API sets `execution_runs.cancel_requested_at` and notifies `run_wakeup`.

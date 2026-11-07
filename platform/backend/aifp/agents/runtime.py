@@ -14,12 +14,17 @@
    - 40 tool turns → ``turn_limit``; two nudges without tool calls → ``no_report``; output cut off
      twice → ``output_truncated``; a refusal after fallbacks → ``provider_refusal``;
    - a budget denial → ``budget_denied``, with the refusal kept for the orchestrator (07 §7.6);
-     other provider failures → ``infra`` (not counted);
+     the run's model-call limit → ``call_limit`` (07 §7.7, not counted); other provider failures →
+     ``infra`` (not counted);
+   - the loop guards (:mod:`aifp.agents.guards`, 07 §7.7): a third identical call on an unchanged
+     workspace → ``repetition``; eight turns without progress → ``no_progress``; the same failing
+     command three times → ``stagnation``; 45 minutes → ``attempt_timeout`` (all counted);
    - cancellation of the run → ``cancelled``.
 """
 
 from __future__ import annotations
 
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -31,6 +36,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from aifp.agents.definitions import AgentDef
+from aifp.agents.guards import LoopGuard
 from aifp.agents.playbooks import PlaybookLoader
 from aifp.agents.store import ExecutionStore
 from aifp.context import memory, writers
@@ -43,6 +49,7 @@ from aifp.llm.gateway import CallContext, LLMGateway
 from aifp.llm.router import CapabilityNeeds
 from aifp.llm.types import (
     BudgetDenied,
+    CallLimitReached,
     ContentBlock,
     LLMError,
     LLMRequest,
@@ -96,6 +103,7 @@ class Outcome(StrEnum):
     FAILED = "failed"
     INFRA = "infra"
     BUDGET_DENIED = "budget_denied"
+    CALL_LIMIT = "call_limit"  # the run's model-call limit (07 §7.7)
     CANCELLED = "cancelled"
 
 
@@ -227,7 +235,9 @@ class AgentRuntime:
         playbooks: PlaybookLoader | None = None,
         sandboxes: SandboxService | None = None,
         object_store: ObjectStore | None = None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
+        self.clock = clock  # the attempt wall clock's time source (tests move it)
         self.sessions = sessions
         self.llm = llm
         self.workspace = workspace
@@ -371,6 +381,7 @@ class AgentRuntime:
             "user", {"text": "\n\n".join(b.text or "" for b in built.first_user_message.content)}
         )
         messages: list[Message] = [built.first_user_message]
+        guard = LoopGuard(clock=self.clock)
         nudges = truncations = report_failures = 0
         failure: Literal["quality", "infrastructure"] | None = (
             "quality" if ctx.attempt_no > 1 else None
@@ -385,6 +396,8 @@ class AgentRuntime:
         while True:
             if await cancelled():
                 return finish(Outcome.CANCELLED, "cancelled")
+            if (stop := guard.before_call()) is not None:
+                return finish(Outcome.FAILED, stop.error_class, stop.message)
             request = LLMRequest(
                 model_config_id="routed",
                 system=built.system_blocks,
@@ -412,6 +425,8 @@ class AgentRuntime:
             except BudgetDenied as exc:
                 result.denied = exc
                 return finish(Outcome.BUDGET_DENIED, "budget_denied", exc.message)
+            except CallLimitReached as exc:  # stored as a cancellation: the run pauses
+                return finish(Outcome.CALL_LIMIT, "cancelled", f"call_limit: {exc.message}")
             except Refused as exc:
                 return finish(Outcome.FAILED, "provider_refusal", exc.message)
             except LLMError as exc:
@@ -464,6 +479,8 @@ class AgentRuntime:
                 await store.message("user", {"text": NO_TOOL_NUDGE})
                 continue
 
+            if (stop := guard.before_tools(calls)) is not None:
+                return finish(Outcome.FAILED, stop.error_class, stop.message)
             results = await self.tools.call_many(tool_ctx, calls)
             result.tool_calls += len(calls)
             outcome = await self._control(ctx, calls, results, result, store)
@@ -496,6 +513,8 @@ class AgentRuntime:
                     "turn_limit",
                     f"{ctx.definition.max_tool_turns} tool turns without a report",
                 )
+            if (stop := guard.after_tools(calls, results)) is not None:
+                return finish(Outcome.FAILED, stop.error_class, stop.message)
 
     async def _control(
         self,

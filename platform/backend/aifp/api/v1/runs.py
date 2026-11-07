@@ -13,7 +13,9 @@ plans and builds end to end. ``Idempotency-Key`` returns the same run for a repe
 Budgets (07 §7.6): starting a run is ``402 budget_exhausted`` when a budget it would spend from is
 used up with no approval path (policy ``stop``, or the organization's budget); a used-up project
 budget whose policy asks for approval lets the run start and ask. Resuming a ``budget_exhausted``
-run is ``402`` until the budget is raised.
+run is ``402`` until the budget is raised. Resuming a run that has made its model calls
+(``max_llm_calls_per_run``, 07 §7.7) is ``409`` until the project's limit is raised. Runs show
+``paused_reason`` (``user``, ``budget``, ``call_limit``) and ``llm_calls``.
 """
 
 from __future__ import annotations
@@ -31,7 +33,7 @@ from aifp.api.v1.schemas import RequestModel
 from aifp.core.db import tenant_transaction
 from aifp.core.errors import ProblemCode, conflict, field_error
 from aifp.iam.policy import ProjectPermission
-from aifp.orchestrator import budgets, service
+from aifp.orchestrator import budgets, guards, service
 from aifp.orchestrator.models import ExecutionRun, ExecutionTask, TaskDependency
 from aifp.orchestrator.plan import PlanRejectedError, validate
 from aifp.orchestrator.states import NON_TERMINAL_RUN
@@ -80,6 +82,8 @@ class RunOut(BaseModel):
     cancel_requested_at: datetime | None
     pause_requested_at: datetime | None
     pause_mode: str | None
+    paused_reason: str | None
+    llm_calls: int
     summary: dict[str, Any]
     started_at: datetime | None
     completed_at: datetime | None
@@ -204,6 +208,8 @@ def _run(run: ExecutionRun) -> RunOut:
         cancel_requested_at=run.cancel_requested_at,
         pause_requested_at=run.pause_requested_at,
         pause_mode=run.pause_mode,
+        paused_reason=run.paused_reason,
+        llm_calls=run.llm_calls,
         summary=run.summary or {},
         started_at=run.started_at,
         completed_at=run.completed_at,
@@ -371,6 +377,8 @@ async def resume_run(project_id: UUID, run_id: UUID, db: DbDep, principal: Princ
             await budgets.require_room(
                 db, organization_id=run.organization_id, project_id=project_id, run=run
             )
+        if run.status in {"paused", "budget_exhausted"}:
+            await guards.require_calls_left(db, run)
         return _run(await service.resume(db, run))
 
 

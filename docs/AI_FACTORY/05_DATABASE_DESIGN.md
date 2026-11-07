@@ -622,7 +622,7 @@ CREATE TABLE execution_runs (
   cancel_requested_at timestamptz NULL,             -- 08 §A10
   pause_requested_at  timestamptz NULL,             -- 08 §A11
   pause_mode          text NULL CHECK (pause_mode IN ('soft','now')),
-  paused_reason       text NULL,                    -- 'user', 'call_limit', 'wall_clock', 'invariant_violation' (07 §7.7, 08 §A6.3)
+  paused_reason       text NULL,                    -- 'user', 'budget', 'call_limit', 'invariant_violation' (07 §7.6-7.7, 08 §A6.3)
   llm_calls           integer NOT NULL DEFAULT 0,   -- guard: max_llm_calls_per_run (07 §7.7, default 3,000)
   error               jsonb NULL,                   -- shape: ProblemDetail + {task_id}
   summary             jsonb NOT NULL DEFAULT '{}',  -- shape: RunSummary {tasks{by_status}, gates{by_status}, cost_usd, tokens, duration_s}

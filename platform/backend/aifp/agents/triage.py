@@ -42,13 +42,14 @@ from aifp.llm.router import CapabilityNeeds
 from aifp.llm.types import (
     AllRoutesFailed,
     BudgetDenied,
+    CallLimitReached,
     LLMError,
     LLMRequest,
     Message,
     OutputSchema,
     Role,
 )
-from aifp.orchestrator import budgets, replan
+from aifp.orchestrator import budgets, guards, replan
 from aifp.orchestrator.models import ExecutionRun
 from aifp.orchestrator.plan import GATE_TYPES, PlanRejectedError
 from aifp.orchestrator.replan import (
@@ -370,6 +371,18 @@ async def run_triage(job: Job, ctx: JobContext) -> None:
             )
             if run is not None and replan.give_back(run, round_no):
                 await budgets.suspend(session, run, budgets.Denial.of(exc))
+        return
+    except CallLimitReached:
+        # 07 §7.7: the round is given back and the run pauses at its call limit.
+        async with (
+            ctx.app_sessions() as session,
+            tenant_transaction(session, user_id=None, org_id=org),
+        ):
+            run = await session.scalar(
+                select(ExecutionRun).where(ExecutionRun.id == run_id).with_for_update()
+            )
+            if run is not None and replan.give_back(run, round_no):
+                await guards.pause(session, run)
         return
     except LLMError as exc:
         transient = exc.retryable or (isinstance(exc, AllRoutesFailed) and not exc.unbuildable)

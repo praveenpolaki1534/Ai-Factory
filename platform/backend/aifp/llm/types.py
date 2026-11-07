@@ -233,6 +233,17 @@ class Refused(LLMError):
         self.category = category
 
 
+class CallLimitReached(LLMError):
+    """The run has made as many model calls as it may (07 §7.7 ``max_llm_calls_per_run``)."""
+
+    code = "call_limit"
+
+    def __init__(self, message: str, *, limit: int, calls: int, **kw: Any) -> None:
+        super().__init__(message, **kw)
+        self.limit = limit
+        self.calls = calls
+
+
 class BudgetDenied(LLMError):
     """A reservation or route would exceed a budget (07 §7.5-7.6).
 

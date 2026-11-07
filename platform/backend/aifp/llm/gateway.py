@@ -20,6 +20,10 @@ One :meth:`LLMGateway.call` is one model call for one agent attempt:
 
 A model whose provider cannot be built (no API key, no adapter yet) is left out of the chain.
 A cancelled call is not settled here: its reservation expires and the reaper releases it.
+An optional call guard runs first in that transaction for calls made for a run: the
+orchestrator counts the run's model calls there and refuses one over its limit
+(:class:`~aifp.llm.types.CallLimitReached`, 07 §7.7). A refused reservation rolls the count back.
+
 Routing and budget denials (:class:`NoRouteAvailable`, :class:`BudgetDenied`) raise before any
 spend; the orchestrator (P3) turns them into task states and approvals.
 """
@@ -68,6 +72,10 @@ class CallContext:
     failure: Literal["quality", "infrastructure"] | None = None
     needs: CapabilityNeeds = field(default_factory=CapabilityNeeds)
     budgets_enforced: bool = True
+
+
+# Runs in the reservation transaction before routing; raises to refuse the call (07 §7.7).
+CallGuard = Callable[[AsyncSession, CallContext], Awaitable[None]]
 
 
 class ProviderFactory(Protocol):
@@ -119,8 +127,10 @@ class LLMGateway:
         rng: random.Random | None = None,
         heuristic: Heuristic = DEFAULT_HEURISTIC,
         cache_planner: CachePlanner | None = None,
+        call_guard: CallGuard | None = None,
     ) -> None:
         self._sessions = sessions
+        self._call_guard = call_guard
         self._planner = cache_planner or CachePlanner()
         self._providers = providers
         self._breaker = breaker
@@ -137,6 +147,8 @@ class LLMGateway:
             self._sessions() as session,
             tenant_transaction(session, user_id=None, org_id=org),
         ):
+            if self._call_guard is not None and ctx.run_id is not None:
+                await self._call_guard(session, ctx)
             rules = await policies.effective_rules(session, org)
             candidates = await registry.candidates_for(session, org, breaker=self._breaker)
             chain = await budget.ensure_chain(

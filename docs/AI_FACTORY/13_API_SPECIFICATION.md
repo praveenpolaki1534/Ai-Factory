@@ -573,7 +573,10 @@ POST /api/v1/projects/{project_id}/execute
   - Plan edges are `{from, to, kind}`, plan nodes come in plan order, and `checkpoints`/`notes` come from the validated plan.
   - Task detail lists `depends_on` task ids; `attempts` stays empty until agent executions exist.
 - **Retry.** It is only allowed from `failed`/`blocked` while the run is not terminal. It grants one more attempt when none are left (at most 10), clears the stagnation fingerprint, stores `note` in the task spec (`retry_note`) and reopens dependents that were blocked by this task.
-- **Resume.** It is allowed from `paused` and `budget_exhausted`; resuming a `failed` run comes later. Resuming a `budget_exhausted` run while a budget it spends from is still used up is `402 budget_exhausted` (P3 slice 14): raise the budget first.
+- **Resume.** It is allowed from `paused` and `budget_exhausted`; resuming a `failed` run comes later.
+  - Resuming a `budget_exhausted` run while a budget it spends from is still used up is `402 budget_exhausted` (P3 slice 14): raise the budget first.
+  - Resuming a run that has made its model calls is `409 invalid_state_transition` (P3 slice 15): raise the project's `max_llm_calls_per_run` first (07 §7.7a).
+- **Run fields** (P3 slice 15): `paused_reason` (`user`, `budget`, `call_limit`, or `null`) and `llm_calls`, the model calls made for the run so far.
 - **Errors.** `409 invalid_state_transition` for a disallowed control action; `409 run_already_active` from run creation.
 - **Permissions.** Reads need `project:view`. Control actions need `project:control_run` (editor or maintainer).
 

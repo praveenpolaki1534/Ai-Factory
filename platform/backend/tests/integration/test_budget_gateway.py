@@ -37,6 +37,7 @@ from aifp.llm.types import (
     StopReason,
     Usage,
 )
+from aifp.orchestrator.guards import count_call
 from tests.integration.conftest import ApiUser, Users, owner_sql
 from tests.integration.test_registry import seed
 
@@ -349,7 +350,11 @@ async def no_sleep(_seconds: float) -> None:
 
 def gateway(sessions: async_sessionmaker[AsyncSession], providers: dict[str, Any]) -> LLMGateway:
     return LLMGateway(
-        sessions=sessions, providers=ByModel(providers), breaker=CircuitBreaker(), sleep=no_sleep
+        sessions=sessions,
+        providers=ByModel(providers),
+        breaker=CircuitBreaker(),
+        sleep=no_sleep,
+        call_guard=count_call,  # the worker counts run calls the same way (07 §7.7)
     )
 
 

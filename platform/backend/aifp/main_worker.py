@@ -55,6 +55,7 @@ from aifp.llm.health import CircuitBreaker
 from aifp.llm.providers import CredentialProviders
 from aifp.orchestrator import approvals as orchestrator_approvals
 from aifp.orchestrator import checkpoints as orchestrator_checkpoints
+from aifp.orchestrator import guards as orchestrator_guards
 from aifp.orchestrator import jobs as orchestrator_jobs
 from aifp.sandbox.client import create_sandbox_client
 from aifp.sandbox.service import SandboxService
@@ -184,6 +185,7 @@ def build_worker(
                 allow_private_urls=settings.allow_private_provider_urls,
             ),
             breaker=CircuitBreaker(),
+            call_guard=orchestrator_guards.count_call,  # max_llm_calls_per_run (07 §7.7)
         )
     context = JobContext(
         app_sessions=app_sessions,

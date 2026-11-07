@@ -73,7 +73,7 @@ from aifp.jobs.queue import Job
 from aifp.jobs.worker import Handler, JobContext, PermanentJobError
 from aifp.llm.gateway import LLMGateway
 from aifp.llm.types import BudgetDenied
-from aifp.orchestrator import budgets, followups, questions, service
+from aifp.orchestrator import budgets, followups, guards, questions, service
 from aifp.orchestrator.fingerprint import error_fingerprint
 from aifp.orchestrator.models import ExecutionRun, ExecutionTask, FileLease
 from aifp.orchestrator.service import TASK_EXECUTE_JOB, AttemptOutcome
@@ -727,6 +727,8 @@ class TaskExecutor:
             await self._request_change(org, ctx, result)
         elif result.outcome is Outcome.BUDGET_DENIED and result.denied is not None:
             await self._budget_denied(org, ctx, result.denied)
+        elif result.outcome is Outcome.CALL_LIMIT:
+            await self._call_limit(org, ctx, result.error_message or "call_limit")
         elif result.outcome in {Outcome.INFRA, Outcome.BUDGET_DENIED}:
             await self._outcome(
                 org,
@@ -864,6 +866,26 @@ class TaskExecutor:
             await budgets.on_attempt_denied(
                 session, run, task, budgets.Denial.of(denied), execution_id=ctx.execution_id
             )
+
+    async def _call_limit(self, org: UUID, ctx: AttemptContext, message: str) -> None:
+        """The run reached its model-call limit (07 §7.7): it pauses and the attempt is given
+        back; one transaction, run row first."""
+        async with (
+            self.sessions() as session,
+            tenant_transaction(session, user_id=None, org_id=org),
+        ):
+            run = await session.scalar(
+                select(ExecutionRun).where(ExecutionRun.id == ctx.run_id).with_for_update()
+            )
+            task = await session.scalar(
+                select(ExecutionTask).where(ExecutionTask.id == ctx.task_id).with_for_update()
+            )
+            if run is None or task is None:
+                return
+            if task.status != "running":
+                log.info("executor.outcome_skipped", task_id=str(task.id), status=task.status)
+                return
+            await guards.on_attempt_limited(session, run, task, message)
 
     async def _ask(self, org: UUID, ctx: AttemptContext, result: AttemptResult) -> None:
         """The task waits for a person (04 §9.4); the question and the wait commit together."""
@@ -1162,6 +1184,7 @@ class TaskExecutor:
             Outcome.FAILED: "failed",
             Outcome.INFRA: "failed",
             Outcome.BUDGET_DENIED: "budget_denied",
+            Outcome.CALL_LIMIT: "cancelled",
             Outcome.CANCELLED: "cancelled",
         }[result.outcome]
         async with (

@@ -20,7 +20,8 @@
 
 Budgets (07 §7.6, :mod:`aifp.orchestrator.budgets`): before the planner job is queued and before
 any task is dispatched, a used-up organization, project or run budget suspends the run instead:
-``waiting_approval`` on a ``budget_overrun`` approval, or ``budget_exhausted``.
+``waiting_approval`` on a ``budget_overrun`` approval, or ``budget_exhausted``. A run that has made
+its model calls (07 §7.7, :mod:`aifp.orchestrator.guards`) is ``paused`` with ``call_limit``.
 
 A run without a plan stays ``running`` in phase ``planning``; the tick enqueues the planner job
 (``run_plan``, deduplicated) for planning kinds. A ``plan`` run completes once its plan is stored.
@@ -47,6 +48,7 @@ from aifp.orchestrator import (
     budgets,
     checkpoints,
     followups,
+    guards,
     questions,
     recovery,
     replan,
@@ -334,6 +336,9 @@ async def tick(
             if denial is not None:  # 07 §7.6: planning spends from the same budgets
                 await budgets.suspend(session, run, denial, now=now)
                 return TickResult(run.status, active=False)
+            if await guards.limit_reached(session, run):  # 07 §7.7: and counts as calls
+                await guards.pause(session, run, now=now)
+                return TickResult(run.status, active=False)
             # The planner job (04 §10); deduplicated while one is queued or running.
             await queue.enqueue(
                 session,
@@ -375,8 +380,9 @@ async def tick(
         )
     )
     by_id = {t.id: t for t in tasks}
-    # 07 §7.6: nothing new starts on a used-up budget (the scheduler still settles statuses).
+    # 07 §7.6-7.7: nothing new starts on a used-up budget or call limit (statuses still settle).
     denial = await budgets.used_up(session, run)
+    limited = denial is None and await guards.limit_reached(session, run)
     snapshot = Snapshot(
         tasks={
             t.id: TaskNode(
@@ -397,7 +403,7 @@ async def tick(
         now=now,
         free_slots=await _capacity(session, run, limits),
         active_leases=tuple((row[0], row[1]) for row in leases),
-        dispatch_allowed=denial is None,
+        dispatch_allowed=denial is None and not limited,
         conditions=conditions or ConditionContext(mode=run.kind),
     )
     decision = decide(snapshot)
@@ -405,9 +411,13 @@ async def tick(
         await set_task_status(
             session, by_id[change.task_id], change.new, reason=change.reason, now=now
         )
-    if denial is not None and any(s is T.READY for s in decision.statuses.values()):
-        # Work is waiting to start: the run waits for the budget (approval or a raise).
-        await budgets.suspend(session, run, denial, now=now)
+    if (denial is not None or limited) and any(s is T.READY for s in decision.statuses.values()):
+        # Work is waiting to start: the run waits for the budget (approval or a raise) or for a
+        # higher call limit.
+        if denial is not None:
+            await budgets.suspend(session, run, denial, now=now)
+        else:
+            await guards.pause(session, run, now=now)
         await session.flush()
         return TickResult(run.status, active=False, changed=len(decision.changes))
     for task_id in decision.dispatch:

@@ -408,6 +408,10 @@ async def run_attempt(ctx: AttemptContext) -> AttemptResult:
 | Budget reservation denied | `budget_denied`; budget policy applies (07, 08 §A12) | No |
 | Cancellation requested | `cancelled` | No |
 | In-attempt stagnation (same failing command fingerprint three times) | `failed` / `stagnation` | Yes |
+| Third identical tool call with no write in between (07 §7.7) | `failed` / `repetition` | Yes |
+| Eight tool turns without a write or a new result (07 §7.7) | `failed` / `no_progress` | Yes |
+| Attempt wall clock of 45 min (08 §A9) | `failed` / `attempt_timeout` | Yes |
+| The run's model-call limit (07 §7.7) | `cancelled`; the run is `paused` with `call_limit` | No |
 | Provider refusal after fallbacks | `failed` / `provider_refusal` | Yes |
 
 ### 7.4 Structured completion
@@ -476,7 +480,7 @@ Validation beyond the schema (performed by code):
 - golden snapshot files and per-stack (`stacks/*.md`) sources;
 - per-role payload schemas (§11) — `role_payload` is a free object for now;
 - the `self_checks` and requirement-key checks (they need sandbox execs and requirements);
-- in-attempt stagnation;
+- in-attempt stagnation (added in P3 slice 15 with the other loop guards: `repetition`, `no_progress` and `attempt_timeout`, 07 §7.7a);
 - history compaction (07 §5.7);
 - continuation attempts.
 

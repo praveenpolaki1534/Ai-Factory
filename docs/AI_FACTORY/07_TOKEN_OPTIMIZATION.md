@@ -400,8 +400,7 @@ Notes:
 - **Raising a limit.** It lifts `exhausted_at` and re-arms warnings from the level the spend is now at. A limit below what is already spent is refused (`422`).
 - **Not yet:**
   - run budgets (the `pause_for_approval` approvals arrived in P3 slice 14, §7.6b);
-  - the per-role and per-run limits of §7.2;
-  - the loop guards of §7.7;
+  - the per-role and per-run limits of §7.2 (`max_llm_calls_per_run` arrived in P3 slice 15, §7.7a);
   - a cache-read share in the estimate.
 
 ### 7.6b Implementation status (P3 slice 14): budgets during a run
@@ -427,8 +426,7 @@ Notes:
 - **Events.** `budget.exhausted` from the orchestrator names the scope, the policy and the approval. Settlement's warnings and its 100% crossing now also carry `scope_type` and `scope_id` (13 §3.3).
 - **Not yet:**
   - run budgets (`/execute` `budget_usd`);
-  - the per-role and per-run limits of §7.2;
-  - the loop guards of §7.7;
+  - the per-role limits of §7.2;
   - history-based estimate ranges;
   - notifying maintainers outside the event stream.
 
@@ -443,9 +441,28 @@ Notes:
 | Same error fingerprint on consecutive attempts | 2 | Task `blocked` / `needs_human_input` (stagnation) |
 | Debug cycles per failing gate | 3 | Gate stays `fail`; task `blocked` |
 | LLM calls per run | 3,000 | Run `paused` with reason `call_limit` |
-| Run wall-clock | 8 h | Run `paused` with reason `wall_clock` |
+| Run wall-clock | 8 h | Cancellation path; run `failed` / `wall_clock_exceeded` (08 §A9) |
 
 Error fingerprints are computed by the stack adapter (08): normalized error type plus top non-library frame plus failing test id, with volatile tokens (addresses, temp paths, timestamps) removed.
+
+### 7.7a Implementation status (P3 slice 15)
+
+In-attempt guards are in `platform/backend/aifp/agents/guards.py`. The run's call limit is in `aifp/orchestrator/guards.py`.
+
+- **Repetition.** The same tool with the same canonical arguments a third time, while nothing was written in between, ends the attempt before that call runs.
+  - A successful write starts the count afresh, so reading a file again or re-running the tests after an edit is not a loop.
+  - The control tools (`task.report`, `task.request_change`, `human.ask`) have their own limits.
+- **No progress.** Eight tool turns in a row that write nothing and return nothing not already seen in the attempt. Fields that change on every call (`exec_ref`, `duration_ms`) do not make a result new.
+- **In-attempt stagnation** (04 §7.3). The same failing `exec.run` three times: a non-zero exit or a timeout, compared by the command and a fingerprint of its output.
+- **Attempt wall clock** (08 §A9). 45 minutes, checked before each model call: `attempt_timeout`.
+- **Counted.** These four end the attempt as a counted failure (04 §12), so the task retries or, on the same fingerprint twice, is blocked for stagnation.
+- **Calls per run.**
+  - **Counting.** The worker's gateway counts every model call made for a run (agents, planner, triage) in `execution_runs.llm_calls`. It does so in the transaction that reserves the call's budget, so a refused call is not counted.
+  - **The limit.** It is the project setting `max_llm_calls_per_run` (default 3,000). The call over it is refused. The run is `paused` with `paused_reason = call_limit`, and the refused attempt returns to `ready` uncounted. A refused planner starts again after the resume, and a refused triage round is given back.
+  - **The tick** also checks the limit before it plans or dispatches.
+  - **Resuming** is `409` until the limit is raised.
+- **Run wall clock.** It stays as 08 §A9 describes, a failure with `wall_clock_exceeded` (the table above was aligned with it).
+- **Not yet:** the per-role token limits of §7.2 and the 2-hour task total of 08 §A9.
 
 ## 8. Patch-based editing [P3]
 
