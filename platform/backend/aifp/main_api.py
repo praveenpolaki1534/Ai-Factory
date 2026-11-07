@@ -21,6 +21,7 @@ from aifp.api.v1 import (
     budgets,
     documents,
     events,
+    inbox,
     invitations,
     orgs,
     projects,
@@ -152,6 +153,7 @@ def create_app(
     v1.include_router(budgets.router)
     v1.include_router(usage.router)
     v1.include_router(runs.router)
+    v1.include_router(inbox.router)
     app.include_router(v1)
     return app
 

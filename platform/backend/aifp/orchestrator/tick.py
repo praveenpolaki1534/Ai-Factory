@@ -38,7 +38,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from aifp.core.ids import uuid7
 from aifp.jobs import queue
-from aifp.orchestrator import checkpoints, followups, recovery, replan
+from aifp.orchestrator import approvals, checkpoints, followups, questions, recovery, replan
 from aifp.orchestrator.models import ExecutionRun, ExecutionTask, FileLease, TaskDependency
 from aifp.orchestrator.scheduler import (
     ConditionContext,
@@ -144,6 +144,9 @@ async def _finish(
         run.failure_reason = failure_reason
     await set_run_status(session, run, status, now=now)
     await _project_status(session, run)
+    # Nobody needs to answer or approve anything for a finished run.
+    await questions.close_for_run(session, run.id)
+    await approvals.close_for_run(session, run.id)
 
 
 async def _cancel(
@@ -336,6 +339,8 @@ async def tick(
     # Tasks waiting on change-request or conflict follow-ups resume, complete or block first,
     # so a resumed task is scheduled in this same tick (04 §9.3, 08 §A15.3).
     await followups.advance(session, run, tasks, now)
+    # Unanswered questions past their deadline block their tasks (04 §9.4, 08 §A9).
+    await questions.expire(session, run, tasks, now)
     # Running tasks whose job died without settling them retry or fail (08 §A14).
     await recovery.recover_tasks(session, tasks, now)
     edges = [

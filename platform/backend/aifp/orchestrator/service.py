@@ -314,7 +314,7 @@ async def request_cancel(
         run.cancel_requested_at = _now()
         run.cancel_reason = (reason or "user")[:500]
         await emit_run(session, run, "run.cancel_requested", reason=run.cancel_reason)
-        await _ensure_orchestrator(session, run)
+        await ensure_orchestrator(session, run)
     return run
 
 
@@ -342,11 +342,11 @@ async def resume(session: AsyncSession, run: ExecutionRun) -> ExecutionRun:
     run.pause_mode = None
     run.paused_reason = None
     await set_run_status(session, run, R.RUNNING)
-    await _ensure_orchestrator(session, run)
+    await ensure_orchestrator(session, run)
     return run
 
 
-async def _ensure_orchestrator(session: AsyncSession, run: ExecutionRun) -> None:
+async def ensure_orchestrator(session: AsyncSession, run: ExecutionRun) -> None:
     """A suspended run has no orchestrator job; one is (re)enqueued, deduplicated per run."""
     await queue.enqueue(
         session,

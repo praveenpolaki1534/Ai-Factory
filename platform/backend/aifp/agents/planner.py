@@ -11,7 +11,8 @@ The ``run_plan`` job runs while a planning run has no plan (the tick enqueues it
    rejection fails the run with ``planning_failed``.
 4. A ``build`` run gets its tasks inserted (08 §A5); a ``plan`` run only keeps the validated plan
    and completes, so ``/execute`` can build from it later. The raw graph is kept as a
-   ``task_graph`` artifact.
+   ``task_graph`` artifact. When the plan needs approval (08 §A12,
+   :mod:`aifp.orchestrator.approvals`), the run waits for it first.
 
 Scope until P4 (10 E3.10): backend-only Python/FastAPI projects.
 """
@@ -39,7 +40,7 @@ from aifp.jobs.worker import Handler, JobContext, PermanentJobError
 from aifp.llm.gateway import CallContext, LLMGateway
 from aifp.llm.router import CapabilityNeeds
 from aifp.llm.types import AllRoutesFailed, LLMError, LLMRequest, Message, OutputSchema, Role
-from aifp.orchestrator import service
+from aifp.orchestrator import approvals, service
 from aifp.orchestrator.checkpoints import DEFAULT_FINAL_GATES
 from aifp.orchestrator.models import ExecutionRun
 from aifp.orchestrator.plan import (
@@ -333,8 +334,10 @@ async def apply_plan(
             session, run, "run.plan_ready", plan_version=1, tasks=len(plan.tasks)
         )
         await service.wake(session, run.id)
-        return
-    await service.insert_plan(session, run, plan)
+    else:
+        await service.insert_plan(session, run, plan)
+    # 08 §A12: the run waits here when its plan needs approval.
+    await approvals.request_plan_approval(session, run)
 
 
 async def run_plan(job: Job, ctx: JobContext) -> None:

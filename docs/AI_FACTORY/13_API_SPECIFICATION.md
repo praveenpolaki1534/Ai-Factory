@@ -614,6 +614,17 @@ The `status` column is derived from the role's current task (`task_status` → U
 
 All decisions are audit-logged and emit `approval.decided` / `question.answered`.
 
+**Implementation notes (P3 slice 13).**
+- **Implemented:** all six endpoints.
+- **Lists.**
+  - `GET /approvals` filters `status`, `kind` and `run_id`; `GET /questions` filters `status` and `run_id`.
+  - Pending or open items come first, then newest; `limit` ≤ 200.
+  - Questions carry `task_key`, `options`, `default_option`, `impact`, `blocking_requirements` and `answer {option_id, text, by_default}`.
+- **Approval.** Approve takes `{note?, payload_sha256?}`, where `payload_sha256` is the hex hash from the approval as displayed. A different hash is `409 invalid_state_transition`, as is deciding an approval that is no longer pending.
+- **Which approvals can be decided.** Only `plan` approvals exist yet; deciding another kind is `409` until the feature that raises it. `increase_usd` arrives with budget approvals.
+- **Answer.** `{option_id?, text?}`. An unknown option or an empty answer is `422`; a question that is no longer open is `409`. It needs `project:control_run`.
+- **Responses** are `200` with the updated approval or question.
+
 ### 2.14 Requirements, specification, traceability, architecture [P3–P4]
 
 | Method | Path | Role | Description |

@@ -312,6 +312,11 @@ The doubles live in `platform/backend/aifp/llm/testing/`:
   - **Lost after completing.** The open execution is closed and the worktree removed.
   - **Dead jobs.** A dead task job retries the attempt (lost workers) or fails the task (a failing handler), and closes its execution. A dead triage job ends its round, a dead planner job fails the run once, and a dead gate job fails its checkpoint.
   - `tests/unit/test_workspace_tools.py` covers `merged_at` (fast-forward, merge commit, not merged), re-merging a landed attempt, and undoing a half-done merge with a stale index lock.
+- Since P3 slice 13, `tests/integration/test_inbox.py` drives the inbox through the API:
+  - **A question.** Answering with an unknown option or nothing is `422`. A valid answer resumes the task with an uncounted attempt whose task text shows the answer, and answering again is `409`. The events and the audit row are written.
+  - **Over the limit and expiry.** Beyond 3 open questions, a default answers at once and becomes a decision. An expired question blocks its task.
+  - **A plan approval.** It is off by default for build runs. When required, the run waits with nothing dispatched. A viewer can read it but cannot approve or answer, a stale hash is `409`, and approving starts dispatch.
+  - **Rejection and expiry.** Rejection cancels the run with `plan_rejected`. The maintenance task expires an old approval, which cancels the run with `plan_approval_expired`.
 - Since P3 slice 10, `tests/integration/test_followups.py`:
   - **A change request to a completed owner.** The follow-up is created in the owner's role, depends on the owner and merges the change. The requester resumes as attempt 2 of 4, sees its request marked merged, and completes.
   - **An owner that waits for the requester.** Its follow-up has no dependency and runs at once instead of deadlocking.

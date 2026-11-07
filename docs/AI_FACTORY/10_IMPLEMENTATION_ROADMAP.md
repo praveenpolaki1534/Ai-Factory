@@ -407,6 +407,20 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - jobs whose deliveries ran out no longer strand their work. A dead task job retries the attempt as infrastructure (lost workers) or fails the task (a failing handler), a dead gate job fails its checkpoint, a dead planner job fails the run once, and a dead triage job ends its round. Migration `0011_job_recovery` indexes dead jobs.
   - **Result:** no failure of a worker or of the queue leaves a task, checkpoint or plan `running` forever, and work that already merged is never redone. This is shown in the integration suite by stopping workers at each landing step and by killing jobs.
   - **Not in this slice:** the sandbox-runner reconciliation (E3.7).
+- **Status, slice 13 of P3, "questions and plan approval" (E3.2 approvals, E3.3 `human.ask`, 13 §2.13):**
+  - **Done** (04 §9.4, 08 §A12):
+    - agents ask with options, a default and the impact;
+    - beyond 3 open questions in a run, a question with a default is answered with it and recorded as a decision;
+    - editors answer through the API. The task resumes with an uncounted attempt and sees the answer;
+    - unanswered questions expire after 72 h and block their task;
+    - plan approval: a planned run waits (`waiting_approval`) when the project or organization requires it, or by default for feature, modernize and migrate runs;
+    - approve continues the run, and reject cancels it (`plan_rejected`). A changed payload hash is refused, and an approval left 7 days expires as a rejection through a worker maintenance task;
+    - the inbox endpoints `GET /approvals`, `GET /approvals/{id}`, `POST …/approve`, `POST …/reject`, `GET /questions` and `POST /questions/{id}/answer`, audit-logged, with the `approval.*` and `question.*` events. `openapi.json` is regenerated for the frontend session.
+  - **Not in this slice:**
+    - budget, destructive-DB, egress, upgrade and deployment approvals (each with its feature);
+    - approval of triage re-plans;
+    - `/execute` `options.skip_plan_approval`;
+    - the inbox UI (frontend session).
 
 ---
 

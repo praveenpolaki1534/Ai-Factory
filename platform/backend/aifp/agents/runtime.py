@@ -158,6 +158,13 @@ def task_text(ctx: AttemptContext) -> str:
         lines.append("Requirements: " + ", ".join(ctx.requirement_keys))
     if ctx.spec.get("retry_note"):
         lines += ["", "Note from the user for this retry:", str(ctx.spec["retry_note"])]
+    answers = [a for a in ctx.spec.get("answers") or [] if isinstance(a, dict)]
+    if answers:
+        lines += ["", "Answers to your questions (04 §9.4):"]
+        for a in answers:
+            reply = " — ".join(str(v) for v in (a.get("label"), a.get("text")) if v)
+            source = " (the default: nobody was asked)" if a.get("by") == "default" else ""
+            lines += [f"- Q: {a.get('question', '')}", f"  A: {reply}{source}"]
     if ctx.spec.get("replan_note"):
         lines += [
             "",

@@ -15,7 +15,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from aifp.llm.types import ToolSpec
 
@@ -182,8 +182,22 @@ class AskOption(_Input):
 
 
 class AskIn(_Input):
+    """04 §9.4: one question, up to five options, and the option to use if nobody can answer."""
+
     question: str = Field(min_length=1, max_length=4000)
-    options: list[AskOption] = Field(default_factory=list, max_length=8)
+    options: list[AskOption] = Field(default_factory=list, max_length=5)
+    default_option: str | None = Field(default=None, pattern=r"^[a-z0-9_-]{1,40}$")
+    impact: str | None = Field(default=None, max_length=1000)
+    blocking_requirements: list[str] = Field(default_factory=list, max_length=20)
+
+    @model_validator(mode="after")
+    def _default_is_an_option(self) -> AskIn:
+        if self.default_option is not None and self.default_option not in {
+            o.id for o in self.options
+        }:
+            msg = "default_option must be the id of one of the options"
+            raise ValueError(msg)
+        return self
 
 
 @dataclass(frozen=True, slots=True)
@@ -351,7 +365,9 @@ TOOLS: dict[str, ToolDef] = {
         ),
         ToolDef(
             "human.ask",
-            "Ask the user one question when you cannot proceed. Ends the attempt.",
+            "Ask the user one question when you cannot proceed. Ends the attempt; the task "
+            "resumes with the answer. Give options and a default_option when a sensible default "
+            "exists: when the run already has 3 open questions, the default is used at once.",
             AskIn,
             "control",
             "task.control",

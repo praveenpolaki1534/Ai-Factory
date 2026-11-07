@@ -28,7 +28,7 @@ from aifp.orchestrator.models import ExecutionTask
 from aifp.orchestrator.plan import validate
 from aifp.orchestrator.tick import tick
 from aifp.workspace.service import WorkspaceService
-from tests.integration.conftest import Users, owner_sql
+from tests.integration.conftest import ApiUser, Users, owner_sql
 from tests.integration.test_budget_gateway import (  # noqa: F401 - fixtures
     ByModel,
     FixedUsage,
@@ -103,6 +103,7 @@ class World:
     provider: Scripted
     executor: TaskExecutor
     owner_url: str
+    user: ApiUser | None = None  # the project's owner, signed in (for API calls)
 
     async def tick(self) -> None:
         async with self.sessions() as s, tenant_transaction(s, user_id=None, org_id=self.org):
@@ -155,7 +156,7 @@ async def world(
             s, organization_id=user.org_id, project_id=project_id, kind="build"
         )
         run_id = run.id
-    w = World(app_sessions, user.org_id, project_id, run_id, provider, executor, db_urls[1])
+    w = World(app_sessions, user.org_id, project_id, run_id, provider, executor, db_urls[1], user)
     await w.tick()
     return w
 

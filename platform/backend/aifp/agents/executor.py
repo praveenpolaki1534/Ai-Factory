@@ -30,7 +30,8 @@
      conflict-resolution task that conflicts again is a counted failure;
    - a ``partial``/``blocked``/``failed`` report, ``turn_limit``, ``no_report``, ``output_invalid``
      or a refusal: a counted failure with an error fingerprint;
-   - ``human.ask``: a ``human_questions`` row and the task ``waiting`` (``human_input``);
+   - ``human.ask``: the task ``waiting`` (``human_input``) and its question, in one transaction
+     (:mod:`aifp.orchestrator.questions`: the run's limit of open questions, defaults, expiry);
    - ``task.request_change``: follow-up tasks for the files' owners and the task ``waiting``
      (``change_request``) until they merge, then a new attempt that is not counted (04 §9.3,
      :mod:`aifp.orchestrator.followups`); an impossible request is a counted failure;
@@ -71,7 +72,7 @@ from aifp.gates.runner import GateRunner
 from aifp.jobs.queue import Job
 from aifp.jobs.worker import Handler, JobContext, PermanentJobError
 from aifp.llm.gateway import LLMGateway
-from aifp.orchestrator import followups, service
+from aifp.orchestrator import followups, questions, service
 from aifp.orchestrator.fingerprint import error_fingerprint
 from aifp.orchestrator.models import ExecutionRun, ExecutionTask, FileLease
 from aifp.orchestrator.service import TASK_EXECUTE_JOB, AttemptOutcome
@@ -840,29 +841,29 @@ class TaskExecutor:
         log.info("executor.merge_conflict", task=ctx.task_key, resolution=follow.task_key)
 
     async def _ask(self, org: UUID, ctx: AttemptContext, result: AttemptResult) -> None:
-        question = result.question or {}
+        """The task waits for a person (04 §9.4); the question and the wait commit together."""
         async with (
             self.sessions() as session,
             tenant_transaction(session, user_id=None, org_id=org),
         ):
-            await session.execute(
-                text(
-                    "INSERT INTO human_questions (id, organization_id, project_id, run_id, "
-                    "task_id, agent_execution_id, question, options) "
-                    "VALUES (:id, :org, :project, :run, :task, :exec, :q, CAST(:options AS jsonb))"
-                ),
-                {
-                    "id": uuid7(),
-                    "org": org,
-                    "project": ctx.project_id,
-                    "run": ctx.run_id,
-                    "task": ctx.task_id,
-                    "exec": ctx.execution_id,
-                    "q": str(question.get("question") or "The agent needs your input.")[:4000],
-                    "options": json.dumps(question.get("options") or []),
-                },
+            run = await session.scalar(
+                select(ExecutionRun).where(ExecutionRun.id == ctx.run_id).with_for_update()
             )
-        await self._outcome(org, ctx.task_id, AttemptOutcome("waiting", wait_reason="human_input"))
+            task = await session.scalar(
+                select(ExecutionTask).where(ExecutionTask.id == ctx.task_id).with_for_update()
+            )
+            if run is None or task is None:
+                return
+            try:
+                await service.record_outcome(
+                    session, task, AttemptOutcome("waiting", wait_reason="human_input")
+                )
+            except InvalidTransitionError:
+                log.info("executor.outcome_skipped", task_id=str(task.id), status=task.status)
+                return
+            await questions.ask(
+                session, run, task, request=result.question or {}, execution_id=ctx.execution_id
+            )
 
     async def _complete(
         self, org: UUID, ctx: AttemptContext, result: AttemptResult, worktree: Worktree

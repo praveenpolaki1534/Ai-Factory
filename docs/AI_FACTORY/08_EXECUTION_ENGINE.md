@@ -297,6 +297,19 @@ Invariants checked on every tick (violations raise `internal_error` and pause th
 
 Approvals are persisted in `approvals`, surfaced as `approval.requested` / `approval.decided` events, and decided only by users with the permission defined in 09. Each approval stores the exact payload shown to the approver (diff excerpt, budget numbers) and its hash. Approving a payload that changed since display is rejected.
 
+**Implementation status (P3 slice 13): the `plan` approval** (`aifp/orchestrator/approvals.py`, API 13 §2.13).
+- **When it is asked.** After the planner validates a graph: a `plan` run waits before it completes, and a build run waits before its first dispatch.
+- **Whether it is required.** The project setting `require_plan_approval` decides, else the organization's, else the default: on for `feature`/`modernize`/`migrate` (run kind or project mode), off for `build`.
+- **Plan runs.** A build run made from a completed plan run is not asked again.
+- **Waiting.** The run is `waiting_approval` and the project shows `paused`.
+- **The payload.** `details` holds the plan version, its tasks and checkpoints; `payload_sha256` is its hash. An approve request carrying another hash is refused (`409`).
+- **Decisions.** Approve: the run continues. Reject: the run is cancelled with `plan_rejected`. Both are audit-logged.
+- **Expiry and finished runs.** An approval past its deadline (7 days) expires through a worker maintenance task, because a suspended run has no orchestrator ticking. It counts as a rejection (`plan_approval_expired`). A finished run's pending approvals are cancelled.
+- **Not yet:**
+  - the other kinds;
+  - approval of triage re-plans;
+  - `/execute` `options.skip_plan_approval`.
+
 ## A13. Conditional tasks
 
 `execution_tasks.condition` (JSON) is evaluated when all dependencies are terminal:

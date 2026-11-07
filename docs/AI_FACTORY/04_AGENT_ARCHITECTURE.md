@@ -644,6 +644,13 @@ writer A (task TA) needs to change path P owned by task TB
 - Timeout (default 72 h): the task becomes `blocked`, and affected requirements get `impl_status = needs_human_input`. The run continues with independent tasks.
 - The orchestrator rate-limits questions: ≤ 3 open questions per run. Additional questions are converted into documented default decisions (`decisions[]`) when a default exists.
 
+**Implementation status (P3 slice 13).** `aifp/orchestrator/questions.py`, with the API in 13 §2.13.
+- **Asking.** `human.ask` takes `{question, options[≤5], default_option, impact, blocking_requirements}`. The default must be one of the options. The task's wait and its `human_questions` row are written in one transaction, with the event `question.asked`.
+- **The limit.** With 3 questions already open in the run, a question that has a default is answered with it at once. The choice becomes an accepted decision in project memory. A question without a default is still asked.
+- **Answers.** An option, a text, or both, by an editor or maintainer (`project:control_run`). The answer goes into the task's spec and is shown in the next attempt's task text under "Answers to your questions". That attempt is not counted (`max_attempts` + 1, at most 10). The answer emits `question.answered` and is audit-logged.
+- **Timeout.** An open question past its deadline (72 h) expires in the tick, and its task becomes `blocked` (`question_timeout`); triage then takes over (§10.5). A finished run's open questions are cancelled.
+- **Not yet:** `impl_status = needs_human_input` on requirements (P4) and notifications.
+
 ## 10. Orchestrator planner
 
 ### 10.1 When it runs

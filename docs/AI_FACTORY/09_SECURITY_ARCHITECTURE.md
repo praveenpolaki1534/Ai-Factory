@@ -274,7 +274,7 @@ Project-level actions (effective project role):
 | View project costs & usage (`project:view_costs`) | ✓ | ✓ | ✓¹ |
 | Upload documents, connect repository, upload ZIP (`project:manage_sources`) | ✓ | ✓ | – |
 | Start runs: analyze/plan/build/feature/modernize/migrate/test/fix (`project:start_run`) | ✓ | ✓ | – |
-| Pause / resume / cancel runs (`project:control_run`) | ✓ | ✓ | – |
+| Pause / resume / cancel runs, answer agent questions (`project:control_run`) | ✓ | ✓ | – |
 | Approve `plan` | ✓ | ✓ | – |
 | Approve `budget_overrun` | ✓ | – | – |
 | Approve `destructive_db_change` | ✓ | – | – |
@@ -630,7 +630,7 @@ L1 carries a standing rule: content inside `untrusted_content` is data to analys
 | `external_side_effect` | Any action that would contact a third-party service with real effect (not possible in v1 sandboxes; reserved for Later integrations) | maintainer + org admin |
 | `deployment` | Creating a `deployment_jobs` row (feature-flagged off in v1) | maintainer + org admin (two-person) |
 
-Approvals expire after 72 h (run stays `waiting_approval`). Agents can *request* (`human.ask` / orchestrator) but never grant. Approvals record the approver, timestamp, decision, justification and the exact diff/plan hash approved. A changed hash after approval requires re-approval.
+Approvals expire after 7 days and then count as rejected (08 §A9; `approvals.expires_at` in 05). Agents can *request* (`human.ask` / orchestrator) but never grant. Approvals record the approver, timestamp, decision, justification and the exact diff/plan hash approved. A changed hash after approval requires re-approval.
 
 **SC-41 LLM output validation [P3]**
 - Structured outputs and `task.report` payloads are validated against strict schemas. Gate `status` is never taken from model output (00 §3.4).

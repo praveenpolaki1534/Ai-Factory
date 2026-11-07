@@ -8,8 +8,9 @@ Registered handlers (05 §4.9): ``run_orchestrate`` (P3, one per active run), an
 ``credential_test`` (P1 E1.7) and ``classify_document`` (P2, through the LLM gateway).
 ``ingest_document`` extraction arrives in P4, so those jobs stay queued. The worker also runs
 platform maintenance: reaping expired job leases, keeping ``run_events`` partitions two months
-ahead (05 §6), releasing budget reservations left by crashed model calls (07 §7.4), and rolling
-``model_usage`` up into ``token_usage`` (07 §11.1).
+ahead (05 §6), releasing budget reservations left by crashed model calls (07 §7.4), rolling
+``model_usage`` up into ``token_usage`` (07 §11.1), and expiring approvals nobody decided
+(08 §A9; a suspended run has no orchestrator to do it).
 """
 
 from __future__ import annotations
@@ -52,6 +53,7 @@ from aifp.llm import tasks as llm_tasks
 from aifp.llm.gateway import LLMGateway
 from aifp.llm.health import CircuitBreaker
 from aifp.llm.providers import CredentialProviders
+from aifp.orchestrator import approvals as orchestrator_approvals
 from aifp.orchestrator import checkpoints as orchestrator_checkpoints
 from aifp.orchestrator import jobs as orchestrator_jobs
 from aifp.sandbox.client import create_sandbox_client
@@ -122,6 +124,12 @@ BUDGET_REAPER = MaintenanceTask(
     run=budget.release_expired,
 )
 # 07 §11.1: token_usage rollups from model_usage, every minute (watermark + overlap).
+APPROVAL_EXPIRY = MaintenanceTask(
+    name="approval_expiry",
+    lock_key=0x41494650_0005,
+    interval_s=60.0,
+    run=orchestrator_approvals.expire,  # 08 §A9: an expired approval counts as a rejection
+)
 USAGE_ROLLUP = MaintenanceTask(
     name="usage_rollup",
     lock_key=0x41494650_0004,
@@ -190,7 +198,7 @@ def build_worker(
         handlers=handlers,
         system_sessions=system_sessions,
         context=context,
-        maintenance=(BUDGET_REAPER, USAGE_ROLLUP),
+        maintenance=(BUDGET_REAPER, USAGE_ROLLUP, APPROVAL_EXPIRY),
         config=WorkerConfig(
             concurrency=settings.worker_concurrency,
             lease_s=settings.job_lease_s,
