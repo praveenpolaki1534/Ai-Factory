@@ -9,6 +9,11 @@ planner stores a validated graph and the run completes); ``/execute`` creates a 
 from a completed plan run (``plan_run_id``, else the latest one) or, given a prompt or documents,
 plans and builds end to end. ``Idempotency-Key`` returns the same run for a repeated request.
 ``/analyze``, task diffs, artifacts and ``skip`` arrive with later slices.
+
+Budgets (07 §7.6): starting a run is ``402 budget_exhausted`` when a budget it would spend from is
+used up with no approval path (policy ``stop``, or the organization's budget); a used-up project
+budget whose policy asks for approval lets the run start and ask. Resuming a ``budget_exhausted``
+run is ``402`` until the budget is raised.
 """
 
 from __future__ import annotations
@@ -26,7 +31,7 @@ from aifp.api.v1.schemas import RequestModel
 from aifp.core.db import tenant_transaction
 from aifp.core.errors import ProblemCode, conflict, field_error
 from aifp.iam.policy import ProjectPermission
-from aifp.orchestrator import service
+from aifp.orchestrator import budgets, service
 from aifp.orchestrator.models import ExecutionRun, ExecutionTask, TaskDependency
 from aifp.orchestrator.plan import PlanRejectedError, validate
 from aifp.orchestrator.states import NON_TERMINAL_RUN
@@ -362,6 +367,10 @@ async def resume_run(project_id: UUID, run_id: UUID, db: DbDep, principal: Princ
     async with tenant_transaction(db, user_id=principal.user_id):
         await _access(db, principal.user_id, project_id, ProjectPermission.CONTROL_RUN)
         run = await service.get_run(db, project_id, run_id, lock=True)
+        if run.status == "budget_exhausted":
+            await budgets.require_room(
+                db, organization_id=run.organization_id, project_id=project_id, run=run
+            )
         return _run(await service.resume(db, run))
 
 
@@ -439,6 +448,12 @@ async def start_plan(
     async with tenant_transaction(db, user_id=principal.user_id):
         access = await load_access(db, user_id=principal.user_id, project_id=project_id)
         require(access, ProjectPermission.START_RUN)
+        await budgets.require_room(
+            db,
+            organization_id=access.project.organization_id,
+            project_id=project_id,
+            approval_path=True,
+        )
         run = await service.create_run(
             db,
             organization_id=access.project.organization_id,
@@ -464,6 +479,12 @@ async def start_execute(
     async with tenant_transaction(db, user_id=principal.user_id):
         access = await load_access(db, user_id=principal.user_id, project_id=project_id)
         require(access, ProjectPermission.START_RUN)
+        await budgets.require_room(
+            db,
+            organization_id=access.project.organization_id,
+            project_id=project_id,
+            approval_path=True,
+        )
         params = _params(body.prompt, body.document_ids)
         source: ExecutionRun | None = None
         if body.plan_run_id is not None:

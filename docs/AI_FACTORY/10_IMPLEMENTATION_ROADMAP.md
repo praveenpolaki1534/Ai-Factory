@@ -421,6 +421,21 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - approval of triage re-plans;
     - `/execute` `options.skip_plan_approval`;
     - the inbox UI (frontend session).
+- **Status, slice 14 of P3, "budgets during a run" (E2.6 policies in runs, 07 §7.6, 08 §A12 `budget_overrun`, AS-08):**
+  - **Done** (07 §7.6b):
+    - a used-up task or retry budget blocks only its task;
+    - a used-up project budget with `pause_for_approval` raises one `budget_overrun` approval and holds the run in `waiting_approval`. The refused task waits, uncounted, and no further model call is made;
+    - with `stop`, or the organization budget, the run becomes `budget_exhausted`;
+    - the tick checks budgets before planning and dispatch; refused planner and triage jobs suspend the run the same way, and a triage round is given back;
+    - approving with `increase_usd` raises the limit (audited) and the run continues. Reject or expiry leaves it `budget_exhausted`;
+    - starting a run without an approval path, or resuming a `budget_exhausted` one before a raise, is `402 budget_exhausted`;
+    - `budget.*` events carry the 13 §3.3 fields. `openapi.json` is regenerated for the frontend session.
+  - **Result:** a run that reaches its budget stops before the call that would exceed it, and either waits for a maintainer's increase or ends `budget_exhausted` until the budget is raised. This is shown in the integration suite with scripted agents, the real gateway and the API.
+  - **Not in this slice:**
+    - run budgets (`/execute` `budget_usd`);
+    - the per-role and per-run limits (07 §7.2);
+    - the loop guards (07 §7.7);
+    - history-based estimates.
 
 ---
 

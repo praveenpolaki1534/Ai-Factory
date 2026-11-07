@@ -538,7 +538,9 @@ POST /api/v1/projects/{project_id}/execute
   - with neither, from the latest completed plan run, else `422` (`loc ["body","prompt"]`, type `missing_plan_or_prompt`).
   - A run that has no completed plan is `409 invalid_state_transition`.
 - **Not yet:** `options`, `budget_usd` and storing the prompt as a project document. The prompt stays in the run's `params` until P4 ingestion. `/analyze` is not implemented yet either.
-- **Errors.** `409 run_already_active` while another run is active.
+- **Errors.**
+  - `409 run_already_active` while another run is active.
+  - `402 budget_exhausted` (since P3 slice 14) when the organization or project budget is used up with no approval path: policy `stop`, or the organization's budget. A used-up project budget whose policy asks for approval lets the run start; it then waits on a `budget_overrun` approval (07 §7.6b).
 
 ### 2.10 Runs [P3]
 
@@ -571,7 +573,7 @@ POST /api/v1/projects/{project_id}/execute
   - Plan edges are `{from, to, kind}`, plan nodes come in plan order, and `checkpoints`/`notes` come from the validated plan.
   - Task detail lists `depends_on` task ids; `attempts` stays empty until agent executions exist.
 - **Retry.** It is only allowed from `failed`/`blocked` while the run is not terminal. It grants one more attempt when none are left (at most 10), clears the stagnation fingerprint, stores `note` in the task spec (`retry_note`) and reopens dependents that were blocked by this task.
-- **Resume.** It is allowed from `paused` and `budget_exhausted`; resuming a `failed` run comes later.
+- **Resume.** It is allowed from `paused` and `budget_exhausted`; resuming a `failed` run comes later. Resuming a `budget_exhausted` run while a budget it spends from is still used up is `402 budget_exhausted` (P3 slice 14): raise the budget first.
 - **Errors.** `409 invalid_state_transition` for a disallowed control action; `409 run_already_active` from run creation.
 - **Permissions.** Reads need `project:view`. Control actions need `project:control_run` (editor or maintainer).
 
@@ -621,7 +623,12 @@ All decisions are audit-logged and emit `approval.decided` / `question.answered`
   - Pending or open items come first, then newest; `limit` ≤ 200.
   - Questions carry `task_key`, `options`, `default_option`, `impact`, `blocking_requirements` and `answer {option_id, text, by_default}`.
 - **Approval.** Approve takes `{note?, payload_sha256?}`, where `payload_sha256` is the hex hash from the approval as displayed. A different hash is `409 invalid_state_transition`, as is deciding an approval that is no longer pending.
-- **Which approvals can be decided.** Only `plan` approvals exist yet; deciding another kind is `409` until the feature that raises it. `increase_usd` arrives with budget approvals.
+- **Which approvals can be decided.** `plan` and, since P3 slice 14, `budget_overrun` approvals. Deciding another kind is `409` until the feature that raises it.
+- **Budget overrun** (07 §7.6b).
+  - `details`: `scope`, `scope_id`, `budget_id`, `policy`, `limit_usd`, `spent_usd`, `reserved_usd`, `run_spent_usd`, `tasks {completed, remaining}`, `estimate_to_completion_usd` (or `null`) and `suggested_increase_usd`.
+  - Approve requires `increase_usd` (≥ 0, decimal; `0` when the limit was already raised with `PUT /budget`). It raises that budget's limit, audited as `budget.update`.
+  - The raised limit must be above the spend, else `422` (`loc ["body","increase_usd"]`, type `invalid_increase`). A missing `increase_usd`, or one sent for another kind, is the same `422`.
+  - Reject leaves the run `budget_exhausted`.
 - **Answer.** `{option_id?, text?}`. An unknown option or an empty answer is `422`; a question that is no longer open is `409`. It needs `project:control_run`.
 - **Responses** are `200` with the updated approval or question.
 
@@ -1066,8 +1073,8 @@ data: {"type":"task.status_changed","ts":"2026-11-03T10:15:30.123Z","project_id"
 | `approval.decided` | `approval_id`, `kind`, `status`, `decided_by` |
 | `question.asked` | `question_id`, `question`, `options[]` |
 | `question.answered` | `question_id`, `answered_by` |
-| `budget.warning` | `scope_type`, `scope_id`, `spent_usd`, `limit_usd`, `pct` |
-| `budget.exhausted` | `scope_type`, `scope_id`, `policy`, `approval_id` (if `pause_for_approval`) |
+| `budget.warning` | `scope_type`, `scope_id`, `spent_usd`, `limit_usd`, `pct` (plus `scope` and `budget_id`, the P2 names) |
+| `budget.exhausted` | `scope_type`, `scope_id`, `policy`, `approval_id` (if `pause_for_approval`). From the orchestrator also `budget_id`, `spent_usd`, `limit_usd`, `pct` and `run_status`; the settlement's 100% crossing has `pct` and no `policy` |
 | `export.status_changed` | `export_id`, `kind`, `from`, `to`, `size_bytes` |
 
 Namespaces `export.*` and `question.*` and the events `project.checkpoint_created`, `run.plan_ready` and `task.committed` extend the 03 §10 list. JSON Schemas for every event are published at `GET /api/v1/events/schema.json` (generated from the Pydantic event models).

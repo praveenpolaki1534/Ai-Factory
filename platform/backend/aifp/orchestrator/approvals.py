@@ -1,4 +1,4 @@
-"""Approvals (08 §A12, 09 SC-40). This slice builds the ``plan`` approval.
+"""Approvals (08 §A12, 09 SC-40): the ``plan`` and ``budget_overrun`` approvals.
 
 - **When.** Once the planner's graph is validated: a plan-only run waits before it completes, and
   a build run waits before its first task is dispatched. It is required when the project's
@@ -13,6 +13,12 @@
 - **Waiting.** The run is ``waiting_approval``: nothing is dispatched (08 §A12).
 - **Decisions** (13 §2.13): approve → the run continues; reject → the run is cancelled
   (``plan_rejected``). Both are audit-logged and emit ``approval.decided``.
+- **Budget overrun** (07 §7.6; raised by :mod:`aifp.orchestrator.budgets`): one pending per run,
+  decided by maintainers. ``details`` holds the budget, its spend, the run's spend, an estimate to
+  completion and a suggested increase. Approve needs ``increase_usd`` (it may be 0 when the limit
+  was already raised): the budget's limit grows by it (audited as ``budget.update``) and must then
+  be above the spend; the run continues and the tasks that waited for the budget are ready again.
+  Reject or expiry: the run becomes ``budget_exhausted`` and those tasks are ready for a resume.
 - **Expiry** (:func:`expire`, worker maintenance): a pending approval past ``expires_at``
   (7 days, 05) expires and counts as a rejection (08 §A9). A finished run's pending approvals are
   cancelled (:func:`close_for_run`).
@@ -22,8 +28,9 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
@@ -35,15 +42,20 @@ from aifp.events import service as events
 from aifp.iam import audit
 from aifp.iam.audit import RequestMeta
 from aifp.iam.policy import ProjectPermission
-from aifp.orchestrator.models import ExecutionRun
+from aifp.llm import budget
+from aifp.orchestrator.models import ExecutionRun, ExecutionTask
 from aifp.orchestrator.service import (
     ensure_orchestrator,
+    pause_project,
     request_cancel,
     set_run_status,
+    set_task_status,
 )
-from aifp.orchestrator.states import RunStatus
+from aifp.orchestrator.states import RunStatus, TaskStatus
 
-R = RunStatus
+R, T = RunStatus, TaskStatus
+# ``last_error.error_class`` of a task whose attempt a budget refused (07 §7.6).
+BUDGET_DENIED = "budget_denied"
 APPROVAL_KIND_PERMISSION = {
     "plan": ProjectPermission.APPROVE_PLAN,
     "budget_overrun": ProjectPermission.APPROVE_BUDGET_OVERRUN,
@@ -54,11 +66,16 @@ APPROVAL_KIND_PERMISSION = {
     "external_side_effect": ProjectPermission.APPROVE_DEPLOYMENT,
 }
 APPROVAL_BY_DEFAULT = frozenset({"feature", "modernize", "migrate"})
-DECIDABLE = frozenset({"plan"})  # the other kinds are decided with the features that raise them
+# The other kinds are decided with the features that raise them.
+DECIDABLE = frozenset({"plan", "budget_overrun"})
 
 
 class ApprovalError(ValueError):
     """The decision does not apply (not pending, a changed payload, a kind not built yet)."""
+
+
+class IncreaseError(ValueError):
+    """``increase_usd`` is missing, not allowed for this kind, or leaves the budget used up."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,6 +87,7 @@ class Approval:
     kind: str
     status: str
     payload_sha256: str
+    details: dict[str, Any] = field(default_factory=dict)
 
 
 def digest(details: dict[str, Any]) -> bytes:
@@ -122,34 +140,74 @@ async def request_plan_approval(session: AsyncSession, run: ExecutionRun) -> UUI
     if run.status != R.RUNNING.value or not await plan_approval_required(session, run):
         return None
     details = plan_details(run)
-    approval_id = uuid7()
     title = f"Approve the plan of run {run.run_no} ({len(details['tasks'])} tasks)"
+    return await _create(session, run, kind="plan", title=title, details=details,
+                         required_role="editor")  # fmt: skip
+
+
+async def pending_budget_approval(session: AsyncSession, run_id: UUID) -> UUID | None:
+    pending: UUID | None = await session.scalar(
+        text(
+            "SELECT id FROM approvals WHERE run_id = :r AND kind = 'budget_overrun' "
+            "AND status = 'pending' ORDER BY created_at LIMIT 1"
+        ),
+        {"r": run_id},
+    )
+    return pending
+
+
+async def request_budget_approval(
+    session: AsyncSession,
+    run: ExecutionRun,
+    *,
+    title: str,
+    details: dict[str, Any],
+    execution_id: UUID | None = None,
+) -> UUID:
+    """Hold a running run until a maintainer raises its budget (one pending per run)."""
+    pending = await pending_budget_approval(session, run.id)
+    if pending is not None:
+        return pending
+    return await _create(session, run, kind="budget_overrun", title=title, details=details,
+                         required_role="maintainer", execution_id=execution_id)  # fmt: skip
+
+
+async def _create(
+    session: AsyncSession,
+    run: ExecutionRun,
+    *,
+    kind: str,
+    title: str,
+    details: dict[str, Any],
+    required_role: str,
+    execution_id: UUID | None = None,
+) -> UUID:
+    """Insert a pending run-scoped approval and suspend the run on it (08 §A12)."""
+    approval_id = uuid7()
     await session.execute(
         text(
             "INSERT INTO approvals (id, organization_id, project_id, run_id, kind, title, "
-            "details, payload_sha256, required_role) VALUES (:id, :org, :project, :run, 'plan', "
-            ":title, CAST(:details AS jsonb), :sha, 'editor')"
+            "details, payload_sha256, required_role, requested_by_agent_execution_id) VALUES "
+            "(:id, :org, :project, :run, :kind, :title, CAST(:details AS jsonb), :sha, :role, "
+            ":exec)"
         ),
         {
             "id": approval_id,
             "org": run.organization_id,
             "project": run.project_id,
             "run": run.id,
+            "kind": kind,
             "title": title[:200],
             "details": json.dumps(details),
             "sha": digest(details),
+            "role": required_role,
+            "exec": execution_id,
         },
     )
     await set_run_status(session, run, R.WAITING_APPROVAL)
-    await session.execute(
-        text(
-            "UPDATE projects SET paused_from_status = status, status = 'paused' "
-            "WHERE id = :p AND status <> 'paused'"
-        ),
-        {"p": run.project_id},
-    )  # 08 §A4: a run waiting for approval shows the project as paused
-    await _emit(session, run, "approval.requested", approval_id, kind="plan", title=title,
-                required_role="editor")  # fmt: skip
+    await pause_project(session, run.project_id)
+    await _emit(session, run, "approval.requested", approval_id, kind=kind, title=title[:200],
+                required_role=required_role)  # fmt: skip
     return approval_id
 
 
@@ -170,7 +228,7 @@ async def load(session: AsyncSession, approval_id: UUID, *, lock: bool = False) 
     row = (
         await session.execute(
             text(
-                "SELECT id, project_id, run_id, task_id, kind, status, payload_sha256 "
+                "SELECT id, project_id, run_id, task_id, kind, status, payload_sha256, details "
                 "FROM approvals WHERE id = :a" + (" FOR UPDATE" if lock else "")
             ),
             {"a": approval_id},
@@ -186,6 +244,7 @@ async def load(session: AsyncSession, approval_id: UUID, *, lock: bool = False) 
         kind=row.kind,
         status=row.status,
         payload_sha256=bytes(row.payload_sha256).hex(),
+        details=dict(row.details or {}),
     )
 
 
@@ -200,9 +259,10 @@ async def decide(
     meta: RequestMeta | None,
     now: datetime | None = None,
     status: str | None = None,
+    increase_usd: Decimal | None = None,
 ) -> str:
     """Approve or reject a pending approval; returns the new status. ``status`` overrides it for
-    the expiry path (``expired``, a rejection).
+    the expiry path (``expired``, a rejection). ``increase_usd`` approves a ``budget_overrun``.
 
     Locks the run row before the approval, like the tick (which closes approvals of finished
     runs), so the two never wait on each other."""
@@ -229,6 +289,12 @@ async def decide(
         msg = "The approval changed since it was shown; reload it and decide again"
         raise ApprovalError(msg)
     new_status = status or ("approved" if approve else "rejected")
+    raised: budget.BudgetRow | None = None
+    if approval.kind == "budget_overrun" and new_status == "approved":
+        raised = await _raise_budget(session, approval, run, increase_usd, user_id, meta)
+    elif increase_usd is not None:
+        msg = "increase_usd applies only to approving a budget_overrun"
+        raise IncreaseError(msg)
     await session.execute(
         text(
             "UPDATE approvals SET status = :s, decided_by = :u, decided_at = COALESCE(:now, "
@@ -242,10 +308,15 @@ async def decide(
             "a": approval.id,
         },
     )
+    if run is not None and approval.kind == "budget_overrun":
+        await _release_budget_waits(session, run)
     if run is not None and run.status == R.WAITING_APPROVAL.value:
         if new_status == "approved":
+            run.paused_reason = None
             await set_run_status(session, run, R.RUNNING)
             await ensure_orchestrator(session, run)
+        elif approval.kind == "budget_overrun":  # 07 §7.6: rejected or expired
+            await set_run_status(session, run, R.BUDGET_EXHAUSTED)
         else:
             reason = "plan_rejected" if new_status == "rejected" else "plan_approval_expired"
             await request_cancel(session, run, reason)
@@ -253,6 +324,9 @@ async def decide(
         await _emit(session, run, "approval.decided", approval.id, kind=approval.kind,
                     status=new_status, decided_by=str(user_id) if user_id else None)  # fmt: skip
     if meta is not None:
+        details: dict[str, Any] = {"kind": approval.kind, "note": (note or "")[:500]}
+        if raised is not None:
+            details.update(increase_usd=str(increase_usd), limit_usd=str(raised.limit_usd))
         await audit.record(
             session,
             action=f"approval.{new_status}",
@@ -262,9 +336,57 @@ async def decide(
             project_id=approval.project_id,
             target_type="approval",
             target_id=approval.id,
-            details={"kind": approval.kind, "note": (note or "")[:500]},
+            details=details,
         )
     return new_status
+
+
+async def _raise_budget(
+    session: AsyncSession,
+    approval: Approval,
+    run: ExecutionRun | None,
+    increase_usd: Decimal | None,
+    user_id: UUID | None,
+    meta: RequestMeta | None,
+) -> budget.BudgetRow:
+    if increase_usd is None:
+        msg = "Approving a budget overrun needs increase_usd (0 when the limit was raised already)"
+        raise IncreaseError(msg)
+    try:
+        budget_id = UUID(str(approval.details["budget_id"]))
+    except (KeyError, ValueError) as exc:
+        msg = "This approval names no budget"
+        raise ApprovalError(msg) from exc
+    if run is None:
+        msg = "This approval has no run"
+        raise ApprovalError(msg)
+    row = await budget.raise_limit(session, budget_id, increase_usd=increase_usd, user_id=user_id,
+                                   org_id=run.organization_id, meta=meta)  # fmt: skip
+    if row.used_up:
+        msg = (
+            f"The budget would still be used up: USD {row.spent_usd:.2f} spent of "
+            f"{row.limit_usd or 0:.2f}"
+        )
+        raise IncreaseError(msg)
+    return row
+
+
+async def _release_budget_waits(session: AsyncSession, run: ExecutionRun) -> None:
+    """Tasks that waited for this budget decision become ready: dispatched now if approved, or
+    when the run resumes after a raise if not (the run row is locked already)."""
+    tasks = await session.scalars(
+        select(ExecutionTask)
+        .where(
+            ExecutionTask.run_id == run.id,
+            ExecutionTask.status == T.WAITING.value,
+            ExecutionTask.wait_reason == "approval",
+            ExecutionTask.last_error["error_class"].astext == BUDGET_DENIED,
+        )
+        .order_by(ExecutionTask.created_at, ExecutionTask.id)
+        .with_for_update()
+    )
+    for task in tasks:
+        await set_task_status(session, task, T.READY, reason="budget_decided")
 
 
 async def expire(session: AsyncSession) -> int:
@@ -283,7 +405,7 @@ async def expire(session: AsyncSession) -> int:
                 session, approval_id, approve=False, user_id=None, note="expired",
                 payload_sha256=None, meta=None, status="expired",
             )  # fmt: skip
-        except ApprovalError:  # decided meanwhile, or a kind decided by its own feature
+        except (ApprovalError, IncreaseError):  # decided meanwhile, or decided by its feature
             await session.execute(
                 text(
                     "UPDATE approvals SET status = 'expired' WHERE id = :a AND status = 'pending'"

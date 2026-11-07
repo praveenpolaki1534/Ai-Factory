@@ -346,6 +346,17 @@ async def resume(session: AsyncSession, run: ExecutionRun) -> ExecutionRun:
     return run
 
 
+async def pause_project(session: AsyncSession, project_id: UUID) -> None:
+    """08 §A4: a suspended run (waiting for approval, budget, a person) shows the project paused."""
+    await session.execute(
+        text(
+            "UPDATE projects SET paused_from_status = status, status = 'paused' "
+            "WHERE id = :p AND status <> 'paused'"
+        ),
+        {"p": project_id},
+    )
+
+
 async def ensure_orchestrator(session: AsyncSession, run: ExecutionRun) -> None:
     """A suspended run has no orchestrator job; one is (re)enqueued, deduplicated per run."""
     await queue.enqueue(
@@ -365,7 +376,11 @@ async def ensure_orchestrator(session: AsyncSession, run: ExecutionRun) -> None:
 
 @dataclass(frozen=True, slots=True)
 class AttemptOutcome:
-    kind: Literal["completed", "failed", "infra", "waiting"]
+    """``blocked`` ends the task with ``error_class`` as the reason (a used-up task or retry
+    budget, 07 §7.5); ``requeued`` returns it to ``ready``. ``counted=False`` gives the attempt
+    back (a budget refusal is not the task's fault, 07 §7.6)."""
+
+    kind: Literal["completed", "failed", "infra", "waiting", "blocked", "requeued"]
     merged_commit: str | None = None
     result: dict[str, Any] | None = None
     error_class: str | None = None
@@ -375,6 +390,7 @@ class AttemptOutcome:
     wait_reason: (
         Literal["human_input", "approval", "change_request", "provider_unavailable"] | None
     ) = None
+    counted: bool = True
 
 
 async def get_task(
@@ -402,6 +418,8 @@ async def record_outcome(
         raise InvalidTransitionError("task", task.status, f"outcome:{outcome.kind}")
     if outcome.error is not None:
         task.last_error = {**outcome.error, "error_class": outcome.error_class}
+    if not outcome.counted:
+        task.attempt_count = max(0, task.attempt_count - 1)
     if outcome.kind == "completed":
         task.merged_commit = outcome.merged_commit or task.merged_commit
         if task.owned_paths and task.merged_commit is None:
@@ -412,6 +430,10 @@ async def record_outcome(
     elif outcome.kind == "waiting":
         await set_task_status(session, task, T.WAITING, now=now)
         task.wait_reason = outcome.wait_reason or "human_input"
+    elif outcome.kind == "blocked":
+        await set_task_status(session, task, T.BLOCKED, reason=outcome.error_class, now=now)
+    elif outcome.kind == "requeued":
+        await set_task_status(session, task, T.READY, reason=outcome.error_class, now=now)
     elif outcome.kind == "infra":
         task.attempt_count = max(0, task.attempt_count - 1)  # infra failures are not counted
         task.infra_retry_count += 1

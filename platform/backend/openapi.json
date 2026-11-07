@@ -348,6 +348,22 @@
       "ApproveIn": {
         "additionalProperties": false,
         "properties": {
+          "increase_usd": {
+            "anyOf": [
+              {
+                "maximum": 1000000.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Increase Usd"
+          },
           "note": {
             "anyOf": [
               {

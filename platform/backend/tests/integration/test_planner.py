@@ -250,3 +250,58 @@ async def test_run_start_validation_and_permissions(world: World) -> None:
     assert busy.json()["type"].endswith("run_already_active")
     not_a_plan = await w.user.post(f"{w.base}/execute", json={"plan_run_id": first.json()["id"]})
     assert not_a_plan.status_code == 409  # still active, and not completed
+
+
+async def project_budget(w: World, *, limit: str, spent: str, policy: str) -> None:
+    await owner_sql(
+        w.owner_url,
+        "UPDATE budgets SET limit_usd = CAST(:l AS numeric), spent_usd = CAST(:s AS numeric), "
+        "policy = :p WHERE scope_type = 'project' AND scope_id = :project",
+        {"l": limit, "s": spent, "p": policy, "project": w.project},
+    )
+
+
+async def approve_budget(w: World, increase: str) -> None:
+    [approval] = (await w.user.get(f"{w.base}/approvals")).json()["items"]
+    assert approval["kind"] == "budget_overrun"
+    url = f"{w.base}/approvals/{approval['id']}/approve"
+    approved = await w.user.post(url, json={"increase_usd": increase})
+    assert approved.status_code == 200, approved.text
+
+
+async def test_a_used_up_budget_refuses_or_holds_a_new_run(world: World) -> None:
+    w = world
+    await project_budget(w, limit="1", spent="1", policy="stop")
+    refused = await w.user.post(f"{w.base}/plan", json={"prompt": PROMPT})
+    assert refused.status_code == 402, refused.text
+    assert refused.json()["code"] == "budget_exhausted"
+
+    await project_budget(w, limit="1", spent="1", policy="pause_for_approval")
+    started = await w.user.post(f"{w.base}/plan", json={"prompt": PROMPT})
+    assert started.status_code == 202, started.text  # the run starts and asks (07 §7.6)
+    run_id = UUID(started.json()["id"])
+    assert await w.tick(run_id) == "waiting_approval"
+    assert await w.owner_sql_jobs("run_plan") == []  # the planner was not queued
+    await approve_budget(w, "5")
+    assert await w.tick(run_id) == "running"
+    assert await w.owner_sql_jobs("run_plan") == [f"plan:{run_id}"]
+
+
+async def test_a_planner_refused_by_its_budget_plans_after_approval(world: World) -> None:
+    w = world
+    started = await w.user.post(f"{w.base}/plan", json={"prompt": PROMPT})
+    run_id = UUID(started.json()["id"])
+    assert await w.tick(run_id) == "running"
+    await project_budget(w, limit="0.000001", spent="0", policy="pause_for_approval")
+    w.provider.answers = [json.dumps(graph())]
+    await w.plan_job(run_id)  # the gateway refuses the call: no room for its estimate
+    assert w.provider.calls == 0
+    run = await w.run(run_id)
+    assert (run.status, run.plan_version, run.failure_reason) == ("waiting_approval", 0, None)
+
+    await approve_budget(w, "10")
+    assert await w.tick(run_id) == "running"
+    await w.plan_job(run_id)
+    assert w.provider.calls == 1
+    assert (await w.run(run_id)).plan_version == 1
+    assert await w.tick(run_id) == "completed"

@@ -317,6 +317,14 @@ The doubles live in `platform/backend/aifp/llm/testing/`:
   - **Over the limit and expiry.** Beyond 3 open questions, a default answers at once and becomes a decision. An expired question blocks its task.
   - **A plan approval.** It is off by default for build runs. When required, the run waits with nothing dispatched. A viewer can read it but cannot approve or answer, a stale hash is `409`, and approving starts dispatch.
   - **Rejection and expiry.** Rejection cancels the run with `plan_rejected`. The maintenance task expires an old approval, which cancels the run with `plan_approval_expired`.
+- Since P3 slice 14, budgets during a run (TS-O, AS-08):
+  - `tests/integration/test_budget_runs.py`, with scripted agents, the real gateway and the API:
+    - **`pause_for_approval`.** A used-up project budget refuses the call: no `model_usage` row, the attempt is `budget_denied` and uncounted, the run `waiting_approval` and the project `paused`. The approval's details and `budget.exhausted` are checked. Nothing is dispatched while waiting. Approving without `increase_usd`, or with one that leaves the budget used up, is `422`. A valid increase raises the limit (audited) and the task completes.
+    - **`stop`.** The run is `budget_exhausted` with the task ready. Resume is `402` until `PUT /budget` raises the limit.
+    - **Before dispatch.** The tick suspends the run instead of dispatching. A rejection leaves it `budget_exhausted`, and a late approve is `409`.
+    - **Task and retry budgets.** They block only their task (`task_budget_exhausted`, `retry_budget_exhausted`).
+  - `test_planner.py`: starting is `402` under `stop` and allowed under `pause_for_approval`, where the run waits before the planner is queued. A planner refused by the gateway waits for approval and plans after it.
+  - `tests/unit/test_budget_denial.py`: when a budget is used up, the denial's fields, and giving back a refused triage round.
 - Since P3 slice 10, `tests/integration/test_followups.py`:
   - **A change request to a completed owner.** The follow-up is created in the owner's role, depends on the owner and merges the change. The requester resumes as attempt 2 of 4, sees its request marked merged, and completes.
   - **An owner that waits for the requester.** Its follow-up has no dependency and runs at once instead of deadlocking.

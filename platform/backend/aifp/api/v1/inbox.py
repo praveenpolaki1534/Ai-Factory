@@ -1,14 +1,19 @@
 """/api/v1/projects/{project_id}/approvals and /questions (13 §2.13): the project's inbox.
 
 Reads need ``project:view``. Deciding an approval needs the permission of its kind (09 §SC-40:
-``project:approve_plan`` for ``plan``, editors and maintainers); only ``plan`` approvals exist
-yet, and the other kinds are decided with the features that raise them. Answering a question
-needs ``project:control_run`` (editors and maintainers). Decisions and answers are audit-logged
-and emit ``approval.decided`` / ``question.answered``.
+``project:approve_plan`` for ``plan``, editors and maintainers; ``project:approve_budget_overrun``
+for ``budget_overrun``, maintainers). ``plan`` and ``budget_overrun`` approvals exist; the other
+kinds are decided with the features that raise them. Answering a question needs
+``project:control_run`` (editors and maintainers). Decisions and answers are audit-logged and emit
+``approval.decided`` / ``question.answered``.
 
-- **Approve** ``{note?, payload_sha256?}``: send the ``payload_sha256`` that was shown, and an
-  approval whose payload changed since is refused (``409``). The run continues.
-- **Reject** ``{note?}``: the run is cancelled (``plan_rejected``).
+- **Approve** ``{note?, payload_sha256?, increase_usd?}``: send the ``payload_sha256`` that was
+  shown, and an approval whose payload changed since is refused (``409``). The run continues.
+  ``increase_usd`` is required for ``budget_overrun`` (``0`` when the limit was raised already)
+  and raises the budget the approval names; it must leave the budget above its spend (``422``).
+  It is ``422`` on other kinds.
+- **Reject** ``{note?}``: a plan run is cancelled (``plan_rejected``); a budget overrun leaves the
+  run ``budget_exhausted``.
 - **Answer** ``{option_id?, text?}``: at least one. The task resumes with the answer in its next
   attempt, which is not counted. ``422`` for an unknown option or an empty answer, ``409`` when
   the question is no longer open.
@@ -17,6 +22,7 @@ and emit ``approval.decided`` / ``question.answered``.
 from __future__ import annotations
 
 from datetime import datetime
+from decimal import Decimal
 from typing import Any, Literal
 from uuid import UUID
 
@@ -72,6 +78,9 @@ class ApprovalListOut(BaseModel):
 class ApproveIn(RequestModel):
     note: str | None = Field(default=None, max_length=2000)
     payload_sha256: str | None = Field(default=None, pattern=r"^[0-9a-fA-F]{64}$")
+    increase_usd: Decimal | None = Field(
+        default=None, ge=0, le=1_000_000, max_digits=14, decimal_places=6
+    )
 
 
 class RejectIn(RequestModel):
@@ -241,6 +250,7 @@ async def _decide(
     approve: bool,
     note: str | None,
     payload_sha256: str | None,
+    increase_usd: Decimal | None = None,
 ) -> ApprovalOut:
     async with tenant_transaction(db, user_id=principal.user_id):
         await _access(db, principal.user_id, project_id, ProjectPermission.VIEW)
@@ -256,9 +266,12 @@ async def _decide(
                 note=note,
                 payload_sha256=payload_sha256,
                 meta=meta,
+                increase_usd=increase_usd,
             )
         except approvals.ApprovalError as exc:
             raise conflict(str(exc), ProblemCode.INVALID_STATE_TRANSITION) from None
+        except approvals.IncreaseError as exc:
+            raise field_error("increase_usd", str(exc), "invalid_increase") from None
         return _approval(await _approval_row(db, project_id, approval_id))
 
 
@@ -273,7 +286,7 @@ async def approve(
 ) -> ApprovalOut:
     return await _decide(
         db, principal, meta, project_id, approval_id, approve=True, note=body.note,
-        payload_sha256=body.payload_sha256,
+        payload_sha256=body.payload_sha256, increase_usd=body.increase_usd,
     )  # fmt: skip
 
 

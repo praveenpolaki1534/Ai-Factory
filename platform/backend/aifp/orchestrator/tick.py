@@ -18,6 +18,10 @@
    re-plan; a run that is still stuck after it fails with ``all_blocked``.
 7. Derive the run phase and the project status from the running task types (08 §A4).
 
+Budgets (07 §7.6, :mod:`aifp.orchestrator.budgets`): before the planner job is queued and before
+any task is dispatched, a used-up organization, project or run budget suspends the run instead:
+``waiting_approval`` on a ``budget_overrun`` approval, or ``budget_exhausted``.
+
 A run without a plan stays ``running`` in phase ``planning``; the tick enqueues the planner job
 (``run_plan``, deduplicated) for planning kinds. A ``plan`` run completes once its plan is stored.
 
@@ -38,7 +42,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from aifp.core.ids import uuid7
 from aifp.jobs import queue
-from aifp.orchestrator import approvals, checkpoints, followups, questions, recovery, replan
+from aifp.orchestrator import (
+    approvals,
+    budgets,
+    checkpoints,
+    followups,
+    questions,
+    recovery,
+    replan,
+)
 from aifp.orchestrator.models import ExecutionRun, ExecutionTask, FileLease, TaskDependency
 from aifp.orchestrator.scheduler import (
     ConditionContext,
@@ -318,6 +330,10 @@ async def tick(
                 run.error = {"problems": [f"The planner job stopped: {dead[plan_key].describe()}."]}
                 await _finish(session, run, R.FAILED, now, "planning_failed")
                 return TickResult(run.status, active=False)
+            denial = await budgets.used_up(session, run)
+            if denial is not None:  # 07 §7.6: planning spends from the same budgets
+                await budgets.suspend(session, run, denial, now=now)
+                return TickResult(run.status, active=False)
             # The planner job (04 §10); deduplicated while one is queued or running.
             await queue.enqueue(
                 session,
@@ -359,6 +375,8 @@ async def tick(
         )
     )
     by_id = {t.id: t for t in tasks}
+    # 07 §7.6: nothing new starts on a used-up budget (the scheduler still settles statuses).
+    denial = await budgets.used_up(session, run)
     snapshot = Snapshot(
         tasks={
             t.id: TaskNode(
@@ -379,6 +397,7 @@ async def tick(
         now=now,
         free_slots=await _capacity(session, run, limits),
         active_leases=tuple((row[0], row[1]) for row in leases),
+        dispatch_allowed=denial is None,
         conditions=conditions or ConditionContext(mode=run.kind),
     )
     decision = decide(snapshot)
@@ -386,6 +405,11 @@ async def tick(
         await set_task_status(
             session, by_id[change.task_id], change.new, reason=change.reason, now=now
         )
+    if denial is not None and any(s is T.READY for s in decision.statuses.values()):
+        # Work is waiting to start: the run waits for the budget (approval or a raise).
+        await budgets.suspend(session, run, denial, now=now)
+        await session.flush()
+        return TickResult(run.status, active=False, changed=len(decision.changes))
     for task_id in decision.dispatch:
         await _dispatch(session, run, by_id[task_id], now)
 

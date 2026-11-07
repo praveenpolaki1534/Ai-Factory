@@ -350,6 +350,9 @@ class LLMGateway:
                         task_id=ctx.task_id,
                         type=event.type,
                         data={
+                            # 13 §3.3 names, plus the earlier ``scope`` / ``budget_id``.
+                            "scope_type": event.scope_type,
+                            "scope_id": str(event.scope_id),
                             "scope": event.scope_type,
                             "budget_id": str(event.budget_id),
                             "pct": event.pct,

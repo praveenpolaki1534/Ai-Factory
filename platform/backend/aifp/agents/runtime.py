@@ -13,7 +13,8 @@
    - ``human.ask`` → ``needs_human_input``; ``task.request_change`` → ``change_request``;
    - 40 tool turns → ``turn_limit``; two nudges without tool calls → ``no_report``; output cut off
      twice → ``output_truncated``; a refusal after fallbacks → ``provider_refusal``;
-   - a budget denial → ``budget_denied``; other provider failures → ``infra`` (not counted);
+   - a budget denial → ``budget_denied``, with the refusal kept for the orchestrator (07 §7.6);
+     other provider failures → ``infra`` (not counted);
    - cancellation of the run → ``cancelled``.
 """
 
@@ -139,6 +140,7 @@ class AttemptResult:
     effort: str | None = None
     route: dict[str, Any] | None = None
     manifest: dict[str, Any] = field(default_factory=dict)
+    denied: BudgetDenied | None = None  # the budget refusal behind ``budget_denied``
 
 
 def task_text(ctx: AttemptContext) -> str:
@@ -408,6 +410,7 @@ class AgentRuntime:
             try:
                 answer = await self.llm.call(call, request)
             except BudgetDenied as exc:
+                result.denied = exc
                 return finish(Outcome.BUDGET_DENIED, "budget_denied", exc.message)
             except Refused as exc:
                 return finish(Outcome.FAILED, "provider_refusal", exc.message)

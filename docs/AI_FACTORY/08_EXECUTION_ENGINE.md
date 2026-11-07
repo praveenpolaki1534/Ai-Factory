@@ -306,9 +306,16 @@ Approvals are persisted in `approvals`, surfaced as `approval.requested` / `appr
 - **Decisions.** Approve: the run continues. Reject: the run is cancelled with `plan_rejected`. Both are audit-logged.
 - **Expiry and finished runs.** An approval past its deadline (7 days) expires through a worker maintenance task, because a suspended run has no orchestrator ticking. It counts as a rejection (`plan_approval_expired`). A finished run's pending approvals are cancelled.
 - **Not yet:**
-  - the other kinds;
+  - the kinds other than `plan` and `budget_overrun`;
   - approval of triage re-plans;
   - `/execute` `options.skip_plan_approval`.
+
+**Implementation status (P3 slice 14): the `budget_overrun` approval** (`aifp/orchestrator/budgets.py`, 07 §7.6b).
+- **When it is asked.** A project budget with policy `pause_for_approval` refuses a call (or `downgrade_tier` finds no cheaper tier), or the tick finds it used up before it plans or dispatches. There is one pending approval per run.
+- **Waiting.** The run is `waiting_approval`; the refused task waits for the approval, and its attempt is not counted. Running attempts are refused at their next reservation and wait too.
+- **Without an approval path.** Policy `stop`, or the organization budget, makes the run `budget_exhausted` at once.
+- **The payload.** The budget, the spend, the run's spend, the tasks done and left, an estimate to completion and a suggested increase.
+- **Decisions.** Maintainers decide (`project:approve_budget_overrun`). Approve needs `increase_usd`, which raises the limit; the run continues. Reject or expiry: `budget_exhausted`, and a resume after a raise continues it.
 
 ## A13. Conditional tasks
 

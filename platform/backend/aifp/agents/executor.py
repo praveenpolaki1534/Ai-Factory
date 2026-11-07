@@ -72,7 +72,8 @@ from aifp.gates.runner import GateRunner
 from aifp.jobs.queue import Job
 from aifp.jobs.worker import Handler, JobContext, PermanentJobError
 from aifp.llm.gateway import LLMGateway
-from aifp.orchestrator import followups, questions, service
+from aifp.llm.types import BudgetDenied
+from aifp.orchestrator import budgets, followups, questions, service
 from aifp.orchestrator.fingerprint import error_fingerprint
 from aifp.orchestrator.models import ExecutionRun, ExecutionTask, FileLease
 from aifp.orchestrator.service import TASK_EXECUTE_JOB, AttemptOutcome
@@ -724,6 +725,8 @@ class TaskExecutor:
             await self._ask(org, ctx, result)
         elif result.outcome is Outcome.CHANGE_REQUEST:
             await self._request_change(org, ctx, result)
+        elif result.outcome is Outcome.BUDGET_DENIED and result.denied is not None:
+            await self._budget_denied(org, ctx, result.denied)
         elif result.outcome in {Outcome.INFRA, Outcome.BUDGET_DENIED}:
             await self._outcome(
                 org,
@@ -839,6 +842,28 @@ class TaskExecutor:
                 return
             await service.wake(session, run.id)
         log.info("executor.merge_conflict", task=ctx.task_key, resolution=follow.task_key)
+
+    async def _budget_denied(self, org: UUID, ctx: AttemptContext, denied: BudgetDenied) -> None:
+        """A budget refused the attempt's call (07 §7.6): the task blocks on its own budget, or
+        the run is suspended and the attempt given back; one transaction, run row first."""
+        async with (
+            self.sessions() as session,
+            tenant_transaction(session, user_id=None, org_id=org),
+        ):
+            run = await session.scalar(
+                select(ExecutionRun).where(ExecutionRun.id == ctx.run_id).with_for_update()
+            )
+            task = await session.scalar(
+                select(ExecutionTask).where(ExecutionTask.id == ctx.task_id).with_for_update()
+            )
+            if run is None or task is None:
+                return
+            if task.status != "running":
+                log.info("executor.outcome_skipped", task_id=str(task.id), status=task.status)
+                return
+            await budgets.on_attempt_denied(
+                session, run, task, budgets.Denial.of(denied), execution_id=ctx.execution_id
+            )
 
     async def _ask(self, org: UUID, ctx: AttemptContext, result: AttemptResult) -> None:
         """The task waits for a person (04 §9.4); the question and the wait commit together."""

@@ -53,9 +53,9 @@ WARN_LEVELS = (80, 90, 100)
 ZERO = Decimal(0)
 
 _COLUMNS = (
-    "id, scope_type, scope_level, project_id, limit_usd, limit_tokens, reserved_usd, spent_usd, "
-    "reserved_tokens, spent_tokens, policy, warn_threshold_pct, last_warned_pct, retry_spent_usd, "
-    "retry_spent_tokens, max_retry_budget_pct, exhausted_at"
+    "id, scope_type, scope_id, scope_level, project_id, limit_usd, limit_tokens, reserved_usd, "
+    "spent_usd, reserved_tokens, spent_tokens, policy, warn_threshold_pct, last_warned_pct, "
+    "retry_spent_usd, retry_spent_tokens, max_retry_budget_pct, exhausted_at"
 )
 
 
@@ -63,6 +63,7 @@ _COLUMNS = (
 class BudgetRow:
     id: UUID
     scope_type: str
+    scope_id: UUID
     scope_level: int
     project_id: UUID | None
     limit_usd: Decimal | None
@@ -90,6 +91,13 @@ class BudgetRow:
         if self.limit_tokens is None:
             return None
         return self.limit_tokens - self.spent_tokens - self.reserved_tokens
+
+    @property
+    def used_up(self) -> bool:
+        """Spend reached a limit: no reservation fits any more (07 §7.6)."""
+        return (self.limit_usd is not None and self.spent_usd >= self.limit_usd) or (
+            self.limit_tokens is not None and self.spent_tokens >= self.limit_tokens
+        )
 
 
 def _row(raw: Any) -> BudgetRow:
@@ -127,6 +135,7 @@ class BudgetEvent:
     type: str
     budget_id: UUID
     scope_type: str
+    scope_id: UUID
     pct: int
     spent_usd: Decimal
     limit_usd: Decimal | None
@@ -282,6 +291,33 @@ async def load_rows(
     if lock:
         sql += " FOR UPDATE"
     rows = await session.execute(text(sql), {"ids": list(budget_ids)})
+    return [_row(r) for r in rows]
+
+
+async def run_rows(
+    session: AsyncSession,
+    *,
+    org_id: UUID,
+    project_id: UUID,
+    run_id: UUID | None = None,
+    today: date | None = None,
+) -> list[BudgetRow]:
+    """The organization (this month), project and run budgets that exist, outermost first.
+
+    Read-only: unlike :func:`ensure_chain` nothing is created, so the orchestrator can check a
+    run's budgets on every tick (a missing row has spent nothing)."""
+    month = (today or datetime.now(UTC).date()).replace(day=1)
+    rows = await session.execute(
+        text(
+            f"SELECT {_COLUMNS} FROM budgets WHERE "  # noqa: S608 - fixed column list
+            "(scope_type = 'organization' AND scope_id = :org AND period = 'monthly' "
+            " AND period_start = :month) "
+            "OR (scope_type = 'project' AND scope_id = :project) "
+            "OR (scope_type = 'run' AND scope_id = CAST(:run AS uuid)) "
+            "ORDER BY scope_level, id"
+        ),
+        {"org": org_id, "project": project_id, "run": run_id, "month": month},
+    )
     return [_row(r) for r in rows]
 
 
@@ -496,6 +532,7 @@ async def settle(
                 type="budget.exhausted" if level >= 100 else "budget.warning",
                 budget_id=row.id,
                 scope_type=row.scope_type,
+                scope_id=row.scope_id,
                 pct=level,
                 spent_usd=row.spent_usd,
                 limit_usd=row.limit_usd,
@@ -663,6 +700,52 @@ async def _update(
         details={k: str(v) if isinstance(v, Decimal) else v for k, v in changes.items()},
     )
     return await _snapshot(session, row.id)
+
+
+async def raise_limit(
+    session: AsyncSession,
+    budget_id: UUID,
+    *,
+    increase_usd: Decimal,
+    user_id: UUID | None,
+    org_id: UUID,
+    meta: RequestMeta | None,
+) -> BudgetRow:
+    """Raise a budget's USD limit by ``increase_usd`` (a ``budget_overrun`` approval, 07 §7.6).
+
+    Like a ``PUT``: exhaustion is lifted when spend is now under the limit, warnings re-arm from
+    the level the spend is at, and the change is audited as ``budget.update``. The caller has
+    checked the approver's permission."""
+    [row] = await load_rows(session, (budget_id,), lock=True)
+    if row.limit_usd is None or not increase_usd:
+        return row
+    limit = row.limit_usd + increase_usd
+    await session.execute(
+        text(
+            "UPDATE budgets SET limit_usd = :limit, last_warned_pct = :level, "
+            "exhausted_at = CASE WHEN spent_usd < :limit THEN NULL ELSE exhausted_at END "
+            "WHERE id = :id"
+        ),
+        {"limit": limit, "level": _level(replace(row, limit_usd=limit)), "id": row.id},
+    )
+    if meta is not None:
+        await audit.record(
+            session,
+            action="budget.update",
+            meta=meta,
+            actor_id=user_id,
+            organization_id=org_id,
+            project_id=row.project_id,
+            target_type="budget",
+            target_id=row.id,
+            details={
+                "limit_usd": str(limit),
+                "previous_limit_usd": str(row.limit_usd),
+                "via": "budget_overrun",
+            },
+        )
+    [fresh] = await load_rows(session, (budget_id,))
+    return fresh
 
 
 def _level(row: BudgetRow) -> int | None:

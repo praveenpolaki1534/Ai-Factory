@@ -39,8 +39,16 @@ from aifp.jobs.queue import Job
 from aifp.jobs.worker import Handler, JobContext, PermanentJobError
 from aifp.llm.gateway import CallContext, LLMGateway
 from aifp.llm.router import CapabilityNeeds
-from aifp.llm.types import AllRoutesFailed, LLMError, LLMRequest, Message, OutputSchema, Role
-from aifp.orchestrator import approvals, service
+from aifp.llm.types import (
+    AllRoutesFailed,
+    BudgetDenied,
+    LLMError,
+    LLMRequest,
+    Message,
+    OutputSchema,
+    Role,
+)
+from aifp.orchestrator import approvals, budgets, service
 from aifp.orchestrator.checkpoints import DEFAULT_FINAL_GATES
 from aifp.orchestrator.models import ExecutionRun
 from aifp.orchestrator.plan import (
@@ -361,6 +369,18 @@ async def run_plan(job: Job, ctx: JobContext) -> None:
     org = job.organization_id
     try:
         plan, problems, _ = await planner.plan(org, run_id)
+    except BudgetDenied as exc:
+        # 07 §7.6: the run waits for a budget decision, then the tick queues the planner again.
+        async with (
+            ctx.app_sessions() as session,
+            tenant_transaction(session, user_id=None, org_id=org),
+        ):
+            run = await session.scalar(
+                select(ExecutionRun).where(ExecutionRun.id == run_id).with_for_update()
+            )
+            if run is not None and run.plan_version == 0:
+                await budgets.suspend(session, run, budgets.Denial.of(exc))
+        return
     except LLMError as exc:
         transient = exc.retryable or (isinstance(exc, AllRoutesFailed) and not exc.unbuildable)
         if transient and job.attempts < job.max_attempts:

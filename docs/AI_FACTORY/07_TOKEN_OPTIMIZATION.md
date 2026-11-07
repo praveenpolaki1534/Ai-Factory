@@ -399,10 +399,38 @@ Notes:
 - **Exhausted budgets.** Once spend reaches the limit, further reservations are refused, even for an estimate of zero.
 - **Raising a limit.** It lifts `exhausted_at` and re-arms warnings from the level the spend is now at. A limit below what is already spent is refused (`422`).
 - **Not yet:**
-  - run budgets and `approvals` for `pause_for_approval` (P3; the gateway raises `BudgetDenied` with that policy and the orchestrator will create the approval);
+  - run budgets (the `pause_for_approval` approvals arrived in P3 slice 14, §7.6b);
   - the per-role and per-run limits of §7.2;
   - the loop guards of §7.7;
   - a cache-read share in the estimate.
+
+### 7.6b Implementation status (P3 slice 14): budgets during a run
+
+`platform/backend/aifp/orchestrator/budgets.py` applies §7.6 to runs. The `budget_overrun` approval is in `approvals.py` (08 §A12), with the API in 13 §2.13.
+
+- **A refused attempt.** The gateway's `BudgetDenied` reaches the orchestrator with its policy, scope and budget. The attempt ends `budget_denied`:
+  - **task budget** (400k tokens): the task is `blocked` with `task_budget_exhausted`;
+  - **retry budget** (§7.5): `blocked` with `retry_budget_exhausted`, whatever the project policy;
+  - **project budget, policy `pause_for_approval`** (or `downgrade_tier` when no cheaper tier fits, 06 §6.8): one `budget_overrun` approval per run. The run is `waiting_approval` and the task `waiting` for it. The attempt is not counted;
+  - **policy `stop`, or the organization budget** (only its owner can raise it): the run is `budget_exhausted` and the task `ready` again. The attempt is not counted.
+- **Before spending.** The tick checks the run's organization, project and run budgets before it queues the planner and before it dispatches. A used-up budget (spend at the limit) suspends the run in the same way, so nothing new starts. Running attempts finish their current call and are refused at their next reservation.
+- **Planner and triage.** When the gateway refuses them, the run is suspended in the same way. Planning starts again after the approval or resume, and a refused triage round is given back and requested again.
+- **The approval** shows:
+  - the budget, its spend and reservations;
+  - the run's spend and the tasks done and left;
+  - an estimate to completion: the run's spend plus its average spend per completed task times the tasks left (§11.4, without the history-based ranges);
+  - a suggested increase: the shortfall of that estimate, at least 20% of the limit and USD 5, rounded up to a dollar.
+- **Deciding.** Approving takes `increase_usd`. The limit is raised (audited as `budget.update`), the run continues and its waiting tasks are ready. A rejection, or expiry after 7 days, leaves the run `budget_exhausted`.
+- **Starting and resuming.**
+  - Starting a run is `402 budget_exhausted` when a used-up budget has no approval path. With an approval path the run starts and asks.
+  - Resuming a `budget_exhausted` run is `402` until the budget is raised.
+- **Events.** `budget.exhausted` from the orchestrator names the scope, the policy and the approval. Settlement's warnings and its 100% crossing now also carry `scope_type` and `scope_id` (13 §3.3).
+- **Not yet:**
+  - run budgets (`/execute` `budget_usd`);
+  - the per-role and per-run limits of §7.2;
+  - the loop guards of §7.7;
+  - history-based estimate ranges;
+  - notifying maintainers outside the event stream.
 
 ### 7.7 Infinite-loop prevention
 

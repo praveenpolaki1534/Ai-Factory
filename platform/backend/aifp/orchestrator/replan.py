@@ -468,6 +468,20 @@ async def observe(
     return True
 
 
+def give_back(run: ExecutionRun, round_no: int) -> bool:
+    """A round whose triage a budget refused is not used up: its tasks count as fresh again and
+    the round is requested anew once the run resumes (07 §7.6). False when it is not pending."""
+    state = state_of(run)
+    pending = state.get("pending") or {}
+    if pending.get("round") != round_no:
+        return False
+    fresh = set(pending.get("tasks") or [])
+    seen = {k: v for k, v in (state.get("seen") or {}).items() if k not in fresh}
+    rounds = max(0, int(state.get("rounds", 0)) - 1)
+    _save(run, {**state, "pending": None, "rounds": rounds, "seen": seen})
+    return True
+
+
 def _record(
     state: dict[str, Any], round_no: int, decision: str, summary: str, **extra: Any
 ) -> dict[str, Any]:

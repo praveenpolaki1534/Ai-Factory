@@ -39,8 +39,16 @@ from aifp.jobs.queue import Job
 from aifp.jobs.worker import Handler, JobContext, PermanentJobError
 from aifp.llm.gateway import CallContext, LLMGateway
 from aifp.llm.router import CapabilityNeeds
-from aifp.llm.types import AllRoutesFailed, LLMError, LLMRequest, Message, OutputSchema, Role
-from aifp.orchestrator import replan
+from aifp.llm.types import (
+    AllRoutesFailed,
+    BudgetDenied,
+    LLMError,
+    LLMRequest,
+    Message,
+    OutputSchema,
+    Role,
+)
+from aifp.orchestrator import budgets, replan
 from aifp.orchestrator.models import ExecutionRun
 from aifp.orchestrator.plan import GATE_TYPES, PlanRejectedError
 from aifp.orchestrator.replan import (
@@ -351,6 +359,18 @@ async def run_triage(job: Job, ctx: JobContext) -> None:
     org = job.organization_id
     try:
         report, problems, current = await triager.triage(org, run_id, round_no)
+    except BudgetDenied as exc:
+        # 07 §7.6: the round is not used up; it is asked again once the run resumes.
+        async with (
+            ctx.app_sessions() as session,
+            tenant_transaction(session, user_id=None, org_id=org),
+        ):
+            run = await session.scalar(
+                select(ExecutionRun).where(ExecutionRun.id == run_id).with_for_update()
+            )
+            if run is not None and replan.give_back(run, round_no):
+                await budgets.suspend(session, run, budgets.Denial.of(exc))
+        return
     except LLMError as exc:
         transient = exc.retryable or (isinstance(exc, AllRoutesFailed) and not exc.unbuildable)
         if transient and job.attempts < job.max_attempts:
