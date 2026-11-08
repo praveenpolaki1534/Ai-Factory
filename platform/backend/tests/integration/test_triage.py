@@ -13,10 +13,10 @@ from sqlalchemy import select
 from aifp.agents.runtime import Outcome
 from aifp.agents.triage import Triager
 from aifp.core.db import tenant_transaction
-from aifp.orchestrator import replan
+from aifp.orchestrator import approvals, replan
 from aifp.orchestrator.models import ExecutionRun
 from aifp.orchestrator.tick import tick
-from tests.integration.conftest import owner_sql
+from tests.integration.conftest import ApiUser, owner_sql
 from tests.integration.test_agent_runtime import (  # noqa: F401 - fixtures
     World,
     plan,
@@ -254,3 +254,98 @@ async def test_unanswered_rounds_time_out_and_rounds_are_limited(world: World) -
     assert [h["decision"] for h in run.summary["triage"]["history"]] == ["timed_out", "rejected"]
     assert run.error is not None
     assert run.error["triage"]["problems"][0].startswith("decision: Input should be")
+
+
+async def held(w: World, round_no: int = 1) -> str:
+    """The ``run_triage`` job as the worker runs it: a re-plan may wait for plan approval."""
+    triager = Triager(sessions=w.sessions, llm=w.executor.runtime.llm)
+    report_, problems, current = await triager.triage(w.org, w.run_id, round_no)
+    assert current
+    async with w.sessions() as s, tenant_transaction(s, user_id=None, org_id=w.org):
+        return await replan.settle(
+            s, w.run_id, round_no, report_, problems, hold=approvals.hold_replan
+        )
+
+
+async def require_plan_approval(w: World) -> None:
+    await owner_sql(
+        w.owner_url,
+        "UPDATE projects SET settings = '{\"require_plan_approval\": true}' WHERE id = :p",
+        {"p": w.project},
+    )
+
+
+def owner(w: World) -> ApiUser:
+    assert w.user is not None
+    return w.user
+
+
+async def test_a_re_plan_waits_for_plan_approval_then_applies(world: World) -> None:  # noqa: F811
+    w = world
+    await require_plan_approval(w)
+    await plan(
+        w,
+        task("api", owned_paths=["app/api/**"]),
+        task("client", owned_paths=["app/client/**"], depends_on=["api"]),
+    )
+    await fail(w, "api")
+    await w.tick()
+    w.provider.turns = [
+        answer(summary="Narrow the API.", modify=[{"key": "api", "spec": "Only the list."}])
+    ]
+    assert await held(w) == "awaiting_approval"
+    run = await run_of(w)
+    assert (run.status, run.plan_version) == ("waiting_approval", 1)  # nothing applied yet
+    assert run.summary["triage"]["last"]["decision"] == "awaiting_approval"
+    assert (await w.task("api")).status == "failed"
+
+    base = f"/api/v1/projects/{w.project}"
+    [approval] = (await owner(w).get(f"{base}/approvals")).json()["items"]
+    details = approval["details"]
+    assert (approval["kind"], details["replan"], details["round"]) == ("plan", True, 1)
+    assert details["diff"]["modify"] == [{"key": "api", "spec": "Only the list."}]
+    approved = await owner(w).post(f"{base}/approvals/{approval['id']}/approve",
+                                   json={"payload_sha256": approval["payload_sha256"]})  # fmt: skip
+    assert approved.status_code == 200, approved.text
+    run = await run_of(w)
+    assert (run.status, run.plan_version) == ("running", 2)
+    last = run.summary["triage"]["last"]
+    assert (last["decision"], last["approved"]) == ("applied", True)
+    assert (await w.task("api")).status == "pending"
+    await w.tick()
+    assert (await w.task("api")).status == "running"
+
+
+async def test_a_stale_re_plan_is_refused_and_a_rejection_goes_on_without_it(
+    world: World,  # noqa: F811
+) -> None:
+    w = world
+    await require_plan_approval(w)
+    await plan(
+        w,
+        task("api", owned_paths=["app/api/**"]),
+        task("client", owned_paths=["app/client/**"], depends_on=["api"]),
+        task("docs", owned_paths=["docs/**"]),
+    )
+    await fail(w, "api")
+    await w.tick()
+    w.provider.turns = [answer(modify=[{"key": "api", "spec": "Only the list."}])]
+    assert await held(w) == "awaiting_approval"
+    await fail(w, "docs")  # failed while the run waited: the diff no longer covers it (R6)
+
+    base = f"/api/v1/projects/{w.project}"
+    [approval] = (await owner(w).get(f"{base}/approvals")).json()["items"]
+    url = f"{base}/approvals/{approval['id']}"
+    stale = await owner(w).post(f"{url}/approve", json={})
+    assert stale.status_code == 409, stale.text
+    assert "no longer fits" in stale.json()["detail"]
+    assert (await run_of(w)).plan_version == 1  # nothing half applied
+
+    rejected = await owner(w).post(f"{url}/reject", json={"note": "Not like this."})
+    assert rejected.status_code == 200, rejected.text
+    run = await run_of(w)
+    assert run.status == "running"  # a rejected re-plan does not cancel the run
+    assert run.summary["triage"]["last"]["decision"] == "replan_rejected"
+    await w.tick()  # docs failed since the last round: a second round is asked for
+    pending = (await run_of(w)).summary["triage"]["pending"]
+    assert (pending["round"], pending["tasks"]) == (2, ["docs"])

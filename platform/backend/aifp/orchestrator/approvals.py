@@ -15,6 +15,13 @@
 - **Waiting.** The run is ``waiting_approval``: nothing is dispatched (08 §A12).
 - **Decisions** (13 §2.13): approve → the run continues; reject → the run is cancelled
   (``plan_rejected``). Both are audit-logged and emit ``approval.decided``.
+- **Re-plans** (04 §10.5): when a run needs plan approval, a triage round's valid re-plan is not
+  applied but held (:func:`hold_replan`) as a ``plan`` approval whose ``details`` carry
+  ``replan: true``, the round, the summary, the diagnosis, the diff and the full report. Approve:
+  the diff is checked again against the graph as it is now and applied (a diff that no longer fits
+  is refused, ``ApprovalError``); the run continues. Reject or expiry: the run continues without
+  it, and a run that is still stuck then fails as usual (``all_blocked``). If the run is suspended
+  when the answer arrives, the round is given back and asked again after the resume.
 - **Budget overrun** (07 §7.6; raised by :mod:`aifp.orchestrator.budgets`): one pending per run,
   decided by maintainers. ``details`` holds the budget, its spend, the run's spend, an estimate to
   completion and a suggested increase. Approve needs ``increase_usd`` (it may be 0 when the limit
@@ -33,9 +40,10 @@ import json
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
+from pydantic import ValidationError
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -45,7 +53,9 @@ from aifp.iam import audit
 from aifp.iam.audit import RequestMeta
 from aifp.iam.policy import ProjectPermission
 from aifp.llm import budget
+from aifp.orchestrator import replan
 from aifp.orchestrator.models import ExecutionRun, ExecutionTask
+from aifp.orchestrator.plan import PlanRejectedError
 from aifp.orchestrator.service import (
     ensure_orchestrator,
     pause_project,
@@ -159,6 +169,29 @@ async def request_plan_approval(session: AsyncSession, run: ExecutionRun) -> UUI
         return None
     details = plan_details(run)
     title = f"Approve the plan of run {run.run_no} ({len(details['tasks'])} tasks)"
+    return await _create(session, run, kind="plan", title=title, details=details,
+                         required_role="editor")  # fmt: skip
+
+
+async def hold_replan(
+    session: AsyncSession, run: ExecutionRun, checked: replan.CheckedReplan, round_no: int
+) -> UUID | Literal["later"] | None:
+    """:data:`replan.Hold`: a re-plan waits for a person when the run needs plan approval."""
+    if not await plan_approval_required(session, run):
+        return None
+    if run.status != R.RUNNING.value or run.cancel_requested_at is not None:
+        return "later"
+    report = checked.report
+    details = {
+        "replan": True,
+        "round": round_no,
+        "plan_version": run.plan_version,
+        "summary": report.summary,
+        "diagnosis": [d.model_dump(mode="json") for d in report.diagnosis],
+        "diff": report.diff(),
+        "report": report.model_dump(mode="json"),
+    }
+    title = f"Approve the re-plan of run {run.run_no} (triage round {round_no})"
     return await _create(session, run, kind="plan", title=title, details=details,
                          required_role="editor")  # fmt: skip
 
@@ -307,6 +340,15 @@ async def decide(
         msg = "The approval changed since it was shown; reload it and decide again"
         raise ApprovalError(msg)
     new_status = status or ("approved" if approve else "rejected")
+    held = approval.kind == "plan" and bool(approval.details.get("replan"))
+    live = (
+        run is not None
+        and run.status == R.WAITING_APPROVAL.value
+        and run.cancel_requested_at is None
+    )
+    if held and new_status == "approved" and live:
+        assert run is not None
+        await _apply_held(session, run, approval)
     raised: budget.BudgetRow | None = None
     if approval.kind == "budget_overrun" and new_status == "approved":
         raised = await _raise_budget(session, approval, run, increase_usd, user_id, meta)
@@ -335,6 +377,12 @@ async def decide(
             await ensure_orchestrator(session, run)
         elif approval.kind == "budget_overrun":  # 07 §7.6: rejected or expired
             await set_run_status(session, run, R.BUDGET_EXHAUSTED)
+        elif held:  # the run goes on without the re-plan (04 §10.5)
+            round_no = int(approval.details.get("round") or 0)
+            summary = str(approval.details.get("summary") or "")
+            await replan.refuse_held(session, run, round_no, new_status, summary)
+            await set_run_status(session, run, R.RUNNING)
+            await ensure_orchestrator(session, run)
         else:
             reason = "plan_rejected" if new_status == "rejected" else "plan_approval_expired"
             await request_cancel(session, run, reason)
@@ -357,6 +405,21 @@ async def decide(
             details=details,
         )
     return new_status
+
+
+async def _apply_held(session: AsyncSession, run: ExecutionRun, approval: Approval) -> None:
+    try:
+        report = replan.TriageReport.model_validate(approval.details["report"])
+        round_no = int(approval.details["round"])
+    except (KeyError, TypeError, ValueError, ValidationError) as exc:
+        msg = "This approval holds no re-plan to apply"
+        raise ApprovalError(msg) from exc
+    try:
+        await replan.apply_approved(session, run, report, round_no)
+    except PlanRejectedError as exc:
+        problems = "; ".join(exc.problems[:5])
+        msg = f"The re-plan no longer fits the run ({problems}); reject it to go on without it"
+        raise ApprovalError(msg) from exc
 
 
 async def _raise_budget(

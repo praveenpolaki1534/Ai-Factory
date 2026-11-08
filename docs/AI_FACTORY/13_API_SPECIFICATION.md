@@ -652,6 +652,10 @@ All decisions are audit-logged and emit `approval.decided` / `question.answered`
   - Questions carry `task_key`, `options`, `default_option`, `impact`, `blocking_requirements` and `answer {option_id, text, by_default}`.
 - **Approval.** Approve takes `{note?, payload_sha256?}`, where `payload_sha256` is the hex hash from the approval as displayed. A different hash is `409 invalid_state_transition`, as is deciding an approval that is no longer pending.
 - **Which approvals can be decided.** `plan` and, since P3 slice 14, `budget_overrun` approvals. Deciding another kind is `409` until the feature that raises it.
+- **Re-plan** (P3 slice 18, 04 §10.5).
+  - A `plan` approval with `details.replan = true` holds a triage re-plan. Its details are `round`, `plan_version`, `summary`, `diagnosis`, `diff {add, modify, remove}` and `report`.
+  - Approve applies it, or is `409` when the diff no longer fits the run.
+  - Reject lets the run continue without it.
 - **Budget overrun** (07 §7.6b).
   - `details`: `scope`, `scope_id`, `budget_id`, `policy`, `limit_usd`, `spent_usd`, `reserved_usd`, `run_spent_usd`, `tasks {completed, remaining}`, `estimate_to_completion_usd` (or `null`) and `suggested_increase_usd`.
   - Approve requires `increase_usd` (≥ 0, decimal; `0` when the limit was already raised with `PUT /budget`). It raises that budget's limit, audited as `budget.update`.

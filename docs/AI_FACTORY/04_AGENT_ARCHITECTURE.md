@@ -784,10 +784,14 @@ Build plans get the final-checkpoint gates `compile`, `unit_tests` and `backend_
 
   A diff that no longer fits the graph is refused, never half applied. Reopened tasks see the triage's diagnosis in their task text.
 - **Outcome.** `no_replan`, no valid answer, or a timeout records the round in `execution_runs.summary.triage`. A run that is still stuck then fails with `all_blocked`, and the last round is copied into `execution_runs.error.triage`.
+- **Plan approval of re-plans** (08 §A12, P3 slice 18). When the run needs plan approval (the same rule as its first plan), a valid re-plan is held as a `plan` approval, and the round is recorded as `awaiting_approval`. The run waits.
+  - **The approval's details:** `replan: true`, the round, the summary, the diagnosis, the diff and the full report.
+  - **Approve:** the diff is checked again against the graph as it is then and applied in one transaction. A diff that no longer fits is refused (`409`) and nothing is applied.
+  - **Reject or expiry:** the round is recorded as `replan_rejected` or `replan_expired`, and the run continues without it. A run that is still stuck fails as above.
+  - **A suspended run** gives the round back when the answer arrives, and asks again after the resume.
 
 **Not yet:**
 - user-requested re-plans after requirement changes (row 2; requirements arrive in P4);
-- plan approval of re-plans (08 §A12): a valid re-plan applies at once;
 - triage questions for the user (`human.ask` has no answer API yet);
 - the per-task `failure_triage` classification (06 §8).
 

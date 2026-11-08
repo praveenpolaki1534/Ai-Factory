@@ -358,6 +358,8 @@ The doubles live in `platform/backend/aifp/llm/testing/`:
     - **A layer failure while other work runs.** A first answer that leaves a task blocked is repaired with the R6 feedback. The failed task is replaced by two new tasks, and the blocked dependent is re-pointed and reopened. The running task is untouched.
     - **`no_replan`.** The run fails with `all_blocked` and the triage on record.
     - **Timeouts, stale answers and limits.** An unanswered round times out, a late answer is stale, three invalid answers mean no re-plan, and there is no third round.
+    - **Plan approval of re-plans** (P3 slice 18). A project that requires plan approval holds the re-plan. The run waits with nothing applied, and the approval shows the diff. Approve applies it, and the reopened task runs.
+    - **A stale held re-plan** (a task failed while the run waited) is refused with `409`, with nothing applied. A rejection lets the run continue, and the new failure asks for a second round.
 
 ## 5. Fixtures catalogue (`platform/fixtures/`)
 

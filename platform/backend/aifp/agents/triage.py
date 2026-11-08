@@ -49,7 +49,7 @@ from aifp.llm.types import (
     OutputSchema,
     Role,
 )
-from aifp.orchestrator import budgets, guards, replan
+from aifp.orchestrator import approvals, budgets, guards, replan
 from aifp.orchestrator.models import ExecutionRun
 from aifp.orchestrator.plan import GATE_TYPES, PlanRejectedError
 from aifp.orchestrator.replan import (
@@ -392,7 +392,8 @@ async def run_triage(job: Job, ctx: JobContext) -> None:
     if not current:
         return
     async with ctx.app_sessions() as session, tenant_transaction(session, user_id=None, org_id=org):
-        await replan.settle(session, run_id, round_no, report, problems)
+        # 08 §A12: when the run needs plan approval, a re-plan waits for a person.
+        await replan.settle(session, run_id, round_no, report, problems, hold=approvals.hold_replan)
 
 
 HANDLERS: dict[str, Handler] = {TRIAGE_JOB: run_triage}

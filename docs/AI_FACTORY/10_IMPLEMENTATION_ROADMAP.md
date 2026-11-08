@@ -460,6 +460,14 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - every Run shows `budget` (its cap and settled spend). `openapi.json` is regenerated for the frontend session.
   - **Result:** a user can start a build with its own spending cap and parallelism, and skip a default plan approval that no setting enforces.
   - **Not in this slice:** `/analyze`, storing the prompt as a document (P4), and approval of triage re-plans.
+- **Status, slice 18 of P3, "plan approval of re-plans" (08 §A12, 04 §10.5):**
+  - **Done:**
+    - when a run needs plan approval, a triage round's valid re-plan is held as a `plan` approval (`details.replan = true` with the diff, diagnosis and report) and the run waits;
+    - approve checks the diff again against the graph as it is then and applies it, or refuses with `409` when it no longer fits (nothing half applied);
+    - reject or expiry records the round and lets the run continue without it;
+    - a suspended run gives the round back and asks again after the resume.
+  - **Result:** the person who approves plans also approves every change triage makes to them.
+  - **Not in this slice:** triage questions for the user, and user-requested re-plans after requirement changes (P4).
 
 ---
 

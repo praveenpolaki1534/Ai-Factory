@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -468,6 +468,37 @@ async def observe(
     return True
 
 
+async def apply_approved(
+    session: AsyncSession,
+    run: ExecutionRun,
+    report: TriageReport,
+    round_no: int,
+    *,
+    now: datetime | None = None,
+) -> int:
+    """Apply a re-plan a person approved (08 §A12); returns the new plan version.
+
+    The diff is checked again against the graph as it is now; :class:`PlanRejectedError` when it
+    no longer fits (nothing is applied). The run row is locked by the caller."""
+    tasks, edges = await load_graph(session, run, lock=True)
+    checked = check(graph_of(tasks, edges), report)
+    await _apply(session, run, tasks, edges, checked, round_no, now or datetime.now(UTC))
+    _save(run, _record(state_of(run), round_no, "applied", report.summary, approved=True,
+                       plan_version=run.plan_version, diff=report.diff()))  # fmt: skip
+    await emit_run(session, run, "run.triaged", round=round_no, decision="applied",
+                   summary=report.summary[:500])  # fmt: skip
+    return run.plan_version
+
+
+async def refuse_held(session: AsyncSession, run: ExecutionRun, round_no: int, status: str,
+                      summary: str) -> None:  # fmt: skip
+    """A held re-plan was rejected or expired: the run continues without it (04 §10.5)."""
+    decision = f"replan_{status}"
+    _save(run, _record(state_of(run), round_no, decision, summary))
+    await emit_run(session, run, "run.triaged", round=round_no, decision=decision,
+                   summary=summary[:500])  # fmt: skip
+
+
 def give_back(run: ExecutionRun, round_no: int) -> bool:
     """A round whose triage a budget refused is not used up: its tasks count as fresh again and
     the round is requested anew once the run resumes (07 §7.6). False when it is not pending."""
@@ -511,6 +542,13 @@ async def load_graph(
     return tasks, [(r[0], r[1], r[2]) for r in rows]
 
 
+# Decides whether a checked re-plan waits for a person (08 §A12): an approval id to wait on,
+# ``"later"`` to give the round back (the run is suspended), or ``None`` to apply it now.
+Hold = Callable[
+    [AsyncSession, ExecutionRun, CheckedReplan, int], Awaitable[UUID | Literal["later"] | None]
+]
+
+
 async def settle(
     session: AsyncSession,
     run_id: UUID,
@@ -519,9 +557,11 @@ async def settle(
     problems: Sequence[str] = (),
     *,
     now: datetime | None = None,
+    hold: Hold | None = None,
 ) -> str:
-    """Apply a triage round's answer. Returns ``applied``, ``no_replan``, ``rejected`` (no valid
-    answer, or the diff no longer fits the graph) or ``stale`` (the run moved on)."""
+    """Apply a triage round's answer. Returns ``applied``, ``awaiting_approval`` (``hold`` asked a
+    person first), ``no_replan``, ``rejected`` (no valid answer, or the diff no longer fits the
+    graph), ``deferred`` (the round was given back) or ``stale`` (the run moved on)."""
     now = now or datetime.now(UTC)
     run = await session.scalar(
         select(ExecutionRun).where(ExecutionRun.id == run_id).with_for_update()
@@ -546,9 +586,18 @@ async def settle(
             decision = "rejected"
             extra["problems"] = exc.problems[:20]
         else:
-            await _apply(session, run, tasks, edges, checked, round_no, now)
-            decision = "applied"
-            extra["plan_version"] = run.plan_version
+            held = await hold(session, run, checked, round_no) if hold is not None else None
+            if held == "later":
+                give_back(run, round_no)  # asked again once the run resumes
+                await wake(session, run.id)
+                return "deferred"
+            if held is not None:
+                decision = "awaiting_approval"
+                extra["approval_id"] = str(held)
+            else:
+                await _apply(session, run, tasks, edges, checked, round_no, now)
+                decision = "applied"
+                extra["plan_version"] = run.plan_version
             extra["diff"] = report.diff()
     if report is not None:
         extra["diagnosis"] = [d.model_dump() for d in report.diagnosis[:20]]

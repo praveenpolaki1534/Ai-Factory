@@ -312,9 +312,10 @@ Approvals are persisted in `approvals`, surfaced as `approval.requested` / `appr
 - **Decisions.** Approve: the run continues. Reject: the run is cancelled with `plan_rejected`. Both are audit-logged.
 - **Expiry and finished runs.** An approval past its deadline (7 days) expires through a worker maintenance task, because a suspended run has no orchestrator ticking. It counts as a rejection (`plan_approval_expired`). A finished run's pending approvals are cancelled.
 - **Skipping it** (P3 slice 17). `/execute` `options.skip_plan_approval` skips the default requirement. It cannot skip one set explicitly in the project or organization settings (`409 approval_required`).
-- **Not yet:**
-  - the kinds other than `plan` and `budget_overrun`;
-  - approval of triage re-plans.
+- **Re-plans** (P3 slice 18). A triage re-plan of a run that needs plan approval is a `plan` approval too, with `details.replan = true` (04 §10.5).
+  - Approve applies the diff if it still fits the graph, else `409`.
+  - Reject or expiry lets the run go on without it; the run is not cancelled.
+- **Not yet:** the kinds other than `plan` and `budget_overrun`.
 
 **Implementation status (P3 slice 14): the `budget_overrun` approval** (`aifp/orchestrator/budgets.py`, 07 §7.6b).
 - **When it is asked.** A project budget with policy `pause_for_approval` refuses a call (or `downgrade_tier` finds no cheaper tier), or the tick finds it used up before it plans or dispatches. There is one pending approval per run.
