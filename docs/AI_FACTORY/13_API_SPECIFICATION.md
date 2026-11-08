@@ -537,7 +537,13 @@ POST /api/v1/projects/{project_id}/execute
   - with a prompt or documents, end to end, with the planner as its first step;
   - with neither, from the latest completed plan run, else `422` (`loc ["body","prompt"]`, type `missing_plan_or_prompt`).
   - A run that has no completed plan is `409 invalid_state_transition`.
-- **Not yet:** `options`, `budget_usd` and storing the prompt as a project document. The prompt stays in the run's `params` until P4 ingestion. `/analyze` is not implemented yet either.
+- **Not yet:** storing the prompt as a project document. The prompt stays in the run's `params` until P4 ingestion. `/analyze` is not implemented yet either. (`options` and `budget_usd` arrived in P3 slice 17, below.)
+- **Options and run budget (P3 slice 17).** `/execute` takes `options` and `budget_usd`; both are kept in the run's `params`.
+  - `options.skip_plan_approval` skips the plan approval that applies by default (feature, modernize and migrate, 08 §A12). When the project or organization settings set `require_plan_approval: true`, it is `409 approval_required`.
+  - `options.max_parallel_tasks` (1–16) caps the run's running tasks, below the project limit of 4 (08 §A6.2).
+  - `budget_usd` (> 0) creates a run-level budget under the project's, with the project's policy (07 §7.1). It must not exceed what the project has left, else `422` (`loc ["body","budget_usd"]`, type `exceeds_project_budget`).
+  - Its exhaustion is handled at run scope like the project's: a `budget_overrun` approval names the run budget, and approving raises it (07 §7.6b).
+  - Every Run carries `budget`: `{limit_usd, spent_usd, inherits_from}`. `limit_usd` is the run's cap, or `null` with `inherits_from: "project"`; `spent_usd` is the run's settled spend.
 - **Errors.**
   - `409 run_already_active` while another run is active.
   - `402 budget_exhausted` (since P3 slice 14) when the organization or project budget is used up with no approval path: policy `stop`, or the organization's budget. A used-up project budget whose policy asks for approval lets the run start; it then waits on a `budget_overrun` approval (07 §7.6b).

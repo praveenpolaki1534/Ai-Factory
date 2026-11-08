@@ -305,3 +305,68 @@ async def test_a_planner_refused_by_its_budget_plans_after_approval(world: World
     assert w.provider.calls == 1
     assert (await w.run(run_id)).plan_version == 1
     assert await w.tick(run_id) == "completed"
+
+
+def independent_graph() -> dict[str, Any]:
+    tasks = [
+        {"key": key, "role": "backend_dev", "task_type": "implement_backend", "title": key,
+         "spec": f"Build {key}.", "requirements": [], "owned_paths": [f"app/{key}/**"],
+         "depends_on": [], "gates": [], "priority": 50}
+        for key in ("orders", "products")
+    ]  # fmt: skip
+    return {"schema_version": 1, "tasks": tasks, "checkpoints": []}
+
+
+async def test_execute_options_and_a_run_budget(world: World) -> None:
+    w = world
+    too_much = await w.user.post(f"{w.base}/execute", json={"prompt": PROMPT, "budget_usd": "30"})
+    assert too_much.status_code == 422, too_much.text  # the project has USD 25 left
+    assert too_much.json()["errors"][0]["loc"] == ["body", "budget_usd"]
+    await owner_sql(w.owner_url, "UPDATE projects SET mode = 'modernize', "
+                    "settings = '{\"require_plan_approval\": true}' WHERE id = :p",
+                    {"p": w.project})  # fmt: skip
+    skip = {"prompt": PROMPT, "options": {"skip_plan_approval": True}}
+    required = await w.user.post(f"{w.base}/execute", json=skip)
+    assert required.status_code == 409, required.text  # set explicitly: it cannot be skipped
+    assert required.json()["code"] == "approval_required"
+    await owner_sql(w.owner_url, "UPDATE projects SET settings = '{}' WHERE id = :p",
+                    {"p": w.project})  # fmt: skip
+
+    started = await w.user.post(
+        f"{w.base}/execute",
+        json={**skip, "options": {"skip_plan_approval": True, "max_parallel_tasks": 1},
+              "budget_usd": "2"},
+    )  # fmt: skip
+    assert started.status_code == 202, started.text
+    body = started.json()
+    assert body["budget"] == {"limit_usd": "2.000000", "spent_usd": "0.000000",
+                              "inherits_from": "run"}  # fmt: skip
+    run_id = UUID(body["id"])
+    assert await w.tick(run_id) == "running"
+    w.provider.answers = [json.dumps(independent_graph())]
+    await w.plan_job(run_id)
+    # A modernize project asks for plan approval by default; the run skipped it.
+    assert (await w.run(run_id)).status == "running"
+    assert await w.owner_sql("SELECT count(*) FROM approvals") == [(0,)]
+    await w.tick(run_id)
+    tasks = (await w.user.get(f"{w.base}/tasks", params={"run_id": str(run_id)})).json()["items"]
+    assert sorted(t["status"] for t in tasks) == ["ready", "running"]  # one at a time
+    spent = (await w.user.get(f"{w.base}/runs")).json()["items"][0]["budget"]
+    assert (spent["limit_usd"], spent["inherits_from"]) == ("2.000000", "run")
+    assert float(spent["spent_usd"]) > 0  # the planner's call was settled against it
+
+    await owner_sql(
+        w.owner_url,
+        "UPDATE budgets SET spent_usd = limit_usd WHERE scope_type = 'run' AND scope_id = :r",
+        {"r": run_id},
+    )
+    await owner_sql(w.owner_url, "UPDATE execution_tasks SET status = 'ready' "
+                    "WHERE run_id = :r AND status = 'running'", {"r": run_id})  # fmt: skip
+    assert await w.tick(run_id) == "waiting_approval"  # 07 §7.6 at run scope
+    [approval] = (await w.user.get(f"{w.base}/approvals")).json()["items"]
+    assert (approval["details"]["scope"], approval["details"]["limit_usd"]) == ("run", "2.000000")
+    approved = await w.user.post(f"{w.base}/approvals/{approval['id']}/approve",
+                                 json={"increase_usd": "3"})  # fmt: skip
+    assert approved.status_code == 200, approved.text
+    run = (await w.user.get(f"{w.base}/runs/{run_id}")).json()
+    assert (run["status"], run["budget"]["limit_usd"]) == ("running", "5.000000")

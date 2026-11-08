@@ -1674,6 +1674,21 @@
       "ExecuteIn": {
         "additionalProperties": false,
         "properties": {
+          "budget_usd": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Budget Usd"
+          },
           "document_ids": {
             "anyOf": [
               {
@@ -1689,6 +1704,16 @@
               }
             ],
             "title": "Document Ids"
+          },
+          "options": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExecuteOptions"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "plan_run_id": {
             "anyOf": [
@@ -1716,6 +1741,31 @@
           }
         },
         "title": "ExecuteIn",
+        "type": "object"
+      },
+      "ExecuteOptions": {
+        "additionalProperties": false,
+        "properties": {
+          "max_parallel_tasks": {
+            "anyOf": [
+              {
+                "maximum": 16.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Parallel Tasks"
+          },
+          "skip_plan_approval": {
+            "default": false,
+            "title": "Skip Plan Approval",
+            "type": "boolean"
+          }
+        },
+        "title": "ExecuteOptions",
         "type": "object"
       },
       "FailedRequestsOut": {
@@ -5652,6 +5702,40 @@
         "title": "RoutingPolicyVersionOut",
         "type": "object"
       },
+      "RunBudgetOut": {
+        "properties": {
+          "inherits_from": {
+            "enum": [
+              "run",
+              "project"
+            ],
+            "title": "Inherits From",
+            "type": "string"
+          },
+          "limit_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limit Usd"
+          },
+          "spent_usd": {
+            "title": "Spent Usd",
+            "type": "string"
+          }
+        },
+        "required": [
+          "limit_usd",
+          "spent_usd",
+          "inherits_from"
+        ],
+        "title": "RunBudgetOut",
+        "type": "object"
+      },
       "RunListOut": {
         "properties": {
           "items": {
@@ -5670,6 +5754,9 @@
       },
       "RunOut": {
         "properties": {
+          "budget": {
+            "$ref": "#/components/schemas/RunBudgetOut"
+          },
           "cancel_reason": {
             "anyOf": [
               {
@@ -5887,6 +5974,7 @@
           "pause_mode",
           "paused_reason",
           "llm_calls",
+          "budget",
           "summary",
           "started_at",
           "completed_at",

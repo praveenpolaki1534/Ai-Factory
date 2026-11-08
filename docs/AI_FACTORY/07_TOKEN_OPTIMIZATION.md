@@ -399,7 +399,7 @@ Notes:
 - **Exhausted budgets.** Once spend reaches the limit, further reservations are refused, even for an estimate of zero.
 - **Raising a limit.** It lifts `exhausted_at` and re-arms warnings from the level the spend is now at. A limit below what is already spent is refused (`422`).
 - **Not yet:**
-  - run budgets (the `pause_for_approval` approvals arrived in P3 slice 14, §7.6b);
+  - run budgets (they arrived in P3 slice 17: `/execute` `budget_usd` creates one under the project's, with its policy; the `pause_for_approval` approvals arrived in slice 14, §7.6b);
   - the per-role and per-run limits of §7.2 (`max_llm_calls_per_run` arrived in P3 slice 15, §7.7a);
   - a cache-read share in the estimate.
 
@@ -424,8 +424,8 @@ Notes:
   - Starting a run is `402 budget_exhausted` when a used-up budget has no approval path. With an approval path the run starts and asks.
   - Resuming a `budget_exhausted` run is `402` until the budget is raised.
 - **Events.** `budget.exhausted` from the orchestrator names the scope, the policy and the approval. Settlement's warnings and its 100% crossing now also carry `scope_type` and `scope_id` (13 §3.3).
+- **Run budgets** (P3 slice 17). A run started with `budget_usd` has its own row between the project and its tasks. It counts in every check above at scope `run`, and an approval raises it.
 - **Not yet:**
-  - run budgets (`/execute` `budget_usd`);
   - the per-role limits of §7.2;
   - history-based estimate ranges;
   - notifying maintainers outside the event stream.

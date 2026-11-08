@@ -13,6 +13,12 @@ plans and builds end to end. ``Idempotency-Key`` returns the same run for a repe
 a task that is not running as ``skipped``; a mandatory one needs ``force`` and a ``reason``
 (``422`` otherwise), a running one is ``409``. Skips are audited as ``task.skip``.
 
+``/execute`` takes ``options`` (``skip_plan_approval``, ``max_parallel_tasks``) and ``budget_usd``
+(13 §2.9): a run-level budget under the project's, at most what the project has left (``422``),
+with the project's policy. Skipping plan approval is ``409 approval_required`` when the project or
+organization settings require it explicitly. Runs show their ``budget``: the run's limit (or
+``null`` when the project's budget applies) and what the run has spent.
+
 Budgets (07 §7.6): starting a run is ``402 budget_exhausted`` when a budget it would spend from is
 used up with no approval path (policy ``stop``, or the organization's budget); a used-up project
 budget whose policy asks for approval lets the run start and ask. Resuming a ``budget_exhausted``
@@ -23,21 +29,25 @@ run is ``402`` until the budget is raised. Resuming a run that has made its mode
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
+from decimal import Decimal
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Header, Query, status
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from aifp.api.deps import DbDep, MetaDep, PrincipalDep
+from aifp.api.v1.registry import MoneyOut
 from aifp.api.v1.schemas import RequestModel
 from aifp.core.db import tenant_transaction
 from aifp.core.errors import ProblemCode, conflict, field_error
 from aifp.iam import audit
 from aifp.iam.policy import ProjectPermission
-from aifp.orchestrator import budgets, guards, service
+from aifp.llm import budget as budget_manager
+from aifp.orchestrator import approvals, budgets, guards, service
 from aifp.orchestrator.models import ExecutionRun, ExecutionTask, TaskDependency
 from aifp.orchestrator.plan import PlanRejectedError, validate
 from aifp.orchestrator.states import NON_TERMINAL_RUN
@@ -69,6 +79,12 @@ TaskStatusName = Literal[
 ]
 
 
+class RunBudgetOut(BaseModel):
+    limit_usd: MoneyOut | None  # the run's own cap; None when the project's budget applies
+    spent_usd: MoneyOut
+    inherits_from: Literal["run", "project"]
+
+
 class RunOut(BaseModel):
     id: UUID
     project_id: UUID
@@ -88,6 +104,7 @@ class RunOut(BaseModel):
     pause_mode: str | None
     paused_reason: str | None
     llm_calls: int
+    budget: RunBudgetOut
     summary: dict[str, Any]
     started_at: datetime | None
     completed_at: datetime | None
@@ -171,10 +188,17 @@ class PlanIn(RequestModel):
     document_ids: list[UUID] | None = Field(default=None, max_length=200)
 
 
+class ExecuteOptions(RequestModel):
+    skip_plan_approval: bool = False
+    max_parallel_tasks: int | None = Field(default=None, ge=1, le=16)
+
+
 class ExecuteIn(RequestModel):
     plan_run_id: UUID | None = None
     prompt: str | None = Field(default=None, max_length=20_000)
     document_ids: list[UUID] | None = Field(default=None, max_length=200)
+    options: ExecuteOptions | None = None
+    budget_usd: Decimal | None = Field(default=None, gt=0, max_digits=12, decimal_places=6)
 
 
 IdempotencyKey = Annotated[str | None, Header(alias="Idempotency-Key", max_length=200)]
@@ -199,7 +223,38 @@ class RetryIn(RequestModel):
     note: str | None = Field(default=None, max_length=2000)
 
 
-def _run(run: ExecutionRun) -> RunOut:
+_NO_SPEND = RunBudgetOut(limit_usd=None, spent_usd=Decimal(0), inherits_from="project")
+
+
+async def _budgets(db: DbDep, runs: Sequence[ExecutionRun]) -> dict[UUID, RunBudgetOut]:
+    """Each run's own limit and its settled spend, in one query (13 §2 Run ``budget``)."""
+    if not runs:
+        return {}
+    rows = await db.execute(
+        text(
+            "SELECT r.id, b.limit_usd, (SELECT COALESCE(sum(c.amount_usd), 0) FROM cost_records c "
+            "WHERE c.run_id = r.id AND c.kind = 'settlement') AS spent "
+            "FROM execution_runs r LEFT JOIN budgets b ON b.scope_type = 'run' "
+            "AND b.scope_id = r.id WHERE r.id = ANY(:ids)"
+        ),
+        {"ids": [r.id for r in runs]},
+    )
+    return {
+        row.id: RunBudgetOut(
+            limit_usd=row.limit_usd,
+            spent_usd=Decimal(row.spent),
+            inherits_from="run" if row.limit_usd is not None else "project",
+        )
+        for row in rows
+    }
+
+
+async def _out(db: DbDep, run: ExecutionRun) -> RunOut:
+    await db.flush()
+    return _run(run, (await _budgets(db, [run])).get(run.id, _NO_SPEND))
+
+
+def _run(run: ExecutionRun, budget: RunBudgetOut = _NO_SPEND) -> RunOut:
     return RunOut(
         id=run.id,
         project_id=run.project_id,
@@ -219,6 +274,7 @@ def _run(run: ExecutionRun) -> RunOut:
         pause_mode=run.pause_mode,
         paused_reason=run.paused_reason,
         llm_calls=run.llm_calls,
+        budget=budget,
         summary=run.summary or {},
         started_at=run.started_at,
         completed_at=run.completed_at,
@@ -305,15 +361,16 @@ async def list_runs(
             query = query.where(ExecutionRun.kind == kind)
         if status_filter is not None:
             query = query.where(ExecutionRun.status == status_filter)
-        runs = await db.scalars(query.order_by(ExecutionRun.run_no.desc()).limit(limit))
-        return RunListOut(items=[_run(r) for r in runs])
+        runs = list(await db.scalars(query.order_by(ExecutionRun.run_no.desc()).limit(limit)))
+        spent = await _budgets(db, runs)
+        return RunListOut(items=[_run(r, spent.get(r.id, _NO_SPEND)) for r in runs])
 
 
 @router.get("/projects/{project_id}/runs/{run_id}", response_model=RunOut)
 async def get_run(project_id: UUID, run_id: UUID, db: DbDep, principal: PrincipalDep) -> RunOut:
     async with tenant_transaction(db, user_id=principal.user_id):
         await _access(db, principal.user_id, project_id, ProjectPermission.VIEW)
-        return _run(await service.get_run(db, project_id, run_id))
+        return await _out(db, await service.get_run(db, project_id, run_id))
 
 
 @router.get(
@@ -356,7 +413,7 @@ async def cancel_run(
     async with tenant_transaction(db, user_id=principal.user_id):
         await _access(db, principal.user_id, project_id, ProjectPermission.CONTROL_RUN)
         run = await service.get_run(db, project_id, run_id, lock=True)
-        return _run(await service.request_cancel(db, run, body.reason))
+        return await _out(db, await service.request_cancel(db, run, body.reason))
 
 
 @router.post(
@@ -370,7 +427,7 @@ async def pause_run(
     async with tenant_transaction(db, user_id=principal.user_id):
         await _access(db, principal.user_id, project_id, ProjectPermission.CONTROL_RUN)
         run = await service.get_run(db, project_id, run_id, lock=True)
-        return _run(await service.request_pause(db, run, now_mode=body.mode == "now"))
+        return await _out(db, await service.request_pause(db, run, now_mode=body.mode == "now"))
 
 
 @router.post(
@@ -388,7 +445,7 @@ async def resume_run(project_id: UUID, run_id: UUID, db: DbDep, principal: Princ
             )
         if run.status in {"paused", "budget_exhausted"}:
             await guards.require_calls_left(db, run)
-        return _run(await service.resume(db, run))
+        return await _out(db, await service.resume(db, run))
 
 
 @router.get("/projects/{project_id}/tasks", response_model=TaskListOut)
@@ -515,7 +572,7 @@ async def start_plan(
             requested_by=principal.user_id,
             idempotency_key=idempotency_key,
         )
-        return _run(run)
+        return await _out(db, run)
 
 
 @router.post(
@@ -538,10 +595,16 @@ async def start_execute(
             approval_path=True,
         )
         params = _params(body.prompt, body.document_ids)
+        options = body.options.model_dump(exclude_none=True) if body.options else {}
+        if options.get("skip_plan_approval") and await approvals.plan_approval_set(db, project_id):
+            raise conflict(
+                "Plan approval is required by the project or organization settings",
+                ProblemCode.APPROVAL_REQUIRED,
+            )
         source: ExecutionRun | None = None
         if body.plan_run_id is not None:
             source = await service.get_run(db, project_id, body.plan_run_id)
-        elif not params:
+        elif not params:  # no prompt or documents: build from the latest plan
             source = await db.scalar(
                 select(ExecutionRun)
                 .where(
@@ -565,6 +628,10 @@ async def start_execute(
             )
         if source is not None:
             params["plan_run_id"] = str(source.id)
+        if options:
+            params["options"] = options
+        if body.budget_usd is not None:
+            params["budget_usd"] = str(body.budget_usd)
         run = await service.create_run(
             db,
             organization_id=access.project.organization_id,
@@ -574,6 +641,17 @@ async def start_execute(
             requested_by=principal.user_id,
             idempotency_key=idempotency_key,
         )
+        if body.budget_usd is not None and run.budget_id is None and run.status == "queued":
+            try:
+                run.budget_id = await budget_manager.create_run_budget(
+                    db,
+                    org_id=access.project.organization_id,
+                    project_id=project_id,
+                    run_id=run.id,
+                    limit_usd=body.budget_usd,
+                )
+            except budget_manager.RunBudgetError as exc:
+                raise field_error("budget_usd", str(exc), "exceeds_project_budget") from None
         if source is not None and source.plan and run.plan_version == 0:
             snapshot = source.plan
             graph = {
@@ -590,4 +668,4 @@ async def start_execute(
                     ProblemCode.INVALID_STATE_TRANSITION,
                 ) from exc
             await service.insert_plan(db, run, plan)
-        return _run(run)
+        return await _out(db, run)

@@ -452,6 +452,14 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - the maintainer's skip. A mandatory task needs `force` and a reason, a skipped task unblocks its dependents, and the skip is audited. It uses the new permission `project:skip_task` (09). `openapi.json` is regenerated for the frontend session.
   - **Result:** the agent monitor and task drawer can show what happened in a run, what each task changed and produced, and a maintainer can unstick a run by skipping a task.
   - **Not in this slice:** the live diff of a running attempt (it needs workspace reads in the api, with 13 §2.15) and requirement-coverage impact of a skip (P4).
+- **Status, slice 17 of P3, "run options and run budgets" (13 §2.9, 07 §7.1):**
+  - **Done:**
+    - `/execute` `options.skip_plan_approval`, refused with `409 approval_required` when the settings require approval explicitly;
+    - `options.max_parallel_tasks`, applied by the tick's capacity;
+    - `budget_usd`, a run-level budget in the chain between project and task. It is capped by what the project has left, has the project's policy and is enforced, approved and raised at run scope like the project's;
+    - every Run shows `budget` (its cap and settled spend). `openapi.json` is regenerated for the frontend session.
+  - **Result:** a user can start a build with its own spending cap and parallelism, and skip a default plan approval that no setting enforces.
+  - **Not in this slice:** `/analyze`, storing the prompt as a document (P4), and approval of triage re-plans.
 
 ---
 

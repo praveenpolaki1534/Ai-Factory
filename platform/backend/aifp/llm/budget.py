@@ -1,9 +1,10 @@
 """Budget manager: reserve before a model call, settle after it (07 §7; SQL in 05 §5.4).
 
-**Chain.** organization (monthly) → project (lifetime) → [run, P3] → task (lifetime). Missing rows
+**Chain.** organization (monthly) → project (lifetime) → [run] → task (lifetime). Missing rows
 are created on first use with the 07 §7.1 defaults: organization no limit / ``stop``; project
 USD 25 (or ``organizations.settings.default_project_budget_usd``) / ``pause_for_approval``;
-task 400k tokens / ``stop``.
+task 400k tokens / ``stop``. A run has a budget only when it was started with ``budget_usd``
+(:func:`create_run_budget`, 13 §2.9); it inherits the project's policy.
 
 **Reserve.** Lock the chain rows in a fixed order (``scope_level``, ``id``) so concurrent callers
 never deadlock. Every row with a limit must have room (``limit - spent - reserved``) for the
@@ -265,6 +266,13 @@ async def ensure_chain(
                 policy="pause_for_approval",
             )
         )
+        if run_id is not None:
+            run_budget = await session.scalar(
+                text("SELECT id FROM budgets WHERE scope_type = 'run' AND scope_id = :r"),
+                {"r": run_id},
+            )
+            if run_budget is not None:
+                ids.append(run_budget)
         if task_id is not None:
             ids.append(
                 await _ensure(
@@ -282,6 +290,40 @@ async def ensure_chain(
                 )
             )
     return BudgetChain(org_id, project_id, tuple(ids), run_id, task_id, agent_execution_id)
+
+
+class RunBudgetError(ValueError):
+    """A run budget above what the project has left (13 §2.9: ``budget_usd`` ≤ remaining)."""
+
+
+async def create_run_budget(
+    session: AsyncSession,
+    *,
+    org_id: UUID,
+    project_id: UUID,
+    run_id: UUID,
+    limit_usd: Decimal,
+) -> UUID:
+    """A run-level cap under the project budget, with the project's policy (07 §7.1)."""
+    chain = await ensure_chain(session, org_id=org_id, project_id=project_id)
+    [project] = await load_rows(session, (chain.budget_ids[1],), lock=True)
+    remaining = project.remaining_usd
+    if remaining is not None and limit_usd > remaining:
+        msg = f"budget_usd is more than the project has left (USD {max(remaining, ZERO):.2f})"
+        raise RunBudgetError(msg)
+    return await _ensure(
+        session,
+        org_id=org_id,
+        project_id=project_id,
+        scope_type="run",
+        scope_id=run_id,
+        parent_id=project.id,
+        period="lifetime",
+        period_start=None,
+        limit_usd=limit_usd,
+        limit_tokens=None,
+        policy=project.policy,
+    )
 
 
 async def load_rows(

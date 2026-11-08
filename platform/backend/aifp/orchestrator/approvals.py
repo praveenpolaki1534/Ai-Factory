@@ -4,6 +4,8 @@
   a build run waits before its first task is dispatched. It is required when the project's
   ``settings.require_plan_approval`` says so, else the organization's, else by kind: on for
   ``feature``/``modernize``/``migrate`` (as the run kind or the project mode), off for ``build``.
+  ``/execute`` ``options.skip_plan_approval`` (13 §2.9) skips that default; a requirement set
+  explicitly in the project or organization settings cannot be skipped.
   A build run made from a completed plan run is not asked again: that plan was approved, or did
   not need approval, when its plan run completed.
 - **Payload.** ``details`` is exactly what the approver sees: the plan version, its tasks (key,
@@ -118,21 +120,37 @@ def plan_details(run: ExecutionRun) -> dict[str, Any]:
     }
 
 
-async def plan_approval_required(session: AsyncSession, run: ExecutionRun) -> bool:
+async def _plan_rule(session: AsyncSession, project_id: UUID) -> tuple[bool | None, str]:
+    """The explicit ``require_plan_approval`` (project, else organization; ``None`` when unset)
+    and the project's mode."""
     row = (
         await session.execute(
             text(
                 "SELECT p.settings AS project, p.mode, o.settings AS org FROM projects p "
                 "JOIN organizations o ON o.id = p.organization_id WHERE p.id = :p"
             ),
-            {"p": run.project_id},
+            {"p": project_id},
         )
     ).one()
     for settings in (row.project, row.org):
         value = (settings or {}).get("require_plan_approval")
         if isinstance(value, bool):
-            return value
-    return run.kind in APPROVAL_BY_DEFAULT or row.mode in APPROVAL_BY_DEFAULT
+            return value, row.mode
+    return None, row.mode
+
+
+async def plan_approval_set(session: AsyncSession, project_id: UUID) -> bool | None:
+    """Whether the project or organization settings say plan approval is required."""
+    return (await _plan_rule(session, project_id))[0]
+
+
+async def plan_approval_required(session: AsyncSession, run: ExecutionRun) -> bool:
+    explicit, mode = await _plan_rule(session, run.project_id)
+    if explicit is not None:
+        return explicit
+    if ((run.params or {}).get("options") or {}).get("skip_plan_approval"):
+        return False
+    return run.kind in APPROVAL_BY_DEFAULT or mode in APPROVAL_BY_DEFAULT
 
 
 async def request_plan_approval(session: AsyncSession, run: ExecutionRun) -> UUID | None:

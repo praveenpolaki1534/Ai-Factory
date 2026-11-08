@@ -261,6 +261,13 @@ async def _advance_phase(
 
 
 async def _capacity(session: AsyncSession, run: ExecutionRun, limits: Limits) -> int:
+    """Free slots: the project and organization limits (08 §A6.2), and the run's own
+    ``options.max_parallel_tasks`` (13 §2.9; one active run per project, so the project's running
+    tasks are this run's)."""
+    per_project = limits.running_per_project
+    wanted = ((run.params or {}).get("options") or {}).get("max_parallel_tasks")
+    if isinstance(wanted, int) and wanted > 0:
+        per_project = min(per_project, wanted)
     running_project = await session.scalar(
         select(func.count())
         .select_from(ExecutionTask)
@@ -277,7 +284,7 @@ async def _capacity(session: AsyncSession, run: ExecutionRun, limits: Limits) ->
     return max(
         0,
         min(
-            limits.running_per_project - int(running_project or 0),
+            per_project - int(running_project or 0),
             limits.running_per_org - int(running_org or 0),
         ),
     )

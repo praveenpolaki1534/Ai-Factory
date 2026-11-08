@@ -325,6 +325,11 @@ The doubles live in `platform/backend/aifp/llm/testing/`:
     - **Task and retry budgets.** They block only their task (`task_budget_exhausted`, `retry_budget_exhausted`).
   - `test_planner.py`: starting is `402` under `stop` and allowed under `pause_for_approval`, where the run waits before the planner is queued. A planner refused by the gateway waits for approval and plans after it.
   - `tests/unit/test_budget_denial.py`: when a budget is used up, the denial's fields, and giving back a refused triage round.
+- Since P3 slice 17, `test_planner.py::test_execute_options_and_a_run_budget`:
+  - `budget_usd` above what the project has left is `422`, and skipping an explicitly required plan approval is `409 approval_required`;
+  - a modernize project's default approval is skipped, the run shows its own budget, and `max_parallel_tasks = 1` dispatches one of two ready tasks;
+  - the planner's spend is settled against the run budget;
+  - a used-up run budget suspends the run on a run-scope approval, and approving raises the run's limit.
 - Since P3 slice 16, run and task views (13 §2.10-2.11):
   - `tests/unit/test_patches.py` parses `git diff` text into the §2.15 structure: added, modified, deleted, renamed, binary and quoted paths; hunk counts; the "no newline" marker; one path either side of a rename; the file limit and cut-off input.
   - `tests/integration/test_run_views.py`:
