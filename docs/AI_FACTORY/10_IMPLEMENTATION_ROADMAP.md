@@ -468,6 +468,12 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - a suspended run gives the round back and asks again after the resume.
   - **Result:** the person who approves plans also approves every change triage makes to them.
   - **Not in this slice:** triage questions for the user, and user-requested re-plans after requirement changes (P4).
+- **Status, slice 19 of P3, "orchestrator wake-ups" (08 §A6.3):**
+  - **Done:**
+    - the worker LISTENs on `run_wakeup` through the reconnecting broker the api uses for SSE, now with its channel as a parameter;
+    - `run_orchestrate` waits for its run's wake-up between ticks, with the 2 s poll as the fallback and for timers, and ticks at least 50 ms apart.
+  - **Result:** a run reacts as soon as a task's outcome, an approval, an answer, a cancel or a pause commits, instead of at the next poll.
+  - **Not in this slice:** a longer poll interval while the listener is connected (the poll still drives the timers).
 
 ---
 

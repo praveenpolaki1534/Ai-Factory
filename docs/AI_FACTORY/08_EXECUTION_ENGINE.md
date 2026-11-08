@@ -188,6 +188,12 @@ Claim ordering requirement (implemented in 05's claim query): `priority DESC`, t
 
 The loop is driven by `LISTEN run_wakeup` (`NOTIFY` on task completion, approvals, answers, cancel/pause) with a **2 s poll fallback**.
 
+**Implementation status (P3 slice 19).**
+- **The listener.** Each worker process has one listener (`aifp/events/broker.py`, the SSE broker's class on another channel). It reconnects with backoff, and wakes every run when it reconnects.
+- **The orchestrator loop** (`run_orchestrate`) subscribes to its run. It clears the run's event before each tick and waits for it, or for the 2 s poll, between ticks; ticks are at least 50 ms apart.
+- **Wake-ups.** `service.wake` sends the run id when a task's outcome, an approval, an answer, a cancel or a pause commits. A run that is not ticking ignores it, and another run's wake-up does not wake this one.
+- **The poll** stays as the fallback. It drives the tick's timers (retry backoff, the cancel grace, question, approval and lease expiries) and covers a listener that is disconnected.
+
 ```python
 async def tick(run_id: UUID) -> None:
     async with tx() as db:
@@ -465,7 +471,7 @@ Each row stores the commit SHA, run, label, a gate summary (statuses of the gate
 
 **Not yet:**
 - `task_execute` (E3.3);
-- LISTEN wake-ups (2 s polling for now);
+- LISTEN wake-ups (2 s polling for now; they arrived in P3 slice 19, §A6.3);
 - approvals and questions with their timeouts;
 - budget-state checks in the tick;
 - the A6.3 invariant self-check;

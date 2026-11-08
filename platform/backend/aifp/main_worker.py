@@ -39,6 +39,7 @@ from aifp.core.sealing import (
     load_public_key,
 )
 from aifp.core.settings import Settings, get_settings, unknown_env_keys
+from aifp.events.broker import EventBroker, asyncpg_dsn
 from aifp.gates.runner import GateRunner
 from aifp.jobs.worker import (
     Handler,
@@ -57,6 +58,7 @@ from aifp.orchestrator import approvals as orchestrator_approvals
 from aifp.orchestrator import checkpoints as orchestrator_checkpoints
 from aifp.orchestrator import guards as orchestrator_guards
 from aifp.orchestrator import jobs as orchestrator_jobs
+from aifp.orchestrator.service import WAKEUP_CHANNEL
 from aifp.sandbox.client import create_sandbox_client
 from aifp.sandbox.service import SandboxService
 from aifp.workspace.service import WorkspaceService
@@ -161,6 +163,10 @@ def build_worker(
     app_sessions = create_sessionmaker(app_engine)
     services: dict[str, object] = {
         "settings": settings,
+        # The orchestrator's wake-ups (08 §A6.3); started and stopped by run().
+        "wakeups": EventBroker(
+            asyncpg_dsn(settings.database_url.get_secret_value()), channel=WAKEUP_CHANNEL
+        ),
         "object_store": create_object_store(settings),
         "keyring": keyring,
         "allow_private_provider_urls": settings.allow_private_provider_urls,
@@ -218,7 +224,14 @@ async def run(settings: Settings) -> None:
             loop.add_signal_handler(sig, worker.stop)
         except (NotImplementedError, RuntimeError):  # Windows event loops
             signal.signal(sig, lambda *_: loop.call_soon_threadsafe(worker.stop))
-    await worker.run()
+    wakeups = worker.context.services.get("wakeups")
+    if isinstance(wakeups, EventBroker):
+        await wakeups.start()
+    try:
+        await worker.run()
+    finally:
+        if isinstance(wakeups, EventBroker):
+            await wakeups.stop()
 
 
 def healthcheck() -> int:
