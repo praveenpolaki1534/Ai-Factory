@@ -567,7 +567,7 @@ POST /api/v1/projects/{project_id}/execute
 
 **Implementation notes (P3 slice 1).**
 - **Implemented:** `GET /runs` (filters `kind`, `status`; newest first; `limit` ≤ 100), `GET /runs/{id}`, `GET /runs/{id}/plan`, `POST …/cancel`, `…/pause` (`{"mode": "soft"|"now"}`), `…/resume`, `GET /tasks` (filters `run_id`, `status`, `role`), `GET /tasks/{id}` and `POST /tasks/{id}/retry`.
-- **Not yet:** `/timeline`, task `diff`, `artifacts` and `skip`. Runs are started by the planner slice (E3.10).
+- **Not yet:** `/timeline`, task `diff`, `artifacts` and `skip` (they arrived in P3 slice 16, below). Runs are started by the planner slice (E3.10).
 - **Responses.**
   - Control endpoints return `202` with the current resource. The orchestrator applies the request on its next tick.
   - Plan edges are `{from, to, kind}`, plan nodes come in plan order, and `checkpoints`/`notes` come from the validated plan.
@@ -577,6 +577,25 @@ POST /api/v1/projects/{project_id}/execute
   - Resuming a `budget_exhausted` run while a budget it spends from is still used up is `402 budget_exhausted` (P3 slice 14): raise the budget first.
   - Resuming a run that has made its model calls is `409 invalid_state_transition` (P3 slice 15): raise the project's `max_llm_calls_per_run` first (07 §7.7a).
 - **Run fields** (P3 slice 15): `paused_reason` (`user`, `budget`, `call_limit`, or `null`) and `llm_calls`, the model calls made for the run so far.
+
+**Implementation notes (P3 slice 16).**
+- **Timeline.** `GET /runs/{run_id}/timeline` lists the run's events oldest first, without `log.*`.
+  - Filters: `task_id`, and `type` as a prefix (`task.`, `approval.requested`).
+  - Pages: `limit` ≤ 500 (default 100), then `next_cursor`.
+  - Items carry the SSE envelope's fields (§3.2) and the event `id`.
+- **Task diff.** `GET /tasks/{task_id}/diff` (`project:view_code`) serves the landed attempt's own changes, from attempt base to attempt commit, as stored when the attempt landed (08 §A14).
+  - Formats: `format=structured` (default) gives `stats` and `files` with hunks in the §2.15 shape; `format=unified` gives `patch`. `path` keeps one file.
+  - The response also carries `source` (`landed_attempt`, or `none` before anything landed), `agent_execution_id`, `base_commit`, `attempt_commit` and `merged_commit`.
+  - The stored diff is at most 64 KiB; beyond that `truncated` is true.
+  - **Not yet:** the live worktree diff of a running attempt. The api has no access to the workspaces (12 §3); it arrives with the §2.15 file endpoints.
+- **Artifacts.**
+  - `GET /tasks/{task_id}/artifacts` lists them newest first, without content (`type` filter, `limit` ≤ 200). Each has its `sha256` (hex) and `stored` (`inline`/`object`).
+  - `GET …/artifacts/{artifact_id}` returns one with `content` when stored inline. Otherwise it answers `302` to a 5-minute download URL, or streams from a local store, as an attachment with `nosniff`. An artifact of another task is `404`.
+- **Skip.** `POST /tasks/{task_id}/skip` takes `{force?, reason?}` and needs `project:skip_task` (maintainers, 09). It answers `200` with the task detail.
+  - Allowed from `pending`, `ready`, `retrying`, `waiting`, `failed` and `blocked` while the run is not terminal. A running task is `409`.
+  - A mandatory task without `force` and a reason is `422` (`loc ["body","force"]`, type `force_required`).
+  - Dependents blocked by the task reopen, and its open questions and pending task approvals are cancelled. The skip is kept in the task's `result.skipped` and audited as `task.skip`.
+  - Requirement-coverage impact arrives with the P4 requirements.
 - **Errors.** `409 invalid_state_transition` for a disallowed control action; `409 run_already_active` from run creation.
 - **Permissions.** Reads need `project:view`. Control actions need `project:control_run` (editor or maintainer).
 

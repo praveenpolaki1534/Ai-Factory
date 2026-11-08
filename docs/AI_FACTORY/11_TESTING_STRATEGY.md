@@ -325,6 +325,11 @@ The doubles live in `platform/backend/aifp/llm/testing/`:
     - **Task and retry budgets.** They block only their task (`task_budget_exhausted`, `retry_budget_exhausted`).
   - `test_planner.py`: starting is `402` under `stop` and allowed under `pause_for_approval`, where the run waits before the planner is queued. A planner refused by the gateway waits for approval and plans after it.
   - `tests/unit/test_budget_denial.py`: when a budget is used up, the denial's fields, and giving back a refused triage round.
+- Since P3 slice 16, run and task views (13 §2.10-2.11):
+  - `tests/unit/test_patches.py` parses `git diff` text into the §2.15 structure: added, modified, deleted, renamed, binary and quoted paths; hunk counts; the "no newline" marker; one path either side of a rename; the file limit and cut-off input.
+  - `tests/integration/test_run_views.py`:
+    - **A landed task.** A viewer reads its structured and unified diff and its artifacts; reading an artifact through another task is `404`. The timeline is checked for order, cursor pages, the `type` and `task_id` filters, no log lines and a bad cursor. A task that never landed has `source: none`.
+    - **Skip.** A running task is `409`, an editor is `403`, and a mandatory task without `force` is `422`. A forced skip of a failed task reopens its blocked dependent, which then runs, and writes a `task.skip` audit row. Skipping again is `409`.
 - Since P3 slice 15, loop guards (07 §7.7a):
   - `tests/unit/test_loop_guards.py`:
     - a third identical call is `repetition`, but not when a write came between or when the arguments differ only in key order;

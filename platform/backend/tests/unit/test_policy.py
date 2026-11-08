@@ -54,6 +54,7 @@ SC07_PROJECT: dict[ProjectPermission, set[ProjectRole]] = {
     ProjectPermission.APPROVE_DEPLOYMENT: {PM},
     ProjectPermission.EDIT_CODE: {PM, PE},
     ProjectPermission.RESTORE: {PM},
+    ProjectPermission.SKIP_TASK: {PM},
     ProjectPermission.CONTROL_PREVIEW: {PM, PE},
     ProjectPermission.VIEW_PREVIEW: {PM, PE, PV},
     ProjectPermission.TERMINAL: {PM, PE},

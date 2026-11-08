@@ -8,7 +8,10 @@ Starting runs (13 §2.9) needs ``project:start_run``: ``/plan`` creates a plan-o
 planner stores a validated graph and the run completes); ``/execute`` creates a ``build`` run
 from a completed plan run (``plan_run_id``, else the latest one) or, given a prompt or documents,
 plans and builds end to end. ``Idempotency-Key`` returns the same run for a repeated request.
-``/analyze``, task diffs, artifacts and ``skip`` arrive with later slices.
+``/analyze`` arrives with a later slice; the timeline, task diffs and artifacts are in
+:mod:`aifp.api.v1.run_views`. ``POST /tasks/{id}/skip`` (``project:skip_task``, maintainers) ends
+a task that is not running as ``skipped``; a mandatory one needs ``force`` and a ``reason``
+(``422`` otherwise), a running one is ``409``. Skips are audited as ``task.skip``.
 
 Budgets (07 §7.6): starting a run is ``402 budget_exhausted`` when a budget it would spend from is
 used up with no approval path (policy ``stop``, or the organization's budget); a used-up project
@@ -28,10 +31,11 @@ from fastapi import APIRouter, Header, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from aifp.api.deps import DbDep, PrincipalDep
+from aifp.api.deps import DbDep, MetaDep, PrincipalDep
 from aifp.api.v1.schemas import RequestModel
 from aifp.core.db import tenant_transaction
 from aifp.core.errors import ProblemCode, conflict, field_error
+from aifp.iam import audit
 from aifp.iam.policy import ProjectPermission
 from aifp.orchestrator import budgets, guards, service
 from aifp.orchestrator.models import ExecutionRun, ExecutionTask, TaskDependency
@@ -183,6 +187,11 @@ def _params(prompt: str | None, document_ids: list[UUID] | None) -> dict[str, An
     if document_ids is not None:
         params["document_ids"] = [str(d) for d in document_ids]
     return params
+
+
+class SkipIn(RequestModel):
+    force: bool = False
+    reason: str | None = Field(default=None, min_length=1, max_length=2000)
 
 
 class RetryIn(RequestModel):
@@ -440,6 +449,41 @@ async def retry_task(
         # No task lock here: retry_task locks the run first, like the tick (no lock-order cycle).
         task = await service.get_task(db, project_id, task_id)
         task = await service.retry_task(db, task, tier_hint=body.tier_hint, note=body.note)
+        return await _task_detail(db, task)
+
+
+@router.post("/projects/{project_id}/tasks/{task_id}/skip", response_model=TaskDetailOut)
+async def skip_task(
+    project_id: UUID,
+    task_id: UUID,
+    body: SkipIn,
+    db: DbDep,
+    principal: PrincipalDep,
+    meta: MetaDep,
+) -> TaskDetailOut:
+    async with tenant_transaction(db, user_id=principal.user_id):
+        access = await load_access(db, user_id=principal.user_id, project_id=project_id)
+        require(access, ProjectPermission.SKIP_TASK)
+        task = await service.get_task(db, project_id, task_id)
+        old = task.status
+        task = await service.skip_task(db, task, reason=body.reason, force=body.force)
+        await audit.record(
+            db,
+            action="task.skip",
+            meta=meta,
+            actor_id=principal.user_id,
+            organization_id=access.project.organization_id,
+            project_id=project_id,
+            target_type="task",
+            target_id=task.id,
+            details={
+                "task_key": task.task_key,
+                "from": old,
+                "forced": body.force,
+                "mandatory": task.is_mandatory,
+                "reason": (body.reason or "")[:500],
+            },
+        )
         return await _task_detail(db, task)
 
 

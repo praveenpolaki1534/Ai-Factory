@@ -444,6 +444,14 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - 07's run wall-clock row now matches 08 and the code (`failed` / `wall_clock_exceeded`).
   - **Result:** no agent loop and no run can spend without bound. A stuck attempt ends within a few turns, and a run stops at its call limit for a person to decide.
   - **Not in this slice:** the per-role token limits (07 §7.2) and the 2-hour task total (08 §A9).
+- **Status, slice 16 of P3, "run and task views" (13 §2.10-2.11):**
+  - **Done:**
+    - the run timeline (events oldest first without log lines, filters and cursor pages);
+    - a task's diff from its landed attempt in the 13 §2.15 structured or unified format, from a pure parser of `git diff` text;
+    - a task's artifacts, listed and read inline, or downloaded when they are in the object store;
+    - the maintainer's skip. A mandatory task needs `force` and a reason, a skipped task unblocks its dependents, and the skip is audited. It uses the new permission `project:skip_task` (09). `openapi.json` is regenerated for the frontend session.
+  - **Result:** the agent monitor and task drawer can show what happened in a run, what each task changed and produced, and a maintainer can unstick a run by skipping a task.
+  - **Not in this slice:** the live diff of a running attempt (it needs workspace reads in the api, with 13 §2.15) and requirement-coverage impact of a skip (P4).
 
 ---
 

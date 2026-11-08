@@ -112,7 +112,7 @@ stateDiagram-v2
 | `completed` | Merged into the run branch with own gates passing | Completed |
 | `failed` | Attempts or retry budget exhausted, or a non-retryable error | Failed |
 | `blocked` | Cannot proceed: dependency failed/blocked, stagnation, unanswered question, rejected task approval | Failed (blocked) |
-| `skipped` | Condition false or deselected | Skipped |
+| `skipped` | Condition false, deselected, or skipped by a maintainer (13 §2.11) | Skipped |
 | `cancelled` | Run cancelled, or task removed by re-plan | Cancelled |
 
 **Propagation:** when a task becomes `failed` or `blocked`, all transitive dependents with `hard` edges become `blocked` (reason `dependency_<status>:<key>`). The exception is a dependent whose condition is `on_failure`, which becomes eligible instead (A13). Requirements linked only to blocked tasks get `impl_status = blocked` at final validation.
@@ -120,6 +120,10 @@ stateDiagram-v2
 **Reopening:** `failed` and `blocked` are terminal for the scheduler. Only two paths bring such a task back, outside the diagram's transitions:
 - the manual retry (13 §2.11) moves it to `ready`;
 - a re-plan (04 §10.5) moves it to `pending`.
+
+**Manual skip** (13 §2.11, P3 slice 16), also outside the diagram:
+- **Which tasks.** A maintainer may end any task that is not running and not finished as `skipped`: `pending`, `ready`, `retrying`, `waiting`, `failed` or `blocked`. A mandatory task needs `force` and a reason.
+- **Effect.** Dependents blocked because of it go back to `pending`, since a skip satisfies hard edges. Its open questions and pending task approvals are cancelled.
 
 Either way, the dependents it blocked go back to `pending`. A re-plan that removes a task cancels it, or leaves a failed one as it is, and makes it non-mandatory.
 

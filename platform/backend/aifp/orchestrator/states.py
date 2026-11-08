@@ -4,6 +4,8 @@ The database only constrains values (05 §4.4); every transition goes through
 :func:`check_run_transition` / :func:`check_task_transition` first. ``running → ready`` exists for
 ``pause_now`` (the attempt is cancelled and not counted, 08 §A11). ``failed``/``blocked → ready``
 is not a normal transition: only the manual task retry reopens a task (:data:`REOPENABLE`).
+Likewise only a maintainer's skip (13 §2.11) ends a task that is not running as ``skipped``
+(:data:`SKIPPABLE`).
 """
 
 from __future__ import annotations
@@ -48,6 +50,7 @@ IN_FLIGHT_TASK = frozenset({T.READY, T.RUNNING, T.RETRYING, T.WAITING})
 FAILED_TASK = frozenset({T.FAILED, T.BLOCKED, T.CANCELLED})
 SATISFIED_TASK = frozenset({T.COMPLETED, T.SKIPPED})
 REOPENABLE = frozenset({T.FAILED, T.BLOCKED})
+SKIPPABLE = frozenset({T.PENDING, T.READY, T.RETRYING, T.WAITING, T.FAILED, T.BLOCKED})
 
 RUN_TRANSITIONS: dict[RunStatus, frozenset[RunStatus]] = {
     R.QUEUED: frozenset({R.RUNNING, R.CANCELLED}),

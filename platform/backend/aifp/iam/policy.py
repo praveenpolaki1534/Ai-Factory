@@ -53,6 +53,7 @@ class ProjectPermission(StrEnum):
     MANAGE_SOURCES = "project:manage_sources"
     START_RUN = "project:start_run"
     CONTROL_RUN = "project:control_run"
+    SKIP_TASK = "project:skip_task"
     APPROVE_PLAN = "project:approve_plan"
     APPROVE_BUDGET_OVERRUN = "project:approve_budget_overrun"
     APPROVE_DESTRUCTIVE_DB_CHANGE = "project:approve_destructive_db_change"
@@ -104,6 +105,7 @@ PROJECT_MATRIX: dict[ProjectPermission, frozenset[ProjectRole]] = {
     ProjectPermission.MANAGE_SOURCES: _WRITERS,
     ProjectPermission.START_RUN: _WRITERS,
     ProjectPermission.CONTROL_RUN: _WRITERS,
+    ProjectPermission.SKIP_TASK: _MAINTAINER,  # 13 §2.11 skip is proj:maintainer
     ProjectPermission.APPROVE_PLAN: _WRITERS,
     ProjectPermission.APPROVE_BUDGET_OVERRUN: _MAINTAINER,
     ProjectPermission.APPROVE_DESTRUCTIVE_DB_CHANGE: _MAINTAINER,

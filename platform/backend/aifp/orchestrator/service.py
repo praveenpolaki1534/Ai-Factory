@@ -29,7 +29,7 @@ from uuid import UUID
 from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from aifp.core.errors import ProblemCode, conflict, not_found
+from aifp.core.errors import ProblemCode, conflict, field_error, not_found
 from aifp.core.ids import uuid7
 from aifp.events import service as events
 from aifp.jobs import queue
@@ -38,6 +38,7 @@ from aifp.orchestrator.plan import ValidatedPlan
 from aifp.orchestrator.states import (
     NON_TERMINAL_RUN,
     REOPENABLE,
+    SKIPPABLE,
     TERMINAL_TASK,
     InvalidTransitionError,
     RunStatus,
@@ -508,6 +509,73 @@ async def retry_task(
     if note:
         task.spec = {**task.spec, "retry_note": note[:2000]}
     await emit_task(session, task, old, T.READY.value, "manual_retry")
+    await _unblock_dependents(session, task)
+    await session.flush()
+    await wake(session, task.run_id)
+    return task
+
+
+async def skip_task(
+    session: AsyncSession, task: ExecutionTask, *, reason: str | None, force: bool
+) -> ExecutionTask:
+    """A maintainer's skip (13 §2.11): end a task that is not running as ``skipped``.
+
+    A mandatory task needs ``force`` and a reason. Skipped tasks satisfy hard edges (08 §A13), so
+    dependents blocked by it go back to ``pending`` and proceed. Its open questions and pending
+    task approvals are cancelled. The run row is locked first, like the tick; the run must not be
+    terminal. The skip is kept in ``result.skipped``.
+    """
+    run = await session.scalar(
+        select(ExecutionRun).where(ExecutionRun.id == task.run_id).with_for_update()
+    )
+    assert run is not None
+    task = (
+        await session.scalar(
+            select(ExecutionTask).where(ExecutionTask.id == task.id).with_for_update()
+        )
+        or task
+    )
+    if run.status not in {s.value for s in NON_TERMINAL_RUN}:
+        raise conflict(f"The run is {run.status}", ProblemCode.INVALID_STATE_TRANSITION)
+    if TaskStatus(task.status) not in SKIPPABLE:
+        detail = (
+            "A running task is skipped once its attempt ends; pause the run now to end it sooner"
+            if task.status == T.RUNNING.value
+            else f"A {task.status} task cannot be skipped"
+        )
+        raise conflict(detail, ProblemCode.INVALID_STATE_TRANSITION)
+    if task.is_mandatory and not (force and reason):
+        raise field_error(
+            "force",
+            "This task is mandatory: send force=true and a reason to skip it",
+            "force_required",
+        )
+    now = _now()
+    old = task.status
+    task.status = T.SKIPPED.value
+    task.blocked_reason = "manual_skip"
+    task.wait_reason = None
+    task.retry_at = None
+    task.completed_at = now
+    task.result = {
+        **(task.result or {}),
+        "skipped": {"reason": (reason or "")[:2000], "forced": bool(force), "from": old},
+    }
+    await session.execute(
+        text(
+            "UPDATE human_questions SET status = 'cancelled' WHERE task_id = :t AND status = 'open'"
+        ),
+        {"t": task.id},
+    )
+    await session.execute(
+        text(
+            "UPDATE approvals SET status = 'cancelled', decided_at = now() WHERE task_id = :t "
+            "AND status = 'pending'"
+        ),
+        {"t": task.id},
+    )
+    await release_leases(session, [task.id], now)
+    await emit_task(session, task, old, T.SKIPPED.value, "manual_skip")
     await _unblock_dependents(session, task)
     await session.flush()
     await wake(session, task.run_id)

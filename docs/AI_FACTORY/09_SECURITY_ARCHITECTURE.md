@@ -275,6 +275,7 @@ Project-level actions (effective project role):
 | Upload documents, connect repository, upload ZIP (`project:manage_sources`) | ✓ | ✓ | – |
 | Start runs: analyze/plan/build/feature/modernize/migrate/test/fix (`project:start_run`) | ✓ | ✓ | – |
 | Pause / resume / cancel runs, answer agent questions (`project:control_run`) | ✓ | ✓ | – |
+| Skip a task, including a mandatory one with `force` (`project:skip_task`) | ✓ | – | – |
 | Approve `plan` | ✓ | ✓ | – |
 | Approve `budget_overrun` | ✓ | – | – |
 | Approve `destructive_db_change` | ✓ | – | – |
