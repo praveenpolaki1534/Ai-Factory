@@ -170,6 +170,25 @@ Input: every ingested `project_documents` row (PRD, SRS, BRD, specs, OpenAPI, DB
 - **Worktree overlay:** a running task's `code.*` queries see the run-branch index plus an in-memory overlay of files changed in its own worktree (re-parsed on demand, small). Parallel tasks never see each other's uncommitted changes.
 - **Performance targets:** initial index of a 2,000-file repository ≤ 3 minutes on one worker (excluding optional embeddings and summaries); incremental update of a 20-file commit ≤ 5 seconds.
 
+**Implementation status (P3 slice 20).**
+- **Extractors** (`aifp/indexing/`). There are no tree-sitter dependencies yet.
+  - Python uses the standard library's `ast`. Per file it records a `module`, top-level classes, functions, `UPPER_CASE` constants and type aliases, and class methods, including those under module- or class-level `if`/`try`. In test files, `test*` functions and methods are `test` symbols.
+  - TypeScript/JavaScript uses a lexical scanner that blanks comments and literals. It records top-level functions, classes, interfaces, type aliases, enums, and bindings to functions (`hook` for `use*`, `component` for capitalised names in `.tsx`/`.jsx`) or `UPPER_CASE` constants, plus the methods of top-level classes.
+  - Other languages are listed without symbols. Vendored, generated, binary and over-1-MiB files are listed with `indexed = false`.
+- **Updates** (`index.py`, job `index_codebase`):
+  - they are queued after every merge into a run branch, and by lookups that find the index missing or behind;
+  - changes come from `git diff --name-status` between the index head and the ref head, and changed blobs are read from git objects;
+  - the write is one transaction under the project's advisory lock, so the index always matches its head commit;
+  - the run branches of a project share one rolling index that the next run takes over.
+- **Overlay** (`lookup.py`):
+  - every worktree file that differs from the index head (the attempt's own edits, new and deleted files, and later merges) is hidden in the index and re-parsed from the worktree, capped at 400 code files;
+  - without a usable index, the whole worktree is the overlay.
+- **Not yet:**
+  - edges and `code.related`;
+  - module derivation, summaries and summary staleness;
+  - re-resolving unresolved edges;
+  - the performance targets, which are not measured yet.
+
 ### 7.4 Embeddings (optional) [P5 opt-in, evaluated P10]
 
 - Off by default. Enabled per project when the repository is large (> 3,000 indexed files) or recall measurements show FTS + graph missing relevant files.
@@ -208,6 +227,7 @@ boosts: +0.5 failing-test files and stack-trace frames · +0.3 files in upstream
 
 - **Required** items (never dropped below `excerpt`): files the task must edit, the task spec with linked requirements, and the failing test output on retries.
 - **Exclusions:** files outside the project's workspace (impossible by construction), secrets files (`.env*` contents are never read; only key names from `.env.example`), files whose ingestion injection scan flagged high risk unless the task is a security review (they are then included as delimited untrusted data, 09).
+- **Implementation status (P3 slice 20):** step 2 serves `code.search_symbols` (§7 status). Scores are the `S_symbol` values: 1.0 exact qualified name, 0.85 dotted suffix (`OrderService.create`), 0.7 exact name, 0.65 the name in another case, 0.4 prefix, 0.3 part of the name, and 0.2 when every query word is in the name, signature or docstring (full-text in the index). Ties prefer non-test code and shorter qualified names. Steps 1 and 3-8 inside the context builder come later.
 - **Recall check [P5]:** the golden-task harness (06 §10) records which files agents actually read with `fs.read` beyond the provided context. If that's frequent, retrieval weights are re-tuned. "Agents fetching what we failed to provide" is the recall metric.
 
 ## 9. Decisions log and agent memory

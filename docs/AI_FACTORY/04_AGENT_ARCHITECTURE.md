@@ -586,6 +586,13 @@ Truncation is always explicit (a `[truncated: …]` marker with a pointer), neve
   - `exec.logs` reads byte ranges of that archive, for the project's own commands only.
 - **Still not built:** `code.*`, `exec.start_service`, `exec.stop_service`, `http.request`, `db.query`, `browser.check`, `web.research`, `doc.read_chunk`, and the security role's scanner-only command list.
 
+**Since P3 slice 20:**
+- **Symbol lookup.** `code.search_symbols` and `code.get_symbol` (`aifp/tools/code_tools.py`) read the code index (14 §7) through `aifp/indexing/lookup.py`. Both are `read` tools with the permission `index.read`, so every role with the `@read` group gets them.
+  - `code.search_symbols {query, kinds?, path?, limit?}` ranks definitions by the 14 §8 `S_symbol` rules and returns their kind, qualified name, path, lines, signature and the first line of their docstring.
+  - `code.get_symbol {qualified_name, path?}` returns one definition: its source lines read from the worktree (with the file's `sha256` for `fs.apply_patch`), its signature, docstring and members. Several matches return the candidates; none returns the closest names.
+  - Both see the run branch's index plus the attempt's own changes, so results always match the files the agent reads. A `path` goes through the same path policy as `fs.*` (secret files are refused).
+- **Still not built:** `code.related` (it needs the dependency edges).
+
 ## 9. Communication
 
 ### 9.1 Message types (`agent_messages.type`)

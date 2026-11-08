@@ -1101,6 +1101,11 @@ CREATE INDEX ix_embeddings__project_model ON embeddings (project_id, embedding_m
 ```
 **Dimension strategy.** Embeddings are optional (ADR-009) and the model is configurable, so vectors live in a separate table with an untyped `vector` column, a `dim` column and **per-model partial HNSW expression indexes**. Changing models never requires altering core tables. Queries always filter by `project_id` and `embedding_model`, so vectors of different models are never mixed. With pgvector ≥ 0.8, `SET hnsw.iterative_scan = relaxed_order` keeps filtered ANN recall high. Projects with fewer than ~50k vectors use an exact scan on the `(project_id, embedding_model)` index.
 
+**Implemented in `0012` (P3 slice 20).** All five tables are tenant tables with the standard policy. Additions: `CHECK`s on the commit sha and hash lengths, `ix_code_symbols__name_trgm` (substring matches on symbol names, 14 §8 step 2) and `ix_code_symbols__parent` (members of a symbol).
+- **One rolling run index.** The run branches of a project share one `codebase_indexes` row. A run without its own row takes over the previous run's (one active run per project) and updates it from that run's head, so a new run does not rebuild.
+- **Not written yet:** `code_edges`, `embeddings`, `module_path`, the summaries and the scan columns stay empty until their extractors arrive (P3 next slices, P5).
+- **Files:** a secret file (`.env`, keys) is never read or recorded. A blob over 4 MiB is listed without being read; its `content_sha256` is derived from the git blob id instead.
+
 ### 4.6 LLM gateway [P1 providers & credentials, P2 registry, routing, ledger]
 
 Routing, registry semantics and pricing rules are in [06](06_AI_MODEL_STRATEGY.md); budgets and the ledger in [07 §7](07_TOKEN_OPTIMIZATION.md).
@@ -1577,7 +1582,7 @@ CREATE TABLE quality_gate_results (
 CREATE INDEX ix_quality_gate_results__run_gate ON quality_gate_results (run_id, gate_type, created_at DESC);
 CREATE INDEX ix_quality_gate_results__commit ON quality_gate_results (project_id, commit_sha, gate_type);
 ```
-Implemented in `0010` (P3 slice 5). It adds `sandbox_execs.output_excerpt`, the last 16 KiB of a command's output, until logs are archived to object storage. `aifp_app` cannot delete `sandbox_execs` rows or change `quality_gate_results` rows. The requirements tables moved to `0012` (after `0011_job_recovery`).
+Implemented in `0010` (P3 slice 5). It adds `sandbox_execs.output_excerpt`, the last 16 KiB of a command's output, until logs are archived to object storage. `aifp_app` cannot delete `sandbox_execs` rows or change `quality_gate_results` rows. The requirements tables moved to `0013` (after `0012_code_index`).
 
 Purpose: evidence-backed gate outcomes. "Latest per gate type" uses `DISTINCT ON (gate_type) … ORDER BY gate_type, created_at DESC`. Except for the two computed gates, a `pass`/`warn`/`fail` row cannot exist without at least one exec record.
 
@@ -1999,8 +2004,8 @@ Migrations are linear (no branches) and live in `platform/backend/migrations/ver
 | 0009 | `orchestration` | `agent_definitions`, `execution_runs`, `execution_tasks`, `task_dependencies`, `agent_executions`, `agent_messages` (partitioned), `task_artifacts`, `approvals`, `human_questions`, `file_leases`; deferred FKs to runs, budgets, model configs, routing policies (§4.4) | P3 ✅ |
 | 0010 | `execution_quality` | `sandbox_environments`, `sandbox_execs` (plus `output_excerpt`), `test_runs`, `test_results`, `quality_gate_results`; `aifp_app` cannot delete execs or change gate results (§4.7) | P3 ✅ |
 | 0011 | `job_recovery` | `ix_jobs__dead`: a partial index on `jobs (job_type, dedupe_key) WHERE status = 'dead'`, so the orchestrator finds jobs whose deliveries ran out (08 §A14) | P3 ✅ |
-| 0012 | `requirements_architecture` | `project_requirements`, `requirement_links`, `project_architectures`, `project_modules`. Moved after the execution tables, which P3 needs first | P4 |
-| 0013 | `code_index` | `codebase_indexes`, `code_files` (incl. scan columns, populated P5), `code_symbols`, `code_edges`, `embeddings` (ANN indexes created on demand) | P3 (basic index; full extractors P5) |
+| 0012 | `code_index` | `codebase_indexes`, `code_files` (incl. scan columns, populated P5), `code_symbols` (plus `ix_code_symbols__name_trgm`), `code_edges`, `embeddings` (ANN indexes created on demand). Moved before the requirements tables, which P3 does not need | P3 ✅ (basic index; full extractors P5) |
+| 0013 | `requirements_architecture` | `project_requirements`, `requirement_links`, `project_architectures`, `project_modules`. Moved after the execution tables, which P3 needs first | P4 |
 | 0014 | `preview_export_secrets` | `preview_sessions`, `export_jobs`, `project_env_secrets` | P4 |
 | 0015 | `source_credentials` | `project_sources`: `history_fetched`, `credential_*` columns + grants, `import_report`, `auth_kind` CHECK extended to `token_remembered` | P5 |
 | 0016 | `migration` | `migration_jobs`, `migration_reports` | P6 |

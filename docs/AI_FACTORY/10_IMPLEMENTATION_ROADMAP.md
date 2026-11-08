@@ -474,6 +474,14 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - `run_orchestrate` waits for its run's wake-up between ticks, with the 2 s poll as the fallback and for timers, and ticks at least 50 ms apart.
   - **Result:** a run reacts as soon as a task's outcome, an approval, an answer, a cancel or a pause commits, instead of at the next poll.
   - **Not in this slice:** a longer poll interval while the listener is connected (the poll still drives the timers).
+- **Status, slice 20 of P3, "basic code index and symbol lookup" (E3.4, 14 §7-§8):**
+  - **Done:**
+    - migration `0012_code_index` with the five index tables of 05;
+    - basic extractors with no new dependencies: Python through the standard library's `ast`, TypeScript/JavaScript through a lexical scanner. Other languages are listed without symbols;
+    - the `index_codebase` job (queue `indexing`), queued after every merge into a run branch. It reads changed blobs from git objects, updates only changed and deleted files, and lets the next run take the previous run's index over;
+    - `code.search_symbols` and `code.get_symbol` for every role with the `@read` group. They overlay the attempt's own changes on the index, so results always match the worktree.
+  - **Result:** agents find where classes, functions and types are defined, and read one definition with its members, instead of grepping file by file.
+  - **Not in this slice:** `code.related` and the dependency edges, retrieval inside the context builder (14 §8 steps 3-8), tree-sitter and the P5 languages, and framework extractors.
 
 ---
 
@@ -484,14 +492,14 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
 | Epic | Tasks |
 |---|---|
 | **E4.1** Ingestion pipeline | Extractors: `pypdf` + `pdfplumber`, `python-docx`, `openpyxl`, CSV, Markdown, JSON/YAML, OpenAPI validation, SQL DDL parsing (`sqlglot`), images → vision description; chunking with source locations; `t1_light` metadata/classification; `security-scan.py` wrapped as a module for injection flags; exact-duplicate detection |
-| **E4.2** Requirements & unified spec | `0012_requirements_architecture`: `project_requirements`, `requirement_links`, `project_architectures`, `project_modules`; requirements analyst outputs (FR/NFR, stories, acceptance criteria, modules); cross-document findings (conflicts, duplicates, missing specs, version differences, API/DB inconsistencies); questions and assumptions; traceability matrix; `impl_status` computation from evidence |
+| **E4.2** Requirements & unified spec | `0013_requirements_architecture`: `project_requirements`, `requirement_links`, `project_architectures`, `project_modules`; requirements analyst outputs (FR/NFR, stories, acceptance criteria, modules); cross-document findings (conflicts, duplicates, missing specs, version differences, API/DB inconsistencies); questions and assumptions; traceability matrix; `impl_status` computation from evidence |
 | **E4.3** Design tasks | Architect (architecture artifact + `ARCHITECTURE.md`), database (schema, migrations, seeds, ORM: SQLAlchemy + Alembic for FastAPI; Prisma for Express/NestJS), contract-first OpenAPI, frontend API client generation from the same spec |
 | **E4.4** Stack adapters | React + Vite + TS, Next.js, FastAPI (full), Express (TS), NestJS, PostgreSQL sidecar, SQLite; app-type templates (§5.3 of 02) as a Should |
 | **E4.5** Role playbooks for generation | `uiux`, `frontend_dev`, `backend_dev`, `integrator`, `testing` (unit/API/frontend), `code_review`, `security` (basic: dependency audit, gitleaks, SAST-lite), `devops` (Dockerfile, Compose, `.env.example`, GitHub Actions), `documentation` |
 | **E4.6** Gates | `db_migration` (apply on fresh DB + downgrade one step), `frontend_start`, `build`, `api_tests`, `integration_tests` (basic), `code_review`, `security` (basic), `requirements_coverage`, `runtime` (basic health + log patterns) |
 | **E4.7** Basic preview | `preview-gateway` v0: single service, signed token, dev domain `*.preview.localhost:8200`; `preview_sessions`; start/stop; idle stop (30 min); iframe in the right panel |
 | **E4.8** Basic export | `0014_preview_export_secrets`: `export_jobs`; `git archive` of a checkpoint → gitleaks secret scan → exclusions (`.env*`, keys, internal `.ai-factory/` files) → README/`.env.example` presence check → ZIP → signed URL |
-| **E4.9** Code index v0 | `0013_code_index`: `codebase_indexes`, `code_files`, `code_symbols`, `code_edges`; tree-sitter for Python, TS/JS/TSX; incremental by content hash; retrieval used by `ContextBuilder` |
+| **E4.9** Code index v0 | `0012_code_index` (built in P3 slice 20): `codebase_indexes`, `code_files`, `code_symbols`, `code_edges`; tree-sitter for Python, TS/JS/TSX (P3 uses `ast` and a lexical scanner); incremental by changed files; retrieval used by `ContextBuilder` |
 | **E4.10** UI | Full Mode A New Project flow; requirements & traceability view; file explorer (Monaco read-only, search, G/M indicators) + diff; cost dashboard; delivery screen (basic); pre-run cost estimate |
 | **E4.11** Add-feature on generated projects | `feature` run kind with impact analysis for projects created in Mode A (FR-MOD-09) |
 | **E4.12** Scenario suites & nightly eval | Replay fixtures and CI suites **TS-A, TS-B, TS-C, TS-I, TS-J, TS-K, TS-L (basic), TS-M (basic)**; nightly real-model eval workflow with budget cap (§11) |

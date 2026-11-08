@@ -55,6 +55,11 @@ async def test_rls_enabled_and_forced_on_all_tenant_tables(db_urls: tuple[str, s
         "test_runs",
         "test_results",
         "quality_gate_results",
+        "codebase_indexes",
+        "code_files",
+        "code_symbols",
+        "code_edges",
+        "embeddings",
     } <= tables
     problems = [
         name

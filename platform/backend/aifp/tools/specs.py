@@ -1,11 +1,12 @@
 """Tool definitions (04 §8.1): input models, side effects, permissions, limits.
 
 Implemented now: the workspace tools (``fs.*``, ``git.diff``, ``git.log``), the project-memory
-tools (``context.*``, 14 §3), ``exec.run`` and ``exec.logs`` (offered only on isolated sandboxes,
+tools (``context.*``, 14 §3), symbol lookup (``code.search_symbols``, ``code.get_symbol``,
+14 §7-§8), ``exec.run`` and ``exec.logs`` (offered only on isolated sandboxes,
 :data:`EXEC_TOOLS`) and the control tools (``task.report``, ``task.request_change``,
-``human.ask``) that end or redirect an attempt. ``code.*``, ``exec.start_service``,
+``human.ask``) that end or redirect an attempt. ``code.related``, ``exec.start_service``,
 ``exec.stop_service``, ``http.request``, ``db.query``, ``browser.check``, ``web.research`` and
-``doc.read_chunk`` arrive with the index, container-runner and research slices.
+``doc.read_chunk`` arrive with the dependency-edge, container-runner and research slices.
 
 Descriptions are stable text: they are part of the cached prompt prefix (07 §3.1).
 """
@@ -102,6 +103,49 @@ class DecisionsIn(_Input):
         default=None, max_length=200, description="Only decisions containing this text."
     )
     limit: int = Field(default=20, ge=1, le=50)
+
+
+SymbolKind = Literal[
+    "module",
+    "class",
+    "interface",
+    "type",
+    "function",
+    "method",
+    "component",
+    "hook",
+    "constant",
+    "test",
+]
+
+
+class SearchSymbolsIn(_Input):
+    query: str = Field(
+        min_length=1,
+        max_length=200,
+        description="A name (OrderService), a dotted name (OrderService.create) or part of a "
+        "name. Words also match signatures and docstrings.",
+    )
+    kinds: list[SymbolKind] = Field(
+        default_factory=list, max_length=10, description="Only these kinds of symbol."
+    )
+    path: str = Field(
+        default="", max_length=1024, description="Only symbols in this file or directory."
+    )
+    limit: int = Field(default=20, ge=1, le=50)
+
+
+class GetSymbolIn(_Input):
+    qualified_name: str = Field(
+        min_length=1,
+        max_length=1500,
+        description="As code.search_symbols returns it, e.g. app.orders.service.OrderService.",
+    )
+    path: str = Field(
+        default="",
+        max_length=1024,
+        description="The symbol's file, when several symbols share the qualified name.",
+    )
 
 
 class ExecRunIn(_Input):
@@ -327,6 +371,26 @@ TOOLS: dict[str, ToolDef] = {
             "read",
             "context.read",
             parallel_safe=True,
+        ),
+        ToolDef(
+            "code.search_symbols",
+            "Find where classes, functions, methods, types and constants are defined. Exact and "
+            "dotted names rank first, then prefixes and parts of names. Includes your own "
+            "uncommitted changes.",
+            SearchSymbolsIn,
+            "read",
+            "index.read",
+            parallel_safe=True,
+        ),
+        ToolDef(
+            "code.get_symbol",
+            "Read one definition by qualified name: its source lines, signature, docstring and "
+            "members, with the file's sha256 for fs.apply_patch.",
+            GetSymbolIn,
+            "read",
+            "index.read",
+            parallel_safe=True,
+            max_result_bytes=40 * 1024,
         ),
         ToolDef(
             "exec.run",

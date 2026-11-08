@@ -33,7 +33,7 @@ from uuid import UUID
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from aifp.tools import context_tools, exec_tools
+from aifp.tools import code_tools, context_tools, exec_tools
 from aifp.tools.exec_tools import ExecAccess
 from aifp.tools.specs import TOOLS, ToolDef
 from aifp.workspace import files
@@ -106,7 +106,7 @@ class ToolContext:
     write_scope: tuple[str, ...] = ()  # the role's write scope (04 §4.2); empty = leases only
     other_leases: tuple[LeaseHolder, ...] = ()
     audit: AuditSink | None = None
-    sessions: async_sessionmaker[AsyncSession] | None = None  # project memory (context.*)
+    sessions: async_sessionmaker[AsyncSession] | None = None  # memory and index (context/code)
     sandbox: ExecAccess | None = None  # an isolated sandbox (exec.*); None on the local backend
     counts: Counter[str] = field(default_factory=Counter)
 
@@ -232,7 +232,9 @@ class ToolGateway:
             raw = [data["path"]]
         elif tool.name == "fs.move":
             raw = [data["source"], data["destination"]]
-        elif tool.name in {"fs.list", "fs.search"} and data.get("path") not in {None, "", "."}:
+        elif tool.name in {"fs.list", "fs.search", "code.search_symbols", "code.get_symbol"} and (
+            data.get("path") not in {None, "", "."}
+        ):
             raw = [data["path"]]
         elif tool.name == "git.diff":
             raw = list(data.get("paths") or [])
@@ -252,6 +254,8 @@ class ToolGateway:
             data["source"], data["destination"] = paths
         elif tool.name == "exec.run" and paths:
             data["cwd"] = paths[0]
+        elif tool.name.startswith("code.") and paths:
+            data["path"] = paths[0]
         return paths
 
     async def _execute(
@@ -314,6 +318,19 @@ class ToolGateway:
             if ctx.sessions is None:
                 raise FileOpError("unavailable", "project memory is not available to this task")
             return await context_tools.call(ctx.sessions, ctx.org_id, ctx.project_id, name, data)
+        if name.startswith("code."):
+            if ctx.sessions is None:
+                raise FileOpError("unavailable", "the code index is not available to this task")
+            return await code_tools.call(
+                ctx.sessions,
+                ctx.workspace,
+                ctx.worktree,
+                ctx.org_id,
+                ctx.project_id,
+                ctx.run_no,
+                name,
+                data,
+            )
         if name in {"exec.run", "exec.logs"}:
             if ctx.sandbox is None:
                 raise FileOpError("unavailable", "commands need an isolated sandbox")

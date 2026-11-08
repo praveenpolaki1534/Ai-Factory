@@ -69,6 +69,7 @@ from aifp.core.ids import uuid7
 from aifp.core.logging import get_logger
 from aifp.events import service as events
 from aifp.gates.runner import GateRunner
+from aifp.indexing import jobs as indexing_jobs
 from aifp.jobs.queue import Job
 from aifp.jobs.worker import Handler, JobContext, PermanentJobError
 from aifp.llm.gateway import LLMGateway
@@ -79,7 +80,13 @@ from aifp.orchestrator.models import ExecutionRun, ExecutionTask, FileLease
 from aifp.orchestrator.service import TASK_EXECUTE_JOB, AttemptOutcome
 from aifp.orchestrator.states import InvalidTransitionError
 from aifp.tools.gateway import LeaseHolder
-from aifp.workspace.service import MergeResult, WorkspaceService, Worktree, attempt_branch
+from aifp.workspace.service import (
+    MergeResult,
+    WorkspaceService,
+    Worktree,
+    attempt_branch,
+    run_branch,
+)
 
 log = get_logger(__name__)
 LEASE_RENEW_S = 20.0
@@ -1071,6 +1078,12 @@ class TaskExecutor:
                         "WHERE id = :t AND current_agent_execution_id = :e"
                     ),
                     {"m": merge.commit, "t": ctx.task_id, "e": ctx.execution_id},
+                )
+                await indexing_jobs.request_update(  # 14 §7.3: index every merge
+                    session,
+                    organization_id=org,
+                    project_id=ctx.project_id,
+                    ref=run_branch(ctx.run_no),
                 )
         return merge
 

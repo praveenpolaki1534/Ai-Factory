@@ -3,7 +3,8 @@
     python -m aifp.main_worker              # run the claim loop until SIGTERM/SIGINT
     python -m aifp.main_worker healthcheck  # exit 0 if the loop heartbeat is fresh (< 30 s)
 
-Registered handlers (05 §4.9): ``run_orchestrate`` (P3, one per active run), and, only when
+Registered handlers (05 §4.9): ``run_orchestrate`` (P3, one per active run), ``gate_run``,
+``index_codebase`` (P3, the code index after merges, 14 §7), and, only when
 ``AIFP_MASTER_KEY`` is set (they unseal provider keys):
 ``credential_test`` (P1 E1.7) and ``classify_document`` (P2, through the LLM gateway).
 ``ingest_document`` extraction arrives in P4, so those jobs stay queued. The worker also runs
@@ -41,6 +42,7 @@ from aifp.core.sealing import (
 from aifp.core.settings import Settings, get_settings, unknown_env_keys
 from aifp.events.broker import EventBroker, asyncpg_dsn
 from aifp.gates.runner import GateRunner
+from aifp.indexing import jobs as indexing_jobs
 from aifp.jobs.worker import (
     Handler,
     JobContext,
@@ -71,7 +73,11 @@ SYSTEM_POOL_SIZE = 2
 _PR_SET_DUMPABLE = 4
 
 # job_type -> handler that needs no secret material. Each phase adds its handlers (05 §4.9).
-HANDLERS: dict[str, Handler] = {**orchestrator_jobs.HANDLERS, **orchestrator_checkpoints.HANDLERS}
+HANDLERS: dict[str, Handler] = {
+    **orchestrator_jobs.HANDLERS,
+    **orchestrator_checkpoints.HANDLERS,
+    **indexing_jobs.HANDLERS,  # index_codebase (14 §7)
+}
 # Handlers that unseal credentials: registered only when the worker holds a KEK private key, so
 # a worker without one leaves those jobs queued for a worker that has it.
 UNSEAL_HANDLERS: dict[str, Handler] = {

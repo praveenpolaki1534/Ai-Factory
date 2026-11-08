@@ -21,7 +21,7 @@ import asyncio
 import os
 import re
 import shutil
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID
@@ -56,6 +56,15 @@ class MergeResult:
     commit: str | None  # run-branch head after the merge
     fast_forward: bool = False
     conflicts: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class TreeFile:
+    """A regular file in a commit's tree (``git ls-tree``)."""
+
+    path: str
+    blob: str
+    size: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,6 +128,28 @@ class WorkspaceService:
     async def git(
         self, cwd: Path, *args: str, author: str | None = None, check: bool = True
     ) -> tuple[int, str, str]:
+        code, out, err = await self._run(cwd, args, author=author)
+        stdout, stderr = out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
+        if check and code != 0:
+            raise WorkspaceError(f"git {args[0]} failed", stderr=stderr[-2000:])
+        return code, stdout, stderr
+
+    async def git_bytes(self, cwd: Path, *args: str, stdin: bytes | None = None) -> bytes:
+        """Raw stdout of a git command that must succeed (NUL-separated listings, blobs)."""
+        code, out, err = await self._run(cwd, args, stdin=stdin)
+        if code != 0:
+            stderr = err.decode("utf-8", "replace")
+            raise WorkspaceError(f"git {args[0]} failed", stderr=stderr[-2000:])
+        return out
+
+    async def _run(
+        self,
+        cwd: Path,
+        args: Sequence[str],
+        *,
+        author: str | None = None,
+        stdin: bytes | None = None,
+    ) -> tuple[int, bytes, bytes]:
         hooks = self.root / ".no-hooks"
         hooks.mkdir(parents=True, exist_ok=True)
         process = await asyncio.create_subprocess_exec(
@@ -136,20 +167,17 @@ class WorkspaceService:
             *args,
             cwd=str(cwd),
             env=self._env(author),
+            stdin=asyncio.subprocess.PIPE if stdin is not None else None,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
         try:
-            out, err = await asyncio.wait_for(process.communicate(), GIT_TIMEOUT_S)
+            out, err = await asyncio.wait_for(process.communicate(stdin), GIT_TIMEOUT_S)
         except TimeoutError:
             process.kill()
             await process.wait()
             raise WorkspaceError(f"git {args[0]} timed out") from None
-        code = process.returncode or 0
-        stdout, stderr = out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
-        if check and code != 0:
-            raise WorkspaceError(f"git {args[0]} failed", stderr=stderr[-2000:])
-        return code, stdout, stderr
+        return process.returncode or 0, out, err
 
     async def rev_parse(self, cwd: Path, ref: str) -> str | None:
         code, out, _ = await self.git(
@@ -436,6 +464,69 @@ class WorkspaceService:
             await self.git(tree, "commit", "--quiet", "-m", COMMIT_MESSAGE, "--", *paths)
             return await self.rev_parse(tree, "HEAD")
 
+    # --- trees and blobs (the code index, 14 §7.2-7.3) -------------------------------------------
+
+    async def tree(self, org_id: UUID, project_id: UUID, commit: str) -> list[TreeFile]:
+        """The regular files at ``commit``; symlinks and submodules are left out."""
+        repo = self.repo_dir(org_id, project_id)
+        out = await self.git_bytes(repo, "ls-tree", "-r", "-z", "--long", "--full-tree", commit)
+        files: list[TreeFile] = []
+        for record in out.split(b"\0"):
+            meta, _, path = record.partition(b"\t")
+            fields = meta.split()
+            if len(fields) != 4 or fields[1] != b"blob" or fields[0] not in {b"100644", b"100755"}:
+                continue
+            files.append(
+                TreeFile(path.decode("utf-8", "replace"), fields[2].decode(), int(fields[3]))
+            )
+        return files
+
+    async def changed_paths(
+        self, org_id: UUID, project_id: UUID, old: str, new: str
+    ) -> tuple[list[str], list[str]]:
+        """Files that differ between two commits: (added or modified, deleted)."""
+        repo = self.repo_dir(org_id, project_id)
+        out = await self.git_bytes(repo, "diff", "--name-status", "-z", "--no-renames", old, new)
+        return _name_status(out)
+
+    async def read_blobs(
+        self, org_id: UUID, project_id: UUID, blobs: Sequence[str]
+    ) -> dict[str, bytes]:
+        """Blob contents by id (``git cat-file --batch``); unknown ids are left out."""
+        wanted = list(dict.fromkeys(blobs))
+        if not wanted:
+            return {}
+        repo = self.repo_dir(org_id, project_id)
+        out = await self.git_bytes(
+            repo, "cat-file", "--batch", stdin=("\n".join(wanted) + "\n").encode("ascii")
+        )
+        contents: dict[str, bytes] = {}
+        at = 0
+        while at < len(out):
+            newline = out.index(b"\n", at)
+            header = out[at:newline].split()
+            at = newline + 1
+            if len(header) != 3:  # "<id> missing"
+                continue
+            size = int(header[2])
+            contents[header[0].decode()] = out[at : at + size]
+            at += size + 1
+        return contents
+
+    async def worktree_changes(self, path: Path, base: str | None) -> tuple[list[str], list[str]]:
+        """A worktree's files that differ from ``base``, untracked files included:
+        (added or modified, deleted). Without a base, every file counts as added."""
+        others = await self.git_bytes(path, "ls-files", "-z", "--others", "--exclude-standard")
+        untracked = [p.decode("utf-8", "replace") for p in others.split(b"\0") if p]
+        if base is None:
+            tracked = await self.git_bytes(path, "ls-files", "-z", "--cached")
+            files = [p.decode("utf-8", "replace") for p in tracked.split(b"\0") if p]
+            return sorted({*files, *untracked}), []
+        out = await self.git_bytes(path, "diff", "--name-status", "-z", "--no-renames", base)
+        changed, deleted = _name_status(out)
+        added = {*changed, *untracked}
+        return sorted(added), sorted(set(deleted) - added)
+
     # --- history and checkpoints ----------------------------------------------------------------
 
     async def diff(
@@ -474,3 +565,15 @@ class WorkspaceService:
             msg = f"tag {name} exists and is immutable"
             raise WorkspaceError(msg)
         await self.git(repo, "tag", "--annotate", "-m", message, name, commit, author="workspace")
+
+
+def _name_status(out: bytes) -> tuple[list[str], list[str]]:
+    """Parse ``git diff --name-status -z --no-renames``: (added or modified, deleted)."""
+    fields = out.split(b"\0")
+    changed: list[str] = []
+    deleted: list[str] = []
+    for status, path in zip(fields[0::2], fields[1::2], strict=False):
+        if not status or not path:
+            continue
+        (deleted if status.startswith(b"D") else changed).append(path.decode("utf-8", "replace"))
+    return changed, deleted
