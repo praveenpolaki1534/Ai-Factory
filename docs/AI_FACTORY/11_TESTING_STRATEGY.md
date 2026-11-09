@@ -325,6 +325,9 @@ The doubles live in `platform/backend/aifp/llm/testing/`:
     - **Task and retry budgets.** They block only their task (`task_budget_exhausted`, `retry_budget_exhausted`).
   - `test_planner.py`: starting is `402` under `stop` and allowed under `pause_for_approval`, where the run waits before the planner is queued. A planner refused by the gateway waits for approval and plans after it.
   - `tests/unit/test_budget_denial.py`: when a budget is used up, the denial's fields, and giving back a refused triage round.
+- Since P3 slice 22:
+  - `tests/unit/test_code_context.py` pins the query plan (names, paths, owned files and globs, failure paths), suffix matching of stack-trace paths, and the outline and pointer forms;
+  - `tests/integration/test_code_context.py` checks the first model message of a scripted attempt. The owned file and its test arrive raw with the file's sha256; the file it imports and the file importing it arrive as outlines; unrelated and secret files stay out; and the stored manifest records each file's layer and form.
 - Since P3 slice 21:
   - `tests/unit/test_code_graph.py` pins import extraction (Python, including relative imports; TS/JS, excluding comments and strings) and resolution: `src`-style modules, `from pkg import submodule`, extension and `index` probing, `@/` aliases, external packages, and naming-convention test links;
   - `test_code_index.py` checks edges against real git and PostgreSQL. Edges into a changed file stay resolved; edges into a deleted file become unresolved, then resolve again when it returns;

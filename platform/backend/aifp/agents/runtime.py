@@ -1,8 +1,9 @@
 """The agent runtime loop: one attempt of one role on one task (04 §7).
 
-1. Context: L1 is the rendered role playbook; L2/L3 come from project memory; L5 is the task;
-   L6 the previous attempt's failure for a retry (07 §5, 14 §4). Tools are the role's allowlist
-   intersected with the implemented tools, sorted by name (07 §3.1).
+1. Context: L1 is the rendered role playbook; L2/L3 come from project memory; L5 is the task
+   and its code; L4 the code around it (:mod:`aifp.agents.codecontext`, 14 §8); L6 the previous
+   attempt's failure for a retry (07 §5, 14 §4). Tools are the role's allowlist intersected with
+   the implemented tools, sorted by name (07 §3.1).
 2. Per turn: check cancellation, call the model through the LLM gateway (route, budget, ledger),
    persist the assistant message, run the tool calls through the ToolGateway (audited), and send
    every tool result back in one user message.
@@ -35,6 +36,7 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from aifp.agents import codecontext
 from aifp.agents.definitions import AgentDef
 from aifp.agents.guards import LoopGuard
 from aifp.agents.playbooks import PlaybookLoader
@@ -43,6 +45,7 @@ from aifp.context import memory, writers
 from aifp.context.builder import ContextItem, build_context, memory_item
 from aifp.context.memory import MemoryKind
 from aifp.core.db import tenant_transaction
+from aifp.core.logging import get_logger
 from aifp.core.objectstore import ObjectStore
 from aifp.llm.caching import canonical_json
 from aifp.llm.gateway import CallContext, LLMGateway
@@ -105,6 +108,9 @@ class Outcome(StrEnum):
     BUDGET_DENIED = "budget_denied"
     CALL_LIMIT = "call_limit"  # the run's model-call limit (07 §7.7)
     CANCELLED = "cancelled"
+
+
+log = get_logger(__name__)
 
 
 @dataclass
@@ -303,6 +309,7 @@ class AgentRuntime:
                 )
             )
         items.append(ContextItem.of("L5", f"task:{ctx.task_key}", task_text(ctx), required=True))
+        items += await self._code_items(ctx)
         items += [memory_item(s, priority=0.7) for s in summaries]  # what is already built (§12)
         items += [memory_item(i, priority=0.8) for i in issues if writers.is_open(i.content)]
         if ctx.last_error:
@@ -321,6 +328,30 @@ class AgentRuntime:
                 )
             )
         return items
+
+    async def _code_items(self, ctx: AttemptContext) -> list[ContextItem]:
+        """L4/L5 code for the task (14 §8); best effort, the agent still has its tools."""
+        try:
+            return await codecontext.code_items(
+                self.sessions,
+                self.workspace,
+                org_id=ctx.organization_id,
+                project_id=ctx.project_id,
+                run_no=ctx.run_no,
+                worktree=ctx.worktree,
+                title=ctx.title,
+                spec=ctx.spec,
+                owned_paths=ctx.owned_paths,
+                last_error=ctx.last_error,
+            )
+        except Exception as exc:  # retrieval must never fail the attempt
+            log.warning(
+                "runtime.code_context_failed",
+                task_id=str(ctx.task_id),
+                error_type=type(exc).__name__,
+                exc_info=True,
+            )
+            return []
 
     async def run_attempt(
         self,

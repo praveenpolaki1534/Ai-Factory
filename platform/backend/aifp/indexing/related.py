@@ -31,7 +31,7 @@ from aifp.indexing.symbols import Import, module_name
 MAX_UNRESOLVED = 5000
 
 
-async def _visible(session: AsyncSession, v: View) -> set[str]:
+async def visible_paths(session: AsyncSession, v: View) -> set[str]:
     paths = set(v.present)
     if v.index is not None:
         rows = await session.execute(
@@ -49,7 +49,7 @@ def _from_worktree(v: View, path: str) -> bool:
     return v.index is None or path in v.hidden
 
 
-async def _outgoing(
+async def outgoing(
     session: AsyncSession, v: View, resolver: Resolver, sources: set[str]
 ) -> list[Edge]:
     edges: list[Edge] = []
@@ -76,7 +76,7 @@ async def _outgoing(
     return edges
 
 
-async def _incoming(
+async def incoming(
     session: AsyncSession, v: View, resolver: Resolver, targets: set[str], new: bool
 ) -> list[Edge]:
     """Imports into ``targets``: from changed files (resolved now), from indexed files (resolved
@@ -149,21 +149,21 @@ async def related(
     limit: int = 30,
 ) -> dict[str, Any]:
     async with sessions() as session, tenant_transaction(session, user_id=None, org_id=org_id):
-        visible = await _visible(session, v)
+        visible = await visible_paths(session, v)
         if path not in visible:
             return {"found": False, "path": path, "hint": "no such file in your workspace"}
         resolver = Resolver(visible)
         new = path in v.present and v.index is not None
-        outgoing = await _outgoing(session, v, resolver, {path})
-        incoming = await _incoming(session, v, resolver, {path}, new)
-        ring: set[str] = {e.dst for e in outgoing if e.dst is not None} | {e.src for e in incoming}
+        out_edges = await outgoing(session, v, resolver, {path})
+        in_edges = await incoming(session, v, resolver, {path}, new)
+        ring: set[str] = {e.dst for e in out_edges if e.dst is not None} | {e.src for e in in_edges}
         ring.discard(path)
         second: Counter[str] = Counter()
         if depth > 1 and ring:
-            for edge in await _outgoing(session, v, resolver, ring):
+            for edge in await outgoing(session, v, resolver, ring):
                 if edge.dst is not None:
                     second[edge.dst] += 1
-            for edge in await _incoming(session, v, resolver, ring, False):
+            for edge in await incoming(session, v, resolver, ring, False):
                 second[edge.src] += 1
     cut: list[str] = []
     target: dict[str, Any] = {"path": path}
@@ -174,7 +174,7 @@ async def related(
             {"default"} if symbol.metadata.get("default") else set()
         )
     merged: dict[str, dict[str, Any]] = {}
-    for edge in outgoing:
+    for edge in out_edges:
         if edge.dst is not None:
             entry = merged.setdefault(
                 edge.dst, {"path": edge.dst, "names": [], "line": edge.metadata.get("line")}
@@ -183,11 +183,11 @@ async def related(
     imports = sorted(merged.values(), key=lambda i: (i["line"] or 0, i["path"]))
     unresolved = [
         {"target": e.metadata.get("target"), "line": e.metadata.get("line")}
-        for e in outgoing
+        for e in out_edges
         if e.dst is None and not e.metadata.get("external")
     ]
     importers: dict[str, dict[str, Any]] = {}
-    for edge in sorted(incoming, key=lambda e: (e.src, e.metadata.get("line") or 0)):
+    for edge in sorted(in_edges, key=lambda e: (e.src, e.metadata.get("line") or 0)):
         entry = importers.setdefault(
             edge.src, {"path": edge.src, "names": [], "line": edge.metadata.get("line")}
         )
@@ -210,7 +210,7 @@ async def related(
         "target": target,
         "imports": _cut(imports, limit, "imports", cut),
         "unresolved": _cut(unresolved, limit, "unresolved", cut),
-        "external": sorted({_package(e.ref) for e in outgoing if e.metadata.get("external")}),
+        "external": sorted({_package(e.ref) for e in out_edges if e.metadata.get("external")}),
         "imported_by": _cut(imported_by, limit, "imported_by", cut),
         "tests": _cut(
             [{"path": p, "via": via} for p, via in sorted(tests.items())], limit, "tests", cut

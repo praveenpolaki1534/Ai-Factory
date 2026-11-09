@@ -298,12 +298,18 @@ The conversation inside an attempt grows with tool results. The `HistoryManager`
   - The output includes the §5.4 manifest, with prefix hashes at each breakpoint.
 - `memory_item` maps current `project_memory` entries to layers (14 §4).
 
-**Not yet** (P3):
-- Candidates and their cheaper representations are supplied by the caller. Retrieval (14 §8) and generated excerpts/pointers are not built yet.
-- §5.5 containment and MinHash deduplication.
-- The HistoryManager (§5.7).
-- The `ContextTooLarge` rebuild (§5.6).
-- Storing manifests in `agent_executions.context_manifest`, which waits for that table.
+**Since P3 slice 22:** agent attempts get code candidates from retrieval (14 §8, `aifp/agents/codecontext.py`) with generated representations:
+- `raw` is the worktree file with its sha256, so `fs.apply_patch` can use it without a read;
+- `excerpt` is an outline of signatures and first docstring lines, with the symbols the task names in full (the first 30 lines for files without symbols);
+- `pointer` is the path, line count and top-level symbols.
+
+Required owned files never go below `excerpt`. Neighbours in L4 start at `excerpt`. Manifests are stored in `agent_executions.context_manifest` by the task executor.
+
+**Not yet:**
+- `summary` representations (they wait for file and module summaries, 14 §5);
+- §5.5 containment and MinHash deduplication;
+- the HistoryManager (§5.7);
+- the `ContextTooLarge` rebuild (§5.6).
 
 ## 6. Token estimation [P2]
 

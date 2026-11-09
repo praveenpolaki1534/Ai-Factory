@@ -231,7 +231,27 @@ boosts: +0.5 failing-test files and stack-trace frames · +0.3 files in upstream
 
 - **Required** items (never dropped below `excerpt`): files the task must edit, the task spec with linked requirements, and the failing test output on retries.
 - **Exclusions:** files outside the project's workspace (impossible by construction), secrets files (`.env*` contents are never read; only key names from `.env.example`), files whose ingestion injection scan flagged high risk unless the task is a security review (they are then included as delimited untrusted data, 09).
-- **Implementation status (P3 slice 20):** step 2 serves `code.search_symbols` (§7 status). Scores are the `S_symbol` values: 1.0 exact qualified name, 0.85 dotted suffix (`OrderService.create`), 0.7 exact name, 0.65 the name in another case, 0.4 prefix, 0.3 part of the name, and 0.2 when every query word is in the name, signature or docstring (full-text in the index). Ties prefer non-test code and shorter qualified names. Since slice 21, `code.related` serves steps 5 and 6 on demand: imports and importers one or two hops out, and tests by import and by name. Steps 1, 3, 4, 7 and 8, and all of them inside the context builder, come later.
+- **Implementation status (P3 slice 20):** step 2 serves `code.search_symbols` (§7 status). Scores are the `S_symbol` values: 1.0 exact qualified name, 0.85 dotted suffix (`OrderService.create`), 0.7 exact name, 0.65 the name in another case, 0.4 prefix, 0.3 part of the name, and 0.2 when every query word is in the name, signature or docstring (full-text in the index). Ties prefer non-test code and shorter qualified names. Since slice 21, `code.related` serves steps 5 and 6 on demand: imports and importers one or two hops out, and tests by import and by name.
+- **Implementation status (P3 slice 22):** `aifp/agents/codecontext.py` runs a basic version of steps 1-7 at the start of every agent attempt.
+  - **Step 1, the query plan.** Deterministic, with no expansion call: owned paths, names in the title and spec (CamelCase, snake_case, dotted names, anything in backticks), the paths they mention, and the paths in the last failure (stack-trace paths match by suffix).
+  - **Steps 2-6, candidates.** Each kind of file gets a fixed priority, a simplification of the scoring above:
+
+    | Candidate | Priority | Layer |
+    |---|---|---|
+    | Owned files named exactly | 1.0, required | L5 |
+    | Files the last failure names | 0.9 | L5 |
+    | Files the task mentions | 0.85 | L5 |
+    | Files defining a named symbol | 0.4 + 0.35·`S_symbol` | L5 |
+    | Up to 10 files under owned globs | 0.45 | L5 |
+    | Files the targets import | 0.45 | L4 |
+    | Files that import the targets | 0.35 | L4 |
+    | Tests of the targets | 0.4 | L5 |
+
+    At most 40 files are kept. Secret files are never read.
+  - **Step 7, representations.** Raw, excerpt and pointer forms (07 §5.6).
+  - **Step 8.** The ContextBuilder budgets the candidates and records the drops.
+  - **Failures.** Retrieval is best effort: a failure is logged and the attempt runs with its tools only.
+  - **Not yet:** step 3's full-text search over files and summaries; step 4's module summaries and boundary rules; hub damping, recency and upstream-artifact boosts; and the query-expansion call.
 - **Recall check [P5]:** the golden-task harness (06 §10) records which files agents actually read with `fs.read` beyond the provided context. If that's frequent, retrieval weights are re-tuned. "Agents fetching what we failed to provide" is the recall metric.
 
 ## 9. Decisions log and agent memory

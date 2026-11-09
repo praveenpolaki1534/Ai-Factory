@@ -490,6 +490,14 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - `code.related` returns a file's or symbol's imports, importers (symbol users first) and tests, with an optional second ring, including the attempt's own changes.
   - **Result:** agents and the planned debug-task grants (08 §B5) can see what a change touches and which tests cover it.
   - **Not in this slice:** `tsconfig` paths, call and inheritance edges, package-dependency edges from manifests (P5), and retrieval inside the context builder (14 §8 steps 3-8).
+- **Status, slice 22 of P3, "code context for attempts" (E3.3, 14 §8, 07 §5.6):**
+  - **Done:**
+    - every agent attempt's first message now carries code. The owned files come in full with their sha256, and the files the task names, mentions or fails on, plus their tests, come in L5. The files they import and the files that import them come in L4 as outlines;
+    - the query plan is deterministic (owned paths, names and paths in the task, paths in the last failure), with fixed priorities per kind of candidate and at most 40 files;
+    - the files have raw, excerpt (signature outline, named symbols in full) and pointer forms, which the ContextBuilder fits to the budget and records in the manifest;
+    - retrieval is best effort: a failure leaves the attempt with its tools.
+  - **Result:** agents start with the code they must change and its surroundings, instead of spending their first turns reading files.
+  - **Not in this slice:** full-text search over files, module summaries in L4, hub damping and recency boosts, and the query-expansion call (14 §8).
 
 ---
 
