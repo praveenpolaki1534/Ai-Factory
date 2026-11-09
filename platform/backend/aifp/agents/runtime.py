@@ -20,6 +20,11 @@
    - the loop guards (:mod:`aifp.agents.guards`, 07 §7.7): a third identical call on an unchanged
      workspace → ``repetition``; eight turns without progress → ``no_progress``; the same failing
      command three times → ``stagnation``; 45 minutes → ``attempt_timeout`` (all counted);
+   - the history (:mod:`aifp.agents.history`, 07 §5.7): over 85% of ``C_total``, old tool
+     results become stubs; still over it → ``context_full`` (the executor continues the attempt
+     from a checkpoint). ``ContextTooLarge`` from the provider rebuilds the first message at 70%
+     of the budget, or clears all but the last two tool turns, once; a second →
+     ``context_overflow`` (counted);
    - cancellation of the run → ``cancelled``.
 """
 
@@ -39,10 +44,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from aifp.agents import codecontext
 from aifp.agents.definitions import AgentDef
 from aifp.agents.guards import LoopGuard
+from aifp.agents.history import Fit, HistoryManager, clear
 from aifp.agents.playbooks import PlaybookLoader
 from aifp.agents.store import ExecutionStore
 from aifp.context import memory, writers
-from aifp.context.builder import ContextItem, build_context, memory_item
+from aifp.context.builder import ContextItem, ContextOverflow, build_context, memory_item
 from aifp.context.memory import MemoryKind
 from aifp.core.db import tenant_transaction
 from aifp.core.logging import get_logger
@@ -50,10 +56,12 @@ from aifp.core.objectstore import ObjectStore
 from aifp.llm.caching import canonical_json
 from aifp.llm.gateway import CallContext, LLMGateway
 from aifp.llm.router import CapabilityNeeds
+from aifp.llm.tokens import DEFAULT_HEURISTIC
 from aifp.llm.types import (
     BudgetDenied,
     CallLimitReached,
     ContentBlock,
+    ContextTooLarge,
     LLMError,
     LLMRequest,
     Message,
@@ -107,6 +115,7 @@ class Outcome(StrEnum):
     INFRA = "infra"
     BUDGET_DENIED = "budget_denied"
     CALL_LIMIT = "call_limit"  # the run's model-call limit (07 §7.7)
+    CONTEXT_FULL = "context_full"  # the history outgrew the budget: continue from a checkpoint
     CANCELLED = "cancelled"
 
 
@@ -202,8 +211,13 @@ def task_text(ctx: AttemptContext) -> str:
 def continuation_text(digest: dict[str, Any]) -> str:
     """What an interrupted attempt already did, so the continuation does not redo it (14 §12.2)."""
     kept = digest.get("workspace_kept", False)
+    why = (
+        "filled its context window and was checkpointed"
+        if digest.get("reason") == "context_full"
+        else "was interrupted (the worker was lost)"
+    )
     lines = [
-        "Your previous run of this attempt was interrupted (the worker was lost) after "
+        f"Your previous run of this attempt {why} after "
         f"{digest.get('model_turns', 0)} model turns. This is a continuation, not a retry.",
         "Its changes are in your worktree (commit "
         f"{str(digest.get('wip_commit') or 'none')[:12]}); continue from them instead of "
@@ -377,14 +391,21 @@ class AgentRuntime:
         if sandbox is None:
             allowed -= EXEC_TOOLS  # not even described to the model (09 SC-39)
         specs = llm_tools(allowed)
+        items = await self._context_items(ctx)
         built = build_context(
-            await self._context_items(ctx),
+            items,
             task_type=ctx.task_type,
             max_input_tokens=CONTEXT_WINDOW,
             max_tokens=MAX_OUTPUT_TOKENS,
             tools=specs,
         )
         result = AttemptResult(Outcome.FAILED, manifest=built.manifest)
+        history = HistoryManager.of(
+            int(built.manifest["budget"]["c_total"]),
+            built.system_blocks,
+            DEFAULT_HEURISTIC.tools_tokens(specs),
+        )
+        shrunk = False
         tool_ctx = ToolContext(
             workspace=self.workspace,
             worktree=ctx.worktree,
@@ -429,6 +450,19 @@ class AgentRuntime:
                 return finish(Outcome.CANCELLED, "cancelled")
             if (stop := guard.before_call()) is not None:
                 return finish(Outcome.FAILED, stop.error_class, stop.message)
+            fit = history.fit(messages)
+            if fit is Fit.CLEARED:
+                await store.event(
+                    "agent.history_cleared",
+                    {"cleared": history.cleared, "tokens_saved": history.saved_tokens},
+                )
+            elif fit is Fit.FULL:
+                return finish(
+                    Outcome.CONTEXT_FULL,
+                    "context_full",
+                    f"the conversation needs more than {history.limit} tokens after clearing "
+                    "old tool results",
+                )
             request = LLMRequest(
                 model_config_id="routed",
                 system=built.system_blocks,
@@ -460,6 +494,27 @@ class AgentRuntime:
                 return finish(Outcome.CALL_LIMIT, "cancelled", f"call_limit: {exc.message}")
             except Refused as exc:
                 return finish(Outcome.FAILED, "provider_refusal", exc.message)
+            except ContextTooLarge as exc:  # an estimate was wrong (07 §5.6): shrink once
+                if shrunk:
+                    return finish(Outcome.FAILED, "context_overflow", exc.message)
+                shrunk = True
+                if len(messages) > 1:
+                    clear(messages, keep_turns=2)
+                    continue
+                try:
+                    built = build_context(
+                        items,
+                        task_type=ctx.task_type,
+                        max_input_tokens=CONTEXT_WINDOW,
+                        max_tokens=MAX_OUTPUT_TOKENS,
+                        tools=specs,
+                        cap=int(history.c_total * 0.7),
+                    )
+                except ContextOverflow as overflow:
+                    return finish(Outcome.FAILED, "context_overflow", str(overflow))
+                result.manifest = built.manifest
+                messages = [built.first_user_message]
+                continue
             except LLMError as exc:
                 return finish(Outcome.INFRA, "provider_transient", f"{exc.code}: {exc.message}")
             result.cost_usd += answer.cost_usd

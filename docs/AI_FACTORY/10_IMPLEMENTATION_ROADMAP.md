@@ -498,6 +498,14 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - retrieval is best effort: a failure leaves the attempt with its tools.
   - **Result:** agents start with the code they must change and its surroundings, instead of spending their first turns reading files.
   - **Not in this slice:** full-text search over files, module summaries in L4, hub damping and recency boosts, and the query-expansion call (14 §8).
+- **Status, slice 23 of P3, "history management in attempts" (E3.3, 07 §5.6-5.7):**
+  - **Done:**
+    - before every model call, past 85% of the attempt's budget, tool results older than the last 6 tool turns become one-line stubs, and the model's own text and tool calls stay;
+    - when that is not enough, the execution ends `interrupted`/`context_full` and continues at once from a checkpoint (`[wip]` commit and digest) through the lost-worker continuation path. The third checkpoint in an attempt is a counted `context_overflow` failure;
+    - a provider's `ContextTooLarge` rebuilds the first message at 70% of the budget, or clears all but the last two tool turns, once;
+    - migration `0013_context_error_classes` adds both error classes.
+  - **Result:** long attempts stay inside the model's context window instead of failing on their size.
+  - **Not in this slice:** a model-written `partial` report at the checkpoint (the digest carries the work), and the +10 pp estimator margin.
 
 ---
 
@@ -508,13 +516,13 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
 | Epic | Tasks |
 |---|---|
 | **E4.1** Ingestion pipeline | Extractors: `pypdf` + `pdfplumber`, `python-docx`, `openpyxl`, CSV, Markdown, JSON/YAML, OpenAPI validation, SQL DDL parsing (`sqlglot`), images → vision description; chunking with source locations; `t1_light` metadata/classification; `security-scan.py` wrapped as a module for injection flags; exact-duplicate detection |
-| **E4.2** Requirements & unified spec | `0013_requirements_architecture`: `project_requirements`, `requirement_links`, `project_architectures`, `project_modules`; requirements analyst outputs (FR/NFR, stories, acceptance criteria, modules); cross-document findings (conflicts, duplicates, missing specs, version differences, API/DB inconsistencies); questions and assumptions; traceability matrix; `impl_status` computation from evidence |
+| **E4.2** Requirements & unified spec | `0014_requirements_architecture`: `project_requirements`, `requirement_links`, `project_architectures`, `project_modules`; requirements analyst outputs (FR/NFR, stories, acceptance criteria, modules); cross-document findings (conflicts, duplicates, missing specs, version differences, API/DB inconsistencies); questions and assumptions; traceability matrix; `impl_status` computation from evidence |
 | **E4.3** Design tasks | Architect (architecture artifact + `ARCHITECTURE.md`), database (schema, migrations, seeds, ORM: SQLAlchemy + Alembic for FastAPI; Prisma for Express/NestJS), contract-first OpenAPI, frontend API client generation from the same spec |
 | **E4.4** Stack adapters | React + Vite + TS, Next.js, FastAPI (full), Express (TS), NestJS, PostgreSQL sidecar, SQLite; app-type templates (§5.3 of 02) as a Should |
 | **E4.5** Role playbooks for generation | `uiux`, `frontend_dev`, `backend_dev`, `integrator`, `testing` (unit/API/frontend), `code_review`, `security` (basic: dependency audit, gitleaks, SAST-lite), `devops` (Dockerfile, Compose, `.env.example`, GitHub Actions), `documentation` |
 | **E4.6** Gates | `db_migration` (apply on fresh DB + downgrade one step), `frontend_start`, `build`, `api_tests`, `integration_tests` (basic), `code_review`, `security` (basic), `requirements_coverage`, `runtime` (basic health + log patterns) |
 | **E4.7** Basic preview | `preview-gateway` v0: single service, signed token, dev domain `*.preview.localhost:8200`; `preview_sessions`; start/stop; idle stop (30 min); iframe in the right panel |
-| **E4.8** Basic export | `0014_preview_export_secrets`: `export_jobs`; `git archive` of a checkpoint → gitleaks secret scan → exclusions (`.env*`, keys, internal `.ai-factory/` files) → README/`.env.example` presence check → ZIP → signed URL |
+| **E4.8** Basic export | `0015_preview_export_secrets`: `export_jobs`; `git archive` of a checkpoint → gitleaks secret scan → exclusions (`.env*`, keys, internal `.ai-factory/` files) → README/`.env.example` presence check → ZIP → signed URL |
 | **E4.9** Code index v0 | `0012_code_index` (built in P3 slice 20): `codebase_indexes`, `code_files`, `code_symbols`, `code_edges`; tree-sitter for Python, TS/JS/TSX (P3 uses `ast` and a lexical scanner); incremental by changed files; retrieval used by `ContextBuilder` |
 | **E4.10** UI | Full Mode A New Project flow; requirements & traceability view; file explorer (Monaco read-only, search, G/M indicators) + diff; cost dashboard; delivery screen (basic); pre-run cost estimate |
 | **E4.11** Add-feature on generated projects | `feature` run kind with impact analysis for projects created in Mode A (FR-MOD-09) |

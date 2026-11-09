@@ -9,7 +9,9 @@
    carries on in that worktree with a required L6 digest of what was already done. The first two
    losses of an attempt are free; the third becomes a counted ``worker_lost`` infrastructure
    retry. A stalled worker that wakes up after being replaced applies nothing (fencing on the
-   task's current execution).
+   task's current execution). **Checkpoints (07 §5.7):** an execution whose conversation
+   outgrew its budget ends ``interrupted``/``context_full`` and continues the same way at once;
+   the third time in one attempt is a counted ``context_overflow`` failure.
 2. **Record the execution:** an ``agent_executions`` row pinned to the role's definition version,
    playbook sha256 and manifest version; ``current_agent_execution_id`` on the task.
 3. **Prepare the worktree** at the run-branch head; ``base_commit`` and ``worktree_ref`` go on the
@@ -92,6 +94,7 @@ log = get_logger(__name__)
 LEASE_RENEW_S = 20.0
 FAILED_REPORT = {"partial", "blocked", "failed"}
 FREE_WORKER_LOSSES = 2  # 08 §A14: an attempt's first worker losses continue without counting
+MAX_CONTEXT_CHECKPOINTS = 2  # 07 §5.7: continuations after a full history, per attempt
 DIGEST_CALLS = 20
 DIGEST_DIFF_CHARS = 6000
 
@@ -154,8 +157,19 @@ class TaskExecutor:
         return found
 
     async def execute(
-        self, org: UUID, run_id: UUID, task_id: UUID, attempt_no: int, infra_retry: int
+        self,
+        org: UUID,
+        run_id: UUID,
+        task_id: UUID,
+        attempt_no: int,
+        infra_retry: int,
+        *,
+        checkpoint_depth: int = 0,
     ) -> Outcome | None:
+        if checkpoint_depth > MAX_CONTEXT_CHECKPOINTS + 1:
+            # The preamble ends the attempt before this; reaching it means the checkpoint was lost.
+            msg = f"task {task_id} kept filling its context without a recorded checkpoint"
+            raise RuntimeError(msg)
         definitions = load_definitions()
         async with (
             self.sessions() as session,
@@ -205,6 +219,11 @@ class TaskExecutor:
             }
             receipt = await self._receipt(session, task, attempt_no)
             lost = None if receipt is not None else await self._mark_lost(session, task, attempt_no)
+            full = (
+                None
+                if receipt is not None or lost is not None
+                else await self._checkpointed(session, task, attempt_no)
+            )
             executions = await session.scalar(
                 text("SELECT count(*) FROM agent_executions WHERE task_id = :t"), {"t": task_id}
             )
@@ -245,6 +264,28 @@ class TaskExecutor:
                     ),
                 )
                 return None
+        elif full is not None:
+            continues, checkpoints = full
+            if checkpoints > MAX_CONTEXT_CHECKPOINTS:
+                path = self.workspace.worktrees_dir(org, project_id) / f"{task_id}-a{attempt_no}"
+                if await asyncio.to_thread(path.is_dir):
+                    await self.workspace.remove_worktree(org, project_id, path)
+                message = f"the conversation filled its context {checkpoints} times in this attempt"
+                await self._outcome(
+                    org,
+                    task_id,
+                    AttemptOutcome(
+                        "failed",
+                        error_class="context_overflow",
+                        error={"message": message},
+                        fingerprint=error_fingerprint("context_overflow", message),
+                    ),
+                )
+                return Outcome.FAILED
+            resumed, continuation = await self._recover(
+                org, task_id, attempt_no, continues, snapshot
+            )
+            continuation["reason"] = "context_full"
         def_id = await self._definition_row(definition.role, definition.version, org)
         playbook = self.runtime.playbooks.render(definition.role)
         execution_id = uuid7()
@@ -350,6 +391,25 @@ class TaskExecutor:
             # replaced it (08 §A14). Nothing is applied; the worktree belongs to the continuation.
             log.warning("executor.superseded", task_id=str(task_id), execution=str(execution_id))
             return None
+        if result.outcome is Outcome.CONTEXT_FULL:
+            # 07 §5.7: keep the work and continue from a checkpoint, in the same worktree.
+            await self._finish_execution(org, execution_id, result, None)
+            async with (
+                self.sessions() as session,
+                tenant_transaction(session, user_id=None, org_id=org),
+            ):
+                await events.emit(
+                    session,
+                    organization_id=org,
+                    project_id=project_id,
+                    run_id=run_id,
+                    task_id=task_id,
+                    type="agent.interrupted",
+                    data={"agent_execution_id": str(execution_id), "reason": "context_full"},
+                )
+            return await self.execute(
+                org, run_id, task_id, attempt_no, infra_retry, checkpoint_depth=checkpoint_depth + 1
+            )
         attempt_commit = await self._apply(org, ctx, result, worktree)
         await self._finish_execution(org, execution_id, result, attempt_commit)
         await self.workspace.remove_worktree(org, project_id, worktree.path)
@@ -401,6 +461,31 @@ class TaskExecutor:
             {"t": task.id, "a": attempt_no},
         )
         return previous[0], int(losses or 0)
+
+    async def _checkpointed(
+        self, session: AsyncSession, task: ExecutionTask, attempt_no: int
+    ) -> tuple[UUID, int] | None:
+        """The task's current execution when it ended ``context_full`` in this attempt (07 §5.7),
+        with the number of such checkpoints in the attempt so far."""
+        if task.current_agent_execution_id is None:
+            return None
+        found = await session.scalar(
+            text(
+                "SELECT id FROM agent_executions WHERE id = :e AND attempt_no = :a "
+                "AND status = 'interrupted' AND error_class = 'context_full'"
+            ),
+            {"e": task.current_agent_execution_id, "a": attempt_no},
+        )
+        if found is None:
+            return None
+        checkpoints = await session.scalar(
+            text(
+                "SELECT count(*) FROM agent_executions WHERE task_id = :t AND attempt_no = :a "
+                "AND error_class = 'context_full'"
+            ),
+            {"t": task.id, "a": attempt_no},
+        )
+        return found, int(checkpoints or 0)
 
     async def _receipt(
         self, session: AsyncSession, task: ExecutionTask, attempt_no: int
@@ -1198,6 +1283,7 @@ class TaskExecutor:
             Outcome.INFRA: "failed",
             Outcome.BUDGET_DENIED: "budget_denied",
             Outcome.CALL_LIMIT: "cancelled",
+            Outcome.CONTEXT_FULL: "interrupted",
             Outcome.CANCELLED: "cancelled",
         }[result.outcome]
         async with (
@@ -1248,13 +1334,14 @@ class TaskExecutor:
                     "commit": attempt_commit,
                 },
             )
-            await session.execute(
-                text(
-                    "UPDATE execution_tasks SET current_agent_execution_id = NULL "
-                    "WHERE current_agent_execution_id = :e"
-                ),
-                {"e": execution_id},
-            )
+            if status != "interrupted":  # a checkpoint stays current until its continuation
+                await session.execute(
+                    text(
+                        "UPDATE execution_tasks SET current_agent_execution_id = NULL "
+                        "WHERE current_agent_execution_id = :e"
+                    ),
+                    {"e": execution_id},
+                )
 
 
 async def task_execute(job: Job, ctx: JobContext) -> None:

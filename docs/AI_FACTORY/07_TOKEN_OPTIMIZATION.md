@@ -305,11 +305,18 @@ The conversation inside an attempt grows with tool results. The `HistoryManager`
 
 Required owned files never go below `excerpt`. Neighbours in L4 start at `excerpt`. Manifests are stored in `agent_executions.context_manifest` by the task executor.
 
+**Since P3 slice 23:**
+- **The HistoryManager** (`aifp/agents/history.py`, §5.7 steps 3-4). Before every model call it checks the request against 85% of the attempt's `C_total`, using the builder's token heuristic.
+  - Over that limit, tool results older than the last 6 tool turns become stubs such as `[cleared: fs.read app/orders.py, 1315 tokens; call it again if you need it]`, and an `agent.history_cleared` event is emitted. The model's text, its tool calls and results under 50 tokens are kept.
+  - Still over it, the attempt ends `context_full`. The executor marks the execution `interrupted` and keeps it as the task's current execution, then continues at once with a `[wip]` commit and the 14 §12.2 digest, which says the previous run filled its context.
+  - This replaces the structured `partial` report: the digest already carries the work, so no model call is spent writing one.
+  - The third checkpoint in one attempt is a counted `context_overflow` failure.
+- **`ContextTooLarge`** (§5.6). On the first call, the first message is rebuilt at 70% of `C_total`; later in the attempt, everything but the last two tool turns is cleared. A second refusal is a counted `context_overflow` failure.
+
 **Not yet:**
 - `summary` representations (they wait for file and module summaries, 14 §5);
 - §5.5 containment and MinHash deduplication;
-- the HistoryManager (§5.7);
-- the `ContextTooLarge` rebuild (§5.6).
+- the +10 pp estimator margin on the rebuild.
 
 ## 6. Token estimation [P2]
 

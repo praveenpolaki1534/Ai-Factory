@@ -325,6 +325,12 @@ The doubles live in `platform/backend/aifp/llm/testing/`:
     - **Task and retry budgets.** They block only their task (`task_budget_exhausted`, `retry_budget_exhausted`).
   - `test_planner.py`: starting is `402` under `stop` and allowed under `pause_for_approval`, where the run waits before the planner is queued. A planner refused by the gateway waits for approval and plans after it.
   - `tests/unit/test_budget_denial.py`: when a budget is used up, the denial's fields, and giving back a refused triage round.
+- Since P3 slice 23:
+  - `tests/unit/test_history.py` pins the clearing: the last 6 tool turns kept, stubs naming the tool, its target and size, small results left alone, clearing that happens once, and the `ok`/`cleared`/`full` decisions;
+  - `tests/integration/test_history.py` covers three cases against real git and PostgreSQL:
+    - a full history checkpoints the execution, keeps a `[wip]` commit, and its continuation (told that the previous run filled its context) reports and lands;
+    - a third checkpoint fails the attempt as `context_overflow` without calling the model;
+    - a provider's `ContextTooLarge` rebuilds the first message at a smaller budget once, and a second one fails the attempt.
 - Since P3 slice 22:
   - `tests/unit/test_code_context.py` pins the query plan (names, paths, owned files and globs, failure paths), suffix matching of stack-trace paths, and the outline and pointer forms;
   - `tests/integration/test_code_context.py` checks the first model message of a scripted attempt. The owned file and its test arrive raw with the file's sha256; the file it imports and the file importing it arrive as outlines; unrelated and secret files stay out; and the stored manifest records each file's layer and form.
