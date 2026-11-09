@@ -11,10 +11,13 @@ from __future__ import annotations
 
 import ast
 import re
+from pathlib import PurePosixPath
 from typing import Any
 
 from aifp.indexing.symbols import (
     DOCSTRING_MAX,
+    Import,
+    Parsed,
     Symbol,
     clip,
     line_total,
@@ -193,14 +196,36 @@ class _Collector:
                     )
 
 
-def symbols(path: str, text: str) -> tuple[list[Symbol], str | None]:
-    """The file's symbols, or no symbols and the syntax error."""
+def imports(path: str, tree: ast.Module) -> list[Import]:
+    """Every ``import``/``from … import`` in the file (function bodies included), with relative
+    imports made absolute against the file's package."""
+    module = module_name(path)
+    package = module if PurePosixPath(path).stem == "__init__" else module.rpartition(".")[0]
+    found: set[Import] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            found.update(Import(alias.name, (), node.lineno) for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            target = node.module or ""
+            if node.level:
+                parts = package.split(".") if package else []
+                if node.level - 1 > len(parts):
+                    continue  # beyond the repository root
+                base = parts[: len(parts) - (node.level - 1)]
+                target = ".".join([*base, *([node.module] if node.module else [])])
+            if target:
+                found.add(Import(target, tuple(a.name for a in node.names), node.lineno))
+    return sorted(found, key=lambda i: (i.line, i.target, i.names))
+
+
+def parse(path: str, text: str) -> Parsed:
+    """The file's symbols and imports, or nothing and the syntax error."""
     try:
         tree = ast.parse(text, filename=path)
     except (SyntaxError, ValueError) as exc:  # ValueError: NUL bytes
         line = getattr(exc, "lineno", None)
         message = getattr(exc, "msg", None) or str(exc)
-        return [], f"line {line}: {message}" if line else message
+        return Parsed([], [], f"line {line}: {message}" if line else message)
     collector = _Collector(path, text)
     module = collector.module
     root = collector.add(
@@ -214,4 +239,4 @@ def symbols(path: str, text: str) -> tuple[list[Symbol], str | None]:
         end=line_total(collector.lines),
     )
     collector.body(tree.body, root, module, in_class=False)
-    return collector.found, None
+    return Parsed(collector.found, imports(path, tree))

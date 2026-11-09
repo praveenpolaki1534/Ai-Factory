@@ -10,8 +10,12 @@
 3. **Analysis.** Changed blobs are read from git objects (never from a worktree another task may
    be writing) and analysed in a thread (:mod:`aifp.indexing.extract`).
 4. **Write.** One transaction under the project's advisory lock: the base row must be unchanged
-   (else the update starts over), changed and deleted files are replaced, and the row moves to
-   the head with fresh stats. Readers always see an index that matches its head commit.
+   (else the update starts over); deleted files go, changed files are updated in place (so edges
+   into them stay valid) with new symbols and ``imports`` edges, and the row moves to the head
+   with fresh stats. Readers always see an index that matches its head commit.
+5. **Edges** (:mod:`aifp.indexing.graph`). Edges into a deleted file become unresolved and keep
+   their target; when files are added, unresolved project imports are resolved again. Naming
+   ``tests`` edges are recomputed for the whole index, since they depend only on paths.
 
 If the ref moved meanwhile, it goes round again (at most :data:`MAX_ROUNDS`). Freshness is not
 needed for correctness: readers overlay the difference between the index head and their worktree
@@ -35,6 +39,7 @@ from aifp.core.db import tenant_transaction
 from aifp.core.ids import uuid7
 from aifp.core.logging import get_logger
 from aifp.indexing.extract import MAX_READ_BYTES, FileFacts, analyse
+from aifp.indexing.graph import Edge, Resolver, file_edges, import_from_metadata, name_tests
 from aifp.workspace.paths import is_secret
 from aifp.workspace.service import TreeFile, WorkspaceService
 
@@ -67,7 +72,7 @@ class UpdateResult:
 class _Plan:
     full: bool
     facts: list[FileFacts]
-    removed: list[str]  # paths whose rows go (deleted, or replaced by ``facts``)
+    deleted: list[str]
 
 
 async def find(session: AsyncSession, project_id: UUID, ref: str) -> IndexRow | None:
@@ -120,7 +125,7 @@ async def update(
             index_id,
             head,
             len(plan.facts),
-            len(plan.removed) - len(plan.facts),
+            len(plan.deleted),
         )
         log.info(
             "indexing.updated",
@@ -155,7 +160,7 @@ async def _plan(
         return [_analyse(tree[p], contents) for p in targets]
 
     facts = await asyncio.to_thread(analyse_all)
-    return _Plan(full=old is None, facts=facts, removed=sorted({*deleted, *targets}))
+    return _Plan(full=old is None, facts=facts, deleted=sorted(set(deleted)))
 
 
 def _analyse(entry: TreeFile, contents: dict[str, bytes]) -> FileFacts:
@@ -198,20 +203,35 @@ async def _apply(
                     text("UPDATE codebase_indexes SET ref_name = :r WHERE id = :id"),
                     {"r": ref, "id": index_id},
                 )
-        if plan.full:
-            await session.execute(
-                text("DELETE FROM code_files WHERE index_id = :i"), {"i": index_id}
-            )
-        elif plan.removed:
-            await session.execute(
-                text("DELETE FROM code_files WHERE index_id = :i AND path = ANY(:paths)"),
-                {"i": index_id, "paths": plan.removed},
-            )
-        await _insert(session, org_id, project_id, index_id, plan.facts)
+        existing = await _clear(session, index_id, plan)
+        added = any(f.path not in existing for f in plan.facts)
+        paths = {
+            **existing,
+            **await _write_files(session, org_id, project_id, index_id, plan.facts, existing),
+        }
+        resolver = await asyncio.to_thread(Resolver, paths)
+        edges = [
+            edge
+            for fact in plan.facts
+            if fact.language and fact.imports
+            for edge in file_edges(resolver, fact.path, fact.language, fact.imports)
+        ]
+        if added and not plan.full:
+            dropped, found = await _reresolve(session, index_id, resolver)
+            if dropped:
+                await session.execute(
+                    text("DELETE FROM code_edges WHERE id = ANY(:ids)"), {"ids": dropped}
+                )
+            edges += found
+        await session.execute(
+            text("DELETE FROM code_edges WHERE index_id = :i AND kind = 'tests'"), {"i": index_id}
+        )
+        edges += name_tests(paths)
+        await _write_edges(session, org_id, project_id, index_id, edges, paths)
         last = {
             "mode": "full" if plan.full else "incremental",
             "files": len(plan.facts),
-            "removed": len(plan.removed),
+            "deleted": len(plan.deleted),
         }
         await session.execute(
             text(
@@ -230,7 +250,7 @@ async def _apply(
                       'indexed_files', count(*) FILTER (WHERE indexed),
                       'parse_errors', count(*) FILTER (WHERE parse_status = 'error'),
                       'symbols', (SELECT count(*) FROM code_symbols WHERE index_id = :i),
-                      'edges', 0,
+                      'edges', (SELECT count(*) FROM code_edges WHERE index_id = :i),
                       'duration_ms', CAST(:ms AS integer),
                       'last_update', CAST(:last AS jsonb)
                     ) FROM code_files WHERE index_id = :i
@@ -249,55 +269,93 @@ async def _apply(
     return index_id
 
 
-async def _insert(
-    session: AsyncSession, org_id: UUID, project_id: UUID, index_id: UUID, facts: list[FileFacts]
-) -> None:
-    files: list[dict[str, object]] = []
+async def _clear(session: AsyncSession, index_id: UUID, plan: _Plan) -> dict[str, UUID]:
+    """Remove what the update replaces; returns the remaining files' ids by path."""
+    if plan.full:
+        await session.execute(text("DELETE FROM code_files WHERE index_id = :i"), {"i": index_id})
+        return {}
+    rows = await session.execute(
+        text("SELECT path, id FROM code_files WHERE index_id = :i"), {"i": index_id}
+    )
+    existing: dict[str, UUID] = {row[0]: row[1] for row in rows}
+    gone = [existing.pop(p) for p in plan.deleted if p in existing]
+    if gone:
+        await session.execute(
+            text(
+                "UPDATE code_edges SET dst_file_id = NULL "
+                "WHERE index_id = :i AND dst_file_id = ANY(:ids)"
+            ),
+            {"i": index_id, "ids": gone},
+        )
+        await session.execute(text("DELETE FROM code_files WHERE id = ANY(:ids)"), {"ids": gone})
+    kept = [existing[f.path] for f in plan.facts if f.path in existing]
+    if kept:
+        await session.execute(
+            text("DELETE FROM code_symbols WHERE file_id = ANY(:ids)"), {"ids": kept}
+        )
+        await session.execute(
+            text("DELETE FROM code_edges WHERE src_file_id = ANY(:ids)"), {"ids": kept}
+        )
+    return existing
+
+
+async def _write_files(
+    session: AsyncSession,
+    org_id: UUID,
+    project_id: UUID,
+    index_id: UUID,
+    facts: list[FileFacts],
+    existing: dict[str, UUID],
+) -> dict[str, UUID]:
+    """Insert new files, update changed ones in place (incoming edges keep pointing at them),
+    and insert every analysed file's symbols. Returns the analysed files' ids."""
+    ids: dict[str, UUID] = {}
+    new: list[dict[str, object]] = []
+    changed: list[dict[str, object]] = []
     symbols: list[dict[str, object]] = []
     for fact in facts:
-        file_id = uuid7()
-        files.append(
+        file_id = existing.get(fact.path) or uuid7()
+        ids[fact.path] = file_id
+        row: dict[str, object] = {
+            "id": file_id,
+            "sha": fact.content_sha256,
+            "language": fact.language,
+            "size": fact.size_bytes,
+            "lines": fact.line_count,
+            "indexed": fact.indexed,
+            "vendored": fact.is_vendored,
+            "generated": fact.is_generated,
+            "test": fact.is_test,
+            "instruction": fact.is_instruction_file,
+            "status": fact.parse_status,
+            "public": fact.public_signature_hash,
+        }
+        if fact.path in existing:
+            changed.append(row)
+        else:
+            new.append({**row, "o": org_id, "p": project_id, "i": index_id, "path": fact.path})
+        symbol_ids = [uuid7() for _ in fact.symbols]
+        symbols.extend(
             {
-                "id": file_id,
+                "id": symbol_ids[symbol.key],
                 "o": org_id,
                 "p": project_id,
                 "i": index_id,
-                "path": fact.path,
-                "sha": fact.content_sha256,
-                "language": fact.language,
-                "size": fact.size_bytes,
-                "lines": fact.line_count,
-                "indexed": fact.indexed,
-                "vendored": fact.is_vendored,
-                "generated": fact.is_generated,
-                "test": fact.is_test,
-                "instruction": fact.is_instruction_file,
-                "status": fact.parse_status,
-                "public": fact.public_signature_hash,
+                "f": file_id,
+                "kind": symbol.kind,
+                "name": symbol.name[:300],
+                "qname": symbol.qualified_name[:1500],
+                "signature": symbol.signature,
+                "docstring": symbol.docstring,
+                "parent": None if symbol.parent is None else symbol_ids[symbol.parent],
+                "start": symbol.start_line,
+                "end": symbol.end_line,
+                "sha": symbol.content_sha256,
+                "metadata": json.dumps(symbol.metadata),
             }
+            for symbol in fact.symbols
         )
-        ids = [uuid7() for _ in fact.symbols]
-        for symbol in fact.symbols:
-            symbols.append(
-                {
-                    "id": ids[symbol.key],
-                    "o": org_id,
-                    "p": project_id,
-                    "i": index_id,
-                    "f": file_id,
-                    "kind": symbol.kind,
-                    "name": symbol.name[:300],
-                    "qname": symbol.qualified_name[:1500],
-                    "signature": symbol.signature,
-                    "docstring": symbol.docstring,
-                    "parent": None if symbol.parent is None else ids[symbol.parent],
-                    "start": symbol.start_line,
-                    "end": symbol.end_line,
-                    "sha": symbol.content_sha256,
-                    "metadata": json.dumps(symbol.metadata),
-                }
-            )
-    if files:
+    if new:
         await session.execute(
             text(
                 "INSERT INTO code_files (id, organization_id, project_id, index_id, path, "
@@ -306,7 +364,18 @@ async def _insert(
                 "VALUES (:id, :o, :p, :i, :path, :sha, :language, :size, :lines, :indexed, "
                 ":vendored, :generated, :test, :instruction, :status, :public)"
             ),
-            files,
+            new,
+        )
+    if changed:
+        await session.execute(
+            text(
+                "UPDATE code_files SET content_sha256 = :sha, language = :language, "
+                "size_bytes = :size, line_count = :lines, indexed = :indexed, "
+                "is_vendored = :vendored, is_generated = :generated, is_test = :test, "
+                "is_instruction_file = :instruction, parse_status = :status, "
+                "public_signature_hash = :public, updated_at = now() WHERE id = :id"
+            ),
+            changed,
         )
     if symbols:  # parents precede their members, so each foreign key resolves in order
         await session.execute(
@@ -318,4 +387,62 @@ async def _insert(
                 "CAST(:metadata AS jsonb))"
             ),
             symbols,
+        )
+    return ids
+
+
+async def _reresolve(
+    session: AsyncSession, index_id: UUID, resolver: Resolver
+) -> tuple[list[int], list[Edge]]:
+    """Unresolved project imports that the files now present satisfy: (rows to drop, edges)."""
+    rows = await session.execute(
+        text(
+            "SELECT e.id, s.path, e.metadata FROM code_edges e "
+            "JOIN code_files s ON s.id = e.src_file_id "
+            "WHERE e.index_id = :i AND e.kind = 'imports' AND e.dst_file_id IS NULL "
+            "AND NOT coalesce((e.metadata ->> 'external')::boolean, false)"
+        ),
+        {"i": index_id},
+    )
+    dropped: list[int] = []
+    edges: list[Edge] = []
+    for edge_id, source, metadata in rows:
+        imp, language = import_from_metadata(dict(metadata))
+        found = resolver.resolve(source, imp, language)
+        if any(e.dst is not None for e in found):
+            dropped.append(edge_id)
+            edges.extend(found)
+    return dropped, edges
+
+
+async def _write_edges(
+    session: AsyncSession,
+    org_id: UUID,
+    project_id: UUID,
+    index_id: UUID,
+    edges: list[Edge],
+    paths: dict[str, UUID],
+) -> None:
+    rows = [
+        {
+            "o": org_id,
+            "p": project_id,
+            "i": index_id,
+            "kind": edge.kind,
+            "src": paths[edge.src],
+            "dst": paths.get(edge.dst) if edge.dst is not None else None,
+            "ref": edge.ref[:1000],
+            "metadata": json.dumps(edge.metadata),
+        }
+        for edge in edges
+        if edge.src in paths
+    ]
+    if rows:
+        await session.execute(
+            text(
+                "INSERT INTO code_edges (organization_id, project_id, index_id, kind, src_file_id, "
+                "dst_file_id, dst_ref, metadata) VALUES (:o, :p, :i, :kind, :src, :dst, :ref, "
+                "CAST(:metadata AS jsonb))"
+            ),
+            rows,
         )

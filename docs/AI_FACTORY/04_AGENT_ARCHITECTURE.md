@@ -591,7 +591,13 @@ Truncation is always explicit (a `[truncated: …]` marker with a pointer), neve
   - `code.search_symbols {query, kinds?, path?, limit?}` ranks definitions by the 14 §8 `S_symbol` rules and returns their kind, qualified name, path, lines, signature and the first line of their docstring.
   - `code.get_symbol {qualified_name, path?}` returns one definition: its source lines read from the worktree (with the file's `sha256` for `fs.apply_patch`), its signature, docstring and members. Several matches return the candidates; none returns the closest names.
   - Both see the run branch's index plus the attempt's own changes, so results always match the files the agent reads. A `path` goes through the same path policy as `fs.*` (secret files are refused).
-- **Still not built:** `code.related` (it needs the dependency edges).
+- **Since P3 slice 21:** `code.related {path | qualified_name, depth?, limit?}` (`aifp/indexing/related.py`) returns a file's neighbours in the import graph:
+  - what it imports: project files with the imported names, unresolved project paths and external packages;
+  - what imports it; for a symbol, the files that import it by name come first, marked `uses_symbol`;
+  - the tests that cover it (test files that import it, and the naming convention), and for a test file what it tests;
+  - with `depth: 2`, the next ring of files, ordered by how many links lead there.
+
+  Like the other `code.*` tools, it sees the attempt's own uncommitted imports and files.
 
 ## 9. Communication
 

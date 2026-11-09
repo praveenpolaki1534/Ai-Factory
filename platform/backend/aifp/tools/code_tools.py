@@ -5,9 +5,10 @@
 - ``code.get_symbol``: one definition by qualified name: its source lines read from the
   worktree (with the file's sha256 for ``fs.apply_patch``), signature, docstring and members.
   Several matches return the candidates; none returns the closest names.
+- ``code.related``: a file's or symbol's imports, importers and tests
+  (:mod:`aifp.indexing.related`).
 
-Both see the run branch's index plus the attempt's own changes (:mod:`aifp.indexing.lookup`).
-``code.related`` arrives with the dependency edges.
+All see the run branch's index plus the attempt's own changes (:mod:`aifp.indexing.lookup`).
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from aifp.indexing import lookup
+from aifp.indexing import lookup, related
 from aifp.workspace import files
 from aifp.workspace.service import WorkspaceService, Worktree, run_branch
 
@@ -50,15 +51,17 @@ async def search_symbols(
     return out
 
 
-async def get_symbol(
+async def _one(
     sessions: async_sessionmaker[AsyncSession],
     org_id: UUID,
     v: lookup.View,
-    root: Path,
-    data: dict[str, Any],
-) -> dict[str, Any]:
-    name = data["qualified_name"]
-    matches, members = await lookup.get(sessions, org_id, v, name, data.get("path") or "")
+    name: str,
+    path: str,
+) -> lookup.Found | dict[str, Any]:
+    """The single symbol with this qualified name, or the answer to give when there is not one."""
+    matches, _ = await lookup.get(sessions, org_id, v, name, path)
+    if len(matches) == 1:
+        return matches[0]
     if not matches:
         tail = name.rsplit(".", 1)[-1]
         similar, _ = await lookup.search(sessions, org_id, v, tail, limit=5)
@@ -68,13 +71,45 @@ async def get_symbol(
             "similar": [f.brief() for f in similar],
             **v.describe(),
         }
-    if len(matches) > 1:
-        return {
-            "found": False,
-            "qualified_name": name,
-            "ambiguous": [f.brief() for f in matches],
-            "hint": "pass the path of the one you mean",
-        }
+    return {
+        "found": False,
+        "qualified_name": name,
+        "ambiguous": [f.brief() for f in matches],
+        "hint": "pass the path of the one you mean",
+    }
+
+
+async def related_to(
+    sessions: async_sessionmaker[AsyncSession],
+    org_id: UUID,
+    v: lookup.View,
+    data: dict[str, Any],
+) -> dict[str, Any]:
+    symbol = None
+    path = data.get("path") or ""
+    if data.get("qualified_name"):
+        found = await _one(sessions, org_id, v, data["qualified_name"], "")
+        if isinstance(found, dict):
+            return found
+        symbol, path = found, found.path
+    return await related.related(
+        sessions, org_id, v, path, symbol=symbol, depth=data["depth"], limit=data["limit"]
+    )
+
+
+async def get_symbol(
+    sessions: async_sessionmaker[AsyncSession],
+    org_id: UUID,
+    v: lookup.View,
+    root: Path,
+    data: dict[str, Any],
+) -> dict[str, Any]:
+    name = data["qualified_name"]
+    matches, members = await lookup.get(sessions, org_id, v, name, data.get("path") or "")
+    if len(matches) != 1:
+        answer = await _one(sessions, org_id, v, name, data.get("path") or "")
+        assert isinstance(answer, dict)
+        return answer
     match = matches[0]
     source = await asyncio.to_thread(files.read, root, match.path, match.start_line, match.end_line)
     symbol = match.brief()
@@ -109,5 +144,7 @@ async def call(
         return await search_symbols(sessions, org_id, v, data)
     if name == "code.get_symbol":
         return await get_symbol(sessions, org_id, v, worktree.path, data)
+    if name == "code.related":
+        return await related_to(sessions, org_id, v, data)
     msg = f"unknown code tool {name}"
     raise ValueError(msg)

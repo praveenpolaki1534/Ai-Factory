@@ -325,6 +325,10 @@ The doubles live in `platform/backend/aifp/llm/testing/`:
     - **Task and retry budgets.** They block only their task (`task_budget_exhausted`, `retry_budget_exhausted`).
   - `test_planner.py`: starting is `402` under `stop` and allowed under `pause_for_approval`, where the run waits before the planner is queued. A planner refused by the gateway waits for approval and plans after it.
   - `tests/unit/test_budget_denial.py`: when a budget is used up, the denial's fields, and giving back a refused triage round.
+- Since P3 slice 21:
+  - `tests/unit/test_code_graph.py` pins import extraction (Python, including relative imports; TS/JS, excluding comments and strings) and resolution: `src`-style modules, `from pkg import submodule`, extension and `index` probing, `@/` aliases, external packages, and naming-convention test links;
+  - `test_code_index.py` checks edges against real git and PostgreSQL. Edges into a changed file stay resolved; edges into a deleted file become unresolved, then resolve again when it returns;
+  - a scripted agent's `code.related` sees its new, uncommitted importer and test, symbol users, external packages and the second ring.
 - Since P3 slice 20, `tests/unit/test_code_extract.py` pins the Python and TS/JS symbols of sample files (kinds, qualified names, spans, signatures, docstrings), the literal masking, file classification and the search ranking. `tests/integration/test_code_index.py`, against real git and PostgreSQL:
   - full, unchanged and incremental index updates, and the next run taking the index over;
   - a scripted agent finding its own uncommitted class, indexed functions by kind, docstring words, and nothing for a file it deleted;

@@ -183,10 +183,14 @@ Input: every ingested `project_documents` row (PRD, SRS, BRD, specs, OpenAPI, DB
 - **Overlay** (`lookup.py`):
   - every worktree file that differs from the index head (the attempt's own edits, new and deleted files, and later merges) is hidden in the index and re-parsed from the worktree, capped at 400 code files;
   - without a usable index, the whole worktree is the overlay.
+- **Edges (P3 slice 21, `graph.py`):** file-level `imports` edges and naming-convention `tests` edges.
+  - **Python:** modules resolve by dotted name, else by the shortest indexed name ending in it (`src`-style layouts). `from pkg import sub` points at the submodule when there is one.
+  - **Scripts:** relative specifiers are probed with the usual extensions and `index` files (`./x.js` also finds `x.ts`); `@/` and `~/` are tried under the nearest `src`. Anything else is an external package.
+  - **Updates:** changed files are updated in place, so incoming edges stay valid. Edges into deleted files become unresolved; unresolved project imports are resolved again when files are added. `tests` edges are recomputed on every update.
+  - **`code.related`** (`related.py`) resolves edges over the files the attempt can see (the index minus its changed and deleted paths, plus its worktree files).
 - **Not yet:**
-  - edges and `code.related`;
+  - `tsconfig` paths, and call, inheritance and package-dependency edges;
   - module derivation, summaries and summary staleness;
-  - re-resolving unresolved edges;
   - the performance targets, which are not measured yet.
 
 ### 7.4 Embeddings (optional) [P5 opt-in, evaluated P10]
@@ -227,7 +231,7 @@ boosts: +0.5 failing-test files and stack-trace frames · +0.3 files in upstream
 
 - **Required** items (never dropped below `excerpt`): files the task must edit, the task spec with linked requirements, and the failing test output on retries.
 - **Exclusions:** files outside the project's workspace (impossible by construction), secrets files (`.env*` contents are never read; only key names from `.env.example`), files whose ingestion injection scan flagged high risk unless the task is a security review (they are then included as delimited untrusted data, 09).
-- **Implementation status (P3 slice 20):** step 2 serves `code.search_symbols` (§7 status). Scores are the `S_symbol` values: 1.0 exact qualified name, 0.85 dotted suffix (`OrderService.create`), 0.7 exact name, 0.65 the name in another case, 0.4 prefix, 0.3 part of the name, and 0.2 when every query word is in the name, signature or docstring (full-text in the index). Ties prefer non-test code and shorter qualified names. Steps 1 and 3-8 inside the context builder come later.
+- **Implementation status (P3 slice 20):** step 2 serves `code.search_symbols` (§7 status). Scores are the `S_symbol` values: 1.0 exact qualified name, 0.85 dotted suffix (`OrderService.create`), 0.7 exact name, 0.65 the name in another case, 0.4 prefix, 0.3 part of the name, and 0.2 when every query word is in the name, signature or docstring (full-text in the index). Ties prefer non-test code and shorter qualified names. Since slice 21, `code.related` serves steps 5 and 6 on demand: imports and importers one or two hops out, and tests by import and by name. Steps 1, 3, 4, 7 and 8, and all of them inside the context builder, come later.
 - **Recall check [P5]:** the golden-task harness (06 §10) records which files agents actually read with `fs.read` beyond the provided context. If that's frequent, retrieval weights are re-tuned. "Agents fetching what we failed to provide" is the recall metric.
 
 ## 9. Decisions log and agent memory

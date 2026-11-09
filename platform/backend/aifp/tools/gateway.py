@@ -50,6 +50,7 @@ from aifp.workspace.paths import (
 from aifp.workspace.service import WorkspaceService, Worktree
 
 MAX_CALLS_PER_ATTEMPT = 200
+CODE_TOOLS = frozenset({"code.search_symbols", "code.get_symbol", "code.related"})
 Control = Literal["report", "request_change", "ask"]
 _CONTROL: dict[str, Control] = {
     "task.report": "report",
@@ -232,7 +233,7 @@ class ToolGateway:
             raw = [data["path"]]
         elif tool.name == "fs.move":
             raw = [data["source"], data["destination"]]
-        elif tool.name in {"fs.list", "fs.search", "code.search_symbols", "code.get_symbol"} and (
+        elif tool.name in {"fs.list", "fs.search"} | CODE_TOOLS and (
             data.get("path") not in {None, "", "."}
         ):
             raw = [data["path"]]

@@ -482,6 +482,14 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - `code.search_symbols` and `code.get_symbol` for every role with the `@read` group. They overlay the attempt's own changes on the index, so results always match the worktree.
   - **Result:** agents find where classes, functions and types are defined, and read one definition with its members, instead of grepping file by file.
   - **Not in this slice:** `code.related` and the dependency edges, retrieval inside the context builder (14 §8 steps 3-8), tree-sitter and the P5 languages, and framework extractors.
+- **Status, slice 21 of P3, "dependency edges and `code.related`" (E3.4, 14 §7-§8):**
+  - **Done:**
+    - the extractors record imports: Python `import`/`from … import` with relative imports made absolute; TS/JS `import`/`export … from`, `require` and `import()`;
+    - index updates write file-level `imports` edges and naming-convention `tests` edges. Python modules resolve by dotted name, or by suffix in `src`-style layouts; script specifiers by path with the usual extensions, `index` files and `@/`/`~/` under the nearest `src`. Packages are marked external;
+    - changed files keep their rows, so edges into them stay valid. Edges into a deleted file become unresolved and resolve again when a matching file appears;
+    - `code.related` returns a file's or symbol's imports, importers (symbol users first) and tests, with an optional second ring, including the attempt's own changes.
+  - **Result:** agents and the planned debug-task grants (08 §B5) can see what a change touches and which tests cover it.
+  - **Not in this slice:** `tsconfig` paths, call and inheritance edges, package-dependency edges from manifests (P5), and retrieval inside the context builder (14 §8 steps 3-8).
 
 ---
 

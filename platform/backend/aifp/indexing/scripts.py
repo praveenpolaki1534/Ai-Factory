@@ -9,6 +9,10 @@
 3. Members of top-level classes are found at depth 1 inside the class: methods, accessors and
    arrow-function fields.
 
+Imports (``import … from``, ``export … from``, bare ``import '…'``, ``require(…)`` and
+``import(…)``) are read from the original text where the mask shows code, not a comment or a
+string.
+
 Spans end at the statement's ``;``, or at the end of a line where brackets are balanced and
 neither that line nor the next continues the expression. A leading ``/** … */`` comment becomes
 the docstring. Approximate by design: odd code yields missing symbols, never errors.
@@ -21,6 +25,8 @@ from typing import Any
 
 from aifp.indexing.symbols import (
     DOCSTRING_MAX,
+    Import,
+    Parsed,
     Symbol,
     clip,
     line_total,
@@ -81,6 +87,13 @@ _REGEX_WORDS = frozenset(
     }
 )
 _CONTINUES_AFTER = frozenset("=(,[{:|&?+-*.")
+_IMPORT_FROM = re.compile(
+    r"\b(?:import|export)\s+(?:type\s+)?(?P<clause>[\w$*{}\s,]*?)\s*\bfrom\s*"
+    r"(?P<q>['\"])(?P<spec>[^'\"\n]+)(?P=q)"
+)
+_IMPORT_BARE = re.compile(r"\bimport\s*(?P<q>['\"])(?P<spec>[^'\"\n]+)(?P=q)")
+_IMPORT_CALL = re.compile(r"\b(?:require|import)\s*\(\s*(?P<q>['\"])(?P<spec>[^'\"\n]+)(?P=q)\s*\)")
+_BRACES = re.compile(r"\{([^}]*)\}")
 _CONTINUES_BEFORE = frozenset(".|&?:+-=,")
 
 
@@ -451,6 +464,39 @@ class _Scanner:
             index = max(index + 1, self.line_of(stop))
 
 
-def symbols(path: str, text: str) -> tuple[list[Symbol], str | None]:
-    """The file's symbols; the scanner never fails, so the error is always None."""
-    return _Scanner(path, text).scan(), None
+def _names(clause: str) -> tuple[str, ...]:
+    """Imported names of an import clause: ``a, { b as c, type d }`` -> default, b, d."""
+    names: list[str] = []
+    braces = _BRACES.search(clause)
+    if braces is not None:
+        for item in braces.group(1).split(","):
+            words = item.split()
+            if words and words[0] == "type":
+                words = words[1:]
+            if words:
+                names.append(words[0])
+        clause = clause[: braces.start()] + clause[braces.end() :]
+    for part in (p.strip() for p in clause.split(",")):
+        if part.startswith("*"):
+            names.append("*")
+        elif re.fullmatch(_IDENT, part):
+            names.append("default")
+    return tuple(names)
+
+
+def _imports(scanner: _Scanner) -> list[Import]:
+    text, masked = scanner.text, scanner.masked
+    found: set[Import] = set()
+    for pattern in (_IMPORT_FROM, _IMPORT_BARE, _IMPORT_CALL):
+        for match in pattern.finditer(text):
+            if masked[match.start()] != text[match.start()]:
+                continue  # inside a comment or a string
+            clause = match.groupdict().get("clause") or ""
+            found.add(Import(match.group("spec"), _names(clause), scanner.line_of(match.start())))
+    return sorted(found, key=lambda i: (i.line, i.target, i.names))
+
+
+def parse(path: str, text: str) -> Parsed:
+    """The file's symbols and imports; the scanner never fails, so there is no error."""
+    scanner = _Scanner(path, text)
+    return Parsed(scanner.scan(), _imports(scanner))

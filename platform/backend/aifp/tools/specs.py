@@ -1,12 +1,12 @@
 """Tool definitions (04 §8.1): input models, side effects, permissions, limits.
 
 Implemented now: the workspace tools (``fs.*``, ``git.diff``, ``git.log``), the project-memory
-tools (``context.*``, 14 §3), symbol lookup (``code.search_symbols``, ``code.get_symbol``,
-14 §7-§8), ``exec.run`` and ``exec.logs`` (offered only on isolated sandboxes,
+tools (``context.*``, 14 §3), the code index (``code.search_symbols``, ``code.get_symbol``,
+``code.related``, 14 §7-§8), ``exec.run`` and ``exec.logs`` (offered only on isolated sandboxes,
 :data:`EXEC_TOOLS`) and the control tools (``task.report``, ``task.request_change``,
-``human.ask``) that end or redirect an attempt. ``code.related``, ``exec.start_service``,
-``exec.stop_service``, ``http.request``, ``db.query``, ``browser.check``, ``web.research`` and
-``doc.read_chunk`` arrive with the dependency-edge, container-runner and research slices.
+``human.ask``) that end or redirect an attempt. ``exec.start_service``, ``exec.stop_service``,
+``http.request``, ``db.query``, ``browser.check``, ``web.research`` and ``doc.read_chunk``
+arrive with the container-runner and research slices.
 
 Descriptions are stable text: they are part of the cached prompt prefix (07 §3.1).
 """
@@ -146,6 +146,25 @@ class GetSymbolIn(_Input):
         max_length=1024,
         description="The symbol's file, when several symbols share the qualified name.",
     )
+
+
+class RelatedIn(_Input):
+    path: str = Field(default="", max_length=1024, description="A file.")
+    qualified_name: str = Field(
+        default="",
+        max_length=1500,
+        description="Or a symbol, as code.search_symbols returns it: its file, with the files "
+        "that import the symbol by name first.",
+    )
+    depth: int = Field(default=1, ge=1, le=2, description="2 adds the next ring of files.")
+    limit: int = Field(default=30, ge=1, le=100)
+
+    @model_validator(mode="after")
+    def _one_target(self) -> RelatedIn:
+        if bool(self.path) == bool(self.qualified_name):
+            msg = "give either path or qualified_name"
+            raise ValueError(msg)
+        return self
 
 
 class ExecRunIn(_Input):
@@ -391,6 +410,15 @@ TOOLS: dict[str, ToolDef] = {
             "index.read",
             parallel_safe=True,
             max_result_bytes=40 * 1024,
+        ),
+        ToolDef(
+            "code.related",
+            "Show a file's or symbol's neighbours: what it imports (project files and packages), "
+            "what imports it, and the tests that cover it. Includes your own uncommitted changes.",
+            RelatedIn,
+            "read",
+            "index.read",
+            parallel_safe=True,
         ),
         ToolDef(
             "exec.run",

@@ -18,18 +18,18 @@ from pathlib import PurePosixPath
 from typing import Literal
 
 from aifp.indexing import pysymbols, scripts
-from aifp.indexing.symbols import Symbol, sha256
+from aifp.indexing.symbols import Import, Parsed, Symbol, sha256
 
 ParseStatus = Literal["parsed", "skipped", "error"]
-Parser = Callable[[str, str], tuple[list[Symbol], str | None]]
+Parser = Callable[[str, str], Parsed]
 
 MAX_PARSE_BYTES = 1024 * 1024  # larger files are listed but not indexed
 MAX_READ_BYTES = 4 * 1024 * 1024  # larger blobs are not read at all; their hash derives from git
 
 PARSERS: dict[str, Parser] = {
-    "python": pysymbols.symbols,
-    "typescript": scripts.symbols,
-    "javascript": scripts.symbols,
+    "python": pysymbols.parse,
+    "typescript": scripts.parse,
+    "javascript": scripts.parse,
 }
 LANGUAGES = {
     ".py": "python",
@@ -114,6 +114,7 @@ class FileFacts:
     public_signature_hash: bytes | None
     symbols: tuple[Symbol, ...] = ()
     error: str | None = None
+    imports: tuple[Import, ...] = ()
 
 
 def language_of(path: str) -> str | None:
@@ -195,6 +196,7 @@ def analyse(path: str, data: bytes | None, *, size: int = 0, blob: str = "") -> 
         status: ParseStatus = "skipped",
         found: list[Symbol] | None = None,
         error: str | None = None,
+        imports: list[Import] | None = None,
     ) -> FileFacts:
         return FileFacts(
             path=path,
@@ -213,6 +215,7 @@ def analyse(path: str, data: bytes | None, *, size: int = 0, blob: str = "") -> 
             ),
             symbols=tuple(found or ()),
             error=error,
+            imports=tuple(imports or ()),
         )
 
     if data is None:
@@ -224,13 +227,14 @@ def analyse(path: str, data: bytes | None, *, size: int = 0, blob: str = "") -> 
     parser = PARSERS.get(language or "")
     if parser is None:
         return facts(digest, len(data), _line_count(text), indexed=True)
-    found, error = parser(path, text)
+    parsed = parser(path, text)
     return facts(
         digest,
         len(data),
         _line_count(text),
         indexed=True,
-        status="error" if error is not None else "parsed",
-        found=found,
-        error=error,
+        status="error" if parsed.error is not None else "parsed",
+        found=parsed.symbols,
+        error=parsed.error,
+        imports=parsed.imports,
     )

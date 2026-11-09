@@ -1,4 +1,4 @@
-"""The symbol record shared by the extractors (14 §7.1) and small helpers they use."""
+"""The records the extractors produce (14 §7.1) and small helpers they share."""
 
 from __future__ import annotations
 
@@ -26,6 +26,27 @@ class Symbol:
     end_line: int
     content_sha256: bytes
     metadata: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class Import:
+    """One import statement's target, before resolution (:mod:`aifp.indexing.graph`).
+
+    ``target``: for Python the absolute module (relative imports already resolved against the
+    file's package); for scripts the specifier as written (``./api``, ``react``, ``@/lib/x``).
+    ``names``: the imported names; ``*`` for everything, ``default`` for a default import, empty
+    for a plain module import."""
+
+    target: str
+    names: tuple[str, ...]
+    line: int
+
+
+@dataclass(frozen=True, slots=True)
+class Parsed:
+    symbols: list[Symbol]
+    imports: list[Import]
+    error: str | None = None
 
 
 def sha256(data: bytes) -> bytes:

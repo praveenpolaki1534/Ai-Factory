@@ -306,3 +306,172 @@ async def test_agents_find_symbols_in_the_index_and_their_own_changes(world: Wor
         {"p": w.project},
     )
     assert rows[0][0] == head
+
+
+API_PY = (
+    "from app.orders import OrderService\nimport fastapi\n\n\n"
+    "def make() -> OrderService:\n    return OrderService()\n"
+)
+TEST_ORDERS = (
+    "from app.orders import OrderService\n\n\n"
+    "def test_create() -> None:\n    assert OrderService()\n"
+)
+APP_TSX = "import { fetchOrders } from './api';\nimport React from 'react';\n"
+
+
+async def edges(w: World) -> dict[tuple[str, str, str], tuple[str | None, str, bool]]:
+    rows = await owner_sql(
+        w.owner_url,
+        "SELECT e.kind, s.path, d.path, e.dst_ref, "
+        "coalesce((e.metadata ->> 'external')::boolean, false) FROM code_edges e "
+        "JOIN code_files s ON s.id = e.src_file_id LEFT JOIN code_files d ON d.id = e.dst_file_id "
+        "JOIN codebase_indexes i ON i.id = e.index_id WHERE i.project_id = :p",
+        {"p": w.project},
+    )
+    return {(r[0], r[1], r[3]): (r[2], r[3], r[4]) for r in rows}
+
+
+async def test_edges_survive_changes_and_resolve_again(world: World) -> None:  # noqa: F811
+    w = world
+    ws = ws_of(w)
+    ref = run_branch(9)
+    await commit(
+        w,
+        9,
+        {
+            "app/orders.py": ORDERS,
+            "app/api.py": API_PY,
+            "tests/test_orders.py": TEST_ORDERS,
+            "web/src/api.ts": API,
+            "web/src/App.tsx": APP_TSX,
+        },
+    )
+    await index.update(w.sessions, ws, w.org, w.project, ref)
+    found = await edges(w)
+    assert found[("imports", "app/api.py", "py:app.orders")] == (
+        "app/orders.py",
+        "py:app.orders",
+        False,
+    )
+    assert found[("imports", "app/api.py", "py:fastapi")][1:] == ("py:fastapi", True)
+    assert found[("imports", "web/src/App.tsx", "path:web/src/api.ts")][0] == "web/src/api.ts"
+    assert found[("imports", "web/src/App.tsx", "npm:react")] == (None, "npm:react", True)
+    assert found[("tests", "tests/test_orders.py", "app/orders.py")][0] == "app/orders.py"
+    stats = (
+        await owner_sql(
+            w.owner_url,
+            "SELECT stats FROM codebase_indexes WHERE project_id = :p",
+            {"p": w.project},
+        )
+    )[0][0]
+    assert stats["edges"] == len(found)
+
+    # A changed file keeps its row, so imports into it stay resolved.
+    await commit(w, 9, {"app/orders.py": ORDERS + "\n\nLIMIT = 3\n"})
+    await index.update(w.sessions, ws, w.org, w.project, ref)
+    assert (await edges(w))[("imports", "app/api.py", "py:app.orders")][0] == "app/orders.py"
+
+    # A deleted file leaves its importers' edges unresolved...
+    await commit(w, 9, {"app/orders.py": None})
+    await index.update(w.sessions, ws, w.org, w.project, ref)
+    found = await edges(w)
+    assert found[("imports", "app/api.py", "py:app.orders")] == (None, "py:app.orders", False)
+    assert ("tests", "tests/test_orders.py", "app/orders.py") not in found
+
+    # ...and they resolve again when it comes back.
+    await commit(w, 9, {"app/orders.py": ORDERS})
+    await index.update(w.sessions, ws, w.org, w.project, ref)
+    found = await edges(w)
+    assert found[("imports", "app/api.py", "py:app.orders")][0] == "app/orders.py"
+    assert found[("tests", "tests/test_orders.py", "app/orders.py")][0] == "app/orders.py"
+
+
+ITEMS_API = (
+    "from app.items import list_items\n\n\ndef items() -> list[str]:\n    return list_items()\n"
+)
+TEST_ITEMS = (
+    "from app.items import list_items\n\n\n"
+    "def test_items() -> None:\n    assert list_items() == []\n"
+)
+REPORT = (
+    "import requests\n\nfrom app.items import list_items\n\n\n"
+    "def build() -> int:\n    return len(list_items())\n"
+)
+TEST_REPORT = (
+    "from app.report import build\n\n\ndef test_build() -> None:\n    assert build() == 0\n"
+)
+
+
+async def test_agents_see_related_files_with_their_own_changes(world: World) -> None:  # noqa: F811
+    w = world
+    ws = ws_of(w)
+    run_no = (
+        await owner_sql(
+            w.owner_url, "SELECT run_no FROM execution_runs WHERE id = :r", {"r": w.run_id}
+        )
+    )[0][0]
+    ref = run_branch(run_no)
+    await commit(
+        w,
+        run_no,
+        {"app/items.py": ITEMS, "app/api.py": ITEMS_API, "tests/test_items.py": TEST_ITEMS},
+    )
+    await index.update(w.sessions, ws, w.org, w.project, ref)
+
+    await plan(w, task("report", owned_paths=["app/**", "tests/**"]))
+    w.provider.turns = [
+        [
+            ("fs.write_new", {"path": "app/report.py", "content": REPORT}),
+            ("fs.write_new", {"path": "tests/test_report.py", "content": TEST_REPORT}),
+        ],
+        [
+            ("code.related", {"path": "app/items.py"}),
+            ("code.related", {"qualified_name": "app.items.list_items"}),
+            ("code.related", {"path": "app/report.py", "depth": 2}),
+            ("code.related", {"path": "tests/test_report.py"}),
+            ("code.related", {"path": "app/nope.py"}),
+            ("code.related", {"depth": 1}),
+        ],
+        [
+            (
+                "task.report",
+                {
+                    "status": "completed",
+                    "summary": "Added the report.",
+                    "changed_files": ["app/report.py", "tests/test_report.py"],
+                },
+            )
+        ],
+    ]
+    assert await w.execute("report") is Outcome.REPORTED
+    results = await tool_results(w)
+    related = "code.related"
+
+    items = result(results, related, path="app/items.py")
+    assert [(i["path"], i.get("test", False)) for i in items["imported_by"]] == [
+        ("app/api.py", False),
+        ("app/report.py", False),  # the agent's new, uncommitted file
+        ("tests/test_items.py", True),
+    ]
+    assert items["tests"] == [{"path": "tests/test_items.py", "via": "import"}]
+    assert (items["imports"], items["external"]) == ([], [])
+
+    symbol = result(results, related, qualified_name="app.items.list_items")
+    assert symbol["target"] == {
+        "path": "app/items.py",
+        "symbol": "app.items.list_items",
+        "kind": "function",
+    }
+    assert all(i["uses_symbol"] for i in symbol["imported_by"])
+
+    report = result(results, related, path="app/report.py", depth=2)
+    assert report["imports"] == [{"path": "app/items.py", "names": ["list_items"], "line": 3}]
+    assert report["external"] == ["requests"]
+    assert report["tests"] == [{"path": "tests/test_report.py", "via": "import"}]
+    assert {n["path"] for n in report["neighbours"]} == {"app/api.py", "tests/test_items.py"}
+
+    tests_of = result(results, related, path="tests/test_report.py")
+    assert tests_of["tests_of"] == [{"path": "app/report.py", "via": "import"}]
+
+    assert result(results, related, path="app/nope.py")["found"] is False
+    assert result(results, related, depth=1)["error"] == "invalid_input"

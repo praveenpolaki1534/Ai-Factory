@@ -81,6 +81,7 @@ class View:
     overlay: dict[str, FileFacts]
     hidden: tuple[str, ...]  # index paths the worktree supersedes (changed or deleted)
     partial: bool  # more changed files than the overlay reads
+    present: tuple[str, ...] = ()  # files the worktree added or changed (every file without index)
 
     def describe(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -115,7 +116,11 @@ async def view(
     candidates = [p for p in changed if parseable(p) and not is_secret(p)]
     overlay = await asyncio.to_thread(_read_overlay, worktree.path, candidates[:MAX_OVERLAY_FILES])
     return View(
-        row, overlay, tuple(sorted({*changed, *deleted})), len(candidates) > MAX_OVERLAY_FILES
+        row,
+        overlay,
+        tuple(sorted({*changed, *deleted})),
+        len(candidates) > MAX_OVERLAY_FILES,
+        tuple(changed),
     )
 
 

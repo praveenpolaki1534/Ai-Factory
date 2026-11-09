@@ -1103,7 +1103,8 @@ CREATE INDEX ix_embeddings__project_model ON embeddings (project_id, embedding_m
 
 **Implemented in `0012` (P3 slice 20).** All five tables are tenant tables with the standard policy. Additions: `CHECK`s on the commit sha and hash lengths, `ix_code_symbols__name_trgm` (substring matches on symbol names, 14 §8 step 2) and `ix_code_symbols__parent` (members of a symbol).
 - **One rolling run index.** The run branches of a project share one `codebase_indexes` row. A run without its own row takes over the previous run's (one active run per project) and updates it from that run's head, so a new run does not rebuild.
-- **Not written yet:** `code_edges`, `embeddings`, `module_path`, the summaries and the scan columns stay empty until their extractors arrive (P3 next slices, P5).
+- **Edges (P3 slice 21):** `code_edges` holds file-level `imports` edges and naming-convention `tests` edges. Each `imports` edge keeps its import (`lang`, `target`, `names`, `line`) in `metadata`, so it can be resolved again. A changed file is updated in place, so edges into it stay valid; edges into a deleted file get `dst_file_id = NULL` and keep `dst_ref` (`py:<module>`, `path:<path>`, `npm:<package>`). `external` marks packages. Symbol-level edges (`calls`, `extends`, …) arrive with P5.
+- **Not written yet:** `embeddings`, `module_path`, the summaries and the scan columns stay empty until their extractors arrive (P4, P5).
 - **Files:** a secret file (`.env`, keys) is never read or recorded. A blob over 4 MiB is listed without being read; its `content_sha256` is derived from the git blob id instead.
 
 ### 4.6 LLM gateway [P1 providers & credentials, P2 registry, routing, ledger]
