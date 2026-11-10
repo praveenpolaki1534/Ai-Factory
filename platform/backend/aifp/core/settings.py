@@ -143,6 +143,8 @@ class Settings(BaseSettings):
     # "<key id>:<secret of 32+ characters>": signs every request to the runner (09 SC-18).
     sandbox_runner_key: SecretStr | None = None
     sandbox_image: str = "python312"  # the runner's image key for gate and task sandboxes
+    # True when the runner has the allowlisting egress proxy (08 §C8): the install gate runs.
+    sandbox_egress: bool = False
 
     # --- object store (ADR-014, 12 §8) ---
     object_store: ObjectStoreKind = ObjectStoreKind.LOCAL

@@ -68,6 +68,9 @@ class CreateSandbox(_Model):
         return relative_path(value, allow_dot=False)
 
 
+EgressProfile = Literal["npm", "pypi", "composer", "nuget", "maven", "git-import"]
+
+
 class ExecRequest(_Model):
     exec_id: UUID
     argv: list[str] = Field(min_length=1, max_length=64)
@@ -75,6 +78,8 @@ class ExecRequest(_Model):
     env: dict[str, str] = Field(default_factory=dict)
     timeout_s: int = Field(default=300, ge=1, le=3600)
     stdin: str | None = Field(default=None, max_length=65_536)
+    # Reach package registries through the allowlisting proxy, for this exec only (08 §C8).
+    egress_profile: EgressProfile | None = None
 
     @field_validator("cwd")
     @classmethod

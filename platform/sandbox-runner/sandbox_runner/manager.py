@@ -10,6 +10,10 @@ treats them as lost and opens new ones, and the reaper removes the old container
   own session and process group (``setsid``) under ``timeout``, so a timeout or a kill reaches
   every process it started. Output is kept up to 1 MiB per stream with a truncation flag. At
   most ``sandbox_max_execs`` run at once per sandbox.
+- **Egress** (08 §C8): an exec with an ``egress_profile`` gets the sandbox attached to the
+  proxy's internal network and ``HTTP(S)_PROXY`` set, for that exec only. A sandbox created
+  with no network leaves ``none`` for the duration and returns to it afterwards. The proxy
+  decides which hosts are reachable (09 SC-32); the runner never opens direct egress.
 - **Services** are detached commands in the same container, with their output in a log file and
   their exit code recorded; probes run ``curl`` inside the sandbox, so no port leaves it.
 - **The reaper** destroys sandboxes past their ``expires_at`` and containers labelled ``aifp.*``
@@ -100,6 +104,7 @@ class Sandbox:
     status: Literal["provisioning", "ready", "failed", "destroyed"] = "provisioning"
     execs: dict[UUID, ExecState] = field(default_factory=dict)
     services: dict[UUID, ServiceState] = field(default_factory=dict)
+    egress_users: int = 0  # running execs that asked for egress
 
     @property
     def name(self) -> str:
@@ -179,7 +184,26 @@ class SandboxManager:
         running = sum(1 for e in sandbox.execs.values() if e.status == "running")
         if running >= self.settings.sandbox_max_execs:
             raise Capacity("too many commands are running in this sandbox")
+        if request.egress_profile is not None:
+            if self.settings.egress_network is None:
+                raise ValueError("egress is not configured on this runner")
+            if request.egress_profile == "git-import" and sandbox.spec.kind != "import":
+                raise ValueError("the git-import profile is only for import sandboxes")
         env, dropped = filter_env(request.env, self.settings)
+        if request.egress_profile is not None:
+            proxy = (
+                self.settings.egress_git_proxy_url
+                if request.egress_profile == "git-import"
+                else self.settings.egress_proxy_url
+            )
+            env |= {
+                "HTTP_PROXY": proxy,
+                "HTTPS_PROXY": proxy,
+                "http_proxy": proxy,
+                "https_proxy": proxy,
+                "NO_PROXY": "localhost,127.0.0.1",
+                "no_proxy": "localhost,127.0.0.1",
+            }
         state = ExecState(request.exec_id, time.monotonic(), request.timeout_s, dropped_env=dropped)
         sandbox.execs[request.exec_id] = state
         state.task = asyncio.create_task(self._run_exec(sandbox, state, request, env))
@@ -191,7 +215,10 @@ class SandboxManager:
         pidfile = f"{STATE_DIR}/{state.id}.pid"
         argv = ["setsid", "-w", "sh", "-c", _EXEC, "aifp", pidfile, str(request.timeout_s)]
         done: Completed | None = None
+        egress = request.egress_profile is not None
         try:
+            if egress:
+                await self._egress_on(sandbox)
             done = await self.engine.exec(
                 sandbox.name,
                 [*argv, *request.argv],
@@ -202,6 +229,9 @@ class SandboxManager:
             )
         except (EngineError, OSError):
             done = None
+        finally:
+            if egress:
+                await self._egress_off(sandbox)
         state.duration_ms = round((time.monotonic() - state.started) * 1000)
         if done is None or done.exit_code is None:
             state.status = "lost"
@@ -217,6 +247,34 @@ class SandboxManager:
             else:
                 state.status, state.exit_code = "exited", done.exit_code
         state.done.set()
+
+    async def _egress_on(self, sandbox: Sandbox) -> None:
+        network = self.settings.egress_network or ""
+        async with self._lock:
+            sandbox.egress_users += 1
+            if sandbox.egress_users > 1:
+                return
+            try:
+                if sandbox.spec.network == "none":
+                    await self.engine.network_disconnect("none", sandbox.name)
+                await self.engine.network_connect(network, sandbox.name)
+            except EngineError:
+                sandbox.egress_users -= 1
+                raise
+
+    async def _egress_off(self, sandbox: Sandbox) -> None:
+        network = self.settings.egress_network or ""
+        async with self._lock:
+            if sandbox.egress_users == 0:
+                return
+            sandbox.egress_users -= 1
+            if sandbox.egress_users > 0 or sandbox.status == "destroyed":
+                return
+            with contextlib.suppress(EngineError):
+                await self.engine.network_disconnect(network, sandbox.name)
+            if sandbox.spec.network == "none":
+                with contextlib.suppress(EngineError):
+                    await self.engine.network_connect("none", sandbox.name)
 
     def exec_state(self, sandbox_id: UUID, exec_id: UUID) -> ExecState:
         state = self.get(sandbox_id).execs.get(exec_id)

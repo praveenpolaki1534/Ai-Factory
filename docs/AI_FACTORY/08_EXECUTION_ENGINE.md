@@ -838,7 +838,13 @@ During an active run, runtime errors on checkpoint/final sandboxes feed gate res
 - **The worker's client** (`aifp/sandbox/runner.py`): `AIFP_SANDBOX_BACKEND=runner` with `AIFP_SANDBOX_RUNNER_URL` and `AIFP_SANDBOX_RUNNER_KEY`. One sandbox per work directory, destroyed when the gate run or the attempt ends. It is the isolated backend, so agents get `exec.run` and `exec.logs` on it.
 - **Unavailability:** an unreachable runner, a 429 or a 5xx makes a gate `error` (never `fail`) and an `exec.run` tool error.
 - **Verification:** the runner's logic is tested without Docker over an in-memory engine. `tests/test_docker.py` checks the hardening on a real container (`docker inspect`), a read-only root, no network, the time limit and a service probe; it is skipped where Docker is unavailable, which includes this development machine. **It has not been run yet.**
-- **Not yet:** the egress proxy and `egress_profile` (§C8), so the `install` gate stays `not_run`; the project network's service sidecars; log streaming and the gzip archive from the runner (the worker archives `exec.run` output); admission by CPU/memory/disk; adopting sandboxes after a runner restart; `exec.start_service`/`exec.stop_service` as agent tools; previews (Part D).
+- **Since P3 slice 28, egress (§C8):**
+  - an exec may carry `egress_profile` (`npm`, `pypi`, `composer`, `nuget`, `maven`; `git-import` only in import sandboxes). For that exec the runner attaches the sandbox to the proxy's internal network (`AIFP_EGRESS_NETWORK`) and sets `HTTP(S)_PROXY`; a sandbox created with no network leaves `none` for the duration and returns to it. Callers cannot set the proxy variables themselves;
+  - the proxy is Squid with the 12 §6 configuration (`platform/deploy/egress-proxy/`): HTTPS `CONNECT` to the SC-32 registries only, private destinations denied. All profiles share the registry port for now; a per-profile host split is not built;
+  - the worker asks for egress only when `AIFP_SANDBOX_EGRESS=true`. The `install` gate then runs the adapter's install command with the adapter's profile (`pypi` for FastAPI); otherwise it stays `not_run`;
+  - the `unit_tests` gate writes its JUnit report inside the workspace by a relative path and removes it afterwards, because a container shares only the workspace with the worker;
+  - **not verified against Docker:** the network switch (`none` → proxy network → `none`) and the proxy itself have only been tested with a simulated engine.
+- **Not yet:** the project network's service sidecars; log streaming and the gzip archive from the runner (the worker archives `exec.run` output); admission by CPU/memory/disk; adopting sandboxes after a runner restart; `exec.start_service`/`exec.stop_service` as agent tools; previews (Part D).
 
 Since P3 slice 7, `exec.run` and `exec.logs` exist (04 §8.6). They are offered only on isolated sandboxes, so agents never get them on the local backend.
 

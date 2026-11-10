@@ -23,6 +23,7 @@ Every sandbox runs as uid 10001 with a read-only root filesystem, no capabilitie
 | `SANDBOX_RUNTIME` | `runsc` (gVisor, the default) or `runc`, which is refused unless `AIFP_ENV` is `local` or `ci` |
 | `SANDBOX_IMAGES` | Image key → reference (see `../sandbox-images`) |
 | `SANDBOX_MAX_*` | Caps per sandbox and per host |
+| `EGRESS_NETWORK`, `EGRESS_PROXY_URL` | The egress proxy's internal network and URL. Without the network, commands cannot ask for egress |
 
 ## Run and test
 
@@ -37,4 +38,4 @@ The `docker` tests check the hardening on a real container. They are skipped whe
 
 ## Not built yet
 
-The egress proxy for package installs (08 §C8), service sidecars on the project network, log streaming, resource-based admission and previews.
+Service sidecars on the project network, log streaming, resource-based admission and previews. Egress (08 §C8) is built but, like the hardening, has not yet run against a real Docker engine.

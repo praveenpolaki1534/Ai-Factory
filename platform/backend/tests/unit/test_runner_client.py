@@ -125,6 +125,14 @@ async def test_exec_services_and_release(tmp_path: Path) -> None:
 
     # The same work directory reuses its sandbox.
     await sandbox.exec(workdir, ["ls"])
+    # Without the proxy configured, an egress request is not forwarded; with it, it is.
+    await sandbox.exec(workdir, ["pip", "install", "x"], egress="pypi")
+    assert "egress_profile" not in runner.calls[-2][2]
+    sandbox.egress = True
+    runner.polls = 0
+    await sandbox.exec(workdir, ["pip", "install", "x"], egress="pypi")
+    posted = next(c for c in reversed(runner.calls) if c[0] == "POST" and c[1].endswith("/exec"))
+    assert posted[2]["egress_profile"] == "pypi"
     assert sum(1 for c in runner.calls if c[:2] == ("POST", "/v1/sandboxes")) == 1
 
     handle = await sandbox.start_service(workdir, "backend", ["uvicorn", "app.main:app"], port=8000)

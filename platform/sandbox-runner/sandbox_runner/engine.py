@@ -51,6 +51,10 @@ class Engine(Protocol):
 
     async def ensure_network(self, name: str) -> None: ...
 
+    async def network_connect(self, network: str, name: str) -> None: ...
+
+    async def network_disconnect(self, network: str, name: str) -> None: ...
+
     async def exec(
         self,
         name: str,
@@ -168,6 +172,16 @@ class DockerCli:
                 name,
             ]
         )
+
+    async def network_connect(self, network: str, name: str) -> None:
+        await self._control(["network", "connect", network, name])
+
+    async def network_disconnect(self, network: str, name: str) -> None:
+        done = await self._run(["network", "disconnect", "--force", network, name])
+        if done.exit_code != 0 and b"is not connected" not in done.stderr:
+            raise EngineError(
+                "docker network disconnect failed", done.stderr.decode("utf-8", "replace")
+            )
 
     async def exec(
         self,

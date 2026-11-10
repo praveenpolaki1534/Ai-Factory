@@ -22,7 +22,6 @@ from __future__ import annotations
 import asyncio
 import json
 import socket
-import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -193,7 +192,7 @@ class GateRunner:
                     "not_run",
                     reason="installs run only in an isolated sandbox with the egress proxy",
                 )
-            return await self._command(gate, ref, command, scope)
+            return await self._command(gate, ref, command, scope, egress=adapter.egress_profile)
         if gate == "compile":
             return await self._command(gate, ref, adapter.compile_cmd(), scope)
         if gate == "unit_tests":
@@ -203,7 +202,7 @@ class GateRunner:
         return GateOutcome(gate, "not_run", reason=f"the {gate} gate is not implemented yet")
 
     async def _command(
-        self, gate: str, ref: SandboxRef, argv: list[str], scope: str
+        self, gate: str, ref: SandboxRef, argv: list[str], scope: str, egress: str | None = None
     ) -> GateOutcome:
         assert self.sandboxes is not None
         exec_id, result = await self.sandboxes.exec(
@@ -213,6 +212,7 @@ class GateRunner:
             timeout_s=TIMEOUTS.get(gate, 900),
             gate_type=gate,
             gate_scope=scope,
+            egress=egress,
         )
         outcome = GateOutcome(
             gate,
@@ -231,9 +231,12 @@ class GateRunner:
 
     async def _tests(self, ref: SandboxRef, adapter: TechnologyAdapter, scope: str) -> GateOutcome:
         assert self.sandboxes is not None
-        with tempfile.TemporaryDirectory(prefix="aifp-report-") as tmp:
-            report_path = Path(tmp) / "junit.xml"
-            command = adapter.test_cmd(report_path)
+        # The report is written inside the workspace, by a relative path: the command may run in
+        # a container that shares only the workspace with this worker (08 Part C).
+        name = f".aifp-junit-{uuid7().hex}.xml"
+        report_path = ref.workdir / name
+        command = adapter.test_cmd(Path(name))
+        try:
             exec_id, result = await self.sandboxes.exec(
                 ref,
                 command.argv,
@@ -242,7 +245,9 @@ class GateRunner:
                 gate_type="unit_tests",
                 gate_scope=scope,
             )
-            report = parse_junit(report_path)
+            report = await asyncio.to_thread(parse_junit, report_path)
+        finally:
+            await asyncio.to_thread(report_path.unlink, missing_ok=True)
         outcome = GateOutcome(
             "unit_tests",
             "pass",

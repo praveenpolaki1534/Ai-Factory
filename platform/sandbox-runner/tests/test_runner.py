@@ -60,6 +60,7 @@ class FakeEngine:
         self.script: dict[str, Completed] = {}
         self.gate: asyncio.Event | None = None  # when set, execs of "block" wait for it
         self.labels: dict[str, dict[str, str]] = {}
+        self.net_ops: list[tuple[str, str]] = []
 
     async def run(self, args: list[str]) -> None:
         name = args[args.index("--name") + 1]
@@ -76,6 +77,12 @@ class FakeEngine:
 
     async def ensure_network(self, name: str) -> None:
         self.networks.append(name)
+
+    async def network_connect(self, network: str, name: str) -> None:
+        self.net_ops.append(("connect", network))
+
+    async def network_disconnect(self, network: str, name: str) -> None:
+        self.net_ops.append(("disconnect", network))
 
     async def exec(
         self,
@@ -384,3 +391,50 @@ async def test_reaper_removes_expired_and_unknown_containers() -> None:
     assert "aifp-sbx-orphan-new" in engine.labels  # another runner's live sandbox is left alone
     assert manager.get(kept.sandbox_id).status == "ready"
     assert isinstance(UUID(str(kept.sandbox_id)), UUID)
+
+
+async def test_egress_is_attached_for_one_exec_only() -> None:
+    engine = FakeEngine()
+    manager = SandboxManager(engine, settings(egress_network="aifp-egress"))
+    request = CreateSandbox.model_validate(spec())
+    await manager.create(request)
+    sid = request.sandbox_id
+
+    install = ExecRequest(
+        exec_id=uuid4(),
+        argv=["pip", "install", "-r", "requirements.txt"],
+        env={"HTTPS_PROXY": "http://evil:1"},  # a caller cannot choose the proxy
+        egress_profile="pypi",
+    )
+    state = manager.start_exec(sid, install)
+    await state.done.wait()
+    assert state.status == "exited"
+    # The sandbox leaves `none` for the proxy network during the command, then returns.
+    assert engine.net_ops == [
+        ("disconnect", "none"),
+        ("connect", "aifp-egress"),
+        ("disconnect", "aifp-egress"),
+        ("connect", "none"),
+    ]
+    env = engine.execs[-1][3]
+    assert env["HTTPS_PROXY"] == env["https_proxy"] == "http://egress-proxy:3128"
+    assert state.dropped_env == ["HTTPS_PROXY"]
+
+    # A command without a profile gets no proxy and no network change.
+    engine.net_ops.clear()
+    plain = manager.start_exec(sid, ExecRequest(exec_id=uuid4(), argv=["pytest"]))
+    await plain.done.wait()
+    assert engine.net_ops == []
+    assert "HTTPS_PROXY" not in engine.execs[-1][3]
+
+    with pytest.raises(ValueError, match="only for import sandboxes"):
+        manager.start_exec(
+            sid, ExecRequest(exec_id=uuid4(), argv=["git"], egress_profile="git-import")
+        )
+    closed = SandboxManager(FakeEngine(), settings())
+    other = CreateSandbox.model_validate(spec())
+    await closed.create(other)
+    with pytest.raises(ValueError, match="egress is not configured"):
+        closed.start_exec(
+            other.sandbox_id, ExecRequest(exec_id=uuid4(), argv=["pip"], egress_profile="pypi")
+        )

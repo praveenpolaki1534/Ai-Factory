@@ -83,7 +83,11 @@ class SandboxClient(Protocol):
         cwd: str = ".",
         env: dict[str, str] | None = None,
         timeout_s: int = 900,
-    ) -> ExecResult: ...
+        egress: str | None = None,
+    ) -> ExecResult:
+        """Run ``argv``. ``egress`` names a registry profile (``pypi``, ``npm``…) the command
+        may reach through the allowlisting proxy; backends without egress ignore it."""
+        ...
 
     async def start_service(
         self,
@@ -170,6 +174,7 @@ class LocalProcessSandbox:
         cwd: str = ".",
         env: dict[str, str] | None = None,
         timeout_s: int = 900,
+        egress: str | None = None,
     ) -> ExecResult:
         directory = workdir if cwd in {"", "."} else resolve(workdir, cwd)
         started = time.perf_counter()
@@ -265,4 +270,5 @@ def create_sandbox_client(backend: str, settings: Settings | None = None) -> San
         secret=secret,
         workspace_root=settings.workspace_root,
         image=settings.sandbox_image,
+        egress=settings.sandbox_egress,
     )

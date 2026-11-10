@@ -191,6 +191,7 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
             "sandboxes": live,
             "capacity": settings.sandbox_max_per_host,
             "images": sorted(settings.sandbox_images),
+            "egress": settings.egress_network is not None,
         }
 
     @app.post("/v1/sandboxes")

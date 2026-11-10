@@ -51,7 +51,6 @@ def sign(secret: str, timestamp: str, nonce: str, method: str, path: str, body: 
 
 class RunnerSandbox:
     isolated = True
-    egress = False  # the allowlisting egress proxy (08 §C8) is not built: no installs yet
 
     def __init__(
         self,
@@ -61,8 +60,11 @@ class RunnerSandbox:
         secret: str,
         workspace_root: str | Path,
         image: str = "python312",
+        egress: bool = False,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
+        # True when the runner has the allowlisting egress proxy (08 §C8): installs can run.
+        self.egress = egress
         self.url = url.rstrip("/")
         self.host = httpx.URL(self.url).host or "runner"
         self.key_id, self.secret = key_id, secret
@@ -147,22 +149,22 @@ class RunnerSandbox:
         cwd: str = ".",
         env: dict[str, str] | None = None,
         timeout_s: int = 900,
+        egress: str | None = None,
     ) -> ExecResult:
         sandbox_id = await self._sandbox(workdir)
         exec_id = uuid7()
         base = f"/v1/sandboxes/{sandbox_id}/exec"
         started = time.perf_counter()
-        await self._call(
-            "POST",
-            base,
-            {
-                "exec_id": str(exec_id),
-                "argv": argv,
-                "cwd": cwd or ".",
-                "env": env or {},
-                "timeout_s": timeout_s,
-            },
-        )
+        body: dict[str, Any] = {
+            "exec_id": str(exec_id),
+            "argv": argv,
+            "cwd": cwd or ".",
+            "env": env or {},
+            "timeout_s": timeout_s,
+        }
+        if egress is not None and self.egress:
+            body["egress_profile"] = egress
+        await self._call("POST", base, body)
         state: dict[str, Any] = {"status": "running"}
         while state["status"] == "running":
             if time.perf_counter() - started > timeout_s + KILL_MARGIN_S:

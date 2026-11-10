@@ -47,6 +47,7 @@ class TechnologyAdapter(Protocol):
     key: str
     health_path: str
     exec_commands: frozenset[str]  # argv[0] allowlist for agent exec.* tools (09 SC-39)
+    egress_profile: str  # the registry profile its install command needs (08 §C8)
 
     def detect(self, root: Path) -> bool: ...
 

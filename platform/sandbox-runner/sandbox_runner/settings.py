@@ -65,6 +65,11 @@ class Settings(BaseSettings):
     sandbox_max_ttl_s: int = 4 * 3600
     sandbox_max_execs: int = 4  # concurrent execs per sandbox (08 §C6)
     sandbox_apparmor: str | None = None  # e.g. "docker-default" on Ubuntu hosts with runc
+    # Egress (08 §C8, 09 SC-32): the internal network the allowlisting proxy listens on, and the
+    # proxy URLs sandboxes get for one exec. Without a network, execs cannot ask for egress.
+    egress_network: str | None = None
+    egress_proxy_url: str = "http://egress-proxy:3128"
+    egress_git_proxy_url: str = "http://egress-proxy:3129"
     docker_bin: str = "docker"
 
     @model_validator(mode="after")
