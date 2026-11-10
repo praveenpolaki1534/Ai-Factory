@@ -56,6 +56,7 @@ R, T = RunStatus, TaskStatus
 ORCHESTRATE_JOB = "run_orchestrate"
 TASK_EXECUTE_JOB = "task_execute"
 PLAN_JOB = "run_plan"
+ANALYZE_JOB = "run_analyze"
 # Run kinds whose first step is the planner (04 §10.1).
 PLANNING_KINDS = frozenset({"build", "plan", "feature", "modernize", "migrate"})
 WAKEUP_CHANNEL = "run_wakeup"

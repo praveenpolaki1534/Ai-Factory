@@ -326,7 +326,7 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - the `TechnologyAdapter` and FastAPI adapter (they come with the sandbox, E3.7);
     - plan approval, re-plan and triage;
     - `/analyze`.
-  - **Blocked here:** this development machine's Docker engine does not work (Docker Desktop returns HTTP 500), so the sandbox slice must be developed and verified where Docker or CI runners are available.
+  - **Docker:** the development machine's engine did not work when the sandbox slices were written; since it does, the runner's Docker tests (hardening and egress) have been run and pass (see 08 §C, slices 27 and 28).
 - **Status, slice 5 of P3, "sandbox interface, FastAPI adapter, gates v0" (E3.8, E3.10 adapter, E3.7 interface):**
   - **Done** (08 §B7, §C12, §E4a; 05 rev 0010):
     - the execution and quality tables;
@@ -640,6 +640,14 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - `POST /requirements/unify` runs it, and the `unify_requirements` job runs it after an extraction that added requirements;
     - `openapi.json` is regenerated (additive).
   - **Not in this slice:** model confirmation of borderline pairs (they are only counted), conflicts that are not numeric (`POST` vs `PUT`, contradicting prose), document versions (step 6), per-project precedence, and the batched question to the user.
+- **Status, slice 10 of P4, "the analyze run" (E4.2, 13 §2.9, 03 §8.1 step 4):**
+  - **Done:**
+    - `POST /analyze` creates an `analyze` run; the tick queues one `run_analyze` job and ends the run with its outcome;
+    - the job stores the prompt as a PRD document (`prompt-<n>.md`), ingests the selected documents, extracts requirements (structured and with the analyst), unifies them and records `summary.analysis`;
+    - every step is idempotent, so a retried job continues; a run with nothing analysable fails with the reason;
+    - `openapi.json` is regenerated (additive).
+  - **Verified with scripted model answers only.**
+  - **Not in this slice:** repository analysis (`include_repository` is `422`), gap analysis, suspending on a budget refusal in the middle of an analysis (the refusal is recorded per document), and `/plan` and `/execute` storing their prompt as a document.
 
 ---
 

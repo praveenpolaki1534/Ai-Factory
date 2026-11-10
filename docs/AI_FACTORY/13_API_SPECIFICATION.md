@@ -551,7 +551,12 @@ POST /api/v1/projects/{project_id}/execute
   - with a prompt or documents, end to end, with the planner as its first step;
   - with neither, from the latest completed plan run, else `422` (`loc ["body","prompt"]`, type `missing_plan_or_prompt`).
   - A run that has no completed plan is `409 invalid_state_transition`.
-- **Not yet:** storing the prompt as a project document. The prompt stays in the run's `params` until P4 ingestion. `/analyze` is not implemented yet either. (`options` and `budget_usd` arrived in P3 slice 17, below.)
+- **`/analyze` (P4 slice 10).** Body `{prompt?, document_ids?, include_repository?}`, `project:start_run`, `202 Run` with `kind: "analyze"`.
+  - Without a prompt and without a usable document it is `422` (`loc ["body","prompt"]`, type `missing_input`). `include_repository: true` is `422` (type `unsupported`) until repository analysis exists.
+  - The run stores the prompt as a document, ingests the selected documents (all when `document_ids` is null), extracts and unifies requirements, and completes. The project is `analyzing` meanwhile.
+  - The outcome is `summary.analysis`: `{status, documents, analysed, prompt_document_id, created, linked, failures: [{document_id, error}], unify, requirements, open_conflicts, ambiguities, problems}`. The event `run.analysis_ready` carries `status`, `requirements`, `open_conflicts` and `ambiguities`.
+  - It fails (`failure_reason: internal_error`, `summary.analysis.problems`) only when nothing could be analysed.
+- **Not yet:** `/plan` and `/execute` storing their prompt as a project document; it stays in the run's `params`. (`options` and `budget_usd` arrived in P3 slice 17, below.)
 - **Options and run budget (P3 slice 17).** `/execute` takes `options` and `budget_usd`; both are kept in the run's `params`.
   - `options.skip_plan_approval` skips the plan approval that applies by default (feature, modernize and migrate, 08 §A12). When the project or organization settings set `require_plan_approval: true`, it is `409 approval_required`.
   - `options.max_parallel_tasks` (1–16) caps the run's running tasks, below the project limit of 4 (08 §A6.2).

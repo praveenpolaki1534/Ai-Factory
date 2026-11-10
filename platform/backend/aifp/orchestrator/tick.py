@@ -65,6 +65,7 @@ from aifp.orchestrator.scheduler import (
     decide,
 )
 from aifp.orchestrator.service import (
+    ANALYZE_JOB,
     PLAN_JOB,
     PLANNING_KINDS,
     TASK_EXECUTE_JOB,
@@ -163,6 +164,45 @@ async def _finish(
     # Nobody needs to answer or approve anything for a finished run.
     await questions.close_for_run(session, run.id)
     await approvals.close_for_run(session, run.id)
+
+
+async def _analyze(session: AsyncSession, run: ExecutionRun, now: datetime) -> TickResult:
+    """An ``analyze`` run (13 §2.9) has no plan: one job does the work and leaves its outcome
+    in ``summary["analysis"]``; the run ends with it."""
+    outcome = (run.summary or {}).get("analysis")
+    key = f"analyze:{run.id}"
+    if outcome is None:
+        dead = await queue.dead_jobs(session, job_type=ANALYZE_JOB, keys=[key])
+        if dead:  # 08 §A14: its deliveries ran out; do not queue it again
+            outcome = {"problems": [f"The analysis job stopped: {dead[key].describe()}."]}
+    if outcome is not None:
+        problems = list(outcome.get("problems") or [])
+        if problems:
+            run.error = {"problems": problems[:20]}
+            await _finish(session, run, R.FAILED, now, "internal_error")
+        else:
+            await _finish(session, run, R.COMPLETED, now)
+        return TickResult(run.status, active=False)
+    denial = await budgets.used_up(session, run)
+    if denial is not None:  # 07 §7.6: the analyst spends from the same budgets
+        await budgets.suspend(session, run, denial, now=now)
+        return TickResult(run.status, active=False)
+    if await guards.limit_reached(session, run):
+        await guards.pause(session, run, now=now)
+        return TickResult(run.status, active=False)
+    if run.phase != "analyzing":
+        run.phase = "analyzing"
+    await queue.enqueue(
+        session,
+        job_type=ANALYZE_JOB,
+        payload={"run_id": str(run.id)},
+        organization_id=run.organization_id,
+        queue="agents",
+        dedupe_key=key,
+        priority=70,
+    )
+    await _project_status(session, run)
+    return TickResult(run.status, active=True)
 
 
 async def _cancel(
@@ -334,6 +374,8 @@ async def tick(
         done = await _pause(session, run, tasks, now)
         return TickResult(run.status, active=not done)
     if run.plan_version == 0:
+        if run.kind == "analyze":
+            return await _analyze(session, run, now)
         if run.kind in PLANNING_KINDS:
             plan_key = f"plan:{run.id}"
             dead = await queue.dead_jobs(session, job_type=PLAN_JOB, keys=[plan_key])

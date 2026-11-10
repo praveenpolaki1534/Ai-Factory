@@ -12,6 +12,8 @@ document stays ``uploaded``.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -463,3 +465,74 @@ def validate_hints(hints: list[str]) -> tuple[FieldError, ...]:
         for index, hint in enumerate(hints)
         if hint and hint not in DOC_KINDS
     )
+
+
+async def store_prompt(
+    session: AsyncSession,
+    *,
+    organization_id: UUID,
+    project_id: UUID,
+    prompt: str,
+    store: ObjectStore,
+    user_id: UUID | None = None,
+) -> UUID:
+    """Keep a run's prompt as a project document (13 §2.9), so every requirement traces to a
+    stored input: ``prompt-<n>.md``, ``doc_kind = prd``, ``metadata.origin = prompt``. The same
+    prompt is stored once; ingestion is the caller's next step."""
+    data = prompt.strip().encode("utf-8")
+    digest = hashlib.sha256(data).digest()
+    existing = await session.scalar(
+        select(ProjectDocument.id).where(
+            ProjectDocument.project_id == project_id,
+            ProjectDocument.sha256 == digest,
+            ProjectDocument.deleted_at.is_(None),
+        )
+    )
+    if existing is not None:
+        return UUID(str(existing))
+    count = await session.scalar(
+        select(func.count())
+        .select_from(ProjectDocument)
+        .where(
+            ProjectDocument.project_id == project_id,
+            ProjectDocument.metadata_["origin"].astext == "prompt",
+        )
+    )
+    document_id = uuid7()
+    key = project_key(organization_id, project_id, "documents", str(document_id), "original")
+    with tempfile.TemporaryDirectory(prefix="aifp-prompt-") as folder:
+        path = Path(folder) / "prompt.md"
+        await asyncio.to_thread(path.write_bytes, data)
+        await store.put_file(key, path, content_type="text/markdown")
+    filename = f"prompt-{int(count or 0) + 1}.md"
+    try:
+        session.add(
+            ProjectDocument(
+                id=document_id,
+                organization_id=organization_id,
+                project_id=project_id,
+                filename=filename,
+                extension="md",
+                declared_media_type="text/markdown",
+                media_type="text/markdown",
+                doc_kind="prd",
+                size_bytes=len(data),
+                sha256=digest,
+                object_key=key,
+                status="uploaded",
+                metadata_={"category": Category.DOCUMENT.value, "origin": "prompt"},
+                uploaded_by=user_id,
+            )
+        )
+        await session.flush()
+    except BaseException:
+        await store.delete(key)
+        raise
+    await emit(
+        session,
+        organization_id=organization_id,
+        project_id=project_id,
+        type="document.uploaded",
+        data={"document_id": str(document_id), "filename": filename, "size_bytes": len(data)},
+    )
+    return document_id

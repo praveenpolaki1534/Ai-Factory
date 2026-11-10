@@ -191,6 +191,12 @@ class PlanIn(RequestModel):
     document_ids: list[UUID] | None = Field(default=None, max_length=200)
 
 
+class AnalyzeIn(RequestModel):
+    prompt: str | None = Field(default=None, max_length=20_000)
+    document_ids: list[UUID] | None = Field(default=None, max_length=200)
+    include_repository: bool = False
+
+
 class ExecuteOptions(RequestModel):
     skip_plan_approval: bool = False
     max_parallel_tasks: int | None = Field(default=None, ge=1, le=16)
@@ -546,6 +552,57 @@ async def skip_task(
             },
         )
         return await _task_detail(db, task)
+
+
+@router.post(
+    "/projects/{project_id}/analyze", response_model=RunOut, status_code=status.HTTP_202_ACCEPTED
+)
+async def start_analyze(
+    project_id: UUID,
+    body: AnalyzeIn,
+    db: DbDep,
+    principal: PrincipalDep,
+    idempotency_key: IdempotencyKey = None,
+) -> RunOut:
+    """Start an ``analyze`` run: the prompt is stored as a document, the selected documents
+    (all of them when ``document_ids`` is null) are ingested, their requirements extracted and
+    unified. The outcome is the run's ``summary.analysis``."""
+    async with tenant_transaction(db, user_id=principal.user_id):
+        access = await load_access(db, user_id=principal.user_id, project_id=project_id)
+        require(access, ProjectPermission.START_RUN)
+        if body.include_repository:
+            raise field_error(
+                "include_repository", "Repository analysis is not available yet", "unsupported"
+            )
+        params = _params(body.prompt, body.document_ids)
+        if "prompt" not in params:
+            usable = await db.scalar(
+                text(
+                    "SELECT count(*) FROM project_documents WHERE project_id = :p "
+                    "AND deleted_at IS NULL AND duplicate_of_id IS NULL "
+                    "AND status NOT IN ('failed', 'rejected') "
+                    "AND (CAST(:ids AS uuid[]) IS NULL OR id = ANY(CAST(:ids AS uuid[])))"
+                ),
+                {"p": project_id, "ids": params.get("document_ids")},
+            )
+            if not usable:
+                raise field_error("prompt", "Give a prompt or upload documents", "missing_input")
+        await budgets.require_room(
+            db,
+            organization_id=access.project.organization_id,
+            project_id=project_id,
+            approval_path=True,
+        )
+        run = await service.create_run(
+            db,
+            organization_id=access.project.organization_id,
+            project_id=project_id,
+            kind="analyze",
+            params=params,
+            requested_by=principal.user_id,
+            idempotency_key=idempotency_key,
+        )
+        return await _out(db, run)
 
 
 @router.post(
