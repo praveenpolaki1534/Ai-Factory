@@ -107,3 +107,13 @@ def test_gate_result_v2_shape() -> None:
     assert result["evidence"]["exit_code"] == 1
     assert result["suggested_next"]["role"] == "debugging"
     assert GateOutcome("compile", "not_run", reason="no sandbox").result_v2()["blocking"] is False
+
+
+def test_fastapi_adapter_plans_migrations_only_with_alembic(tmp_path: Path) -> None:
+    adapter = FastAPIAdapter()
+    assert adapter.migration(tmp_path) is None
+    (tmp_path / "alembic.ini").write_text("[alembic]\n", encoding="utf-8")
+    plan = adapter.migration(tmp_path)
+    assert plan is not None
+    assert (plan.up[-2:], plan.down_one[-2:]) == (["upgrade", "head"], ["downgrade", "-1"])
+    assert (plan.env_key, plan.tool) == ("DATABASE_URL", "alembic")

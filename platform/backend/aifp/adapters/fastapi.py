@@ -4,14 +4,15 @@
 - install: ``pip install -r requirements.txt`` (only in an isolated sandbox with the egress proxy);
 - compile: ``python -m compileall -q app``;
 - tests: ``pytest`` with a JUnit report (no cache directory, so the worktree stays clean);
-- dev server: ``uvicorn app.main:app`` on 127.0.0.1; the start probe is ``GET /health``.
+- dev server: ``uvicorn app.main:app`` on 127.0.0.1; the start probe is ``GET /health``;
+- migrations: Alembic, when ``alembic.ini`` exists; its ``env.py`` reads ``DATABASE_URL``.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
 
-from aifp.adapters.base import SuiteKind, TestCommand
+from aifp.adapters.base import Migration, SuiteKind, TestCommand
 
 
 class FastAPIAdapter:
@@ -51,3 +52,11 @@ class FastAPIAdapter:
             "python", "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1",
             "--port", str(port), "--no-access-log",
         ]  # fmt: skip
+
+    def migration(self, root: Path) -> Migration | None:
+        if not (root / "alembic.ini").is_file():
+            return None
+        return Migration(
+            up=["python", "-m", "alembic", "upgrade", "head"],
+            down_one=["python", "-m", "alembic", "downgrade", "-1"],
+        )

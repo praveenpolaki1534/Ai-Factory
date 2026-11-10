@@ -574,6 +574,13 @@ Blocking defaults per mode: **B** = build, **M** = modernize/feature, **C** = mi
 
 Mode policy can tighten defaults (e.g. org setting "e2e mandatory"). Loosening a ✓ gate requires an org-admin setting and is recorded on the run.
 
+**Implementation status of `db_migration` (P4 slice 12).**
+
+- The adapter says how to migrate (`TechnologyAdapter.migration(root)`): for FastAPI, Alembic when `alembic.ini` exists, with the database URL in `DATABASE_URL`. Without migrations the gate is `not_run`.
+- The gate runs three commands, each a recorded exec: up to head, down one revision, up to head again. A step that exits non-zero fails the gate with a blocker named after the step (`db_migration-upgrade`, `-downgrade`, `-reapply`) and the tail of its output; a timeout is `error`.
+- It needs a passing `compile` and runs before `unit_tests`.
+- **The database is a new SQLite file** in the workspace, removed afterwards, so the gate also works in a sandbox without network. It therefore does not prove the migrations on PostgreSQL: dialect-specific DDL can pass here and fail there, or the reverse. A PostgreSQL service arrives with sandbox service sidecars (Part C). The schema dump diff and the Mode B/C baseline snapshot are not built.
+
 ## B3. Status computation rules (non-negotiable)
 
 1. `pass` ⇔ the command executed **and** `exit_code == 0` **and**, for test gates, the parsed report shows `tests_total ≥ 1` with `failures + errors == 0`.

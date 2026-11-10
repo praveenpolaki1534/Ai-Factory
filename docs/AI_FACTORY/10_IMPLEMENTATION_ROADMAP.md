@@ -656,6 +656,12 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - `openapi.json` is regenerated (additive).
   - **Verified with scripted model answers only.**
   - **Not in this slice:** the gates on the spec (every module maps to a requirement, a valid OpenAPI contract), a person's approval of a draft, the API contract artifact, module status changes during the build, and the `database` role's `db_design`.
+- **Status, slice 12 of P4, "the db_migration gate" (E4.6, 08 §B2):**
+  - **Done:**
+    - adapters describe their migrations; the FastAPI adapter uses Alembic when `alembic.ini` exists;
+    - the gate applies the migrations to a fresh database, takes the last one back and applies it again; a migration that cannot be reversed or re-applied fails the task attempt or the checkpoint with the command's output as evidence.
+  - **Limit:** the fresh database is SQLite, not a PostgreSQL service, until sandbox service sidecars exist.
+  - **Not in this slice:** the schema dump diff, baseline data for Modes B and C, and the other E4.6 gates (`frontend_start`, `build`, `api_tests`, `integration_tests`, `code_review`, `security`, `runtime`).
 
 ---
 

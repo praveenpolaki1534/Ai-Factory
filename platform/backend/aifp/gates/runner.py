@@ -1,4 +1,5 @@
-"""GateRunner v0 (08 §B1-B3, 10 E3.8): ``install``, ``compile``, ``unit_tests``, ``backend_start``.
+"""GateRunner (08 §B1-B3, 10 E3.8, E4.6): ``install``, ``compile``, ``db_migration``,
+``unit_tests``, ``backend_start`` and the computed ``requirements_coverage``.
 
 Status comes from evidence only (08 §B3):
 
@@ -13,8 +14,13 @@ Status comes from evidence only (08 §B3):
 
 Every executed command is a ``sandbox_execs`` row; every result is a ``quality_gate_results``
 row bound to the commit it ran on, plus ``test_runs`` / ``test_results`` for test gates. Gates
-the runner does not know yet (``db_migration``, ``frontend_start``, ``api_tests`` …) report
-``not_run`` until their slice.
+the runner does not know yet (``frontend_start``, ``api_tests`` …) report ``not_run`` until
+their slice.
+
+``db_migration`` applies the adapter's migrations to a fresh database, takes the last one back
+and applies it again, so a migration that cannot be reversed or re-applied fails the gate. The
+database is a new SQLite file inside the workspace, passed through the adapter's URL variable
+and removed afterwards; a PostgreSQL sidecar arrives with sandbox services (08 §C).
 """
 
 from __future__ import annotations
@@ -41,9 +47,16 @@ from aifp.sandbox.client import ExecResult, SandboxUnavailableError
 from aifp.sandbox.service import SandboxRef, SandboxService
 
 Status = Literal["pass", "warn", "fail", "not_run", "error"]
-ORDER = ("install", "compile", "unit_tests", "backend_start")
-NEEDS_COMPILE = frozenset({"unit_tests", "backend_start"})
-TIMEOUTS = {"install": 1200, "compile": 900, "unit_tests": 900, "backend_start": 120}
+ORDER = ("install", "compile", "db_migration", "unit_tests", "backend_start")
+NEEDS_COMPILE = frozenset({"db_migration", "unit_tests", "backend_start"})
+TIMEOUTS = {
+    "install": 1200,
+    "compile": 900,
+    "db_migration": 600,
+    "unit_tests": 900,
+    "backend_start": 120,
+}
+MIGRATION_STEPS = ("upgrade", "downgrade", "reapply")
 START_PROBE_S = 90.0
 
 
@@ -208,6 +221,8 @@ class GateRunner:
             return await self._tests(ref, adapter, scope)
         if gate == "backend_start":
             return await self._start(ref, adapter, scope)
+        if gate == "db_migration":
+            return await self._migration(ref, adapter, scope)
         return GateOutcome(gate, "not_run", reason=f"the {gate} gate is not implemented yet")
 
     async def _command(
@@ -236,6 +251,54 @@ class GateRunner:
         elif result.exit_code != 0:
             outcome.status = "fail"
             outcome.blockers = [_tail_blocker(gate, result.output_tail)]
+        return outcome
+
+    async def _migration(
+        self, ref: SandboxRef, adapter: TechnologyAdapter, scope: str
+    ) -> GateOutcome:
+        """Up to head, down one, up again on a fresh database (08 §B2)."""
+        assert self.sandboxes is not None
+        plan = await asyncio.to_thread(adapter.migration, ref.workdir)
+        if plan is None:
+            return GateOutcome("db_migration", "not_run", reason="the project has no migrations")
+        name = f".aifp-db-{uuid7().hex}.sqlite3"
+        env = {plan.env_key: f"sqlite:///./{name}"}
+        outcome = GateOutcome(
+            "db_migration",
+            "pass",
+            command=plan.up,
+            metrics={"tool": plan.tool, "database": "sqlite"},
+        )
+        duration = 0
+        try:
+            for step, argv in zip(MIGRATION_STEPS, (plan.up, plan.down_one, plan.up), strict=True):
+                exec_id, result = await self.sandboxes.exec(
+                    ref,
+                    argv,
+                    origin="gate",
+                    timeout_s=TIMEOUTS["db_migration"],
+                    gate_type="db_migration",
+                    gate_scope=scope,
+                    env=env,
+                )
+                outcome.exec_ids.append(exec_id)
+                outcome.exit_code = result.exit_code
+                duration += result.duration_ms or 0
+                if result.status != "exited":
+                    outcome.status, outcome.reason = "error", f"{step} {result.status}"
+                    break
+                if result.exit_code != 0:
+                    blocker = _tail_blocker("db_migration", result.output_tail)
+                    blocker["id"] = f"db_migration-{step}"
+                    blocker["summary"] = f"{step} failed: {blocker['summary']}"[:300]
+                    outcome.status, outcome.blockers = "fail", [blocker]
+                    outcome.command = argv
+                    break
+                outcome.metrics[step] = "ok"
+        finally:
+            for suffix in ("", "-journal", "-wal", "-shm"):
+                await asyncio.to_thread((ref.workdir / f"{name}{suffix}").unlink, missing_ok=True)
+        outcome.duration_ms = duration
         return outcome
 
     async def _tests(self, ref: SandboxRef, adapter: TechnologyAdapter, scope: str) -> GateOutcome:

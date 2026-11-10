@@ -43,6 +43,17 @@ class TestReport:
     cases: tuple[TestCase, ...] = field(default=())
 
 
+@dataclass(frozen=True, slots=True)
+class Migration:
+    """How a stack applies its database migrations (08 §B2 ``db_migration``). ``env_key`` is
+    the variable the project's migration tool reads its database URL from."""
+
+    up: list[str]
+    down_one: list[str]
+    env_key: str = "DATABASE_URL"
+    tool: str = "alembic"
+
+
 class TechnologyAdapter(Protocol):
     key: str
     health_path: str
@@ -58,6 +69,8 @@ class TechnologyAdapter(Protocol):
     def test_cmd(self, report_path: Path, scope: SuiteKind = "unit") -> TestCommand: ...
 
     def dev_cmd(self, port: int) -> list[str]: ...
+
+    def migration(self, root: Path) -> Migration | None: ...
 
 
 def parse_junit(path: Path) -> TestReport | None:
