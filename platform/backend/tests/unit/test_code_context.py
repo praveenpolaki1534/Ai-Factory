@@ -3,7 +3,7 @@ matching, and the excerpt and pointer representations of a file."""
 
 from __future__ import annotations
 
-from aifp.agents.codecontext import outline, plan_query, pointer
+from aifp.agents.codecontext import _Candidate, boost_recent, outline, plan_query, pointer
 from aifp.indexing.extract import analyse
 from aifp.indexing.mentions import match as _match
 
@@ -73,3 +73,12 @@ def test_outline_and_pointer() -> None:
     head = outline("docs/notes.md", notes, (), set()).splitlines()
     assert head[0] == "File: docs/notes.md (40 lines). First lines:"
     assert head[-1] == "[… 10 more lines]"
+
+
+def test_files_changed_in_the_run_weigh_more() -> None:
+    found = [_Candidate("app/a.py", "L5", 0.45), _Candidate("app/b.py", "L4", 0.95)]
+    boost_recent(found, {"app/a.py", "app/b.py"})
+    assert [(round(c.priority, 6), c.reasons) for c in found] == [
+        (0.55, {"recent"}),
+        (1.0, {"recent"}),  # capped
+    ]

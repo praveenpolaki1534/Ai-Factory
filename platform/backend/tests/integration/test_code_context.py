@@ -128,3 +128,35 @@ async def test_the_first_message_carries_the_task_code(world: World) -> None:  #
         "file:app/db.py": ("L4", "excerpt"),
         "file:app/api.py": ("L4", "excerpt"),
     }
+
+
+API_SRC = '"""Items API."""\n\n\ndef list_items() -> list[str]:\n    return []\n'
+
+
+async def test_a_task_sees_what_its_upstream_task_changed(world: World) -> None:  # noqa: F811
+    w = world
+    await plan(
+        w,
+        task("api", owned_paths=["app/api.py"]),
+        task("web", owned_paths=["web/**"], depends_on=["api"], spec="Build the page."),
+    )
+    w.provider.turns = [
+        [("fs.write_new", {"path": "app/api.py", "content": API_SRC})],
+        [
+            (
+                "task.report",
+                {"status": "completed", "summary": "API.", "changed_files": ["app/api.py"]},
+            )
+        ],
+    ]
+    assert await w.execute("api") is Outcome.REPORTED
+    await w.tick()  # api lands; web is dispatched
+    first_web_call = len(w.provider.requests)
+    w.provider.turns = [[("task.report", REPORT)]]
+    assert await w.execute("web") is Outcome.REPORTED
+
+    sent = blocks(first_message(w.provider.requests[first_web_call]))
+    # The upstream task's file is the web task's contract, though nothing in its spec names it.
+    repr_, body = sent["file:app/api.py"]
+    assert repr_ == "raw"
+    assert body.endswith(API_SRC)

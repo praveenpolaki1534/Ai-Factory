@@ -13,13 +13,16 @@
    files the task mentions                       0.85                       L5
    files defining a named symbol (score ≥ 0.65)  0.4 + 0.35 * ``S_symbol``  L5
    files under owned globs (at most 10)          0.45                       L5
+   files the task's upstream tasks changed       0.6                        L5
    files the targets import (one hop)            0.45                       L4
    files that import the targets (one hop)       0.35                       L4
    tests of the targets (by import or by name)   0.4                        L5
    ============================================  =========================  =====
 
-   The targets are the owned, named, mentioned and failing files. At most 40 files, by
-   priority.
+   The targets are the owned, named, mentioned and failing files; upstream files are the
+   contracts the task builds on (14 §4 L5: the API a ``backend_dev`` task wrote for a
+   ``frontend_dev`` task) and are not expanded. Files already changed in this run (``main`` to
+   the attempt's base commit) get +0.1 (``S_recent``). At most 40 files, by priority.
 3. **Representations** (07 §5.6): ``raw`` (the worktree content with its sha256, usable for
    ``fs.apply_patch``), ``excerpt`` (an outline of signatures and docstrings; matched symbols in
    full; the first lines of files without symbols), ``pointer`` (path, size, top symbols). L4
@@ -42,6 +45,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from aifp.context.builder import ContextItem, Layer
@@ -55,6 +59,8 @@ from aifp.workspace.paths import PathPolicyError, covered, is_secret, resolve
 from aifp.workspace.service import WorkspaceService, Worktree, run_branch
 
 MAX_FILES = 40
+MAX_UPSTREAM = 20
+RECENT_BOOST = 0.1
 MAX_GLOB_FILES = 10
 MAX_NAMES = 20
 MAX_OUTLINE = 120  # symbol lines per outline
@@ -156,11 +162,43 @@ class _Candidates(dict[str, _Candidate]):
             found.layer = "L5"
 
 
+def boost_recent(found: Iterable[_Candidate], recent: set[str]) -> None:
+    """``S_recent`` (14 §8): files changed earlier in this run weigh a little more."""
+    for candidate in found:
+        if candidate.path in recent:
+            candidate.priority = min(1.0, candidate.priority + RECENT_BOOST)
+            candidate.reasons.add("recent")
+
+
+async def upstream_files(
+    sessions: async_sessionmaker[AsyncSession], org_id: UUID, task_id: UUID
+) -> list[str]:
+    """The files the task's completed upstream tasks reported changing."""
+    async with sessions() as session, tenant_transaction(session, user_id=None, org_id=org_id):
+        rows = await session.execute(
+            text(
+                "SELECT t.result -> 'changed_files' FROM task_dependencies d "
+                "JOIN execution_tasks t ON t.id = d.depends_on_task_id "
+                "WHERE d.task_id = :t AND t.status = 'completed' ORDER BY t.task_key"
+            ),
+            {"t": task_id},
+        )
+        files: list[str] = []
+        for (value,) in rows:
+            listed = json.loads(value) if isinstance(value, str) else value
+            if isinstance(listed, list):
+                files += [str(f) for f in listed if isinstance(f, str)]
+    return list(dict.fromkeys(files))[:MAX_UPSTREAM]
+
+
 async def candidates(
     sessions: async_sessionmaker[AsyncSession],
     org_id: UUID,
     v: lookup.View,
     q: Query,
+    *,
+    upstream: Sequence[str] = (),
+    recent: set[str] | None = None,
 ) -> list[_Candidate]:
     """Steps 2-6 of 14 §8 (no FTS over files or summaries yet)."""
     async with sessions() as session, tenant_transaction(session, user_id=None, org_id=org_id):
@@ -211,6 +249,10 @@ async def candidates(
         for edge in name_tests(visible):
             if edge.dst in targets:
                 found.add(edge.src, "L5", 0.4, "test")
+    for path in upstream:
+        if path in visible:
+            found.add(path, "L5", 0.6, "upstream")
+    boost_recent(found.values(), recent or set())
     ranked = sorted(found.values(), key=lambda c: (not c.required, -c.priority, c.path))
     return ranked[:MAX_FILES]
 
@@ -327,10 +369,19 @@ async def code_items(
     spec: dict[str, Any],
     owned_paths: Sequence[str],
     last_error: dict[str, Any] | None,
+    task_id: UUID | None = None,
 ) -> list[ContextItem]:
     q = plan_query(title, spec, owned_paths, last_error)
     v = await lookup.view(sessions, workspace, worktree, org_id, project_id, run_branch(run_no))
-    chosen = await candidates(sessions, org_id, v, q)
+    upstream = await upstream_files(sessions, org_id, task_id) if task_id is not None else []
+    recent: set[str] = set()
+    main = await workspace.rev_parse(workspace.repo_dir(org_id, project_id), "main")
+    if main is not None and main != worktree.base_commit:
+        changed_in_run, _ = await workspace.changed_paths(
+            org_id, project_id, main, worktree.base_commit
+        )
+        recent = set(changed_in_run)
+    chosen = await candidates(sessions, org_id, v, q, upstream=upstream, recent=recent)
     changed = set(v.present) if v.index is not None else set()
     refs = {
         c.path: f"{c.path}@{'worktree' if c.path in changed else worktree.base_commit}"

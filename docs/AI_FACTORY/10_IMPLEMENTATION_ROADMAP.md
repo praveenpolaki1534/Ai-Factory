@@ -516,6 +516,13 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
   - **Result:** debugging tasks start at the failure and touch less, so their fixes conflict less with other work.
   - **Not in this slice:** grants from symbol-level edges (calls) and widening the grants when a debugging task asks for more (`task.request_change` covers that for now).
 
+- **Status, slice 26 of P3, "upstream contracts and recency in code context" (E3.3, 14 §4 L5, §8):**
+  - **Done:**
+    - an attempt's code context now includes the files its completed upstream tasks reported changing (priority 0.6, L5). A `frontend_dev` task sees the API its `backend_dev` dependency wrote, even when its spec does not name it;
+    - candidates already changed in this run (`main` to the attempt's base commit) get +0.1 (`S_recent`).
+  - **Result:** dependent tasks start from the contracts they build on.
+  - **Not in this slice:** hub damping, recency across earlier runs, full-text search over files, and module summaries (14 §8 steps 3-4).
+
 ---
 
 ### P4 — Build from scratch · W11–W14 · exit **M2 (MVP)**

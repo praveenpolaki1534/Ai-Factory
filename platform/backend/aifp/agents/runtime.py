@@ -357,6 +357,7 @@ class AgentRuntime:
                 spec=ctx.spec,
                 owned_paths=ctx.owned_paths,
                 last_error=ctx.last_error,
+                task_id=ctx.task_id,
             )
         except Exception as exc:  # retrieval must never fail the attempt
             log.warning(

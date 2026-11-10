@@ -253,6 +253,7 @@ The doubles live in `platform/backend/aifp/llm/testing/`:
     - per-project and per-organization concurrency limits;
     - the `run_orchestrate` job;
     - the runs and tasks API with its permissions.
+- Since P3 slice 26: `test_code_context.py` (unit) pins the +0.1 recency boost and its cap. `tests/integration/test_code_context.py::test_a_task_sees_what_its_upstream_task_changed` runs an `api` task, then its dependent `web` task, whose first message carries `app/api.py` in full though its spec does not mention it.
 - Since P3 slice 25:
   - `tests/unit/test_debug_grants.py` pins the suspects: blocker files, test ids and stack-trace paths, with secrets and unknown paths left out;
   - `tests/integration/test_debug_grants.py` checks the grants against real git and PostgreSQL: the named file, its imports and its naming test without an index; its importers once the index exists, within the owned paths; and the owned paths when nothing is named;

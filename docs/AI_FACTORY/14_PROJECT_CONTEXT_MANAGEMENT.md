@@ -241,6 +241,7 @@ boosts: +0.5 failing-test files and stack-trace frames · +0.3 files in upstream
     | Owned files named exactly | 1.0, required | L5 |
     | Files the last failure names | 0.9 | L5 |
     | Files the task mentions | 0.85 | L5 |
+    | Files the task's upstream tasks changed (since slice 26) | 0.6 | L5 |
     | Files defining a named symbol | 0.4 + 0.35·`S_symbol` | L5 |
     | Up to 10 files under owned globs | 0.45 | L5 |
     | Files the targets import | 0.45 | L4 |
@@ -251,7 +252,10 @@ boosts: +0.5 failing-test files and stack-trace frames · +0.3 files in upstream
   - **Step 7, representations.** Raw, excerpt and pointer forms (07 §5.6).
   - **Step 8.** The ContextBuilder budgets the candidates and records the drops.
   - **Failures.** Retrieval is best effort: a failure is logged and the attempt runs with its tools only.
-  - **Not yet:** step 3's full-text search over files and summaries; step 4's module summaries and boundary rules; hub damping, recency and upstream-artifact boosts; and the query-expansion call.
+  - **Since slice 26:**
+    - the files the task's completed upstream tasks reported changing are candidates: the contracts it builds on (§4 L5), such as the API a `backend_dev` task wrote for a `frontend_dev` task;
+    - files already changed in this run (`main` to the attempt's base commit) get +0.1, a fixed `S_recent`.
+  - **Not yet:** step 3's full-text search over files and summaries; step 4's module summaries and boundary rules; hub damping; the 0.5 recency of files changed in the last 3 runs; and the query-expansion call.
 - **Recall check [P5]:** the golden-task harness (06 §10) records which files agents actually read with `fs.read` beyond the provided context. If that's frequent, retrieval weights are re-tuned. "Agents fetching what we failed to provide" is the recall metric.
 
 ## 9. Decisions log and agent memory
