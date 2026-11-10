@@ -164,3 +164,130 @@ async def test_a_failing_test_fails_the_attempt_with_the_evidence(world: World) 
     ]
     [execution] = await owner_sql(w.owner_url, "SELECT status, error_class FROM agent_executions")
     assert tuple(execution) == ("failed", "tool_error")
+
+
+API_TEST = """import json
+import os
+import urllib.request
+
+
+def test_items_over_http() -> None:
+    base = os.environ["APP_BASE_URL"]
+    with urllib.request.urlopen(base + "/health", timeout=10) as response:
+        assert json.load(response) == {"status": "ok"}
+    with urllib.request.urlopen(base + "/items", timeout=10) as response:
+        assert json.load(response) == []
+"""
+FLOW_TEST = """import os
+
+
+def test_flow_has_no_server() -> None:
+    assert "APP_BASE_URL" not in os.environ
+"""
+BROKEN_API_TEST = """import os
+import urllib.request
+
+
+def test_missing_route() -> None:
+    urllib.request.urlopen(os.environ["APP_BASE_URL"] + "/nope", timeout=10)
+"""
+SUITE_FILES = [*FILES, "tests/api/test_api.py", "tests/integration/test_flow.py"]
+
+
+def suite_turns(api_test: str) -> list[Any]:
+    return [
+        [
+            ("fs.write_new", {"path": "app/__init__.py", "content": ""}),
+            ("fs.write_new", {"path": "app/main.py", "content": APP}),
+            ("fs.write_new", {"path": "tests/test_main.py", "content": TESTS.format(code=201)}),
+            ("fs.write_new", {"path": "tests/api/test_api.py", "content": api_test}),
+            ("fs.write_new", {"path": "tests/integration/test_flow.py", "content": FLOW_TEST}),
+        ],
+        [
+            (
+                "task.report",
+                {"status": "completed", "summary": "Suites.", "changed_files": SUITE_FILES},
+            )
+        ],
+    ]
+
+
+SUITES_TASK = task(
+    "service",
+    owned_paths=["app/**", "tests/**"],
+    gates=["compile", "unit_tests", "api_tests", "integration_tests"],
+)
+
+
+async def test_api_and_integration_suites_run_as_their_own_gates(world: World) -> None:  # noqa: F811
+    w = world
+    gates_on(w)
+    await plan(w, SUITES_TASK)
+    w.provider.turns = suite_turns(API_TEST)
+    assert await w.execute("service") is Outcome.REPORTED
+    gates = await owner_sql(
+        w.owner_url,
+        "SELECT gate_type, status, cardinality(evidence_exec_ids), "
+        "result->'metrics'->>'tests_total' FROM quality_gate_results ORDER BY created_at",
+    )
+    assert [tuple(g) for g in gates] == [
+        ("compile", "pass", 1, None),
+        ("unit_tests", "pass", 1, "2"),  # the other suites are not part of the unit run
+        ("api_tests", "pass", 2, "1"),  # the server, then the suite against it
+        ("integration_tests", "pass", 1, "1"),
+    ]
+    runs = await owner_sql(
+        w.owner_url, "SELECT suite_kind, status, tests_total FROM test_runs ORDER BY started_at"
+    )
+    assert [tuple(r) for r in runs] == [
+        ("unit", "passed", 2),
+        ("api", "passed", 1),
+        ("integration", "passed", 1),
+    ]
+    execs = await owner_sql(
+        w.owner_url,
+        "SELECT gate_type, status FROM sandbox_execs WHERE gate_type = 'api_tests' "
+        "ORDER BY started_at",
+    )
+    assert [tuple(e) for e in execs] == [
+        ("api_tests", "killed"),  # the dev server, stopped after the suite
+        ("api_tests", "exited"),
+    ]
+
+
+async def test_a_failing_api_test_fails_the_attempt(world: World) -> None:  # noqa: F811
+    w = world
+    gates_on(w)
+    await plan(w, SUITES_TASK)
+    w.provider.turns = suite_turns(BROKEN_API_TEST)
+    assert await w.execute("service") is Outcome.FAILED
+    service = await w.task("service")
+    assert service.last_error is not None
+    [gate] = service.last_error["gates"]
+    assert (gate["gate_type"], gate["status"]) == ("api_tests", "fail")
+    assert gate["blockers"][0]["id"] == "api-1"
+    assert "test_missing_route" in gate["blockers"][0]["summary"]
+
+
+async def test_a_project_without_the_suites_does_not_run_them(world: World) -> None:  # noqa: F811
+    w = world
+    gates_on(w)
+    await plan(
+        w,
+        task(
+            "service",
+            owned_paths=["app/**", "tests/**"],
+            gates=["compile", "unit_tests", "api_tests", "integration_tests"],
+        ),
+    )
+    w.provider.turns = turns(201)
+    await w.execute("service")
+    gates = await owner_sql(
+        w.owner_url,
+        "SELECT gate_type, status, result->>'reason' FROM quality_gate_results "
+        "WHERE gate_type IN ('api_tests', 'integration_tests') ORDER BY created_at",
+    )
+    assert [tuple(g) for g in gates] == [
+        ("api_tests", "not_run", "the project has no API tests"),
+        ("integration_tests", "not_run", "the project has no integration tests"),
+    ]

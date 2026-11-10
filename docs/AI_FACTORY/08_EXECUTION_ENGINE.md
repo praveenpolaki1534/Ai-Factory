@@ -574,6 +574,13 @@ Blocking defaults per mode: **B** = build, **M** = modernize/feature, **C** = mi
 
 Mode policy can tighten defaults (e.g. org setting "e2e mandatory"). Loosening a ✓ gate requires an org-admin setting and is recorded on the run.
 
+**Implementation status of `api_tests` and `integration_tests` (P4 slice 16).**
+
+- The adapter names the suites (`test_cmd(scope)`, `has_tests(root, scope)`). For FastAPI: `tests/api` and `tests/integration`; the unit suite is the rest of `tests` and no longer includes those two directories. A project without the directory reports `not_run`.
+- `api_tests`: a new database with the migrations applied (where the backend has a database service), the dev server started and healthy, then the suite with the server's address in `APP_BASE_URL`. A server that does not become healthy fails the gate with the blocker `api-start`; a failing migration with `start-migrate`. The server is stopped afterwards.
+- `integration_tests`: the suite with the migrated database and no server. "The full service composition" is the database only until other sidecars exist.
+- Both need a passing `compile`, store a `test_runs` row with their `suite_kind` and their `test_results`, and count toward requirement coverage through the same markers as unit tests.
+
 **Implementation status of `db_migration` (P4 slice 12).**
 
 - The adapter says how to migrate (`TechnologyAdapter.migration(root)`): for FastAPI, Alembic when `alembic.ini` exists, with the database URL in `DATABASE_URL`. Without migrations the gate is `not_run`.

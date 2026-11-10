@@ -125,3 +125,17 @@ def test_fastapi_adapter_plans_migrations_only_with_alembic(tmp_path: Path) -> N
 
 async def test_local_backend_has_no_database_service(tmp_path: Path) -> None:
     assert await LocalProcessSandbox().database(tmp_path) is None
+
+
+def test_fastapi_suites_are_separate_directories(tmp_path: Path) -> None:
+    adapter = FastAPIAdapter()
+    unit = adapter.test_cmd(Path("r.xml")).argv
+    assert unit[-3:] == ["tests", "--ignore=tests/api", "--ignore=tests/integration"]
+    api = adapter.test_cmd(Path("r.xml"), "api")
+    assert (api.argv[-1], api.suite_kind) == ("tests/api", "api")
+    assert adapter.test_cmd(Path("r.xml"), "integration").argv[-1] == "tests/integration"
+    assert adapter.has_tests(tmp_path, "unit")
+    assert not adapter.has_tests(tmp_path, "api")
+    (tmp_path / "tests" / "api").mkdir(parents=True)
+    assert adapter.has_tests(tmp_path, "api")
+    assert not adapter.has_tests(tmp_path, "integration")

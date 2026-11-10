@@ -1,5 +1,6 @@
 """GateRunner (08 §B1-B3, 10 E3.8, E4.6): ``install``, ``compile``, ``db_migration``,
-``unit_tests``, ``backend_start`` and the computed ``requirements_coverage``.
+``unit_tests``, ``backend_start``, ``api_tests``, ``integration_tests`` and the computed
+``requirements_coverage``.
 
 Status comes from evidence only (08 §B3):
 
@@ -28,6 +29,11 @@ Where the backend has a database service, ``unit_tests`` and ``backend_start`` e
 empty PostgreSQL database in the adapter's environment (08 §C5). ``backend_start`` applies the
 migrations to it first, as a deployment would; a failing migration fails the gate before the
 server starts.
+
+``api_tests`` runs the adapter's API suite against a started backend: migrations applied to a
+new database, the dev server healthy, and its address in ``APP_BASE_URL``. ``integration_tests``
+runs the integration suite with the migrated database and no server. A project without the suite
+reports ``not_run``.
 """
 
 from __future__ import annotations
@@ -45,23 +51,41 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from aifp.adapters import detect
-from aifp.adapters.base import TechnologyAdapter, TestReport, parse_junit
+from aifp.adapters.base import SuiteKind, TechnologyAdapter, TestReport, parse_junit
 from aifp.core.db import tenant_transaction
 from aifp.core.ids import uuid7
 from aifp.gates import markers
 from aifp.requirements import coverage
-from aifp.sandbox.client import ExecResult, SandboxUnavailableError
+from aifp.sandbox.client import ExecResult, SandboxUnavailableError, ServiceHandle
 from aifp.sandbox.service import SandboxRef, SandboxService
 
 Status = Literal["pass", "warn", "fail", "not_run", "error"]
-ORDER = ("install", "compile", "db_migration", "unit_tests", "backend_start")
-NEEDS_COMPILE = frozenset({"db_migration", "unit_tests", "backend_start"})
+ORDER = (
+    "install",
+    "compile",
+    "db_migration",
+    "unit_tests",
+    "backend_start",
+    "api_tests",
+    "integration_tests",
+)
+NEEDS_COMPILE = frozenset(
+    {"db_migration", "unit_tests", "backend_start", "api_tests", "integration_tests"}
+)
+# test gate -> the suite it runs (test_runs.suite_kind)
+SUITES: dict[str, SuiteKind] = {
+    "unit_tests": "unit",
+    "api_tests": "api",
+    "integration_tests": "integration",
+}
 TIMEOUTS = {
     "install": 1200,
     "compile": 900,
     "db_migration": 600,
     "unit_tests": 900,
     "backend_start": 120,
+    "api_tests": 900,
+    "integration_tests": 1200,
 }
 MIGRATION_STEPS = ("upgrade", "downgrade", "reapply")
 START_PROBE_S = 90.0
@@ -77,6 +101,7 @@ class GateOutcome:
     metrics: dict[str, Any] = field(default_factory=dict)
     reason: str | None = None
     report: TestReport | None = None
+    test_exec_id: UUID | None = None  # the command that produced ``report``
     command: list[str] = field(default_factory=list)
     duration_ms: int | None = None
     # test id -> requirement keys from the tests' markers (08 §B4), for unit_tests
@@ -225,7 +250,13 @@ class GateRunner:
         if gate == "compile":
             return await self._command(gate, ref, adapter.compile_cmd(), scope)
         if gate == "unit_tests":
-            return await self._tests(ref, adapter, scope)
+            return await self._tests(
+                ref, adapter, scope, "unit_tests", await self._database_env(ref, adapter)
+            )
+        if gate == "api_tests":
+            return await self._api_tests(ref, adapter, scope)
+        if gate == "integration_tests":
+            return await self._integration_tests(ref, adapter, scope)
         if gate == "backend_start":
             return await self._start(ref, adapter, scope)
         if gate == "db_migration":
@@ -318,21 +349,166 @@ class GateRunner:
         outcome.duration_ms = duration
         return outcome
 
-    async def _tests(self, ref: SandboxRef, adapter: TechnologyAdapter, scope: str) -> GateOutcome:
+    async def _migrated(
+        self, ref: SandboxRef, adapter: TechnologyAdapter, scope: str, gate: str
+    ) -> tuple[dict[str, str], list[UUID], GateOutcome | None]:
+        """A new database with the migrations applied, as a deployment would have it (08 §D):
+        its environment, the migration's exec, and the gate's outcome when the migration failed.
+        Without a database service the environment is empty and nothing runs."""
         assert self.sandboxes is not None
+        env = await self._database_env(ref, adapter)
+        plan = await asyncio.to_thread(adapter.migration, ref.workdir) if env else None
+        if plan is None:
+            return env, [], None
+        exec_id, result = await self.sandboxes.exec(
+            ref,
+            plan.up,
+            origin="gate",
+            timeout_s=TIMEOUTS["db_migration"],
+            gate_type=gate,
+            gate_scope=scope,
+            env=env,
+        )
+        if result.status == "exited" and result.exit_code == 0:
+            return env, [exec_id], None
+        failed = GateOutcome(
+            gate,
+            "fail" if result.status == "exited" else "error",
+            exec_ids=[exec_id],
+            exit_code=result.exit_code,
+            command=plan.up,
+            duration_ms=result.duration_ms,
+            metrics={"database": "postgres"},
+        )
+        if result.status == "exited":
+            blocker = _tail_blocker(gate, result.output_tail)
+            blocker["id"] = "start-migrate"
+            blocker["summary"] = f"the migrations failed: {blocker['summary']}"[:300]
+            failed.blockers = [blocker]
+        else:
+            failed.reason = f"migrations {result.status}"
+        return env, [exec_id], failed
+
+    async def _healthy(
+        self, handle: ServiceHandle, adapter: TechnologyAdapter
+    ) -> tuple[int | None, str]:
+        """Wait for the started server: its last health status and what went wrong, if anything."""
+        assert self.sandboxes is not None
+        client = self.sandboxes.client
+        started = time.perf_counter()
+        status_code: int | None = None
+        last_error = ""
+        while time.perf_counter() - started < self.probe_timeout_s:
+            exited = await client.service_exit(handle)
+            if exited is not None:
+                last_error = f"the server exited with code {exited}"
+                break
+            status_code = await client.probe(handle, adapter.health_path)
+            if status_code == 200:
+                break
+            if status_code is None:
+                last_error = "the server is not answering"
+            await asyncio.sleep(0.5)
+        return status_code, last_error
+
+    async def _integration_tests(
+        self, ref: SandboxRef, adapter: TechnologyAdapter, scope: str
+    ) -> GateOutcome:
+        gate = "integration_tests"
+        if not await asyncio.to_thread(adapter.has_tests, ref.workdir, "integration"):
+            return GateOutcome(gate, "not_run", reason="the project has no integration tests")
+        env, migrated, failed = await self._migrated(ref, adapter, scope, gate)
+        if failed is not None:
+            return failed
+        outcome = await self._tests(ref, adapter, scope, gate, env)
+        outcome.exec_ids = [*migrated, *outcome.exec_ids]
+        return outcome
+
+    async def _api_tests(
+        self, ref: SandboxRef, adapter: TechnologyAdapter, scope: str
+    ) -> GateOutcome:
+        """The API suite against a started backend and its migrated database (08 §B2)."""
+        assert self.sandboxes is not None
+        gate = "api_tests"
+        if not await asyncio.to_thread(adapter.has_tests, ref.workdir, "api"):
+            return GateOutcome(gate, "not_run", reason="the project has no API tests")
+        env, migrated, failed = await self._migrated(ref, adapter, scope, gate)
+        if failed is not None:
+            return failed
+        port = _free_port()
+        argv = adapter.dev_cmd(port)
+        server_id = await self.sandboxes.record_start(
+            ref, argv, origin="gate", timeout_s=TIMEOUTS[gate], gate_type=gate, gate_scope=scope
+        )
+        client = self.sandboxes.client
+        handle = await client.start_service(
+            ref.workdir, "backend", argv, port=port, env=env or None
+        )
+        started = time.perf_counter()
+        output = ""
+        outcome: GateOutcome | None = None
+        try:
+            status_code, last_error = await self._healthy(handle, adapter)
+            if status_code == 200:
+                suite_env = {**env, "APP_BASE_URL": f"http://127.0.0.1:{port}"}
+                outcome = await self._tests(ref, adapter, scope, gate, suite_env)
+        finally:
+            output = await client.stop_service(handle)
+            await self.sandboxes.record_end(
+                ref,
+                server_id,
+                ExecResult(
+                    status="killed",
+                    exit_code=None,
+                    stdout="",
+                    stderr=output[-8000:],
+                    duration_ms=round((time.perf_counter() - started) * 1000),
+                ),
+            )
+        if outcome is None:
+            detail = last_error or f"{adapter.health_path} answered {status_code}"
+            return GateOutcome(
+                gate,
+                "fail",
+                exec_ids=[*migrated, server_id],
+                command=argv,
+                metrics={"probe": adapter.health_path, "status_code": status_code},
+                blockers=[
+                    {
+                        "id": "api-start",
+                        "severity": "error",
+                        "summary": f"the backend did not become healthy: {detail}",
+                        "excerpt": output[-2000:],
+                    }
+                ],
+            )
+        outcome.exec_ids = [*migrated, server_id, *outcome.exec_ids]
+        return outcome
+
+    async def _tests(
+        self,
+        ref: SandboxRef,
+        adapter: TechnologyAdapter,
+        scope: str,
+        gate: str,
+        env: dict[str, str],
+    ) -> GateOutcome:
+        """Run the gate's suite with a JUnit report; ``env`` carries the database and, for the
+        API suite, the server address."""
+        assert self.sandboxes is not None
+        database = any(k != "APP_BASE_URL" for k in env)
         # The report is written inside the workspace, by a relative path: the command may run in
         # a container that shares only the workspace with this worker (08 Part C).
         name = f".aifp-junit-{uuid7().hex}.xml"
         report_path = ref.workdir / name
-        command = adapter.test_cmd(Path(name))
-        env = await self._database_env(ref, adapter)
+        command = adapter.test_cmd(Path(name), SUITES[gate])
         try:
             exec_id, result = await self.sandboxes.exec(
                 ref,
                 command.argv,
                 origin="gate",
-                timeout_s=TIMEOUTS["unit_tests"],
-                gate_type="unit_tests",
+                timeout_s=TIMEOUTS[gate],
+                gate_type=gate,
                 gate_scope=scope,
                 env=env or None,
             )
@@ -341,16 +517,17 @@ class GateRunner:
         finally:
             await asyncio.to_thread(report_path.unlink, missing_ok=True)
         outcome = GateOutcome(
-            "unit_tests",
+            gate,
             "pass",
             exec_ids=[exec_id],
             exit_code=result.exit_code,
             command=command.argv,
             duration_ms=result.duration_ms,
             report=report,
+            test_exec_id=exec_id,
         )
         outcome.metrics = {"framework": command.framework}
-        if env:
+        if database:
             outcome.metrics["database"] = "postgres"
         outcome.requirement_keys = marked
         if result.status != "exited":
@@ -368,59 +545,30 @@ class GateRunner:
                 outcome.status, outcome.reason = "not_run", "no tests were collected"
             else:
                 outcome.status = "fail"
-                outcome.blockers = [_tail_blocker("unit_tests", result.output_tail)]
+                outcome.blockers = [_tail_blocker(gate, result.output_tail)]
             return outcome
         failing = [c for c in report.cases if c.status in {"failed", "error"}]
         if result.exit_code != 0 or failing:
             outcome.status = "fail"
             outcome.blockers = [
                 {
-                    "id": f"unit-{i + 1}",
+                    "id": f"{SUITES[gate]}-{i + 1}",
                     "severity": "error",
                     "file": c.file_path,
                     "summary": f"{c.test_id} {c.status}: {(c.failure_message or '').strip()[:200]}",
                     "test_id": c.test_id,
                 }
                 for i, c in enumerate(failing[:20])
-            ] or [_tail_blocker("unit_tests", result.output_tail)]
+            ] or [_tail_blocker(gate, result.output_tail)]
         return outcome
 
     async def _start(self, ref: SandboxRef, adapter: TechnologyAdapter, scope: str) -> GateOutcome:
         assert self.sandboxes is not None
         port = _free_port()
         argv = adapter.dev_cmd(port)
-        env = await self._database_env(ref, adapter)
-        plan = await asyncio.to_thread(adapter.migration, ref.workdir) if env else None
-        migrated: list[UUID] = []
-        if plan is not None:  # the schema first, as a deployment would (08 §D)
-            migrate_id, result = await self.sandboxes.exec(
-                ref,
-                plan.up,
-                origin="gate",
-                timeout_s=TIMEOUTS["db_migration"],
-                gate_type="backend_start",
-                gate_scope=scope,
-                env=env,
-            )
-            migrated = [migrate_id]
-            if result.status != "exited" or result.exit_code != 0:
-                failed = GateOutcome(
-                    "backend_start",
-                    "fail" if result.status == "exited" else "error",
-                    exec_ids=migrated,
-                    exit_code=result.exit_code,
-                    command=plan.up,
-                    duration_ms=result.duration_ms,
-                    metrics={"database": "postgres"},
-                )
-                if result.status == "exited":
-                    blocker = _tail_blocker("backend_start", result.output_tail)
-                    blocker["id"] = "start-migrate"
-                    blocker["summary"] = f"the migrations failed: {blocker['summary']}"[:300]
-                    failed.blockers = [blocker]
-                else:
-                    failed.reason = f"migrations {result.status}"
-                return failed
+        env, migrated, failed = await self._migrated(ref, adapter, scope, "backend_start")
+        if failed is not None:
+            return failed
         exec_id = await self.sandboxes.record_start(
             ref,
             argv,
@@ -437,17 +585,7 @@ class GateRunner:
         status_code: int | None = None
         last_error = ""
         try:
-            while time.perf_counter() - started < self.probe_timeout_s:
-                exited = await client.service_exit(handle)
-                if exited is not None:
-                    last_error = f"the server exited with code {exited}"
-                    break
-                status_code = await client.probe(handle, adapter.health_path)
-                if status_code == 200:
-                    break
-                if status_code is None:
-                    last_error = "the server is not answering"
-                await asyncio.sleep(0.5)
+            status_code, last_error = await self._healthy(handle, adapter)
         finally:
             output = await client.stop_service(handle)
         duration = round((time.perf_counter() - started) * 1000)
@@ -525,7 +663,7 @@ class GateRunner:
         ):
             test_run_id = None
             report = outcome.report
-            if outcome.gate_type == "unit_tests" and outcome.exec_ids:
+            if outcome.gate_type in SUITES and outcome.test_exec_id is not None:
                 test_run_id = uuid7()
                 await session.execute(
                     text(
@@ -533,7 +671,7 @@ class GateRunner:
                         "exec_id, suite_kind, framework, command, commit_sha, status, exit_code, "
                         "tests_total, tests_passed, tests_failed, tests_skipped, tests_errored, "
                         "duration_ms, started_at, completed_at) VALUES (:id, :org, :project, :run, "
-                        ":task, :exec, 'unit', :framework, :command, :sha, :status, :code, :total, "
+                        ":task, :exec, :suite, :framework, :command, :sha, :status, :code, :total, "
                         ":passed, :failed, :skipped, :errored, :ms, now(), now())"
                     ),
                     {
@@ -542,7 +680,8 @@ class GateRunner:
                         "project": project,
                         "run": run_id,
                         "task": task_id,
-                        "exec": outcome.exec_ids[0],
+                        "exec": outcome.test_exec_id,
+                        "suite": SUITES[outcome.gate_type],
                         "framework": outcome.metrics.get("framework", "pytest"),
                         "command": outcome.command,
                         "sha": commit_sha,

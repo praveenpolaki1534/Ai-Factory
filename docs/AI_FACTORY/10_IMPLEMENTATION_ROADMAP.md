@@ -678,6 +678,14 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
 - **Status, slice 15 of P4, "gates through a live runner" (E4.4, E4.12):**
   - **Done:** `tests/integration/test_gates_on_runner.py` (marker `docker`) starts the sandbox-runner from its own virtualenv and runs a task whose `compile`, `db_migration`, `unit_tests` and `backend_start` gates execute in a hardened container against the PostgreSQL sidecar: PostgreSQL-only DDL up, down and up again, a test on its own empty database, and a server that answers `/health` from the migrated schema. Afterwards no container is left.
   - **It passes on Docker 29.6 with `runc`.** It is skipped without Docker, the images or the runner's virtualenv, so CI needs those to keep it running. gVisor is still untried.
+- **Status, slice 16 of P4, "API and integration test gates" (E4.6):**
+  - **Done:**
+    - `api_tests` runs the API suite against a started backend with its migrated database, with the server's address in `APP_BASE_URL`;
+    - `integration_tests` runs the integration suite with the migrated database;
+    - the FastAPI adapter keeps the suites in `tests/api` and `tests/integration`, and the unit suite no longer runs them.
+    - the `testing`, `backend_dev` and `database` playbooks tell agents what these gates expect: the suite directories, `APP_BASE_URL`, `DATABASE_URL`, `/health`, requirement markers and reversible Alembic migrations.
+  - **Verified** on the local backend and, for `api_tests`, in a real container through the live runner.
+  - **Not in this slice:** `frontend_start` and `build` (they need the Node adapter), `code_review`, `security`, `runtime`, `e2e_tests` and `regression_tests`.
 
 ---
 

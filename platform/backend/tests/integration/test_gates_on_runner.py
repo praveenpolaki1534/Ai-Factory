@@ -101,6 +101,16 @@ def test_runs_on_its_own_empty_postgres() -> None:
     assert tables == 0
 """
 
+API_TEST = """import os
+
+import httpx
+
+
+def test_health_over_http() -> None:
+    answer = httpx.get(os.environ["APP_BASE_URL"] + "/health", timeout=10)
+    assert answer.json() == {"status": "ok", "items": 0}
+"""
+
 
 def _ready() -> str | None:
     binary = shutil.which("docker")
@@ -189,13 +199,14 @@ async def test_gates_run_in_a_container_with_postgres(world: World, runner: str)
         task(
             "service",
             owned_paths=["app/**", "tests/**", "migrations/**", "alembic.ini"],
-            gates=["compile", "db_migration", "unit_tests", "backend_start"],
+            gates=["compile", "db_migration", "unit_tests", "backend_start", "api_tests"],
         ),
     )
     files = {
         "app/__init__.py": "",
         "app/main.py": APP,
         "tests/test_db.py": TESTS,
+        "tests/api/test_health.py": API_TEST,
         "alembic.ini": INI,
         "migrations/env.py": ENV,
         "migrations/script.py.mako": MAKO,
@@ -222,6 +233,7 @@ async def test_gates_run_in_a_container_with_postgres(world: World, runner: str)
         ("db_migration", "pass", "postgres", 3),  # PostgreSQL-only DDL, up, down and up again
         ("unit_tests", "pass", "postgres", 1),
         ("backend_start", "pass", "postgres", 2),  # the migration, then a healthy server
+        ("api_tests", "pass", "postgres", 3),  # migration, server, the suite over HTTP
     ]
     sandboxes = await owner_sql(w.owner_url, "SELECT runner_host, status FROM sandbox_environments")
     assert [tuple(s) for s in sandboxes] == [("127.0.0.1", "destroyed")]

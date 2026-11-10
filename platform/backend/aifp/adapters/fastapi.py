@@ -3,7 +3,9 @@
 - detect: ``app/main.py`` exists, or ``pyproject.toml`` / ``requirements.txt`` mention fastapi;
 - install: ``pip install -r requirements.txt`` (only in an isolated sandbox with the egress proxy);
 - compile: ``python -m compileall -q app``;
-- tests: ``pytest`` with a JUnit report (no cache directory, so the worktree stays clean);
+- tests: ``pytest`` with a JUnit report (no cache directory, so the worktree stays clean).
+  ``tests/api`` is the API suite and ``tests/integration`` the integration suite; the unit
+  suite is everything else under ``tests``;
 - dev server: ``uvicorn app.main:app`` on 127.0.0.1; the start probe is ``GET /health``;
 - migrations: Alembic, when ``alembic.ini`` exists; its ``env.py`` reads ``DATABASE_URL``;
 - database: ``DATABASE_URL`` as ``postgresql+psycopg://`` (SQLAlchemy with psycopg 3, which
@@ -15,6 +17,8 @@ from __future__ import annotations
 from pathlib import Path
 
 from aifp.adapters.base import Migration, SuiteKind, TestCommand
+
+SUITE_DIRS: dict[str, str] = {"api": "tests/api", "integration": "tests/integration"}
 
 
 class FastAPIAdapter:
@@ -43,11 +47,17 @@ class FastAPIAdapter:
         return ["python", "-m", "compileall", "-q", "app"]
 
     def test_cmd(self, report_path: Path, scope: SuiteKind = "unit") -> TestCommand:
-        argv = [
-            "python", "-m", "pytest", "-q", "-p", "no:cacheprovider",
-            f"--junitxml={report_path}", "tests",
-        ]  # fmt: skip
+        base = ["python", "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+        if scope in SUITE_DIRS:
+            target = [SUITE_DIRS[scope]]
+        else:  # the unit suite leaves the suites that need a server or a composition alone
+            target = ["tests", *(f"--ignore={d}" for d in SUITE_DIRS.values())]
+        argv = [*base, f"--junitxml={report_path}", *target]
         return TestCommand(argv=argv, framework="pytest", suite_kind=scope)
+
+    def has_tests(self, root: Path, scope: SuiteKind) -> bool:
+        directory = SUITE_DIRS.get(scope)
+        return directory is None or (root / directory).is_dir()
 
     def dev_cmd(self, port: int) -> list[str]:
         return [
