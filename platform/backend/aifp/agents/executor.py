@@ -11,7 +11,9 @@
    retry. A stalled worker that wakes up after being replaced applies nothing (fencing on the
    task's current execution). **Checkpoints (07 §5.7):** an execution whose conversation
    outgrew its budget ends ``interrupted``/``context_full`` and continues the same way at once;
-   the third time in one attempt is a counted ``context_overflow`` failure.
+   the third time in one attempt is a counted ``context_overflow`` failure. **Task total
+   (08 §A9):** a task that used its time across attempts fails with ``task_timeout`` before an
+   attempt starts; otherwise the attempt is given the time left (:mod:`aifp.orchestrator.tasktime`).
 2. **Record the execution:** an ``agent_executions`` row pinned to the role's definition version,
    playbook sha256 and manifest version; ``current_agent_execution_id`` on the task.
 3. **Prepare the worktree** at the run-branch head; ``base_commit`` and ``worktree_ref`` go on the
@@ -38,6 +40,8 @@
      (``change_request``) until they merge, then a new attempt that is not counted (04 §9.3,
      :mod:`aifp.orchestrator.followups`); an impossible request is a counted failure;
    - provider trouble or a budget denial: an infrastructure retry (not counted);
+   - the run's model-call limit or the role's tokens for the run (07 §7.7, §7.2): the run pauses
+     and the attempt is given back (:mod:`aifp.orchestrator.guards`);
    - cancellation: the execution is ``cancelled``; the orchestrator settles the task.
 
 6. Finish the execution row (status, error, tokens, cost, route) and remove the worktree (its
@@ -76,7 +80,7 @@ from aifp.jobs.queue import Job
 from aifp.jobs.worker import Handler, JobContext, PermanentJobError
 from aifp.llm.gateway import LLMGateway
 from aifp.llm.types import BudgetDenied
-from aifp.orchestrator import budgets, followups, guards, questions, service
+from aifp.orchestrator import budgets, followups, guards, questions, service, tasktime
 from aifp.orchestrator.fingerprint import error_fingerprint
 from aifp.orchestrator.models import ExecutionRun, ExecutionTask, FileLease
 from aifp.orchestrator.service import TASK_EXECUTE_JOB, AttemptOutcome
@@ -93,6 +97,7 @@ from aifp.workspace.service import (
 log = get_logger(__name__)
 LEASE_RENEW_S = 20.0
 FAILED_REPORT = {"partial", "blocked", "failed"}
+NOT_RETRYABLE = frozenset({"provider_refusal", tasktime.TASK_TIMEOUT})
 FREE_WORKER_LOSSES = 2  # 08 §A14: an attempt's first worker losses continue without counting
 MAX_CONTEXT_CHECKPOINTS = 2  # 07 §5.7: continuations after a full history, per attempt
 DIGEST_CALLS = 20
@@ -224,6 +229,9 @@ class TaskExecutor:
                 if receipt is not None or lost is not None
                 else await self._checkpointed(session, task, attempt_no)
             )
+            # 08 §A9: measured after a lost execution was closed above.
+            snapshot["time_left_s"] = await tasktime.left_s(session, task)
+            snapshot["time_out"] = tasktime.describe(task)
             executions = await session.scalar(
                 text("SELECT count(*) FROM agent_executions WHERE task_id = :t"), {"t": task_id}
             )
@@ -244,6 +252,24 @@ class TaskExecutor:
             return await self._land_receipt(
                 org, run_id, task_id, attempt_no, receipt, snapshot, definition
             )
+        if snapshot["time_left_s"] <= 0:
+            # 08 §A9: the task used its total time across attempts; no attempt starts.
+            path = self.workspace.worktrees_dir(org, project_id) / f"{task_id}-a{attempt_no}"
+            if await asyncio.to_thread(path.is_dir):
+                await self.workspace.remove_worktree(org, project_id, path)
+            message = snapshot["time_out"]
+            await self._outcome(
+                org,
+                task_id,
+                AttemptOutcome(
+                    "failed",
+                    error_class=tasktime.TASK_TIMEOUT,
+                    error={"message": message},
+                    fingerprint=error_fingerprint(tasktime.TASK_TIMEOUT, message),
+                    retryable=False,
+                ),
+            )
+            return Outcome.FAILED
         resumed: Worktree | None = None
         continuation: dict[str, Any] | None = None
         continues: UUID | None = None
@@ -372,6 +398,7 @@ class TaskExecutor:
             other_leases=other_leases,
             continuation=continuation,
             inserted_cause=snapshot["inserted_cause"],
+            task_time_left_s=snapshot["time_left_s"],
         )
         store = ExecutionStore(self.sessions, org, project_id, run_id, task_id, execution_id)
 
@@ -819,8 +846,8 @@ class TaskExecutor:
             await self._request_change(org, ctx, result)
         elif result.outcome is Outcome.BUDGET_DENIED and result.denied is not None:
             await self._budget_denied(org, ctx, result.denied)
-        elif result.outcome is Outcome.CALL_LIMIT:
-            await self._call_limit(org, ctx, result.error_message or "call_limit")
+        elif result.outcome in {Outcome.CALL_LIMIT, Outcome.ROLE_LIMIT}:
+            await self._run_limit(org, ctx, result)
         elif result.outcome in {Outcome.INFRA, Outcome.BUDGET_DENIED}:
             await self._outcome(
                 org,
@@ -855,7 +882,7 @@ class TaskExecutor:
                 error_class=error_class,
                 error={"message": message, **(error or {})},
                 fingerprint=fingerprint or error_fingerprint(error_class, message),
-                retryable=error_class != "provider_refusal",
+                retryable=error_class not in NOT_RETRYABLE,
             ),
         )
 
@@ -959,9 +986,10 @@ class TaskExecutor:
                 session, run, task, budgets.Denial.of(denied), execution_id=ctx.execution_id
             )
 
-    async def _call_limit(self, org: UUID, ctx: AttemptContext, message: str) -> None:
-        """The run reached its model-call limit (07 §7.7): it pauses and the attempt is given
-        back; one transaction, run row first."""
+    async def _run_limit(self, org: UUID, ctx: AttemptContext, result: AttemptResult) -> None:
+        """The run reached its model-call limit (07 §7.7) or the role its tokens (07 §7.2): the
+        run pauses and the attempt is given back; one transaction, run row first."""
+        message = result.error_message or result.outcome.value
         async with (
             self.sessions() as session,
             tenant_transaction(session, user_id=None, org_id=org),
@@ -977,7 +1005,7 @@ class TaskExecutor:
             if task.status != "running":
                 log.info("executor.outcome_skipped", task_id=str(task.id), status=task.status)
                 return
-            await guards.on_attempt_limited(session, run, task, message)
+            await guards.on_attempt_limited(session, run, task, message, refusal=result.limited)
 
     async def _ask(self, org: UUID, ctx: AttemptContext, result: AttemptResult) -> None:
         """The task waits for a person (04 §9.4); the question and the wait commit together."""
@@ -1283,6 +1311,7 @@ class TaskExecutor:
             Outcome.INFRA: "failed",
             Outcome.BUDGET_DENIED: "budget_denied",
             Outcome.CALL_LIMIT: "cancelled",
+            Outcome.ROLE_LIMIT: "cancelled",
             Outcome.CONTEXT_FULL: "interrupted",
             Outcome.CANCELLED: "cancelled",
         }[result.outcome]

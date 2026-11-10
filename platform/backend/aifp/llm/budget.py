@@ -3,7 +3,8 @@
 **Chain.** organization (monthly) → project (lifetime) → [run] → task (lifetime). Missing rows
 are created on first use with the 07 §7.1 defaults: organization no limit / ``stop``; project
 USD 25 (or ``organizations.settings.default_project_budget_usd``) / ``pause_for_approval``;
-task 400k tokens / ``stop``. A run has a budget only when it was started with ``budget_usd``
+task 400k tokens (or ``projects.settings.max_tokens_per_task``, 07 §7.2, when the task's row is
+created) / ``stop``. A run has a budget only when it was started with ``budget_usd``
 (:func:`create_run_budget`, 13 §2.9); it inherits the project's policy.
 
 **Reserve.** Lock the chain rows in a fixed order (``scope_level``, ``id``) so concurrent callers
@@ -217,6 +218,19 @@ async def default_project_limit(session: AsyncSession, org_id: UUID) -> Decimal:
         return DEFAULT_PROJECT_LIMIT_USD
 
 
+async def task_limit_tokens(session: AsyncSession, project_id: UUID) -> int:
+    """A new task budget's token limit: the project's ``max_tokens_per_task`` (07 §7.2)."""
+    raw = await session.scalar(
+        text(
+            "SELECT CASE WHEN jsonb_typeof(settings->'max_tokens_per_task') = 'number' "
+            "THEN (settings->>'max_tokens_per_task')::numeric::bigint END "
+            "FROM projects WHERE id = :p"
+        ),
+        {"p": project_id},
+    )
+    return int(raw) if raw is not None and raw > 0 else DEFAULT_TASK_LIMIT_TOKENS
+
+
 async def ensure_chain(
     session: AsyncSession,
     *,
@@ -285,7 +299,7 @@ async def ensure_chain(
                     period="lifetime",
                     period_start=None,
                     limit_usd=None,
-                    limit_tokens=DEFAULT_TASK_LIMIT_TOKENS,
+                    limit_tokens=await task_limit_tokens(session, project_id),
                     policy="stop",
                 )
             )

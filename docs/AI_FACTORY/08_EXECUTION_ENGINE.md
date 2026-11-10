@@ -274,7 +274,13 @@ Invariants checked on every tick (violations raise `internal_error` and pause th
 | Human question | 72 h | Task `blocked`; requirements `needs_human_input` |
 | Sandbox lifetime / preview idle | 4 h / 30 min | Sandbox stopped (C10) / preview stopped (D2) |
 
-**Implementation status (P3 slice 15).** The attempt wall clock is checked before each model call (`attempt_timeout`, a counted failure, 07 §7.7a). The run wall clock, approvals and questions were built earlier. The 2-hour task total is not built yet. The run's model-call limit (07 §7.7) pauses the run with `paused_reason = call_limit`.
+**Implementation status (P3 slices 15 and 24).** The attempt wall clock is checked before each model call (`attempt_timeout`, a counted failure, 07 §7.7a). The run wall clock, approvals and questions were built earlier. The run's model-call limit (07 §7.7) pauses the run with `paused_reason = call_limit`.
+
+The task total (slice 24, `aifp/orchestrator/tasktime.py`, 07 §7.7b) is the summed wall clock of the task's executions, measured against `execution_tasks.timeout_s`. Time between attempts does not count.
+- An attempt is given the time left, and its loop guard stops it with `task_timeout` when that runs out before its own 45 minutes.
+- A task with no time left fails when the attempt is claimed, and a failure that would retry fails the task instead.
+- `task_timeout` is terminal: the task is `failed` and triage may take it over.
+- A manual retry adds at least 45 minutes beyond the time used, and a re-planned change gets a fresh 2 hours.
 
 ## A10. Cancellation
 

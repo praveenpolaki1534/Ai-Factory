@@ -14,8 +14,9 @@ Readiness, per incoming edge (08 §A5):
 
 A pending task with all edges satisfied evaluates its condition (A13): true → ``ready``,
 false → ``skipped``. Dispatch takes ready tasks by critical path, then priority, then creation
-order, within the free slots, skipping tasks whose owned paths intersect an active lease (they
-stay ready for the next tick). ``retrying`` tasks whose ``retry_at`` has passed become ``ready``.
+order, within the free slots, skipping tasks whose owned paths intersect an active lease and tasks
+the tick holds back (``held_back``: their role used its tokens, 07 §7.2); they stay ready for the
+next tick. ``retrying`` tasks whose ``retry_at`` has passed become ``ready``.
 """
 
 from __future__ import annotations
@@ -80,6 +81,7 @@ class Snapshot:
     active_leases: tuple[tuple[UUID, str], ...] = ()  # (holder task id, glob) in the project
     dispatch_allowed: bool = True
     conditions: ConditionContext = field(default_factory=ConditionContext)
+    held_back: frozenset[UUID] = frozenset()  # ready tasks that may not start (a role's tokens)
 
 
 @dataclass(frozen=True, slots=True)
@@ -227,6 +229,8 @@ def decide(snapshot: Snapshot) -> Decision:
         for node in ready:
             if len(dispatched) >= snapshot.free_slots:
                 break
+            if node.id in snapshot.held_back:
+                continue  # stays ready until its role's limit is raised (07 §7.2)
             others = [glob for holder, glob in held if holder != node.id]
             if node.owned_paths and any_intersect(node.owned_paths, others):
                 continue  # stays ready; the lease frees up when the holder finishes

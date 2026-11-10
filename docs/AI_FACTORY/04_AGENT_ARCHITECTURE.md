@@ -411,7 +411,9 @@ async def run_attempt(ctx: AttemptContext) -> AttemptResult:
 | Third identical tool call with no write in between (07 §7.7) | `failed` / `repetition` | Yes |
 | Eight tool turns without a write or a new result (07 §7.7) | `failed` / `no_progress` | Yes |
 | Attempt wall clock of 45 min (08 §A9) | `failed` / `attempt_timeout` | Yes |
+| The task's total of 2 h across attempts runs out first (08 §A9) | `failed` / `task_timeout`; the task fails | Yes (terminal) |
 | The run's model-call limit (07 §7.7) | `cancelled`; the run is `paused` with `call_limit` | No |
+| The role's tokens for the run (07 §7.2 `max_tokens_per_agent_role`) | `cancelled`; the run is `paused` with `role_token_limit` | No |
 | Provider refusal after fallbacks | `failed` / `provider_refusal` | Yes |
 
 ### 7.4 Structured completion
@@ -894,7 +896,8 @@ Same shape as 11.5 plus `cwe`, `owasp`, `cvss` (optional) and `source: agent|dep
 | `sandbox_unavailable` | Capacity exhausted, sandbox-runner down | Task back to `retrying` with infra backoff (08 §A8) | No (cap of 5 infra retries) |
 | `budget_denied` | Reservation refused | Budget policy (`stop` / `pause_for_approval` / `downgrade_tier`) | No |
 | `worker_lost` | Worker crash or lease expiry | Recovery (08 §A14); worktree reset | No (counts after 2 occurrences) |
-| `cancelled` | User / run cancellation | — | No |
+| `task_timeout` | The task's total across attempts (2 h, 08 §A9) ran out | **No retry**: task → `failed`; triage may take it over (§10.5) | Yes (terminal) |
+| `cancelled` | User / run cancellation, or a run limit (model calls 07 §7.7, a role's tokens 07 §7.2) that pauses the run | — | No |
 
 **Gate failures after a valid report** are handled by the orchestrator (08 §B5). Failures of the task's own gates count as a failed attempt and retry the same task with the gate result in the failure digest. Failures at integration and verify scope spawn `debugging` tasks (≤ 3 debug cycles per failing gate).
 

@@ -23,8 +23,11 @@ Budgets (07 §7.6): starting a run is ``402 budget_exhausted`` when a budget it 
 used up with no approval path (policy ``stop``, or the organization's budget); a used-up project
 budget whose policy asks for approval lets the run start and ask. Resuming a ``budget_exhausted``
 run is ``402`` until the budget is raised. Resuming a run that has made its model calls
-(``max_llm_calls_per_run``, 07 §7.7) is ``409`` until the project's limit is raised. Runs show
-``paused_reason`` (``user``, ``budget``, ``call_limit``) and ``llm_calls``.
+(``max_llm_calls_per_run``, 07 §7.7) is ``409`` until the project's limit is raised, and so is
+resuming a run paused at a role's tokens (``max_tokens_per_agent_role``, 07 §7.2) until that
+role's limit covers what the refused call needed. Runs show ``paused_reason`` (``user``,
+``budget``, ``call_limit``, ``role_token_limit``), ``llm_calls``, and in ``summary.paused_limit``
+the limit that paused them.
 """
 
 from __future__ import annotations
@@ -445,6 +448,7 @@ async def resume_run(project_id: UUID, run_id: UUID, db: DbDep, principal: Princ
             )
         if run.status in {"paused", "budget_exhausted"}:
             await guards.require_calls_left(db, run)
+            await guards.require_role_tokens_left(db, run)
         return await _out(db, await service.resume(db, run))
 
 

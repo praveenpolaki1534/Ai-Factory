@@ -37,7 +37,7 @@ from aifp.llm.types import (
     StopReason,
     Usage,
 )
-from aifp.orchestrator.guards import count_call
+from aifp.orchestrator.guards import check_role_tokens, count_call
 from tests.integration.conftest import ApiUser, Users, owner_sql
 from tests.integration.test_registry import seed
 
@@ -355,6 +355,7 @@ def gateway(sessions: async_sessionmaker[AsyncSession], providers: dict[str, Any
         breaker=CircuitBreaker(),
         sleep=no_sleep,
         call_guard=count_call,  # the worker counts run calls the same way (07 §7.7)
+        reserve_guard=check_role_tokens,  # and limits each role's tokens (07 §7.2)
     )
 
 

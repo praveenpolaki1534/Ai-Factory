@@ -198,6 +198,7 @@ def build_worker(
             ),
             breaker=CircuitBreaker(),
             call_guard=orchestrator_guards.count_call,  # max_llm_calls_per_run (07 §7.7)
+            reserve_guard=orchestrator_guards.check_role_tokens,  # max_tokens_per_agent_role
         )
     context = JobContext(
         app_sessions=app_sessions,

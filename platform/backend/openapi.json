@@ -4762,7 +4762,7 @@
       },
       "ProjectSettings": {
         "additionalProperties": false,
-        "description": "Known ProjectSettings keys (05 §4.2); unknown keys are rejected.",
+        "description": "Known ProjectSettings keys (05 §4.2); unknown keys are rejected.\n\nToken limits (07 §7.2): ``max_tokens_per_task`` is the token limit of each new task's budget\n(input plus output across its attempts, default 400,000); ``max_tokens_per_agent_role`` caps\nthe tokens of each listed role's tasks in one run (no limit by default). The map is replaced\nas a whole; ``{}`` removes every role limit.",
         "properties": {
           "budget_enforced": {
             "anyOf": [
@@ -4787,6 +4787,54 @@
               }
             ],
             "title": "Max Llm Calls Per Run"
+          },
+          "max_tokens_per_agent_role": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "maximum": 1000000000.0,
+                  "minimum": 10000.0,
+                  "type": "integer"
+                },
+                "propertyNames": {
+                  "enum": [
+                    "requirements_analyst",
+                    "research",
+                    "architect",
+                    "database",
+                    "uiux",
+                    "frontend_dev",
+                    "backend_dev",
+                    "integrator",
+                    "migration",
+                    "testing",
+                    "debugging",
+                    "code_review",
+                    "devops",
+                    "documentation",
+                    "security"
+                  ]
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Tokens Per Agent Role"
+          },
+          "max_tokens_per_task": {
+            "anyOf": [
+              {
+                "maximum": 100000000.0,
+                "minimum": 10000.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Tokens Per Task"
           },
           "require_plan_approval": {
             "anyOf": [

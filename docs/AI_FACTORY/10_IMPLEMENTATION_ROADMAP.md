@@ -506,6 +506,14 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - migration `0013_context_error_classes` adds both error classes.
   - **Result:** long attempts stay inside the model's context window instead of failing on their size.
   - **Not in this slice:** a model-written `partial` report at the checkpoint (the digest carries the work), and the +10 pp estimator margin.
+- **Status, slice 24 of P3, "task total and token limits" (08 §A9, 07 §7.2, E3.2 timeouts):**
+  - **Done** (07 §7.7b):
+    - the 2-hour task total: the summed wall clock of a task's executions against `execution_tasks.timeout_s`. An attempt is stopped with `task_timeout` when the task's time runs out before its own 45 minutes, a task with no time left fails before an attempt starts, and a failure that would retry fails the task instead (terminal; triage may take it over). A manual retry adds at least 45 minutes and a re-planned change gets a fresh 2 hours. Migration `0014_task_timeout_error_class`;
+    - `max_tokens_per_agent_role`, a project setting that caps each listed role's tokens in one run. The gateway's new reserve guard refuses the call that would go over it after its reservation, in the same transaction, so the check is exact under concurrency and the refusal rolls back. The run pauses with `role_token_limit` and the role, limit and needed tokens in `summary.paused_limit`; the attempt is given back. The tick holds back the role's ready tasks, and resuming is `409` until the limit covers what was needed;
+    - `max_tokens_per_task`, a project setting for the token limit of new task budgets (default 400,000);
+    - `openapi.json` is regenerated for the frontend session (`ProjectSettings`).
+  - **Result:** no task runs for longer than its total, and a maintainer can cap what each kind of agent spends in a run, the debugging loop in particular, with the run waiting for them at the cap.
+  - **Not in this slice:** `max_tool_turns_per_attempt` and `max_tokens_per_project` as settings, and per-run limits for planner and triage calls beyond the call limit.
 
 - **Status, slice 25 of P3, "debug-task grants" (E3.9, 08 §B5):**
   - **Done:**
@@ -532,13 +540,13 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
 | Epic | Tasks |
 |---|---|
 | **E4.1** Ingestion pipeline | Extractors: `pypdf` + `pdfplumber`, `python-docx`, `openpyxl`, CSV, Markdown, JSON/YAML, OpenAPI validation, SQL DDL parsing (`sqlglot`), images → vision description; chunking with source locations; `t1_light` metadata/classification; `security-scan.py` wrapped as a module for injection flags; exact-duplicate detection |
-| **E4.2** Requirements & unified spec | `0014_requirements_architecture`: `project_requirements`, `requirement_links`, `project_architectures`, `project_modules`; requirements analyst outputs (FR/NFR, stories, acceptance criteria, modules); cross-document findings (conflicts, duplicates, missing specs, version differences, API/DB inconsistencies); questions and assumptions; traceability matrix; `impl_status` computation from evidence |
+| **E4.2** Requirements & unified spec | `0015_requirements_architecture`: `project_requirements`, `requirement_links`, `project_architectures`, `project_modules`; requirements analyst outputs (FR/NFR, stories, acceptance criteria, modules); cross-document findings (conflicts, duplicates, missing specs, version differences, API/DB inconsistencies); questions and assumptions; traceability matrix; `impl_status` computation from evidence |
 | **E4.3** Design tasks | Architect (architecture artifact + `ARCHITECTURE.md`), database (schema, migrations, seeds, ORM: SQLAlchemy + Alembic for FastAPI; Prisma for Express/NestJS), contract-first OpenAPI, frontend API client generation from the same spec |
 | **E4.4** Stack adapters | React + Vite + TS, Next.js, FastAPI (full), Express (TS), NestJS, PostgreSQL sidecar, SQLite; app-type templates (§5.3 of 02) as a Should |
 | **E4.5** Role playbooks for generation | `uiux`, `frontend_dev`, `backend_dev`, `integrator`, `testing` (unit/API/frontend), `code_review`, `security` (basic: dependency audit, gitleaks, SAST-lite), `devops` (Dockerfile, Compose, `.env.example`, GitHub Actions), `documentation` |
 | **E4.6** Gates | `db_migration` (apply on fresh DB + downgrade one step), `frontend_start`, `build`, `api_tests`, `integration_tests` (basic), `code_review`, `security` (basic), `requirements_coverage`, `runtime` (basic health + log patterns) |
 | **E4.7** Basic preview | `preview-gateway` v0: single service, signed token, dev domain `*.preview.localhost:8200`; `preview_sessions`; start/stop; idle stop (30 min); iframe in the right panel |
-| **E4.8** Basic export | `0015_preview_export_secrets`: `export_jobs`; `git archive` of a checkpoint → gitleaks secret scan → exclusions (`.env*`, keys, internal `.ai-factory/` files) → README/`.env.example` presence check → ZIP → signed URL |
+| **E4.8** Basic export | `0016_preview_export_secrets`: `export_jobs`; `git archive` of a checkpoint → gitleaks secret scan → exclusions (`.env*`, keys, internal `.ai-factory/` files) → README/`.env.example` presence check → ZIP → signed URL |
 | **E4.9** Code index v0 | `0012_code_index` (built in P3 slice 20): `codebase_indexes`, `code_files`, `code_symbols`, `code_edges`; tree-sitter for Python, TS/JS/TSX (P3 uses `ast` and a lexical scanner); incremental by changed files; retrieval used by `ContextBuilder` |
 | **E4.10** UI | Full Mode A New Project flow; requirements & traceability view; file explorer (Monaco read-only, search, G/M indicators) + diff; cost dashboard; delivery screen (basic); pre-run cost estimate |
 | **E4.11** Add-feature on generated projects | `feature` run kind with impact analysis for projects created in Mode A (FR-MOD-09) |

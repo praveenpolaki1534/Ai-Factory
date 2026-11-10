@@ -439,6 +439,16 @@ Idempotency-Key: 7c1d…
    422 validation_failed · 403 forbidden (org:viewer) · 429 quota_exceeded
 ```
 
+**Project settings** (05 §4.2). Unknown keys are `422`. A PATCH merges the given keys into the stored settings.
+
+| Key | Values | Effect |
+|---|---|---|
+| `require_plan_approval` | boolean | Runs wait for plan approval (08 §A12) |
+| `budget_enforced` | boolean | Stored; not read yet (budgets are always enforced) |
+| `max_llm_calls_per_run` | 1–100,000 (default 3,000) | The run's model-call limit (07 §7.7a) |
+| `max_tokens_per_task` | 10,000–100,000,000 (default 400,000) | The token limit of each new task budget (07 §7.7b, P3 slice 24) |
+| `max_tokens_per_agent_role` | `{role: tokens}`, roles that run tasks, 10,000–1,000,000,000 each | Each listed role's tokens in one run; no limit by default. The map is replaced as a whole and `{}` removes every limit (07 §7.7b, P3 slice 24) |
+
 ### 2.6 Project members [P1]
 
 | Method | Path | Role | Description |
@@ -578,11 +588,12 @@ POST /api/v1/projects/{project_id}/execute
   - Control endpoints return `202` with the current resource. The orchestrator applies the request on its next tick.
   - Plan edges are `{from, to, kind}`, plan nodes come in plan order, and `checkpoints`/`notes` come from the validated plan.
   - Task detail lists `depends_on` task ids; `attempts` stays empty until agent executions exist.
-- **Retry.** It is only allowed from `failed`/`blocked` while the run is not terminal. It grants one more attempt when none are left (at most 10), clears the stagnation fingerprint, stores `note` in the task spec (`retry_note`) and reopens dependents that were blocked by this task.
+- **Retry.** It is only allowed from `failed`/`blocked` while the run is not terminal. It grants one more attempt when none are left (at most 10), clears the stagnation fingerprint, stores `note` in the task spec (`retry_note`) and reopens dependents that were blocked by this task. Since P3 slice 24 it also gives the task at least 45 minutes beyond the time it used, so a task that failed with `task_timeout` (08 §A9) can run again.
 - **Resume.** It is allowed from `paused` and `budget_exhausted`; resuming a `failed` run comes later.
   - Resuming a `budget_exhausted` run while a budget it spends from is still used up is `402 budget_exhausted` (P3 slice 14): raise the budget first.
   - Resuming a run that has made its model calls is `409 invalid_state_transition` (P3 slice 15): raise the project's `max_llm_calls_per_run` first (07 §7.7a).
-- **Run fields** (P3 slice 15): `paused_reason` (`user`, `budget`, `call_limit`, or `null`) and `llm_calls`, the model calls made for the run so far.
+  - Resuming a run paused at a role's tokens is `409 invalid_state_transition` (P3 slice 24) until `max_tokens_per_agent_role.<role>` is at least the `needed_tokens` in `summary.paused_limit` (07 §7.7b).
+- **Run fields** (P3 slice 15): `paused_reason` (`user`, `budget`, `call_limit`, `role_token_limit` since slice 24, or `null`) and `llm_calls`, the model calls made for the run so far. A run paused at a limit says which in `summary.paused_limit`: `{"reason": "call_limit"}`, or `{"reason": "role_token_limit", "role", "limit_tokens", "needed_tokens"}`. A resume removes it.
 
 **Implementation notes (P3 slice 16).**
 - **Timeline.** `GET /runs/{run_id}/timeline` lists the run's events oldest first, without `log.*`.

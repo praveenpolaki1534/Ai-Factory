@@ -15,11 +15,13 @@
    - 40 tool turns → ``turn_limit``; two nudges without tool calls → ``no_report``; output cut off
      twice → ``output_truncated``; a refusal after fallbacks → ``provider_refusal``;
    - a budget denial → ``budget_denied``, with the refusal kept for the orchestrator (07 §7.6);
-     the run's model-call limit → ``call_limit`` (07 §7.7, not counted); other provider failures →
-     ``infra`` (not counted);
+     the run's model-call limit → ``call_limit`` (07 §7.7, not counted); the role's tokens for the
+     run → ``role_token_limit`` (07 §7.2, not counted); other provider failures → ``infra`` (not
+     counted);
    - the loop guards (:mod:`aifp.agents.guards`, 07 §7.7): a third identical call on an unchanged
      workspace → ``repetition``; eight turns without progress → ``no_progress``; the same failing
-     command three times → ``stagnation``; 45 minutes → ``attempt_timeout`` (all counted);
+     command three times → ``stagnation``; 45 minutes → ``attempt_timeout`` (all counted); the
+     task's total time across attempts running out first → ``task_timeout`` (08 §A9, terminal);
    - the history (:mod:`aifp.agents.history`, 07 §5.7): over 85% of ``C_total``, old tool
      results become stubs; still over it → ``context_full`` (the executor continues the attempt
      from a checkpoint). ``ContextTooLarge`` from the provider rebuilds the first message at 70%
@@ -67,6 +69,7 @@ from aifp.llm.types import (
     Message,
     Refused,
     Role,
+    RoleTokenLimitReached,
     StopReason,
 )
 from aifp.sandbox.service import SandboxService
@@ -115,6 +118,7 @@ class Outcome(StrEnum):
     INFRA = "infra"
     BUDGET_DENIED = "budget_denied"
     CALL_LIMIT = "call_limit"  # the run's model-call limit (07 §7.7)
+    ROLE_LIMIT = "role_token_limit"  # the role's tokens for the run (07 §7.2)
     CONTEXT_FULL = "context_full"  # the history outgrew the budget: continue from a checkpoint
     CANCELLED = "cancelled"
 
@@ -145,6 +149,7 @@ class AttemptContext:
     other_leases: tuple[LeaseHolder, ...] = ()
     continuation: dict[str, Any] | None = None  # digest of an interrupted attempt (14 §12.2)
     inserted_cause: str = "plan"  # plan, debug, change_request, conflict_resolution, ...
+    task_time_left_s: float | None = None  # the task's total across attempts (08 §A9)
 
 
 @dataclass
@@ -164,6 +169,7 @@ class AttemptResult:
     route: dict[str, Any] | None = None
     manifest: dict[str, Any] = field(default_factory=dict)
     denied: BudgetDenied | None = None  # the budget refusal behind ``budget_denied``
+    limited: RoleTokenLimitReached | None = None  # the refusal behind ``role_token_limit``
 
 
 def task_text(ctx: AttemptContext) -> str:
@@ -434,7 +440,7 @@ class AgentRuntime:
             "user", {"text": "\n\n".join(b.text or "" for b in built.first_user_message.content)}
         )
         messages: list[Message] = [built.first_user_message]
-        guard = LoopGuard(clock=self.clock)
+        guard = LoopGuard(clock=self.clock, task_left_s=ctx.task_time_left_s)
         nudges = truncations = report_failures = 0
         failure: Literal["quality", "infrastructure"] | None = (
             "quality" if ctx.attempt_no > 1 else None
@@ -493,6 +499,9 @@ class AgentRuntime:
                 return finish(Outcome.BUDGET_DENIED, "budget_denied", exc.message)
             except CallLimitReached as exc:  # stored as a cancellation: the run pauses
                 return finish(Outcome.CALL_LIMIT, "cancelled", f"call_limit: {exc.message}")
+            except RoleTokenLimitReached as exc:  # the same, at the role's tokens
+                result.limited = exc
+                return finish(Outcome.ROLE_LIMIT, "cancelled", f"role_token_limit: {exc.message}")
             except Refused as exc:
                 return finish(Outcome.FAILED, "provider_refusal", exc.message)
             except ContextTooLarge as exc:  # an estimate was wrong (07 §5.6): shrink once

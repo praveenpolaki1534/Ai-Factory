@@ -290,7 +290,8 @@ CREATE TABLE projects (
   autonomy         text NOT NULL DEFAULT 'supervised' CHECK (autonomy IN ('autonomous','supervised')),    -- approval checkpoints on/off
   visibility       text NOT NULL DEFAULT 'private' CHECK (visibility IN ('private','organization')),
   settings         jsonb NOT NULL DEFAULT '{}', -- shape: ProjectSettings {require_plan_approval, gate_overrides{}, sandbox_overrides{}, preview{},
-                                                --   budget_enforced: bool, max_llm_calls_per_run}
+                                                --   budget_enforced: bool, max_llm_calls_per_run, max_tokens_per_task,
+                                                --   max_tokens_per_agent_role{role: tokens}}  (07 §7.2)
   workspace_path   text NULL,                   -- WORKSPACE_ROOT/{org}/{project}/repo, set on first workspace init
   current_version_id uuid NULL,                 -- FK added after project_versions
   last_activity_at timestamptz NOT NULL DEFAULT now(),
@@ -694,7 +695,7 @@ CREATE TABLE execution_tasks (
   error_fingerprint   text NULL,                    -- normalised hash of the last failure (08 §A8)
   last_error          jsonb NULL,
   budget_id           uuid NULL,
-  timeout_s           integer NOT NULL DEFAULT 7200,   -- task total across attempts (08 §A9)
+  timeout_s           integer NOT NULL DEFAULT 7200,   -- task total across attempts (08 §A9); a manual retry or re-plan raises it
   started_at          timestamptz NULL,
   completed_at        timestamptz NULL,
   TIMESTAMPS,
@@ -743,7 +744,7 @@ CREATE TABLE agent_executions (
   error_class         text NULL CHECK (error_class IN ('provider_transient','provider_refusal','output_invalid','output_truncated',
                         'no_report','turn_limit','stagnation','tool_error','lease_conflict','sandbox_unavailable','budget_denied',
                         'worker_lost','cancelled','infra_exhausted','attempt_timeout','repetition','no_progress',
-                        'context_full','context_overflow')),   -- 04 §12, 07 §5.6-5.7, §7.7, 08 §A8/§A9
+                        'context_full','context_overflow','task_timeout')),   -- 04 §12, 07 §5.6-5.7, §7.7, 08 §A8/§A9
   cancel_requested_at timestamptz NULL,           -- checked before every LLM and tool call (08 §A10)
   model_config_id     uuid NULL,                  -- primary model used (FK added after model_configurations)
   tier                text NULL CHECK (tier IN ('t1_light','t2_balanced','t3_reasoning')),
@@ -1584,7 +1585,7 @@ CREATE TABLE quality_gate_results (
 CREATE INDEX ix_quality_gate_results__run_gate ON quality_gate_results (run_id, gate_type, created_at DESC);
 CREATE INDEX ix_quality_gate_results__commit ON quality_gate_results (project_id, commit_sha, gate_type);
 ```
-Implemented in `0010` (P3 slice 5). It adds `sandbox_execs.output_excerpt`, the last 16 KiB of a command's output, until logs are archived to object storage. `aifp_app` cannot delete `sandbox_execs` rows or change `quality_gate_results` rows. The requirements tables moved to `0014` (after `0013_context_error_classes`).
+Implemented in `0010` (P3 slice 5). It adds `sandbox_execs.output_excerpt`, the last 16 KiB of a command's output, until logs are archived to object storage. `aifp_app` cannot delete `sandbox_execs` rows or change `quality_gate_results` rows. The requirements tables moved to `0015` (after `0014_task_timeout_error_class`).
 
 Purpose: evidence-backed gate outcomes. "Latest per gate type" uses `DISTINCT ON (gate_type) … ORDER BY gate_type, created_at DESC`. Except for the two computed gates, a `pass`/`warn`/`fail` row cannot exist without at least one exec record.
 
@@ -2008,12 +2009,13 @@ Migrations are linear (no branches) and live in `platform/backend/migrations/ver
 | 0011 | `job_recovery` | `ix_jobs__dead`: a partial index on `jobs (job_type, dedupe_key) WHERE status = 'dead'`, so the orchestrator finds jobs whose deliveries ran out (08 §A14) | P3 ✅ |
 | 0012 | `code_index` | `codebase_indexes`, `code_files` (incl. scan columns, populated P5), `code_symbols` (plus `ix_code_symbols__name_trgm`), `code_edges`, `embeddings` (ANN indexes created on demand). Moved before the requirements tables, which P3 does not need | P3 ✅ (basic index; full extractors P5) |
 | 0013 | `context_error_classes` | `agent_executions.error_class` gains `context_full` (a history checkpoint) and `context_overflow` (07 §5.6-5.7) | P3 ✅ |
-| 0014 | `requirements_architecture` | `project_requirements`, `requirement_links`, `project_architectures`, `project_modules`. Moved after the execution tables, which P3 needs first | P4 |
-| 0015 | `preview_export_secrets` | `preview_sessions`, `export_jobs`, `project_env_secrets` | P4 |
-| 0016 | `source_credentials` | `project_sources`: `history_fetched`, `credential_*` columns + grants, `import_report`, `auth_kind` CHECK extended to `token_remembered` | P5 |
-| 0017 | `migration` | `migration_jobs`, `migration_reports` | P6 |
-| 0018 | `delivery` | `deployment_jobs`; export kinds extended | P9 |
-| 0019 | `scale` | `model_usage` partitioning, `sandbox_execs` partitioning if needed, covering indexes from production query plans | P10 |
+| 0014 | `task_timeout_error_class` | `agent_executions.error_class` gains `task_timeout`: the task's total across attempts ran out (08 §A9) | P3 ✅ |
+| 0015 | `requirements_architecture` | `project_requirements`, `requirement_links`, `project_architectures`, `project_modules`. Moved after the execution tables, which P3 needs first | P4 |
+| 0016 | `preview_export_secrets` | `preview_sessions`, `export_jobs`, `project_env_secrets` | P4 |
+| 0017 | `source_credentials` | `project_sources`: `history_fetched`, `credential_*` columns + grants, `import_report`, `auth_kind` CHECK extended to `token_remembered` | P5 |
+| 0018 | `migration` | `migration_jobs`, `migration_reports` | P6 |
+| 0019 | `delivery` | `deployment_jobs`; export kinds extended | P9 |
+| 0020 | `scale` | `model_usage` partitioning, `sandbox_execs` partitioning if needed, covering indexes from production query plans | P10 |
 
 Rules: no destructive change without a two-step migration (expand → migrate → contract across releases). Large backfills run as `maintenance` jobs, not inside Alembic. CI runs `alembic upgrade head`, then `downgrade -1`, then `upgrade head` against a fresh database, and asserts RLS on every tenant table and the sealed-column grants.
 

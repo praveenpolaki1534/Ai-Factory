@@ -1,17 +1,17 @@
-"""In-attempt loop guards (07 §7.7, 04 §7.3, 08 §A9): repetition, no progress, stagnation and the
-attempt wall clock, fed tool calls and results the way the runtime does."""
+"""In-attempt loop guards (07 §7.7, 04 §7.3, 08 §A9): repetition, no progress, stagnation, the
+attempt wall clock and the task's total, fed tool calls and results the way the runtime does."""
 
 from __future__ import annotations
 
 from typing import Any
 
 from aifp.agents.guards import (
-    ATTEMPT_WALL_CLOCK_S,
     NO_PROGRESS_LIMIT,
     LoopGuard,
     Stop,
     result_key,
 )
+from aifp.orchestrator.tasktime import ATTEMPT_WALL_CLOCK_S
 from aifp.tools.gateway import ToolCall, ToolResult
 
 
@@ -108,3 +108,24 @@ def test_a_long_attempt_times_out_before_its_next_model_call() -> None:
     stop = guard.before_call()
     assert stop is not None
     assert stop.error_class == "attempt_timeout"
+
+
+def test_an_attempt_stops_when_its_task_runs_out_of_time_first() -> None:
+    clock = Clock()
+    guard = LoopGuard(clock=clock, task_left_s=600.0)  # 10 minutes of the task's 2 hours left
+    clock.now += 599
+    assert guard.before_call() is None
+    clock.now += 1
+    stop = guard.before_call()
+    assert stop is not None
+    assert stop.error_class == "task_timeout"
+    assert "total time" in stop.message
+
+
+def test_a_task_with_more_time_left_than_an_attempt_keeps_the_attempt_wall_clock() -> None:
+    clock = Clock()
+    guard = LoopGuard(clock=clock, task_left_s=ATTEMPT_WALL_CLOCK_S + 600.0)
+    clock.now += ATTEMPT_WALL_CLOCK_S
+    stop = guard.before_call()
+    assert stop is not None
+    assert stop.error_class == "attempt_timeout"  # the attempt's 45 minutes come first

@@ -50,14 +50,42 @@ AppType = Literal[
 AiMode = Literal["economy", "balanced", "quality"]
 Autonomy = Literal["autonomous", "supervised"]
 VisibilityValue = Literal["private", "organization"]
+# The roles that run tasks (orchestrator.plan.PLANNER_ROLES; the orchestrator runs none).
+TaskRole = Literal[
+    "requirements_analyst",
+    "research",
+    "architect",
+    "database",
+    "uiux",
+    "frontend_dev",
+    "backend_dev",
+    "integrator",
+    "migration",
+    "testing",
+    "debugging",
+    "code_review",
+    "devops",
+    "documentation",
+    "security",
+]
+TaskTokens = Annotated[int, Field(ge=10_000, le=100_000_000)]
+RoleTokens = Annotated[int, Field(ge=10_000, le=1_000_000_000)]
 
 
 class ProjectSettings(RequestModel):
-    """Known ProjectSettings keys (05 §4.2); unknown keys are rejected."""
+    """Known ProjectSettings keys (05 §4.2); unknown keys are rejected.
+
+    Token limits (07 §7.2): ``max_tokens_per_task`` is the token limit of each new task's budget
+    (input plus output across its attempts, default 400,000); ``max_tokens_per_agent_role`` caps
+    the tokens of each listed role's tasks in one run (no limit by default). The map is replaced
+    as a whole; ``{}`` removes every role limit.
+    """
 
     require_plan_approval: bool | None = None
     budget_enforced: bool | None = None
     max_llm_calls_per_run: Annotated[int, Field(ge=1, le=100_000)] | None = None
+    max_tokens_per_task: TaskTokens | None = None
+    max_tokens_per_agent_role: dict[TaskRole, RoleTokens] | None = None
 
 
 class ProjectCreate(RequestModel):

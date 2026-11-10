@@ -330,6 +330,16 @@ The doubles live in `platform/backend/aifp/llm/testing/`:
     - **Task and retry budgets.** They block only their task (`task_budget_exhausted`, `retry_budget_exhausted`).
   - `test_planner.py`: starting is `402` under `stop` and allowed under `pause_for_approval`, where the run waits before the planner is queued. A planner refused by the gateway waits for approval and plans after it.
   - `tests/unit/test_budget_denial.py`: when a budget is used up, the denial's fields, and giving back a refused triage round.
+- Since P3 slice 24 (TS-O run-level):
+  - `tests/unit/test_loop_guards.py` pins the task total in the loop guard: it stops when the task's time runs out before the attempt's 45 minutes, and the attempt wall clock applies otherwise;
+  - `tests/unit/test_orchestrator_core.py`: held-back tasks stay ready and free their dispatch slot;
+  - `tests/unit/test_task_limits.py`: the role keys of `max_tokens_per_agent_role` are exactly the roles that run tasks, and the limits are bounded;
+  - `tests/integration/test_run_guards.py`, against real git and PostgreSQL:
+    - an attempt stops with `task_timeout` before its next model call and the task fails without a retry;
+    - a counted failure past the task total fails the task with the attempt's error kept, a manual retry gives it time, and a task with no time left fails at its claim without an execution or a model call;
+    - a role over its tokens is refused at its reservation before the provider, the reservation rolls back, the run pauses with `role_token_limit` and its details, resuming is `409` until the limit is raised, and the task then completes;
+    - the tick holds back a role that used its tokens, starts nothing and pauses the run, and dispatches both tasks after the raise;
+    - `max_tokens_per_task` sets the limit of a new task budget.
 - Since P3 slice 23:
   - `tests/unit/test_history.py` pins the clearing: the last 6 tool turns kept, stubs naming the tool, its target and size, small results left alone, clearing that happens once, and the `ok`/`cleared`/`full` decisions;
   - `tests/integration/test_history.py` covers three cases against real git and PostgreSQL:

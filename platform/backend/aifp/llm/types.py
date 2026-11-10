@@ -244,6 +244,20 @@ class CallLimitReached(LLMError):
         self.calls = calls
 
 
+class RoleTokenLimitReached(LLMError):
+    """The call would take one agent role past its tokens for the run (07 §7.2
+    ``max_tokens_per_agent_role``). ``needed`` is what the role's tasks would have spent and
+    reserved with this call."""
+
+    code = "role_token_limit"
+
+    def __init__(self, message: str, *, role: str, limit: int, needed: int, **kw: Any) -> None:
+        super().__init__(message, **kw)
+        self.role = role
+        self.limit = limit
+        self.needed = needed
+
+
 class BudgetDenied(LLMError):
     """A reservation or route would exceed a budget (07 §7.5-7.6).
 

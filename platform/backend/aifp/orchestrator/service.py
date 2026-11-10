@@ -14,6 +14,10 @@ Attempt outcomes (the executor's contract, 08 §A8):
   backoff 5 s, 15 s, 45 s, 2 min, 5 min, then ``failed`` with ``infra_exhausted``;
 - ``waiting``: suspended on ``wait_reason``.
 
+A ``failed`` or ``infra`` outcome that would retry a task past its total time across attempts
+(08 §A9, :mod:`aifp.orchestrator.tasktime`) fails it with ``task_timeout`` instead; the
+attempt's own error stays in ``last_error.last_attempt``.
+
 Every outcome releases the task's file leases.
 """
 
@@ -33,6 +37,7 @@ from aifp.core.errors import ProblemCode, conflict, field_error, not_found
 from aifp.core.ids import uuid7
 from aifp.events import service as events
 from aifp.jobs import queue
+from aifp.orchestrator import tasktime
 from aifp.orchestrator.models import ExecutionRun, ExecutionTask, FileLease, TaskDependency
 from aifp.orchestrator.plan import ValidatedPlan
 from aifp.orchestrator.states import (
@@ -342,6 +347,8 @@ async def resume(session: AsyncSession, run: ExecutionRun) -> ExecutionRun:
     run.pause_requested_at = None
     run.pause_mode = None
     run.paused_reason = None
+    if "paused_limit" in (run.summary or {}):  # which run limit paused it (orchestrator.guards)
+        run.summary = {k: v for k, v in run.summary.items() if k != "paused_limit"}
     await set_run_status(session, run, R.RUNNING)
     await ensure_orchestrator(session, run)
     return run
@@ -441,6 +448,8 @@ async def record_outcome(
         if task.infra_retry_count > MAX_INFRA_RETRIES:
             task.last_error = {**(task.last_error or {}), "error_class": "infra_exhausted"}
             await set_task_status(session, task, T.FAILED, reason="infra_exhausted", now=now)
+        elif await tasktime.left_s(session, task, now=now) <= 0:
+            await _time_out(session, task, now)
         else:
             await set_task_status(session, task, T.RETRYING, now=now)
             delay = INFRA_BACKOFF_S[task.infra_retry_count - 1]
@@ -454,6 +463,8 @@ async def record_outcome(
             await set_task_status(session, task, T.BLOCKED, reason="stagnation", now=now)
         elif not outcome.retryable or task.attempt_count >= task.max_attempts:
             await set_task_status(session, task, T.FAILED, reason=outcome.error_class, now=now)
+        elif await tasktime.left_s(session, task, now=now) <= 0:
+            await _time_out(session, task, now)
         else:
             await set_task_status(session, task, T.RETRYING, now=now)
             delay = RETRY_BACKOFF_S.get(task.attempt_count + 1, 60.0)
@@ -462,6 +473,15 @@ async def record_outcome(
     await session.flush()
     await wake(session, task.run_id)
     return task
+
+
+async def _time_out(session: AsyncSession, task: ExecutionTask, now: datetime) -> None:
+    """The task's total time across attempts is used up (08 §A9): it fails instead of retrying."""
+    last_attempt = task.last_error
+    task.last_error = {"message": tasktime.describe(task), "error_class": tasktime.TASK_TIMEOUT}
+    if last_attempt:
+        task.last_error["last_attempt"] = last_attempt
+    await set_task_status(session, task, T.FAILED, reason=tasktime.TASK_TIMEOUT, now=now)
 
 
 async def answer_wait(session: AsyncSession, task: ExecutionTask) -> ExecutionTask:
@@ -479,7 +499,8 @@ async def retry_task(
     tier_hint: str | None = None,
     note: str | None = None,
 ) -> ExecutionTask:
-    """Manual retry (13 §2.11): reopen a failed/blocked task with one extra attempt.
+    """Manual retry (13 §2.11): reopen a failed/blocked task with one extra attempt, and time for
+    at least one attempt (45 minutes) beyond what it used when its total is short (08 §A9).
 
     Dependents blocked because of it (transitively) go back to ``pending`` so the next tick
     re-evaluates them. The run must not be terminal.
@@ -499,6 +520,7 @@ async def retry_task(
         if task.max_attempts >= 10:
             raise conflict("This task has no attempts left", ProblemCode.INVALID_STATE_TRANSITION)
         task.max_attempts = task.attempt_count + 1
+    await tasktime.grant(session, task, tasktime.ATTEMPT_WALL_CLOCK_S)
     old = task.status
     task.status = T.READY.value
     task.blocked_reason = None

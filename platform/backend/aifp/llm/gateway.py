@@ -23,6 +23,10 @@ A cancelled call is not settled here: its reservation expires and the reaper rel
 An optional call guard runs first in that transaction for calls made for a run: the
 orchestrator counts the run's model calls there and refuses one over its limit
 (:class:`~aifp.llm.types.CallLimitReached`, 07 §7.7). A refused reservation rolls the count back.
+An optional reserve guard runs in the same transaction after the reservation, so the budgets it
+reads already hold this call: the orchestrator refuses a call that would take an agent role past
+its tokens for the run there (:class:`~aifp.llm.types.RoleTokenLimitReached`, 07 §7.2). A refusal
+rolls the reservation and the count back.
 
 Routing and budget denials (:class:`NoRouteAvailable`, :class:`BudgetDenied`) raise before any
 spend; the orchestrator (P3) turns them into task states and approvals.
@@ -74,7 +78,8 @@ class CallContext:
     budgets_enforced: bool = True
 
 
-# Runs in the reservation transaction before routing; raises to refuse the call (07 §7.7).
+# Runs in the reservation transaction, before routing (``call_guard``, 07 §7.7) or after the
+# reservation (``reserve_guard``, 07 §7.2); raises to refuse the call.
 CallGuard = Callable[[AsyncSession, CallContext], Awaitable[None]]
 
 
@@ -128,9 +133,11 @@ class LLMGateway:
         heuristic: Heuristic = DEFAULT_HEURISTIC,
         cache_planner: CachePlanner | None = None,
         call_guard: CallGuard | None = None,
+        reserve_guard: CallGuard | None = None,
     ) -> None:
         self._sessions = sessions
         self._call_guard = call_guard
+        self._reserve_guard = reserve_guard
         self._planner = cache_planner or CachePlanner()
         self._providers = providers
         self._breaker = breaker
@@ -181,6 +188,8 @@ class LLMGateway:
                 tokens=est_input + decision.max_tokens,
                 is_retry=ctx.attempt_no >= 2,
             )
+            if self._reserve_guard is not None and ctx.run_id is not None:
+                await self._reserve_guard(session, ctx)
 
         by_id = {c.model_config_id: c for c in candidates}
         tiers = {e.candidate.model_config_id: e.tier for e in plan.evaluations}

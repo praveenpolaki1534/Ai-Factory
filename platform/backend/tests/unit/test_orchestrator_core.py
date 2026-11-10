@@ -291,6 +291,20 @@ def test_dispatch_order_slots_and_leases() -> None:
     assert paused.dispatch == ()
 
 
+def test_held_back_tasks_stay_ready_and_free_their_slot() -> None:
+    # 07 §7.2: t2's role used its tokens; it stays ready and t3 takes the slot it would have had.
+    tasks = nodes(
+        (1, T.READY),
+        (2, T.READY),
+        (3, T.READY),
+        **{"1": {"critical_path": 3}, "2": {"critical_path": 2}, "3": {"critical_path": 1}},
+    )
+    decision = decide(snap(tasks, [], free_slots=2, held_back=frozenset({uid(2)})))
+    assert decision.dispatch == (uid(1), uid(3))
+    assert decision.statuses[uid(2)] is T.READY
+    assert decision.outcome == "continue"
+
+
 def test_outcomes() -> None:
     done = nodes((1, T.COMPLETED), (2, T.SKIPPED), (3, T.FAILED), **{"3": {"is_mandatory": False}})
     assert decide(snap(done, [])).outcome == "completed"

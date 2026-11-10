@@ -18,7 +18,7 @@ diff. Completed tasks are immutable and running or waiting work is never touched
 
 - ``add`` tasks (cause ``replan``), with the planner's task schema;
 - ``modify`` pending, ready, retrying, failed or blocked tasks. The task goes back to ``pending``
-  with fresh attempts, and the tasks it blocked reopen with it;
+  with fresh attempts and a fresh total time (08 §A9), and the tasks it blocked reopen with it;
 - ``remove`` such tasks. Open ones are cancelled, failed ones stay failed, and neither stays
   mandatory.
 
@@ -45,6 +45,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from aifp.core.ids import uuid7
 from aifp.events import service as events
 from aifp.jobs import queue
+from aifp.orchestrator import tasktime
 from aifp.orchestrator.models import ExecutionRun, ExecutionTask, TaskDependency
 from aifp.orchestrator.plan import (
     GATE_TYPES,
@@ -664,7 +665,9 @@ async def _apply(
         task.max_attempts = max(
             task.max_attempts, min(task.attempt_count + FRESH_ATTEMPTS, MAX_ATTEMPTS)
         )
-        task.error_fingerprint = None  # a changed task starts a new failure history
+        # A changed task starts a new failure history and a fresh total time (08 §A9).
+        task.error_fingerprint = None
+        await tasktime.grant(session, task, tasktime.DEFAULT_TASK_TIMEOUT_S)
         await _reopen(session, task, "replanned")
     for key in checked.unblocked:
         await _reopen(session, by_key[key], "upstream_replanned")

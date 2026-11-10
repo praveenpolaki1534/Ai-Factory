@@ -21,7 +21,9 @@
 Budgets (07 §7.6, :mod:`aifp.orchestrator.budgets`): before the planner job is queued and before
 any task is dispatched, a used-up organization, project or run budget suspends the run instead:
 ``waiting_approval`` on a ``budget_overrun`` approval, or ``budget_exhausted``. A run that has made
-its model calls (07 §7.7, :mod:`aifp.orchestrator.guards`) is ``paused`` with ``call_limit``.
+its model calls (07 §7.7, :mod:`aifp.orchestrator.guards`) is ``paused`` with ``call_limit``. The
+ready tasks of a role that used its tokens for the run (07 §7.2) are held back, and while one is
+ready nothing starts and the run is ``paused`` with ``role_token_limit``.
 
 A run without a plan stays ``running`` in phase ``planning``; the tick enqueues the planner job
 (``run_plan``, deduplicated) for planning kinds. A ``plan`` run completes once its plan is stored.
@@ -33,7 +35,7 @@ with ``planning_failed``, and a dead ``gate_run`` fails its checkpoint.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import cast
 from uuid import UUID
@@ -390,6 +392,9 @@ async def tick(
     # 07 §7.6-7.7: nothing new starts on a used-up budget or call limit (statuses still settle).
     denial = await budgets.used_up(session, run)
     limited = denial is None and await guards.limit_reached(session, run)
+    # 07 §7.2: a role that used its tokens for the run starts nothing new.
+    used_up = {} if denial is not None or limited else await guards.roles_used_up(session, run)
+    held = frozenset(t.id for t in tasks if t.role in used_up)
     snapshot = Snapshot(
         tasks={
             t.id: TaskNode(
@@ -412,8 +417,14 @@ async def tick(
         active_leases=tuple((row[0], row[1]) for row in leases),
         dispatch_allowed=denial is None and not limited,
         conditions=conditions or ConditionContext(mode=run.kind),
+        held_back=held,
     )
     decision = decide(snapshot)
+    held_ready = sorted(
+        (by_id[t] for t in held if decision.statuses.get(t) is T.READY), key=lambda t: t.task_key
+    )
+    if held_ready:  # the run pauses for a higher limit: nothing else starts in this tick either
+        decision = decide(replace(snapshot, dispatch_allowed=False))
     for change in decision.changes:
         await set_task_status(
             session, by_id[change.task_id], change.new, reason=change.reason, now=now
@@ -425,6 +436,12 @@ async def tick(
             await budgets.suspend(session, run, denial, now=now)
         else:
             await guards.pause(session, run, now=now)
+        await session.flush()
+        return TickResult(run.status, active=False, changed=len(decision.changes))
+    if held_ready:
+        role = held_ready[0].role
+        used, limit = used_up[role]
+        await guards.pause_for_role(session, run, role, limit=limit, needed=used + 1, now=now)
         await session.flush()
         return TickResult(run.status, active=False, changed=len(decision.changes))
     for task_id in decision.dispatch:

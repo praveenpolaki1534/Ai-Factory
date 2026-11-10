@@ -356,6 +356,8 @@ Each scope can have a `budgets` row (05) with `limit_usd`, `limit_tokens`, `poli
 
 `max_tokens_per_task`, `max_tokens_per_agent_role` (per run), `max_tokens_per_project`, `max_project_budget_usd`, `max_retry_budget_pct`, `max_llm_calls_per_run` (default 3,000), `max_tool_turns_per_attempt` (default 40), `budget_policy`, `warn_threshold_pct`.
 
+Project settings today (13 §2.5): `max_llm_calls_per_run` (§7.7a), and `max_tokens_per_task` and `max_tokens_per_agent_role` (§7.7b). The project's USD limit, policy and warning threshold are set through the budgets API (§7.6a), and the retry share is the budget row's `max_retry_budget_pct`.
+
 ### 7.3 Reservation
 
 Before every model call, `BudgetManager.reserve()` runs inside one database transaction:
@@ -413,7 +415,7 @@ Notes:
 - **Raising a limit.** It lifts `exhausted_at` and re-arms warnings from the level the spend is now at. A limit below what is already spent is refused (`422`).
 - **Not yet:**
   - run budgets (they arrived in P3 slice 17: `/execute` `budget_usd` creates one under the project's, with its policy; the `pause_for_approval` approvals arrived in slice 14, §7.6b);
-  - the per-role and per-run limits of §7.2 (`max_llm_calls_per_run` arrived in P3 slice 15, §7.7a);
+  - the per-role and per-run limits of §7.2 (`max_llm_calls_per_run` arrived in P3 slice 15, §7.7a; `max_tokens_per_task` and `max_tokens_per_agent_role` in slice 24, §7.7b);
   - a cache-read share in the estimate.
 
 ### 7.6b Implementation status (P3 slice 14): budgets during a run
@@ -439,7 +441,7 @@ Notes:
 - **Events.** `budget.exhausted` from the orchestrator names the scope, the policy and the approval. Settlement's warnings and its 100% crossing now also carry `scope_type` and `scope_id` (13 §3.3).
 - **Run budgets** (P3 slice 17). A run started with `budget_usd` has its own row between the project and its tasks. It counts in every check above at scope `run`, and an approval raises it.
 - **Not yet:**
-  - the per-role limits of §7.2;
+  - the per-role limits of §7.2 (they arrived in P3 slice 24, §7.7b);
   - history-based estimate ranges;
   - notifying maintainers outside the event stream.
 
@@ -475,7 +477,27 @@ In-attempt guards are in `platform/backend/aifp/agents/guards.py`. The run's cal
   - **The tick** also checks the limit before it plans or dispatches.
   - **Resuming** is `409` until the limit is raised.
 - **Run wall clock.** It stays as 08 §A9 describes, a failure with `wall_clock_exceeded` (the table above was aligned with it).
-- **Not yet:** the per-role token limits of §7.2 and the 2-hour task total of 08 §A9.
+- **Since P3 slice 24** (§7.7b): the per-role and per-task token limits of §7.2 and the 2-hour task total of 08 §A9.
+
+### 7.7b Implementation status (P3 slice 24): token limits per task and per role, and the task total
+
+The role limit is in `platform/backend/aifp/orchestrator/guards.py`, beside the call limit. The task total is in `aifp/orchestrator/tasktime.py`.
+
+- **Tokens per task.** The project setting `max_tokens_per_task` (default 400,000) is the token limit of a task's budget row when the row is created, at the task's first model call. A task that already called a model keeps the limit it started with.
+- **Tokens per agent role.**
+  - **The setting.** `max_tokens_per_agent_role` maps the roles that run tasks to a token limit per run, for example `{"debugging": 500000}`. Roles not listed have no limit, which is the default. A PATCH replaces the whole map; `{}` removes every limit.
+  - **Counting.** A role's tokens in a run are what its tasks' budgets have spent and reserved (input plus output, every attempt). A call counts from its reservation and is corrected at settlement. Planner and triage calls have no task and are not counted.
+  - **The check.** The gateway runs a reserve guard after the call's reservation, in the same transaction. When the role's tokens with this call are over its limit, the call is refused (`RoleTokenLimitReached`) and the reservation and the call count roll back. Every reservation in a project locks the project's budget row first, so concurrent calls are checked one after another and a role never goes over its limit.
+  - **Refused.** The run is `paused` with `paused_reason = role_token_limit`, and `summary.paused_limit` names the role, its limit and the tokens the refused call needed. The attempt returns to `ready` uncounted, as at the call limit. Running attempts of other roles finish.
+  - **The tick** holds back ready tasks of a role whose tokens are used up. When one of them is ready, nothing starts and the run pauses the same way.
+  - **Resuming** is `409` until the role's limit is at least what the refused call needed.
+- **The task total** (08 §A9, `execution_tasks.timeout_s`, 2 hours). It is the summed wall clock of the task's executions. Time between attempts (backoff, questions, approvals, pauses) does not count.
+  - An attempt is given the time the task has left. Its loop guard stops it before the model call that would start past it (`task_timeout`).
+  - A task with no time left fails when its attempt is claimed, before any execution starts.
+  - A failure that would retry the task fails it instead, and the attempt's own error stays in `last_error.last_attempt`.
+  - `task_timeout` is terminal: the task is `failed`, and triage may take it over (04 §10.5).
+  - A manual retry gives the task at least one attempt's 45 minutes beyond the time it used. A re-planned change gives it a fresh 2 hours.
+- **Not yet:** `max_tool_turns_per_attempt` as a setting (the runtime's 40 turns), `max_tokens_per_project` (the project budget has a USD limit only), and per-run limits for planner and triage calls beyond the call limit.
 
 ## 8. Patch-based editing [P3]
 

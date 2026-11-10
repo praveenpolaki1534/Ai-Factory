@@ -12,6 +12,9 @@ Each guard ends the attempt as a counted failure (04 §12) with its error class:
 - ``stagnation``: the same failing command three times in one attempt: ``exec.run`` with a
   non-zero exit or a timeout, compared by the command and its normalized output's fingerprint.
 - ``attempt_timeout``: the attempt has run for 45 minutes; checked before each model call.
+- ``task_timeout``: the task's total across all its attempts (08 §A9, 2 hours by default) runs out
+  first; checked the same way with the time the task had left when the attempt started
+  (:mod:`aifp.orchestrator.tasktime`). Terminal: the task fails instead of retrying.
 """
 
 from __future__ import annotations
@@ -25,13 +28,13 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from aifp.orchestrator.fingerprint import error_fingerprint
+from aifp.orchestrator.tasktime import ATTEMPT_WALL_CLOCK_S, TASK_TIMEOUT
 from aifp.tools.gateway import ToolCall, ToolResult
 from aifp.tools.specs import TOOLS
 
 REPEAT_LIMIT = 3
 NO_PROGRESS_LIMIT = 8
 STAGNATION_LIMIT = 3
-ATTEMPT_WALL_CLOCK_S = 45 * 60
 VOLATILE = frozenset({"exec_ref", "duration_ms", "archived"})
 OUTPUT_TAIL = 2000  # characters of a failing command's output that identify the failure
 
@@ -79,6 +82,7 @@ def failed_command(call: ToolCall, result: ToolResult) -> str | None:
 @dataclass
 class LoopGuard:
     clock: Callable[[], float] = time.monotonic
+    task_left_s: float | None = None  # what the task's total had left at the start (08 §A9)
     started: float = field(default=0.0)
     calls: Counter[str] = field(default_factory=Counter)
     seen: set[str] = field(default_factory=set)
@@ -89,8 +93,13 @@ class LoopGuard:
         self.started = self.clock()
 
     def before_call(self) -> Stop | None:
-        """Before each model call: the attempt's wall clock (08 §A9)."""
+        """Before each model call: the attempt's wall clock, or the task's total when that runs
+        out first (08 §A9)."""
         elapsed = self.clock() - self.started
+        if self.task_left_s is not None and self.task_left_s < ATTEMPT_WALL_CLOCK_S:
+            if elapsed >= self.task_left_s:
+                return Stop(TASK_TIMEOUT, "the task used its total time across all attempts")
+            return None
         if elapsed >= ATTEMPT_WALL_CLOCK_S:
             minutes = ATTEMPT_WALL_CLOCK_S // 60
             return Stop("attempt_timeout", f"the attempt ran for more than {minutes} minutes")
