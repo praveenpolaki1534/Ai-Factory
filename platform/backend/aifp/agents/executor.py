@@ -69,7 +69,8 @@ from aifp.agents.definitions import (
 from aifp.agents.playbooks import PlaybookLoader
 from aifp.agents.runtime import AgentRuntime, AttemptContext, AttemptResult, Outcome
 from aifp.agents.store import ExecutionStore
-from aifp.context import writers
+from aifp.context import memory, writers
+from aifp.context.memory import MemoryKind
 from aifp.core.db import tenant_transaction
 from aifp.core.ids import uuid7
 from aifp.core.logging import get_logger
@@ -85,7 +86,7 @@ from aifp.orchestrator.fingerprint import error_fingerprint
 from aifp.orchestrator.models import ExecutionRun, ExecutionTask, FileLease
 from aifp.orchestrator.service import TASK_EXECUTE_JOB, AttemptOutcome
 from aifp.orchestrator.states import InvalidTransitionError
-from aifp.requirements import coverage
+from aifp.requirements import architecture, coverage
 from aifp.tools.gateway import LeaseHolder
 from aifp.workspace.service import (
     MergeResult,
@@ -101,6 +102,7 @@ FAILED_REPORT = {"partial", "blocked", "failed"}
 NOT_RETRYABLE = frozenset({"provider_refusal", tasktime.TASK_TIMEOUT})
 FREE_WORKER_LOSSES = 2  # 08 §A14: an attempt's first worker losses continue without counting
 MAX_CONTEXT_CHECKPOINTS = 2  # 07 §5.7: continuations after a full history, per attempt
+MAX_ARCHITECTURE_SUMMARY = 8000  # characters of the rendered architecture kept in memory
 DIGEST_CALLS = 20
 DIGEST_DIFF_CHARS = 6000
 
@@ -1255,6 +1257,37 @@ class TaskExecutor:
                 requirement_keys=ctx.requirement_keys,
                 agent_execution_id=ctx.execution_id,
             )
+            # The architect's spec becomes the project's architecture and its summary (14 §4).
+            spec = (
+                architecture.parse(report.get("role_payload"))
+                if ctx.definition.role == "architect"
+                else None
+            )
+            if spec is not None:
+                stored, new = await architecture.record(
+                    session,
+                    organization_id=org,
+                    project_id=ctx.project_id,
+                    spec=spec,
+                    agent_execution_id=ctx.execution_id,
+                )
+                if new:
+                    await memory.put(
+                        session,
+                        organization_id=org,
+                        project_id=ctx.project_id,
+                        kind=MemoryKind.ARCHITECTURE_SUMMARY,
+                        content=architecture.markdown(stored)[:MAX_ARCHITECTURE_SUMMARY],
+                        owner_role="architect",
+                        source_refs=[
+                            {
+                                "type": "architecture",
+                                "id": str(stored.id),
+                                "version": stored.version,
+                            }
+                        ],
+                        created_by_agent_execution_id=ctx.execution_id,
+                    )
 
     async def _artifacts(
         self, org: UUID, ctx: AttemptContext, report: dict[str, Any], diff: str

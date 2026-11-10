@@ -23,7 +23,7 @@ from aifp.core.errors import field_error
 from aifp.core.pagination import DEFAULT_LIMIT, MAX_LIMIT
 from aifp.iam.policy import ProjectPermission
 from aifp.projects import service as projects
-from aifp.requirements import service, unify, views
+from aifp.requirements import architecture, service, unify, views
 
 router = APIRouter(prefix="/projects/{project_id}/requirements", tags=["requirements"])
 views_router = APIRouter(prefix="/projects/{project_id}", tags=["requirements"])
@@ -298,3 +298,84 @@ async def get_traceability(
             headers={"Content-Disposition": 'attachment; filename="traceability.csv"'},
         )
     return TraceabilityOut(**matrix)
+
+
+class ArchitectureVersionOut(ResponseModel):
+    id: UUID
+    version: int
+    status: Literal["draft", "approved", "superseded"]
+    summary: str
+    created_at: Timestamp
+    approved_at: Timestamp | None
+
+
+class ArchitectureOut(ArchitectureVersionOut):
+    stack: dict[str, Any]
+    components: list[dict[str, Any]]
+    data_model: dict[str, Any]
+    decisions: list[dict[str, Any]]
+    markdown: str
+
+
+class ArchitectureVersionsOut(ResponseModel):
+    items: list[ArchitectureVersionOut]
+
+
+class ModuleOut(ResponseModel):
+    id: UUID
+    module_key: str
+    name: str
+    kind: str
+    description: str | None
+    paths: list[str]
+    depends_on: list[str]
+    owner_role: str | None
+    status: Literal["planned", "in_progress", "implemented", "verified"]
+    requirements: list[str]
+
+
+class ModulesOut(ResponseModel):
+    items: list[ModuleOut]
+
+
+@views_router.get("/architecture", response_model=ArchitectureOut)
+async def get_architecture(project_id: UUID, db: DbDep, principal: PrincipalDep) -> ArchitectureOut:
+    """The approved architecture (else the latest version) with its Markdown; ``404`` until the
+    architect has produced one."""
+    async with tenant_transaction(db, user_id=principal.user_id):
+        access = await projects.load_access(db, user_id=principal.user_id, project_id=project_id)
+        found = await architecture.current(db, access)
+        return ArchitectureOut(
+            id=found.id,
+            version=found.version,
+            status=found.status,  # type: ignore[arg-type]
+            summary=found.summary,
+            created_at=found.created_at,
+            approved_at=found.approved_at,
+            stack=found.stack,
+            components=found.components,
+            data_model=found.data_model,
+            decisions=found.decisions,
+            markdown=architecture.markdown(found),
+        )
+
+
+@views_router.get("/architecture/versions", response_model=ArchitectureVersionsOut)
+async def list_architecture_versions(
+    project_id: UUID, db: DbDep, principal: PrincipalDep
+) -> ArchitectureVersionsOut:
+    async with tenant_transaction(db, user_id=principal.user_id):
+        access = await projects.load_access(db, user_id=principal.user_id, project_id=project_id)
+        found = await architecture.versions(db, access)
+        return ArchitectureVersionsOut(
+            items=[ArchitectureVersionOut.model_validate(v) for v in found]
+        )
+
+
+@views_router.get("/modules", response_model=ModulesOut)
+async def list_modules(project_id: UUID, db: DbDep, principal: PrincipalDep) -> ModulesOut:
+    """The modules of the current architecture, each with its requirement keys."""
+    async with tenant_transaction(db, user_id=principal.user_id):
+        access = await projects.load_access(db, user_id=principal.user_id, project_id=project_id)
+        found = await architecture.modules(db, access)
+        return ModulesOut(items=[ModuleOut.model_validate(m) for m in found])

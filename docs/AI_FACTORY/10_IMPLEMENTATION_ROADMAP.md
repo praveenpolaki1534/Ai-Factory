@@ -648,6 +648,14 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - `openapi.json` is regenerated (additive).
   - **Verified with scripted model answers only.**
   - **Not in this slice:** repository analysis (`include_repository` is `422`), gap analysis, suspending on a budget refusal in the middle of an analysis (the refusal is recorded per document), and `/plan` and `/execute` storing their prompt as a document.
+- **Status, slice 11 of P4, "architecture store" (E4.3, 13 §2.14, 04 §11.2):**
+  - **Done:**
+    - when an architect task completes, the `architecture_spec` in its report is validated and stored as a new `project_architectures` version with its `project_modules` (`aifp/requirements/architecture.py`); an unchanged spec is not stored again;
+    - the requirements a module names are assigned to it, and the rendered architecture is written to the `architecture_summary` memory, which `context.get_architecture` and `ARCHITECTURE.md` already read;
+    - `GET /architecture`, `/architecture/versions` and `/modules`;
+    - `openapi.json` is regenerated (additive).
+  - **Verified with scripted model answers only.**
+  - **Not in this slice:** the gates on the spec (every module maps to a requirement, a valid OpenAPI contract), a person's approval of a draft, the API contract artifact, module status changes during the build, and the `database` role's `db_design`.
 
 ---
 
