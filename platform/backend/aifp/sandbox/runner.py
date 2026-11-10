@@ -10,6 +10,8 @@ no capabilities and a read-only root, so agents get ``exec.*`` on it.
 - A command is started, then polled with long waits until it ends; past its timeout plus a
   margin it is killed. Output arrives capped at 1 MiB per stream.
 - Services (the ``backend_start`` gate) start detached; health probes run inside the sandbox.
+- :meth:`database` asks the runner for a new empty PostgreSQL database in the sandbox's
+  sidecar (alias ``db``); it goes with the sandbox.
 - Every request is signed (key id, timestamp, nonce, HMAC-SHA256 over the method, path and body
   hash); :func:`sign` must stay byte-identical to ``sandbox_runner.auth.sign``.
 - An unreachable runner, a 429 (capacity) or a 5xx raise :class:`SandboxUnavailableError`:
@@ -223,6 +225,13 @@ class RunnerSandbox:
     async def stop_service(self, handle: ServiceHandle) -> str:
         assert handle.ref is not None
         return str((await self._call("DELETE", handle.ref)).get("log_tail") or "")
+
+    async def database(self, workdir: Path) -> str | None:
+        sandbox_id = await self._sandbox(workdir)
+        answer = await self._call(
+            "POST", f"/v1/sandboxes/{sandbox_id}/databases", {"database_id": str(uuid7())}
+        )
+        return str(answer["url"])
 
     async def release(self, workdir: Path) -> None:
         async with self._lock:

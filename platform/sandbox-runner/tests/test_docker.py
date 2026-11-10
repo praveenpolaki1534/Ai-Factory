@@ -21,7 +21,15 @@ import pytest
 from sandbox_runner.engine import DockerCli
 from sandbox_runner.manager import SandboxManager
 from sandbox_runner.settings import Environment, SandboxRuntime, Settings
-from sandbox_runner.spec import CreateSandbox, ExecRequest, ServiceRequest, container_name
+from sandbox_runner.spec import (
+    CreateSandbox,
+    DatabaseRequest,
+    ExecRequest,
+    ServiceRequest,
+    container_name,
+    database_container,
+    sandbox_network,
+)
 
 IMAGE = "aifp/sbx-python312:latest"
 pytestmark = pytest.mark.docker
@@ -258,3 +266,92 @@ async def test_egress_reaches_only_allowed_registries(docker: str, tmp_path: Pat
             await manager.destroy(spec.sandbox_id)
         _docker(docker, "rm", "--force", proxy, check=False)
         _docker(docker, "network", "rm", network, check=False)
+
+
+DB_IMAGE = "postgres:16-alpine"
+QUERY = (
+    "import os, psycopg\n"
+    "with psycopg.connect(os.environ['DATABASE_URL'], connect_timeout=10) as c:\n"
+    "    c.execute('create table if not exists t (id int)')\n"
+    "    c.execute('insert into t values (1)')\n"
+    "    print(c.execute('select current_database(), count(*) from t').fetchone())\n"
+)
+
+
+async def test_database_sidecar_is_private_to_its_sandbox(docker: str, tmp_path: Path) -> None:
+    """08 §C5 against a real engine: the sandbox reaches a hardened PostgreSQL under ``db``,
+    each request is an empty database, nothing else is reachable, and everything is removed."""
+    if subprocess.run([docker, "image", "inspect", DB_IMAGE], capture_output=True).returncode:  # noqa: ASYNC221
+        pytest.skip(f"needs the {DB_IMAGE} image")
+    workspace = tmp_path / "org" / "project"
+    workspace.mkdir(parents=True)
+    workspace.chmod(0o777)
+    settings = Settings(
+        env=Environment.LOCAL, sandbox_runtime=SandboxRuntime.RUNC, workspace_root=tmp_path
+    )
+    manager = SandboxManager(DockerCli(docker), settings)
+    spec = CreateSandbox(
+        sandbox_id=uuid4(),
+        org_id=uuid4(),
+        project_id=uuid4(),
+        kind="gate",
+        image="python312",
+        workspace_path="org/project",
+    )
+    await manager.create(spec)
+    sidecar, network = database_container(spec.sandbox_id), sandbox_network(spec.sandbox_id)
+    try:
+
+        async def query(url: str) -> tuple[int | None, str]:
+            request = ExecRequest(
+                exec_id=uuid4(),
+                argv=["python", "-c", QUERY],
+                env={"DATABASE_URL": url},
+                timeout_s=60,
+            )
+            state = manager.start_exec(spec.sandbox_id, request)
+            await asyncio.wait_for(state.done.wait(), 100)
+            return state.exit_code, (state.stdout + state.stderr).decode().strip()
+
+        first, first_name, new = await manager.create_database(
+            spec.sandbox_id, DatabaseRequest(database_id=uuid4())
+        )
+        assert new
+        info = _inspect(docker, sidecar)
+        host, config = info["HostConfig"], info["Config"]
+        assert config["User"] == "70:70"
+        assert host["ReadonlyRootfs"] is True
+        assert host["CapDrop"] == ["ALL"]
+        assert "no-new-privileges:true" in host["SecurityOpt"]
+        assert host["Privileged"] is False
+        assert host["Memory"] == 512 * 1024 * 1024
+        assert not host["PortBindings"]
+        assert sorted(info["NetworkSettings"]["Networks"]) == [network]
+        sandbox = _inspect(docker, container_name(spec.sandbox_id))
+        assert sorted(sandbox["NetworkSettings"]["Networks"]) == [network]
+        net = json.loads(_docker(docker, "network", "inspect", network))[0]
+        assert net["Internal"] is True
+
+        assert await query(first.url(first_name)) == (0, f"('{first_name}', 1)")
+        # A second request is another, empty database in the same server.
+        _, second_name, _ = await manager.create_database(
+            spec.sandbox_id, DatabaseRequest(database_id=uuid4())
+        )
+        assert second_name != first_name
+        assert await query(first.url(second_name)) == (0, f"('{second_name}', 1)")
+        assert await query(first.url(first_name)) == (0, f"('{first_name}', 2)")
+        # A wrong password is refused, and the sandbox still has no way out.
+        code, _ = await query(first.url(first_name).replace(first.password, "wrong"))
+        assert code != 0
+        request = ExecRequest(
+            exec_id=uuid4(), argv=["curl", "-s", "--max-time", "3", "https://pypi.org"]
+        )
+        state = manager.start_exec(spec.sandbox_id, request)
+        await asyncio.wait_for(state.done.wait(), 60)
+        assert state.exit_code != 0
+    finally:
+        await manager.destroy(spec.sandbox_id)
+    names = _docker(docker, "ps", "--all", "--format", "{{.Names}}")
+    assert sidecar not in names
+    assert container_name(spec.sandbox_id) not in names
+    assert network not in _docker(docker, "network", "ls", "--format", "{{.Name}}")

@@ -51,6 +51,8 @@ class Engine(Protocol):
 
     async def ensure_network(self, name: str) -> None: ...
 
+    async def remove_network(self, name: str) -> None: ...
+
     async def network_connect(self, network: str, name: str) -> None: ...
 
     async def network_disconnect(self, network: str, name: str) -> None: ...
@@ -172,6 +174,11 @@ class DockerCli:
                 name,
             ]
         )
+
+    async def remove_network(self, name: str) -> None:
+        done = await self._run(["network", "rm", name])
+        if done.exit_code != 0 and b"not found" not in done.stderr:
+            raise EngineError("docker network rm failed", done.stderr.decode("utf-8", "replace"))
 
     async def network_connect(self, network: str, name: str) -> None:
         await self._control(["network", "connect", network, name])

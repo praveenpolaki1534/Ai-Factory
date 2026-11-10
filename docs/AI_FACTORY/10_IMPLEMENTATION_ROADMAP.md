@@ -660,8 +660,15 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
   - **Done:**
     - adapters describe their migrations; the FastAPI adapter uses Alembic when `alembic.ini` exists;
     - the gate applies the migrations to a fresh database, takes the last one back and applies it again; a migration that cannot be reversed or re-applied fails the task attempt or the checkpoint with the command's output as evidence.
-  - **Limit:** the fresh database is SQLite, not a PostgreSQL service, until sandbox service sidecars exist.
+  - **Limit (lifted in slice 13 for the container runner):** the fresh database is SQLite on the local development backend.
   - **Not in this slice:** the schema dump diff, baseline data for Modes B and C, and the other E4.6 gates (`frontend_start`, `build`, `api_tests`, `integration_tests`, `code_review`, `security`, `runtime`).
+- **Status, slice 13 of P4, "PostgreSQL for sandboxes" (E4.4, 08 §C5):**
+  - **Done:**
+    - the runner starts a hardened PostgreSQL sidecar per sandbox on a private internal network and hands out empty databases (`POST /v1/sandboxes/{id}/databases`);
+    - the worker's client asks for one (`SandboxClient.database`), and the `db_migration` gate uses it, so migrations are proven on PostgreSQL when the backend is the runner;
+    - the `python312` sandbox image has `psycopg` 3.
+  - **Verified on real Docker** (runner test and a manual end-to-end run through the backend client); the gate itself is tested against the local backend, where it uses SQLite.
+  - **Not in this slice:** a database for the `unit_tests` and `backend_start` gates and for agents' `exec.run`, MySQL/Redis sidecars, persistent preview volumes, and counting sidecars in host capacity.
 
 ---
 

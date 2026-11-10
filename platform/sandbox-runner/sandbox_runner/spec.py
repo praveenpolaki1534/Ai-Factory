@@ -115,6 +115,13 @@ class ServiceRequest(_Model):
         return value
 
 
+class DatabaseRequest(_Model):
+    """A fresh database for the sandbox (08 §C5); idempotent on ``database_id``."""
+
+    database_id: UUID
+    engine: Literal["postgres"] = "postgres"
+
+
 class ProbeRequest(_Model):
     path: str = Field(default="/", max_length=512, pattern=r"^/[A-Za-z0-9._~/%?=&-]*$")
     timeout_s: int = Field(default=3, ge=1, le=10)
@@ -126,6 +133,73 @@ def container_name(sandbox_id: UUID) -> str:
 
 def network_name(project_id: UUID) -> str:
     return f"aifp-p-{project_id.hex[:12]}"
+
+
+def database_container(sandbox_id: UUID) -> str:
+    return f"aifp-db-{sandbox_id}"
+
+
+def sandbox_network(sandbox_id: UUID) -> str:
+    """The sandbox's own internal network: only it and its database are attached."""
+    return f"aifp-s-{sandbox_id.hex[:20]}"
+
+
+POSTGRES_USER = "app"
+POSTGRES_UID = "70:70"  # the `postgres` user of the official alpine image
+
+
+def database_args(
+    spec: CreateSandbox, settings: Settings, *, password: str, expires_at: int
+) -> list[str]:
+    """``docker run`` arguments for a sandbox's PostgreSQL sidecar: never root, no capabilities,
+    a read-only root with its data in memory (gone with the container), reachable only on the
+    sandbox's internal network under the alias ``db``."""
+    image = settings.database_images.get("postgres")
+    if image is None:
+        raise ValueError("no postgres image is configured")
+    return [
+        "run",
+        "--detach",
+        "--name",
+        database_container(spec.sandbox_id),
+        "--user",
+        POSTGRES_UID,
+        "--read-only",
+        "--tmpfs",
+        "/var/lib/postgresql/data:rw,uid=70,gid=70,mode=0700,size=1g",
+        "--tmpfs",
+        "/var/run/postgresql:rw,uid=70,gid=70,size=1m",
+        "--tmpfs",
+        "/tmp:rw,nosuid,nodev,size=64m",  # noqa: S108 - the sidecar's own tmpfs
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges:true",
+        "--pids-limit=128",
+        f"--memory={settings.database_memory_mb}m",
+        f"--memory-swap={settings.database_memory_mb}m",
+        f"--cpus={settings.database_cpus:g}",
+        "--ipc=private",
+        f"--network={sandbox_network(spec.sandbox_id)}",
+        "--network-alias",
+        "db",
+        "--restart=no",
+        "--env",
+        f"POSTGRES_USER={POSTGRES_USER}",
+        "--env",
+        f"POSTGRES_PASSWORD={password}",
+        "--env",
+        f"POSTGRES_DB={POSTGRES_USER}",
+        "--label",
+        f"aifp.org={spec.org_id}",
+        "--label",
+        f"aifp.project={spec.project_id}",
+        "--label",
+        f"aifp.sandbox={spec.sandbox_id}",
+        "--label",
+        "aifp.kind=database",
+        "--label",
+        f"aifp.expires_at={expires_at}",
+        image,
+    ]
 
 
 def filter_env(env: dict[str, str], settings: Settings) -> tuple[dict[str, str], list[str]]:

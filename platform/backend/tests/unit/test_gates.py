@@ -117,3 +117,12 @@ def test_fastapi_adapter_plans_migrations_only_with_alembic(tmp_path: Path) -> N
     assert plan is not None
     assert (plan.up[-2:], plan.down_one[-2:]) == (["upgrade", "head"], ["downgrade", "-1"])
     assert (plan.env_key, plan.tool) == ("DATABASE_URL", "alembic")
+    # The PostgreSQL URL of a sandbox database is rewritten for the stack's driver.
+    assert (
+        plan.postgres_url("postgresql://app:pw@db:5432/d_1")
+        == "postgresql+psycopg://app:pw@db:5432/d_1"
+    )
+
+
+async def test_local_backend_has_no_database_service(tmp_path: Path) -> None:
+    assert await LocalProcessSandbox().database(tmp_path) is None

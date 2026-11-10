@@ -579,7 +579,7 @@ Mode policy can tighten defaults (e.g. org setting "e2e mandatory"). Loosening a
 - The adapter says how to migrate (`TechnologyAdapter.migration(root)`): for FastAPI, Alembic when `alembic.ini` exists, with the database URL in `DATABASE_URL`. Without migrations the gate is `not_run`.
 - The gate runs three commands, each a recorded exec: up to head, down one revision, up to head again. A step that exits non-zero fails the gate with a blocker named after the step (`db_migration-upgrade`, `-downgrade`, `-reapply`) and the tail of its output; a timeout is `error`.
 - It needs a passing `compile` and runs before `unit_tests`.
-- **The database is a new SQLite file** in the workspace, removed afterwards, so the gate also works in a sandbox without network. It therefore does not prove the migrations on PostgreSQL: dialect-specific DDL can pass here and fail there, or the reverse. A PostgreSQL service arrives with sandbox service sidecars (Part C). The schema dump diff and the Mode B/C baseline snapshot are not built.
+- **The database** (since slice 13) is a new empty PostgreSQL database in the sandbox's sidecar when the backend is the container runner; the URL is rewritten for the stack's driver (`postgresql+psycopg://` for FastAPI). On the local development backend, which has no database service, it is a new SQLite file in the workspace, removed afterwards; there, dialect-specific DDL is not proven. `metrics.database` says which was used (`postgres` or `sqlite`). The schema dump diff and the Mode B/C baseline snapshot are not built.
 
 ## B3. Status computation rules (non-negotiable)
 
@@ -858,7 +858,14 @@ During an active run, runtime errors on checkpoint/final sandboxes feed gate res
   - the worker asks for egress only when `AIFP_SANDBOX_EGRESS=true`. The `install` gate then runs the adapter's install command with the adapter's profile (`pypi` for FastAPI); otherwise it stays `not_run`;
   - the `unit_tests` gate writes its JUnit report inside the workspace by a relative path and removes it afterwards, because a container shares only the workspace with the worker;
   - **verified against Docker:** `test_egress_reaches_only_allowed_registries` starts the real Squid image with this configuration on an internal network and checks that an exec with the `pypi` profile gets `200` from PyPI, that another host and plain HTTP are refused, and that the sandbox has no network before and after. The first run found two faults in `squid.conf` that kept the proxy from starting (a subdomain listed next to its parent domain, and an access log on `/dev/stdout`); both are fixed.
-- **Not yet:** the project network's service sidecars; log streaming and the gzip archive from the runner (the worker archives `exec.run` output); admission by CPU/memory/disk; adopting sandboxes after a runner restart; `exec.start_service`/`exec.stop_service` as agent tools; previews (Part D).
+- **Since P4 slice 13, database sidecars (§C5):**
+  - `POST /v1/sandboxes/{id}/databases {database_id, engine: "postgres"}` answers `{host: "db", port: 5432, name, url}`. The first request starts one PostgreSQL container for the sandbox; every request creates one empty database in it (`201`, or `200` for a repeated `database_id`).
+  - The sidecar follows SC-28 as far as PostgreSQL allows: uid 70, read-only root, no capabilities, `no-new-privileges`, 0.5 CPU, 512 MiB, 128 PIDs, no published port. Its data is a tmpfs, so it is gone with the container. The password is random per sidecar and only returned to the caller.
+  - **Network: one internal network per sandbox** (`aifp-s-<sandbox>`), not the project network of §C5: two sandboxes of a project must not see each other's `db`. A sandbox created with no network is moved from `none` to this network; it still has no route out. Egress for one exec is added on top as before.
+  - Destroying the sandbox removes the sidecar and the network. Expired sidecars of an unknown sandbox are removed by the reaper; an orphaned network is not removed yet.
+  - The worker's client: `SandboxClient.database(workdir)` (None on the local backend).
+  - **Verified against Docker:** `test_database_sidecar_is_private_to_its_sandbox` checks the hardening with `docker inspect`, a query from the sandbox, a second empty database, a refused wrong password, no route out, and the clean-up. A manual run of the backend client against a live runner applied, reversed and re-applied an Alembic migration with PostgreSQL-only DDL.
+- **Not yet:** other sidecars (MySQL, Redis, mocks) and the shared project network; log streaming and the gzip archive from the runner (the worker archives `exec.run` output); admission by CPU/memory/disk; adopting sandboxes after a runner restart; `exec.start_service`/`exec.stop_service` as agent tools; previews (Part D).
 
 Since P3 slice 7, `exec.run` and `exec.logs` exist (04 §8.6). They are offered only on isolated sandboxes, so agents never get them on the local backend.
 

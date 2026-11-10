@@ -52,6 +52,11 @@ class Migration:
     down_one: list[str]
     env_key: str = "DATABASE_URL"
     tool: str = "alembic"
+    # The URL scheme the stack's driver expects for PostgreSQL (``postgresql://`` is rewritten).
+    postgres_scheme: str = "postgresql"
+
+    def postgres_url(self, url: str) -> str:
+        return f"{self.postgres_scheme}://{url.split('://', 1)[1]}"
 
 
 class TechnologyAdapter(Protocol):

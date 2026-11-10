@@ -16,6 +16,10 @@ treats them as lost and opens new ones, and the reaper removes the old container
   decides which hosts are reachable (09 SC-32); the runner never opens direct egress.
 - **Services** are detached commands in the same container, with their output in a log file and
   their exit code recorded; probes run ``curl`` inside the sandbox, so no port leaves it.
+- **Databases** (08 §C5): the first request starts a PostgreSQL sidecar for the sandbox on a
+  network of its own (alias ``db``), moves the sandbox onto that network, and waits until the
+  server answers. Each request then creates one empty database and returns its URL. The data
+  lives in memory and goes with the sandbox.
 - **The reaper** destroys sandboxes past their ``expires_at`` and containers labelled ``aifp.*``
   that this runner does not know and whose label says they expired.
 """
@@ -24,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import secrets
 import time
 from dataclasses import dataclass, field
 from typing import Literal
@@ -32,13 +37,18 @@ from uuid import UUID
 from sandbox_runner.engine import Completed, Engine, EngineError
 from sandbox_runner.settings import Settings
 from sandbox_runner.spec import (
+    POSTGRES_USER,
     CreateSandbox,
+    DatabaseRequest,
     ExecRequest,
     ServiceRequest,
     container_args,
     container_name,
+    database_args,
+    database_container,
     filter_env,
     network_name,
+    sandbox_network,
 )
 
 STATE_DIR = "/tmp/.aifp"  # noqa: S108 - inside the sandbox's tmpfs
@@ -97,6 +107,18 @@ class ServiceState:
 
 
 @dataclass
+class DatabaseState:
+    container: str
+    network: str
+    password: str
+    names: dict[UUID, str] = field(default_factory=dict)  # database_id -> database name
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    def url(self, name: str) -> str:
+        return f"postgresql://{POSTGRES_USER}:{self.password}@db:5432/{name}"
+
+
+@dataclass
 class Sandbox:
     spec: CreateSandbox
     created_at: float
@@ -105,6 +127,8 @@ class Sandbox:
     execs: dict[UUID, ExecState] = field(default_factory=dict)
     services: dict[UUID, ServiceState] = field(default_factory=dict)
     egress_users: int = 0  # running execs that asked for egress
+    database: DatabaseState | None = None
+    database_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     @property
     def name(self) -> str:
@@ -161,7 +185,13 @@ class SandboxManager:
             for state in sandbox.execs.values():
                 if state.status == "running":
                     state.kill_requested = True
+        if sandbox is not None and sandbox.database is not None:
+            with contextlib.suppress(EngineError):
+                await self.engine.remove(sandbox.database.container)
         await self.engine.remove(container_name(sandbox_id))
+        if sandbox is not None and sandbox.database is not None:
+            with contextlib.suppress(EngineError):
+                await self.engine.remove_network(sandbox.database.network)
         if sandbox is not None:
             for state in sandbox.execs.values():
                 if state.task is not None:
@@ -255,7 +285,7 @@ class SandboxManager:
             if sandbox.egress_users > 1:
                 return
             try:
-                if sandbox.spec.network == "none":
+                if sandbox.spec.network == "none" and sandbox.database is None:
                     await self.engine.network_disconnect("none", sandbox.name)
                 await self.engine.network_connect(network, sandbox.name)
             except EngineError:
@@ -272,7 +302,7 @@ class SandboxManager:
                 return
             with contextlib.suppress(EngineError):
                 await self.engine.network_disconnect(network, sandbox.name)
-            if sandbox.spec.network == "none":
+            if sandbox.spec.network == "none" and sandbox.database is None:
                 with contextlib.suppress(EngineError):
                     await self.engine.network_connect("none", sandbox.name)
 
@@ -404,6 +434,80 @@ class SandboxManager:
             state.stopped = True
         return await self.service_status(sandbox_id, service_id)
 
+    # --- databases ------------------------------------------------------------------------------
+
+    async def _start_database(self, sandbox: Sandbox) -> DatabaseState:
+        state = DatabaseState(
+            database_container(sandbox.spec.sandbox_id),
+            sandbox_network(sandbox.spec.sandbox_id),
+            secrets.token_hex(16),
+        )
+        args = database_args(
+            sandbox.spec, self.settings, password=state.password, expires_at=int(sandbox.expires_at)
+        )
+        try:
+            await self.engine.ensure_network(state.network)
+            await self.engine.run(args)
+            async with self._lock:  # network changes are serialised with egress
+                if sandbox.spec.network == "none" and sandbox.egress_users == 0:
+                    await self.engine.network_disconnect("none", sandbox.name)
+                await self.engine.network_connect(state.network, sandbox.name)
+                sandbox.database = state
+            ready = ["pg_isready", "-h", "127.0.0.1", "-U", POSTGRES_USER, "-d", POSTGRES_USER]
+            for _ in range(self.settings.database_ready_s):
+                done = await self.engine.exec(
+                    state.container, ready, workdir="/", env={}, timeout_s=10
+                )
+                if done.exit_code == 0:
+                    return state
+                await asyncio.sleep(1)
+            raise EngineError("the database did not become ready")
+        except EngineError:
+            sandbox.database = None
+            with contextlib.suppress(EngineError):
+                await self.engine.remove(state.container)
+            raise
+
+    async def create_database(
+        self, sandbox_id: UUID, request: DatabaseRequest
+    ) -> tuple[DatabaseState, str, bool]:
+        """A new empty database for the sandbox: (sidecar, database name, whether it is new)."""
+        sandbox = self._ready(sandbox_id)
+        state = sandbox.database
+        if state is None:
+            async with sandbox.database_lock:
+                state = sandbox.database or await self._start_database(sandbox)
+        async with state.lock:
+            known = state.names.get(request.database_id)
+            if known is not None:
+                return state, known, False
+            name = f"d_{request.database_id.hex}"  # hex only: safe as an identifier
+            done = await self.engine.exec(
+                state.container,
+                [
+                    "psql",
+                    "-h",
+                    "127.0.0.1",
+                    "-U",
+                    POSTGRES_USER,
+                    "-d",
+                    POSTGRES_USER,
+                    "-v",
+                    "ON_ERROR_STOP=1",
+                    "-c",
+                    f'CREATE DATABASE "{name}"',
+                ],
+                workdir="/",
+                env={},
+                timeout_s=60,
+            )
+            if done.exit_code != 0 and b"already exists" not in done.stderr:
+                raise EngineError(
+                    "the database could not be created", done.stderr.decode("utf-8", "replace")
+                )
+            state.names[request.database_id] = name
+            return state, name, True
+
     # --- reaper ---------------------------------------------------------------------------------
 
     async def reap(self, now: float | None = None) -> list[str]:
@@ -419,7 +523,10 @@ class SandboxManager:
                 with contextlib.suppress(EngineError):
                     await self.destroy(sandbox_id)
                     removed.append(sandbox.name)
-        known = {s.name for s in self.sandboxes.values() if s.status != "destroyed"}
+        live = [s for s in self.sandboxes.values() if s.status != "destroyed"]
+        known = {s.name for s in live} | {
+            s.database.container for s in live if s.database is not None
+        }
         with contextlib.suppress(EngineError):
             for container in await self.engine.containers():
                 expires = container.labels.get("aifp.expires_at", "0")

@@ -48,6 +48,7 @@ from sandbox_runner.manager import (
 from sandbox_runner.settings import SandboxRuntime, Settings
 from sandbox_runner.spec import (
     CreateSandbox,
+    DatabaseRequest,
     ExecRequest,
     ProbeRequest,
     ServiceRequest,
@@ -192,6 +193,7 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
             "capacity": settings.sandbox_max_per_host,
             "images": sorted(settings.sandbox_images),
             "egress": settings.egress_network is not None,
+            "databases": sorted(settings.database_images),
         }
 
     @app.post("/v1/sandboxes")
@@ -230,6 +232,21 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
     @app.post("/v1/sandboxes/{sandbox_id}/exec/{exec_id}/kill")
     async def kill(sandbox_id: UUID, exec_id: UUID, _: Signed) -> dict[str, Any]:
         return _exec_json(await manager.kill_exec(sandbox_id, exec_id))
+
+    @app.post("/v1/sandboxes/{sandbox_id}/databases")
+    async def create_database(
+        sandbox_id: UUID, body: DatabaseRequest, response: Response, _: Signed
+    ) -> dict[str, Any]:
+        state, name, created = await manager.create_database(sandbox_id, body)
+        response.status_code = 201 if created else 200
+        return {
+            "database_id": str(body.database_id),
+            "engine": body.engine,
+            "host": "db",
+            "port": 5432,
+            "name": name,
+            "url": state.url(name),
+        }
 
     @app.post("/v1/sandboxes/{sandbox_id}/services", status_code=201)
     async def start_service(sandbox_id: UUID, body: ServiceRequest, _: Signed) -> dict[str, Any]:

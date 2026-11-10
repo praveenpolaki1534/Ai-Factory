@@ -70,6 +70,13 @@ class Settings(BaseSettings):
     egress_network: str | None = None
     egress_proxy_url: str = "http://egress-proxy:3128"
     egress_git_proxy_url: str = "http://egress-proxy:3129"
+    # Database sidecars (08 §C5): engine -> image reference, and their fixed limits.
+    database_images: dict[str, str] = Field(
+        default_factory=lambda: {"postgres": "postgres:16-alpine"}
+    )
+    database_memory_mb: int = 512
+    database_cpus: float = 0.5
+    database_ready_s: int = 60
     docker_bin: str = "docker"
 
     @model_validator(mode="after")

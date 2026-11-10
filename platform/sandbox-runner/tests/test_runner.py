@@ -61,6 +61,7 @@ class FakeEngine:
         self.gate: asyncio.Event | None = None  # when set, execs of "block" wait for it
         self.labels: dict[str, dict[str, str]] = {}
         self.net_ops: list[tuple[str, str]] = []
+        self.removed_networks: list[str] = []
 
     async def run(self, args: list[str]) -> None:
         name = args[args.index("--name") + 1]
@@ -77,6 +78,9 @@ class FakeEngine:
 
     async def ensure_network(self, name: str) -> None:
         self.networks.append(name)
+
+    async def remove_network(self, name: str) -> None:
+        self.removed_networks.append(name)
 
     async def network_connect(self, network: str, name: str) -> None:
         self.net_ops.append(("connect", network))
@@ -438,3 +442,59 @@ async def test_egress_is_attached_for_one_exec_only() -> None:
         closed.start_exec(
             other.sandbox_id, ExecRequest(exec_id=uuid4(), argv=["pip"], egress_profile="pypi")
         )
+
+
+async def test_database_sidecar_is_started_once_and_removed_with_the_sandbox() -> None:
+    engine = FakeEngine()
+    client = Runner(engine)
+    created = spec()
+    sandbox_id = created["sandbox_id"]
+    assert (await client.call("POST", "/v1/sandboxes", created)).status_code == 201
+    base = f"/v1/sandboxes/{sandbox_id}/databases"
+    first_id, second_id = str(uuid4()), str(uuid4())
+
+    first = await client.call("POST", base, {"database_id": first_id})
+    assert first.status_code == 201, first.text
+    answer = first.json()
+    sidecar = f"aifp-db-{sandbox_id}"
+    args = engine.created[sidecar]
+    # 09 SC-28 for the sidecar: never root, read-only, no capabilities, only the private network.
+    for flag in ("--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges:true"):
+        assert flag in args
+    assert args[args.index("--user") + 1] == "70:70"
+    network = next(a for a in args if a.startswith("--network=")).split("=", 1)[1]
+    assert network.startswith("aifp-s-")
+    assert args[args.index("--network-alias") + 1] == "db"
+    assert "--publish" not in args
+    assert not any(a.startswith("-p") for a in args)
+    password = next(a for a in args if a.startswith("POSTGRES_PASSWORD=")).split("=", 1)[1]
+    assert len(password) == 32
+    assert answer["name"] == "d_" + first_id.replace("-", "")
+    assert answer["url"] == f"postgresql://app:{password}@db:5432/{answer['name']}"
+    assert (answer["host"], answer["port"]) == ("db", 5432)
+    # The sandbox left `none` for its own network.
+    assert engine.networks == [network]
+    assert engine.net_ops == [("disconnect", "none"), ("connect", network)]
+
+    # The same id answers the same database; a new id is a new database in the same server.
+    again = await client.call("POST", base, {"database_id": first_id})
+    assert (again.status_code, again.json()["url"]) == (200, answer["url"])
+    second = await client.call("POST", base, {"database_id": second_id})
+    assert second.status_code == 201
+    assert second.json()["name"] != answer["name"]
+    created_dbs = [e[1][-1] for e in engine.execs if e[0] == sidecar and e[1][0] == "psql"]
+    assert created_dbs == [
+        f'CREATE DATABASE "{answer["name"]}"',
+        f'CREATE DATABASE "{second.json()["name"]}"',
+    ]
+    assert len([n for n in engine.created if n.startswith("aifp-db-")]) == 1
+    assert (await client.call("POST", base, {"database_id": "nope"})).status_code == 422
+    assert (
+        await client.call("POST", base, {"database_id": first_id, "engine": "mysql"})
+    ).status_code == 422
+
+    assert (await client.call("DELETE", f"/v1/sandboxes/{sandbox_id}")).status_code == 200
+    assert engine.created == {}
+    assert engine.removed_networks == [network]
+    missing = await client.call("POST", base, {"database_id": first_id})
+    assert missing.status_code == 404

@@ -6,10 +6,10 @@ Internal service that creates, runs, limits and destroys sandbox containers. It 
 
 | Module | Purpose |
 |---|---|
-| `app.py` | The `/v1` API: sandboxes, execs, services, probes. `/healthz` is the only open route |
+| `app.py` | The `/v1` API: sandboxes, execs, services, probes, databases. `/healthz` is the only open route |
 | `auth.py` | Signed requests (09 SC-18): key id, timestamp, nonce, HMAC-SHA256 |
 | `spec.py` | Request validation and the hardened `docker run` arguments |
-| `manager.py` | Lifecycle, process-group execs with timeouts, services, limits, the reaper |
+| `manager.py` | Lifecycle, process-group execs with timeouts, services, database sidecars, limits, the reaper |
 | `engine.py` | The Docker command line, driven with argument arrays (never a shell) |
 
 Every sandbox runs as uid 10001 with a read-only root filesystem, no capabilities, `no-new-privileges`, no network, and CPU, memory and PID limits. Requests can lower the limits, never raise them.
@@ -24,6 +24,7 @@ Every sandbox runs as uid 10001 with a read-only root filesystem, no capabilitie
 | `SANDBOX_IMAGES` | Image key → reference (see `../sandbox-images`) |
 | `SANDBOX_MAX_*` | Caps per sandbox and per host |
 | `EGRESS_NETWORK`, `EGRESS_PROXY_URL` | The egress proxy's internal network and URL. Without the network, commands cannot ask for egress |
+| `DATABASE_IMAGES`, `DATABASE_MEMORY_MB`, `DATABASE_CPUS` | The PostgreSQL sidecar's image (`postgres:16-alpine`) and limits |
 
 ## Run and test
 
@@ -35,8 +36,8 @@ uv run pytest -m docker        # needs a Docker engine and aifp/sbx-python312:la
                                # (docker build -t aifp/sbx-python312:latest ../sandbox-images/python312)
 ```
 
-The `docker` tests check the hardening on a real container, and egress through the real Squid image (`ubuntu/squid:6.6-24.04_beta`, needs Internet access). They are skipped where Docker or the images are unavailable.
+The `docker` tests check the hardening on a real container, egress through the real Squid image (`ubuntu/squid:6.6-24.04_beta`, needs Internet access), and the PostgreSQL sidecar (`postgres:16-alpine`). They are skipped where Docker or the images are unavailable.
 
 ## Not built yet
 
-Service sidecars on the project network, log streaming, resource-based admission and previews. gVisor (`runsc`) has not been tried; the Docker tests run with `runc`.
+Sidecars other than PostgreSQL, the shared project network, log streaming, resource-based admission and previews. gVisor (`runsc`) has not been tried; the Docker tests run with `runc`.

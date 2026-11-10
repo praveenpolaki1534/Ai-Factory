@@ -68,6 +68,11 @@ class FakeRunner:
                     "output_truncated": False,
                 },
             )
+        if request.method == "POST" and path.endswith("/databases"):
+            name = "d_" + body["database_id"].replace("-", "")
+            return httpx.Response(
+                201, json={"name": name, "url": f"postgresql://app:pw@db:5432/{name}"}
+            )
         if request.method == "POST" and path.endswith("/services"):
             return httpx.Response(201, json={"service_id": body["service_id"], "status": "running"})
         if request.method == "POST" and path.endswith("/probe"):
@@ -133,6 +138,13 @@ async def test_exec_services_and_release(tmp_path: Path) -> None:
     await sandbox.exec(workdir, ["pip", "install", "x"], egress="pypi")
     posted = next(c for c in reversed(runner.calls) if c[0] == "POST" and c[1].endswith("/exec"))
     assert posted[2]["egress_profile"] == "pypi"
+    assert sum(1 for c in runner.calls if c[:2] == ("POST", "/v1/sandboxes")) == 1
+
+    # A database is asked of the same sandbox; every call is a new one.
+    first, second = await sandbox.database(workdir), await sandbox.database(workdir)
+    assert first is not None
+    assert first.startswith("postgresql://app:pw@db:5432/d_")
+    assert first != second
     assert sum(1 for c in runner.calls if c[:2] == ("POST", "/v1/sandboxes")) == 1
 
     handle = await sandbox.start_service(workdir, "backend", ["uvicorn", "app.main:app"], port=8000)

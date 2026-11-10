@@ -18,9 +18,11 @@ the runner does not know yet (``frontend_start``, ``api_tests`` …) report ``no
 their slice.
 
 ``db_migration`` applies the adapter's migrations to a fresh database, takes the last one back
-and applies it again, so a migration that cannot be reversed or re-applied fails the gate. The
-database is a new SQLite file inside the workspace, passed through the adapter's URL variable
-and removed afterwards; a PostgreSQL sidecar arrives with sandbox services (08 §C).
+and applies it again, so a migration that cannot be reversed or re-applied fails the gate. On
+the container runner the database is a new empty PostgreSQL database in the sandbox's sidecar
+(08 §C5). On a backend without a database service (local development) it is a new SQLite file
+inside the workspace, removed afterwards. The URL reaches the tool through the adapter's
+variable, and ``metrics.database`` records which one was used.
 """
 
 from __future__ import annotations
@@ -262,12 +264,14 @@ class GateRunner:
         if plan is None:
             return GateOutcome("db_migration", "not_run", reason="the project has no migrations")
         name = f".aifp-db-{uuid7().hex}.sqlite3"
-        env = {plan.env_key: f"sqlite:///./{name}"}
+        server = await self.sandboxes.client.database(ref.workdir)
+        url = plan.postgres_url(server) if server is not None else f"sqlite:///./{name}"
+        env = {plan.env_key: url}
         outcome = GateOutcome(
             "db_migration",
             "pass",
             command=plan.up,
-            metrics={"tool": plan.tool, "database": "sqlite"},
+            metrics={"tool": plan.tool, "database": "postgres" if server else "sqlite"},
         )
         duration = 0
         try:

@@ -59,4 +59,5 @@ class FastAPIAdapter:
         return Migration(
             up=["python", "-m", "alembic", "upgrade", "head"],
             down_one=["python", "-m", "alembic", "downgrade", "-1"],
+            postgres_scheme="postgresql+psycopg",  # SQLAlchemy with psycopg 3 (sandbox image)
         )
