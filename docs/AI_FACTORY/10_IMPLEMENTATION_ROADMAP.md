@@ -507,6 +507,15 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
   - **Result:** long attempts stay inside the model's context window instead of failing on their size.
   - **Not in this slice:** a model-written `partial` report at the checkpoint (the digest carries the work), and the +10 pp estimator margin.
 
+- **Status, slice 25 of P3, "debug-task grants" (E3.9, 08 §B5):**
+  - **Done:**
+    - a checkpoint's debugging task may change only the files the failing gates name and their neighbours: what they import (read from git at the gated commit), naming-convention tests, and their importers from the code index. These are bounded by the plan's owned paths, at most 30;
+    - the task's spec lists the suspected files, and its exact-file grants put them in full in its first message (slice 22);
+    - with no file named, the grants stay the plan's owned paths;
+    - path mentions (`aifp/indexing/mentions.py`) are shared by the code context and the grants.
+  - **Result:** debugging tasks start at the failure and touch less, so their fixes conflict less with other work.
+  - **Not in this slice:** grants from symbol-level edges (calls) and widening the grants when a debugging task asks for more (`task.request_change` covers that for now).
+
 ---
 
 ### P4 — Build from scratch · W11–W14 · exit **M2 (MVP)**

@@ -20,7 +20,9 @@ every task in ``after`` is done; ``final`` once every task is done. State lives 
     claimed without evidence;
   - ``fail``: stop on the same failure fingerprint as the previous cycle (``stagnation``) or after
     three debugging cycles (``iteration_limit``); otherwise insert a ``debugging`` task with the
-    gate evidence and wait for it (08 §B5);
+    gate evidence and wait for it (08 §B5). It may change the files the evidence names and their
+    neighbours in the code index (:mod:`aifp.orchestrator.grants`), or, when no file is named,
+    the plan's owned paths;
   - ``error``: the job retries under the infrastructure policy.
 
   A failure (``fail`` or ``not_run``) opens a ``known_issue`` (``checkpoint:<name>``) in project
@@ -51,6 +53,7 @@ from aifp.jobs.queue import Job
 from aifp.jobs.worker import Handler, JobContext, PermanentJobError
 from aifp.orchestrator import projection
 from aifp.orchestrator.fingerprint import error_fingerprint
+from aifp.orchestrator.grants import debug_grants
 from aifp.orchestrator.models import ExecutionRun, ExecutionTask
 from aifp.orchestrator.service import emit_run, wake
 from aifp.orchestrator.states import SATISFIED_TASK, TERMINAL_TASK
@@ -194,7 +197,12 @@ async def _version(
 
 
 def _debug_task(
-    run: ExecutionRun, name: str, cycle: int, failed: list[GateOutcome], owned: list[str]
+    run: ExecutionRun,
+    name: str,
+    cycle: int,
+    failed: list[GateOutcome],
+    owned: list[str],
+    named: list[str],
 ) -> ExecutionTask:
     lines = [
         f"Checkpoint '{name}' failed on the run branch. Find the root cause and make the "
@@ -205,6 +213,8 @@ def _debug_task(
             lines.append(f"- [{outcome.gate_type}] {blocker.get('summary', '')}")
             if blocker.get("excerpt"):
                 lines.append("  " + str(blocker["excerpt"])[-600:].replace("\n", "\n  "))
+    if named:
+        lines.append("The evidence names: " + ", ".join(named[:20]))
     return ExecutionTask(
         id=uuid7(),
         organization_id=run.organization_id,
@@ -218,6 +228,7 @@ def _debug_task(
         spec={
             "goal": "\n".join(lines)[:8000],
             "gate_results": [o.result_v2() for o in failed],
+            "suspected_paths": named,
             "seq": 100_000 + cycle,
         },
         requirement_keys=[],
@@ -360,7 +371,17 @@ async def gate_run(job: Job, ctx: JobContext) -> None:
                     status="failed", reason=f"still failing after {cycle} debugging cycles"
                 )
             else:
-                task = _debug_task(run, name, cycle + 1, failed, owned)
+                grants, named = await debug_grants(
+                    session,
+                    workspace,
+                    org_id=org,
+                    project_id=project_id,
+                    run_no=run_no,
+                    head=head,
+                    failed=failed,
+                    owned=owned,
+                )
+                task = _debug_task(run, name, cycle + 1, failed, grants, named)
                 session.add(task)
                 await session.flush()
                 await events.emit(

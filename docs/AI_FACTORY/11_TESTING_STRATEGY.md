@@ -253,6 +253,10 @@ The doubles live in `platform/backend/aifp/llm/testing/`:
     - per-project and per-organization concurrency limits;
     - the `run_orchestrate` job;
     - the runs and tasks API with its permissions.
+- Since P3 slice 25:
+  - `tests/unit/test_debug_grants.py` pins the suspects: blocker files, test ids and stack-trace paths, with secrets and unknown paths left out;
+  - `tests/integration/test_debug_grants.py` checks the grants against real git and PostgreSQL: the named file, its imports and its naming test without an index; its importers once the index exists, within the owned paths; and the owned paths when nothing is named;
+  - `test_checkpoints.py::test_failing_final_gate_is_fixed_by_a_debugging_task` now expects the narrowed grants (the failing test file and the module it imports), and its debugging agent still fixes the bug within them.
 - Since P3 slice 2, `tests/unit/test_workspace_tools.py`, with real git in a temporary directory, covers:
   - the path policy and lease globs, including a symlink escape; that test is skipped where the OS needs privileges to create symlinks;
   - file reads with ranges, truncation and binaries;

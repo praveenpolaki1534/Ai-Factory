@@ -3,8 +3,9 @@ matching, and the excerpt and pointer representations of a file."""
 
 from __future__ import annotations
 
-from aifp.agents.codecontext import _match, outline, plan_query, pointer
+from aifp.agents.codecontext import outline, plan_query, pointer
 from aifp.indexing.extract import analyse
+from aifp.indexing.mentions import match as _match
 
 ORDERS = '''"""Orders."""
 from app.db import connect

@@ -187,7 +187,7 @@ Each card lists **inputs**, **outputs** (`task_artifacts.type`), **default owned
 **`debugging`** [P3]
 - Inputs: gate result v2 (blockers, `evidence_ref`s), log excerpts, `code.related` neighbourhood, last diff, error fingerprint history.
 - Outputs: minimal patch, `debug_report` with `pre_fix_exec_ref` (reproduces the failure) and `post_fix_exec_ref` (the same check passes), following the **Canonical Regression-First Policy** from `aif-fix`.
-- Owned paths: granted per debug task. Gates: the originally failing gate, then `regression_tests`.
+- Owned paths: granted per debug task. Gates: the originally failing gate, then `regression_tests`. Since P3 slice 25, the grants are the files the failing gate names plus their import and test neighbours (08 §B5 status).
 
 **`code_review`** [P3 basic, P8]
 - Inputs: diff of the task or checkpoint (`git.diff`), architecture and rules, test results.

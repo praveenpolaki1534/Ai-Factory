@@ -49,6 +49,7 @@ from aifp.core.db import tenant_transaction
 from aifp.indexing import lookup, related
 from aifp.indexing.extract import MAX_PARSE_BYTES, analyse, is_test_path, parseable
 from aifp.indexing.graph import Resolver, name_tests
+from aifp.indexing.mentions import EXTENSION, match, paths_in
 from aifp.indexing.symbols import Symbol
 from aifp.workspace.paths import PathPolicyError, covered, is_secret, resolve
 from aifp.workspace.service import WorkspaceService, Worktree, run_branch
@@ -63,11 +64,6 @@ _BACKTICK = re.compile(r"`([^`\n]{1,200})`")
 _CAMEL = re.compile(r"\b[A-Z][a-z0-9]+(?:[A-Z][A-Za-z0-9]*)+\b")
 _SNAKE = re.compile(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b")
 _DOTTED = re.compile(r"\b[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+\b")
-_PATH = re.compile(
-    r"(?<![\w/.-])(/?(?:[\w.-]+/)*[\w.-]+\.(?:py|pyi|tsx?|jsx?|mjs|cjs|json|toml|ya?ml|md|sql|css|html))"
-    r"(?![\w/])"
-)
-_EXTENSION = re.compile(r"\.(?:py|pyi|tsx?|jsx?|mjs|cjs|json|toml|ya?ml|md|sql|css|html)$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,35 +99,26 @@ def plan_query(
     """Step 1 of 14 §8: what to look for, from the task alone."""
     text = "\n".join([title, *_strings(spec)])[:20_000]
     failure = json.dumps(last_error, sort_keys=True, default=str)[:20_000] if last_error else ""
-    paths = [m.group(1).removeprefix("./") for m in _PATH.finditer(text)]
+    paths = paths_in(text)
     names: list[str] = []
-    for match in _BACKTICK.finditer(text):
-        token = match.group(1).strip()
-        if re.fullmatch(r"[A-Za-z_][\w.]*", token) and not _EXTENSION.search(token):
+    for tick in _BACKTICK.finditer(text):
+        token = tick.group(1).strip()
+        if re.fullmatch(r"[A-Za-z_][\w.]*", token) and not EXTENSION.search(token):
             names.append(token)
     for pattern in (_CAMEL, _SNAKE, _DOTTED):
         names += [
             m.group(0)
             for m in pattern.finditer(text)
-            if not _EXTENSION.search(m.group(0)) and len(m.group(0)) > 3
+            if not EXTENSION.search(m.group(0)) and len(m.group(0)) > 3
         ]
     owned = [p.strip() for p in owned_paths if p.strip()]
     return Query(
         owned_files=_unique((p for p in owned if not _GLOB & set(p) and not p.endswith("/")), 50),
         owned_globs=_unique((p for p in owned if _GLOB & set(p) or p.endswith("/")), 50),
         names=_unique(names, MAX_NAMES),
-        paths=_unique(paths, 30),
-        failure_paths=_unique((m.group(1) for m in _PATH.finditer(failure)), 30),
+        paths=paths,
+        failure_paths=paths_in(failure),
     )
-
-
-def _match(path: str, visible: set[str]) -> str | None:
-    """A mentioned path as a workspace file: exact, else the one it ends with (stack traces)."""
-    if path in visible:
-        return path
-    clean = path.lstrip("/")
-    hits = [v for v in visible if clean == v or clean.endswith("/" + v)]
-    return max(hits, key=len) if hits else None
 
 
 @dataclass
@@ -183,10 +170,10 @@ async def candidates(
         if path in visible:
             found.add(path, "L5", 1.0, "owned", required=True)
     for path in q.failure_paths:
-        if (file := _match(path, visible)) is not None:
+        if (file := match(path, visible)) is not None:
             found.add(file, "L5", 0.9, "failure")
     for path in q.paths:
-        if (file := _match(path, visible)) is not None:
+        if (file := match(path, visible)) is not None:
             found.add(file, "L5", 0.85, "mentioned")
     for name in q.names:
         hits, _ = await lookup.search(sessions, org_id, v, name, limit=5)

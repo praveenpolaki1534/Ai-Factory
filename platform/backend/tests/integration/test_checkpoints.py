@@ -175,7 +175,8 @@ async def test_failing_final_gate_is_fixed_by_a_debugging_task(world: World) -> 
     assert (debug.role, debug.task_type, debug.inserted_cause) == (
         "debugging", "debug_failure", "debug",
     )  # fmt: skip
-    assert debug.owned_paths == ["app/**", "tests/**"]
+    assert debug.owned_paths == ["tests/test_main.py", "app/main.py"]  # 08 §B5 grants
+    assert debug.spec["suspected_paths"] == ["tests/test_main.py"]
     assert "test_create_and_list" in debug.spec["goal"]
     assert (await known_issue(w))["status"] == "open"  # 14 §5
 

@@ -16,6 +16,7 @@ import the agent just wrote counts at once.
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Sequence
 from typing import Any
 from uuid import UUID
 
@@ -23,6 +24,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from aifp.core.db import tenant_transaction
+from aifp.indexing import index
 from aifp.indexing.extract import is_test_path
 from aifp.indexing.graph import Edge, Resolver, file_edges, import_from_metadata, name_tests
 from aifp.indexing.lookup import Found, View
@@ -117,6 +119,33 @@ async def incoming(
             imp, language = import_from_metadata(dict(metadata))
             edges += [e for e in resolver.resolve(source, imp, language) if e.dst in targets]
     return edges
+
+
+async def index_neighbours(
+    session: AsyncSession, project_id: UUID, ref: str, paths: Sequence[str]
+) -> Counter[str]:
+    """Files linked to ``paths`` in the ref's index, both ways (imports and naming tests), with
+    the number of links; for a run branch the rolling run index serves (no worktree overlay)."""
+    row = await index.find(session, project_id, ref)
+    if row is None or not paths:
+        return Counter()
+    rows = await session.execute(
+        text(
+            "SELECT s.path, d.path FROM code_edges e "
+            "JOIN code_files s ON s.id = e.src_file_id JOIN code_files d ON d.id = e.dst_file_id "
+            "WHERE e.index_id = :i AND (s.path = ANY(CAST(:p AS text[])) "
+            "OR d.path = ANY(CAST(:p AS text[])))"
+        ),
+        {"i": row.id, "p": list(paths)},
+    )
+    wanted = set(paths)
+    links: Counter[str] = Counter()
+    for src, dst in rows:
+        if src in wanted and dst not in wanted:
+            links[dst] += 1
+        if dst in wanted and src not in wanted:
+            links[src] += 1
+    return links
 
 
 def _package(ref: str) -> str:

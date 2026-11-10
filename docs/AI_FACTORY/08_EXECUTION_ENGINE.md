@@ -632,6 +632,12 @@ async def correct(gate: GateRequest) -> LoopOutcome:
 | `budget_exceeded` | `fail` | Budget policy (07): `waiting_approval` or `budget_exhausted` |
 | `iteration_limit` | `fail` | As for stagnation |
 
+**Implementation status (P3 slice 25): debug-task grants** (`aifp/orchestrator/grants.py`).
+- **Suspects:** the files the failing gates' blockers name, at the gated commit: `file`/`path`, the file of a `test_id`, and paths in summaries and excerpts (stack frames match by suffix).
+- **Neighbours,** most linked first: what the suspects import, read from git at the gated commit (the index may lag the last merge); naming-convention test pairs, both ways; and what imports them, from the run's code index.
+- **Bounds:** only paths the plan owns, never protected or secret files, at most 30, suspects first. When no file is named, the grants stay the plan's owned paths.
+- **The task:** the grants become the debugging task's owned paths (exact files, so its code context includes them in full), and its spec carries `suspected_paths`.
+
 Debug tasks follow the **Canonical Regression-First Policy** (aif-fix). Each attempt must (1) re-run the failing check and confirm it fails (`pre_fix_exec_ref`), (2) apply the smallest fix, and (3) re-run the same check and confirm it passes (`post_fix_exec_ref`). Only then are dependent gates re-run. A report without both refs is rejected (04 §11.4).
 
 ## B6. "Never claim a pass" rules
