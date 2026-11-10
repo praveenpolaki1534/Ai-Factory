@@ -173,7 +173,10 @@ def test_react_vite_adapter_and_frontend_discovery(tmp_path: Path) -> None:
     (tmp_path / "package.json").write_text(manifest.read_text(encoding="utf-8"), encoding="utf-8")
     assert frontend(tmp_path) == Stack(found.adapter, ".")
 
-    assert adapter.install_cmd() == ["npm", "ci", "--no-audit", "--no-fund"]
+    assert adapter.install_cmd(web) == ["npm", "install", "--no-audit", "--no-fund"]
+    (web / "package-lock.json").write_text("{}", encoding="utf-8")
+    assert adapter.install_cmd(web) == ["npm", "ci", "--no-audit", "--no-fund"]
+    assert FastAPIAdapter().install_cmd(web) is None  # no requirements.txt
     assert adapter.compile_cmd() == ["npx", "--no-install", "tsc", "--noEmit", "-p", "."]
     assert adapter.build_cmd() == ["npm", "run", "build"]
     assert adapter.dev_cmd(5173)[-5:] == ["--host", "127.0.0.1", "--port", "5173", "--strictPort"]

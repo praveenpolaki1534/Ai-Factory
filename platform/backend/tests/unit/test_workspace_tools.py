@@ -489,3 +489,32 @@ def test_llm_tool_specs_are_sorted_and_strict() -> None:
     assert patch["additionalProperties"] is False
     assert TOOLS["fs.apply_patch"].wire_name == "fs__apply_patch"
     assert asyncio.iscoroutinefunction(ToolGateway().call)
+
+
+async def test_installed_dependencies_and_caches_are_never_staged(
+    workspace: WorkspaceService,
+) -> None:
+    """Gates leave node_modules and bytecode in a worktree; `git add --all` must skip them even
+    when the project has no .gitignore, and an existing repository gets the rule too."""
+    repo = await workspace.ensure_repo(ORG, PROJECT)
+    exclude = repo / ".git" / "info" / "exclude"
+    assert "node_modules/" in exclude.read_text(encoding="utf-8")
+    exclude.write_text("# the user's own line\n", encoding="utf-8")  # a repo from before the rule
+    await workspace.ensure_repo(ORG, PROJECT)
+    await workspace.ensure_repo(ORG, PROJECT)
+    text = exclude.read_text(encoding="utf-8")
+    assert text.startswith("# the user's own line\n")
+    assert text.count("node_modules/") == 1  # added once
+    await workspace.ensure_run_branch(ORG, PROJECT, 1)
+    tree = workspace.run_worktree(ORG, PROJECT, 1)
+    for path in (
+        "frontend/node_modules/react/index.js",
+        "app/__pycache__/main.cpython-312.pyc",
+        ".aifp-junit-1.xml",
+        "frontend/src/App.tsx",
+    ):
+        (tree / path).parent.mkdir(parents=True, exist_ok=True)
+        (tree / path).write_text("x", encoding="utf-8")
+    await workspace.git(tree, "add", "--all")
+    _, staged, _ = await workspace.git(tree, "diff", "--cached", "--name-only")
+    assert staged.split() == ["frontend/src/App.tsx"]

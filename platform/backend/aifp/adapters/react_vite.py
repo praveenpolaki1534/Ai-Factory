@@ -1,7 +1,8 @@
 """React + Vite + TypeScript adapter (08 §E3, 10 E4.4): the frontend of a generated app.
 
 - detect: a ``package.json`` whose dependencies include both ``react`` and ``vite``;
-- install: ``npm ci`` (only in an isolated sandbox with the egress proxy, profile ``npm``);
+- install: ``npm ci`` with a lockfile, else ``npm install`` (only in an isolated sandbox
+  with the egress proxy, profile ``npm``);
 - compile: ``tsc --noEmit``; build: ``npm run build``;
 - tests: ``vitest run`` with a JUnit report;
 - dev server: ``npm run dev`` on 127.0.0.1 with a strict port; the start probe is ``GET /``.
@@ -45,8 +46,10 @@ class ReactViteAdapter:
                 names.update(str(name) for name in packages)
         return {"react", "vite"} <= names
 
-    def install_cmd(self) -> list[str] | None:
-        return ["npm", "ci", "--no-audit", "--no-fund"]
+    def install_cmd(self, root: Path) -> list[str] | None:
+        # A lockfile makes the install reproducible; without one npm resolves the ranges.
+        command = "ci" if (root / "package-lock.json").is_file() else "install"
+        return ["npm", command, "--no-audit", "--no-fund"]
 
     def compile_cmd(self) -> list[str]:
         return ["npx", "--no-install", "tsc", "--noEmit", "-p", "."]

@@ -42,7 +42,9 @@ class FastAPIAdapter:
                 return True
         return False
 
-    def install_cmd(self) -> list[str] | None:
+    def install_cmd(self, root: Path) -> list[str] | None:
+        if not (root / "requirements.txt").is_file():
+            return None
         return ["python", "-m", "pip", "install", "--no-input", "-r", "requirements.txt"]
 
     def compile_cmd(self) -> list[str]:

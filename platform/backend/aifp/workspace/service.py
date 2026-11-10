@@ -191,10 +191,12 @@ class WorkspaceService:
         """Create the project repository with an initial commit on ``main`` (idempotent)."""
         repo = self.repo_dir(org_id, project_id)
         if (repo / ".git").is_dir():
+            await asyncio.to_thread(_ensure_excludes, repo)
             return repo
         repo.mkdir(parents=True, exist_ok=True)
         self.worktrees_dir(org_id, project_id).mkdir(parents=True, exist_ok=True)
         await self.git(repo, "init", "--initial-branch=main", "--quiet")
+        await asyncio.to_thread(_ensure_excludes, repo)
         await self.git(
             repo, "commit", "--allow-empty", "--quiet", "-m", "Initial commit", author="workspace"
         )
@@ -577,3 +579,29 @@ def _name_status(out: bytes) -> tuple[list[str], list[str]]:
             continue
         (deleted if status.startswith(b"D") else changed).append(path.decode("utf-8", "replace"))
     return changed, deleted
+
+
+# What gates and tools leave in a worktree and must never be committed, whatever the project's
+# own .gitignore says: installed dependencies, bytecode, build caches and the platform's files.
+PLATFORM_EXCLUDES = (
+    "node_modules/",
+    "__pycache__/",
+    "*.pyc",
+    ".venv/",
+    ".pytest_cache/",
+    ".aifp-*",
+)
+_EXCLUDE_MARK = "# aifp: platform excludes"
+
+
+def _ensure_excludes(repo: Path) -> None:
+    """Keep the platform's patterns in ``.git/info/exclude``, which every worktree shares."""
+    path = repo / ".git" / "info" / "exclude"
+    current = path.read_text(encoding="utf-8") if path.is_file() else ""
+    if _EXCLUDE_MARK in current:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    block = "\n".join([_EXCLUDE_MARK, *PLATFORM_EXCLUDES]) + "\n"
+    path.write_text(
+        current + ("" if current.endswith("\n") or not current else "\n") + block, encoding="utf-8"
+    )

@@ -583,7 +583,10 @@ Mode policy can tighten defaults (e.g. org setting "e2e mandatory"). Loosening a
 - **`frontend_start`** starts the frontend's dev server in its directory and expects `GET /` to answer 200 within the probe time.
 - **`build`** runs the frontend's production build and records `dist_files` and `dist_bytes`. A `dist/` the gate created is removed afterwards, so build output never reaches the repository.
 - Without a frontend, both gates are `not_run`. In a frontend-only project the backend gates are `not_run` and `unit_tests` runs the frontend's suite.
-- **Verified** with a frontend whose scripts are plain Node programs, on the local backend and in a real `node22` container through the live runner. **Not verified:** a real Vite project, because that needs `npm ci` through the egress proxy; `tsc`, `vitest` and the `install` gate for Node have not run for real.
+- **Verified** with a frontend whose scripts are plain Node programs, on the local backend and in a real `node22` container through the live runner.
+- **Verified with a real Vite project (slice 18):** `test_a_real_vite_project_installs_checks_tests_starts_and_builds` runs `install` (through the allowlisting proxy to the npm registry), `compile` (`tsc`), `unit_tests` (`vitest`, JUnit report parsed), `frontend_start` (the Vite dev server) and `build` (`vite build`) for a React + TypeScript project in the `node22` image; all pass, and only the source is merged.
+- **Install without a lockfile (slice 18):** `npm install` when there is no `package-lock.json`, `npm ci` when there is. The FastAPI adapter has no install command without a `requirements.txt`.
+- **Never committed (slice 18):** every project repository carries the platform's patterns in `.git/info/exclude` (`node_modules/`, `__pycache__/`, `*.pyc`, `.venv/`, `.pytest_cache/`, `.aifp-*`), shared by all its worktrees, so what gates and tools leave behind is not staged even when the project has no `.gitignore`. Existing repositories get the patterns on their next use.
 
 **Implementation status of `api_tests` and `integration_tests` (P4 slice 16).**
 

@@ -315,7 +315,7 @@ class GateRunner:
                         image=stack.adapter.image,
                     )
                     for stack in stacks
-                    if (command := stack.adapter.install_cmd()) is not None
+                    if (command := stack.adapter.install_cmd(stack.path(ref.workdir))) is not None
                 ],
             )
         if gate == "compile":

@@ -129,8 +129,44 @@ def _ready() -> str | None:
     return binary
 
 
+PROXY_IMAGE = "ubuntu/squid:6.6-24.04_beta"
+PROXY_CONFIG = Path(__file__).resolve().parents[3] / "deploy" / "egress-proxy"
+
+
 @pytest.fixture
-def runner(workspace: WorkspaceService) -> Iterator[str]:  # noqa: F811
+def egress_network() -> Iterator[str | None]:
+    """The allowlisting proxy on an internal network (08 §C8), when its image is present."""
+    docker = _ready()
+    if docker is None:
+        yield None
+        return
+    if subprocess.run([docker, "image", "inspect", PROXY_IMAGE], capture_output=True).returncode:
+        yield None
+        return
+    tag = os.urandom(4).hex()
+    network, proxy = f"aifp-egress-it-{tag}", f"aifp-proxy-it-{tag}"
+
+    def run(*args: str, check: bool = True) -> None:
+        subprocess.run([docker, *args], capture_output=True, timeout=120, check=check)
+
+    try:
+        run("network", "create", "--internal", network)
+        run(
+            "run", "--detach", "--name", proxy, "--network", network,
+            "--network-alias", "egress-proxy",
+            "--volume", f"{PROXY_CONFIG / 'squid.conf'}:/etc/squid/squid.conf:ro",
+            "--volume", f"{PROXY_CONFIG / 'conf.d'}:/etc/squid/conf.d:ro",
+            PROXY_IMAGE,
+        )  # fmt: skip
+        run("network", "connect", "bridge", proxy)  # the proxy's way out
+        yield network
+    finally:
+        run("rm", "--force", proxy, check=False)
+        run("network", "rm", network, check=False)
+
+
+@pytest.fixture
+def runner(workspace: WorkspaceService, egress_network: str | None) -> Iterator[str]:  # noqa: F811
     if _ready() is None:
         pytest.skip("needs Docker, the sandbox and PostgreSQL images, and the runner's virtualenv")
     with socket.socket() as sock:
@@ -142,6 +178,7 @@ def runner(workspace: WorkspaceService) -> Iterator[str]:  # noqa: F811
         "AIFP_SANDBOX_RUNTIME": "runc",
         "AIFP_WORKSPACE_ROOT": str(workspace.root),
         "AIFP_SANDBOX_RUNNER_KEYS": f"worker:{SECRET}",
+        **({"AIFP_EGRESS_NETWORK": egress_network} if egress_network else {}),
     }
     process = subprocess.Popen(
         [
@@ -340,3 +377,142 @@ async def test_frontend_starts_and_builds_in_the_node_image(world: World, runner
         [docker, "ps", "--all", "--format", "{{.Names}}"], capture_output=True, check=True
     ).stdout.decode()
     assert "aifp-sbx-" not in names
+
+
+VITE = {
+    "frontend/package.json": """{
+  "name": "web",
+  "private": true,
+  "type": "module",
+  "scripts": { "dev": "vite", "build": "tsc --noEmit -p . && vite build" },
+  "dependencies": { "react": "^18.3.1", "react-dom": "^18.3.1" },
+  "devDependencies": {
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.11",
+    "vitest": "^2.1.8"
+  }
+}
+""",
+    "frontend/tsconfig.json": """{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "isolatedModules": true
+  },
+  "include": ["src"]
+}
+""",
+    "frontend/vite.config.ts": """import react from "@vitejs/plugin-react";
+import { defineConfig } from "vite";
+
+export default defineConfig({ plugins: [react()] });
+""",
+    "frontend/index.html": """<!doctype html>
+<html lang="en">
+  <head><meta charset="utf-8" /><title>Web</title></head>
+  <body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body>
+</html>
+""",
+    "frontend/src/main.tsx": """import { createRoot } from "react-dom/client";
+
+import { App } from "./App";
+
+createRoot(document.getElementById("root") as HTMLElement).render(<App />);
+""",
+    "frontend/src/App.tsx": """import { total } from "./total";
+
+export function App() {
+  return <p>Total: {total([1, 2, 3])}</p>;
+}
+""",
+    "frontend/src/total.ts": """export function total(values: number[]): number {
+  return values.reduce((sum, value) => sum + value, 0);
+}
+""",
+    "frontend/src/total.test.ts": """import { expect, test } from "vitest";
+
+import { total } from "./total";
+
+test("adds the values", () => {
+  expect(total([1, 2, 3])).toBe(6);
+});
+""",
+}
+
+
+async def test_a_real_vite_project_installs_checks_tests_starts_and_builds(
+    world: World,  # noqa: F811
+    runner: str,
+    egress_network: str | None,
+) -> None:
+    """The whole frontend path for real (08 §B2, §C8): `npm install` through the allowlisting
+    proxy, `tsc`, `vitest`, the Vite dev server and `vite build`, in the Node image. Needs the
+    proxy image and Internet access to the npm registry."""
+    docker = shutil.which("docker") or "docker"
+    if egress_network is None:
+        pytest.skip(f"needs the {PROXY_IMAGE} image")
+    if subprocess.run([docker, "image", "inspect", NODE_IMAGE], capture_output=True).returncode:  # noqa: ASYNC221
+        pytest.skip(f"needs the {NODE_IMAGE} image")
+    w = world
+    root = w.executor.workspace.root
+    client = RunnerSandbox(runner, key_id="worker", secret=SECRET, workspace_root=root, egress=True)
+    w.executor.gates = GateRunner(
+        w.sessions, SandboxService(w.sessions, client), probe_timeout_s=120
+    )
+    await plan(
+        w,
+        task(
+            "web",
+            owned_paths=["frontend/**"],
+            gates=["install", "compile", "unit_tests", "frontend_start", "build"],
+        ),
+    )
+    w.provider.turns = [
+        [("fs.write_new", {"path": path, "content": content}) for path, content in VITE.items()],
+        report(sorted(VITE)),
+    ]
+    try:
+        outcome = await w.execute("web")
+    finally:
+        await client.aclose()
+    web = await w.task("web")
+    gates = await owner_sql(
+        w.owner_url,
+        "SELECT gate_type, status, result -> 'metrics', result -> 'blockers' "
+        "FROM quality_gate_results ORDER BY created_at",
+    )
+    assert [(g[0], g[1]) for g in gates] == [
+        ("install", "pass"),
+        ("compile", "pass"),
+        ("unit_tests", "pass"),
+        ("frontend_start", "pass"),
+        ("build", "pass"),
+    ], gates
+    assert outcome is Outcome.REPORTED, web.last_error
+    metrics = {g[0]: g[2] for g in gates}
+    assert metrics["unit_tests"]["framework"] == "vitest"
+    assert metrics["unit_tests"]["tests_total"] == 1
+    assert metrics["frontend_start"] == {"probe": "/", "status_code": 200}
+    assert metrics["build"]["dist_files"] >= 2
+    [run] = await owner_sql(w.owner_url, "SELECT suite_kind, framework, status FROM test_runs")
+    assert tuple(run) == ("unit", "vitest", "passed")
+    # What was merged is the source only: no dependencies and no build output.
+    tree = w.executor.workspace.run_worktree(w.org, w.project, 1)
+    tracked = subprocess.run(  # noqa: ASYNC221
+        ["git", "ls-files"],
+        cwd=tree,
+        capture_output=True,
+        check=True,
+    ).stdout.decode()
+    assert "frontend/src/App.tsx" in tracked
+    assert "node_modules" not in tracked
+    assert "dist/" not in tracked

@@ -695,6 +695,12 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
   - **Verified** on the local backend and in a real `node22` container, with a frontend whose scripts are plain Node programs.
   - **Not verified:** a real Vite project (`npm ci` through the egress proxy, `tsc`, `vitest`).
   - **Not in this slice:** a backend in a subdirectory, Next.js/Express/NestJS adapters, the frontend playbook's conventions, and `e2e_tests`.
+- **Status, slice 18 of P4, "a real Vite project end to end" (E4.4, E4.12):**
+  - **Done:**
+    - a real React + Vite + TypeScript project passes `install`, `compile`, `unit_tests`, `frontend_start` and `build` in the `node22` image through the live runner, with the install going through the egress proxy;
+    - `npm install` without a lockfile, `npm ci` with one;
+    - the platform's exclude patterns in every project repository, so dependencies, bytecode and platform files are never committed.
+  - **Not in this slice:** a lockfile written back to the repository after the first install, a dependency cache between sandboxes (every install downloads again), and pnpm/yarn.
 
 ---
 
