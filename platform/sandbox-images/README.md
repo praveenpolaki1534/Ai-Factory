@@ -1,5 +1,23 @@
 # Sandbox images
 
-Base images that run untrusted project code inside sandboxes (03 §6, [08](../../docs/AI_FACTORY/08_EXECUTION_ENGINE.md), [12 §5](../../docs/AI_FACTORY/12_DEPLOYMENT_ARCHITECTURE.md)).
+Base images that run untrusted project code inside sandboxes (03 §6, [08 §C4](../../docs/AI_FACTORY/08_EXECUTION_ENGINE.md), [12 §5](../../docs/AI_FACTORY/12_DEPLOYMENT_ARCHITECTURE.md)).
 
-Empty in P0. `python312` and `node22` arrive with the Sandbox MVP (P3, E3.7). `php83-composer`, `php74-legacy`, `dotnet8`, `jdk21` and `polyglot` follow in P7 (E7.8). Each image gets its own directory with a `Dockerfile`, is scanned with Trivy in CI, and is pinned by digest in the release manifest.
+| Image | Directory | Used by |
+|---|---|---|
+| `aifp/sbx-python312` | `python312/` | FastAPI adapter gates and agent `exec.*` |
+| `aifp/sbx-node22` | `node22/` | React, Next.js, Express and NestJS (adapters arrive in P4) |
+
+Every image:
+
+- runs as the non-root user `aif` (uid 10001) and works with a read-only root filesystem, a tmpfs `/tmp` and `HOME=/tmp/home` (09 SC-28);
+- ships `setsid` and `timeout` (the runner gives each command its own process group and time limit) and `curl` (health probes run inside the sandbox);
+- never contains platform secrets or a Docker socket.
+
+Build locally:
+
+```bash
+docker build -t aifp/sbx-python312:latest platform/sandbox-images/python312
+docker build -t aifp/sbx-node22:latest platform/sandbox-images/node22
+```
+
+The sandbox-runner maps image keys to references with `AIFP_SANDBOX_IMAGES` (default: the two `:latest` tags above). Production pins digests in the release manifest. `php83-composer`, `php74-legacy`, `dotnet8`, `jdk21` and `polyglot` follow in P7 (E7.8).

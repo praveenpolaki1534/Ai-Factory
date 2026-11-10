@@ -1,0 +1,386 @@
+"""The runner without Docker: request signing, the hardened container arguments (09 SC-28), the
+sandbox/exec/service API over an in-memory engine, limits and the reaper."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import secrets
+import time
+from pathlib import Path
+from typing import Any
+from uuid import UUID, uuid4
+
+import httpx
+import pytest
+from pydantic import SecretStr, ValidationError
+
+from sandbox_runner.app import create_app
+from sandbox_runner.auth import AuthError, Verifier, sign
+from sandbox_runner.engine import Completed, Container, EngineError
+from sandbox_runner.manager import SandboxManager
+from sandbox_runner.settings import Environment, SandboxRuntime, Settings
+from sandbox_runner.spec import CreateSandbox, ExecRequest, container_args, filter_env
+
+KEY = "k" * 40
+ORG, PROJECT = uuid4(), uuid4()
+
+
+def settings(**overrides: Any) -> Settings:
+    values: dict[str, Any] = {
+        "env": Environment.LOCAL,
+        "sandbox_runtime": SandboxRuntime.RUNC,
+        "sandbox_runner_keys": SecretStr(f"worker:{KEY}"),
+        "workspace_root": Path("/srv/workspaces"),
+    }
+    values.update(overrides)
+    return Settings(**values)
+
+
+def spec(**overrides: Any) -> dict[str, Any]:
+    values: dict[str, Any] = {
+        "sandbox_id": str(uuid4()),
+        "org_id": str(ORG),
+        "project_id": str(PROJECT),
+        "kind": "gate",
+        "image": "python312",
+        "workspace_path": f"{ORG}/{PROJECT}/worktrees/_run-1",
+    }
+    values.update(overrides)
+    return values
+
+
+class FakeEngine:
+    """Containers as names; execs answered by ``script`` (argv tail -> result) or exit 0."""
+
+    def __init__(self) -> None:
+        self.created: dict[str, list[str]] = {}
+        self.networks: list[str] = []
+        self.execs: list[tuple[str, list[str], str, dict[str, str], bool]] = []
+        self.script: dict[str, Completed] = {}
+        self.gate: asyncio.Event | None = None  # when set, execs of "block" wait for it
+        self.labels: dict[str, dict[str, str]] = {}
+
+    async def run(self, args: list[str]) -> None:
+        name = args[args.index("--name") + 1]
+        if name in self.created:
+            raise EngineError("docker run failed", "name in use")
+        self.created[name] = args
+
+    async def remove(self, name: str) -> None:
+        self.created.pop(name, None)
+        self.labels.pop(name, None)
+
+    async def containers(self) -> list[Container]:
+        return [Container(n, True, self.labels.get(n, {})) for n in [*self.created, *self.labels]]
+
+    async def ensure_network(self, name: str) -> None:
+        self.networks.append(name)
+
+    async def exec(
+        self,
+        name: str,
+        argv: list[str],
+        *,
+        workdir: str,
+        env: dict[str, str],
+        stdin: bytes | None = None,
+        timeout_s: float,
+        detach: bool = False,
+    ) -> Completed:
+        if name not in self.created:
+            raise EngineError("docker exec failed", "no such container")
+        self.execs.append((name, argv, workdir, env, detach))
+        if argv[-1] == "block" and self.gate is not None:
+            await self.gate.wait()
+        for key, result in self.script.items():
+            if key in argv:
+                return result
+        return Completed(0, b"ok\n", b"", 3, 0, False)
+
+
+def signed(method: str, path: str, body: bytes = b"", *, key: str = KEY) -> dict[str, str]:
+    timestamp, nonce = str(int(time.time())), secrets.token_hex(16)
+    return {
+        "X-AIFP-Key-Id": "worker",
+        "X-AIFP-Timestamp": timestamp,
+        "X-AIFP-Nonce": nonce,
+        "X-AIFP-Signature": sign(key, timestamp, nonce, method, path, body),
+    }
+
+
+class Runner:
+    def __init__(self, engine: FakeEngine, config: Settings | None = None) -> None:
+        self.app = create_app(config or settings(), engine)
+        self.http = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=self.app), base_url="http://runner"
+        )
+
+    async def call(self, method: str, path: str, body: Any = None) -> httpx.Response:
+        data = json.dumps(body).encode() if body is not None else b""
+        headers = signed(method, path, data)
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+        return await self.http.request(method, path, content=data, headers=headers)
+
+
+# --- signing ------------------------------------------------------------------------------------
+
+
+def test_signature_checks() -> None:
+    verifier = Verifier({"worker": KEY})
+    now = 1_800_000_000.0
+    ts, nonce = str(int(now)), "ab" * 16
+    good = {
+        "x-aifp-key-id": "worker",
+        "x-aifp-timestamp": ts,
+        "x-aifp-nonce": nonce,
+        "x-aifp-signature": sign(KEY, ts, nonce, "POST", "/v1/sandboxes", b"{}"),
+    }
+    assert verifier.verify(good, "POST", "/v1/sandboxes", b"{}", now=now) == "worker"
+
+    def reason(headers: dict[str, str], body: bytes = b"{}", at: float = now) -> str:
+        with pytest.raises(AuthError) as caught:
+            verifier.verify(headers, "POST", "/v1/sandboxes", body, now=at)
+        return caught.value.reason
+
+    assert reason(good) == "replayed"  # the same nonce twice
+    fresh = {**good, "x-aifp-nonce": "cd" * 16}
+    assert reason(fresh) == "bad_signature"  # a new nonce needs a new signature
+    assert reason({**good, "x-aifp-key-id": "other"}) == "unknown_key"
+    assert reason(good, at=now + 61) == "stale_timestamp"
+    assert reason({**good, "x-aifp-nonce": "zz"}) == "bad_nonce"
+    resigned = {
+        **fresh,
+        "x-aifp-signature": sign(KEY, ts, "cd" * 16, "POST", "/v1/sandboxes", b"{}"),
+    }
+    assert reason(resigned, body=b'{"x":1}') == "bad_signature"  # the body is signed
+
+
+async def test_v1_needs_a_signed_request() -> None:
+    runner = Runner(FakeEngine())
+    assert (await runner.http.get("/healthz")).status_code == 200
+    assert (await runner.http.get("/v1/health")).status_code == 401
+    wrong = signed("GET", "/v1/health", key="x" * 40)
+    assert (await runner.http.get("/v1/health", headers=wrong)).status_code == 401
+    assert (await runner.call("GET", "/v1/health")).json()["status"] == "ok"
+    # Without configured keys nothing under /v1 is reachable.
+    closed = Runner(FakeEngine(), settings(sandbox_runner_keys=None))
+    assert (await closed.call("GET", "/v1/health")).status_code == 401
+    assert Settings(sandbox_runner_keys=SecretStr("a:short")).keys() == {}
+
+
+# --- the container specification ----------------------------------------------------------------
+
+
+def test_container_arguments_are_hardened() -> None:
+    request = CreateSandbox.model_validate(
+        spec(limits={"cpus": 8, "memory_mb": 65536, "pids": 4096})
+    )
+    args = container_args(request, settings(), expires_at=1_900_000_000)
+    for flag in (
+        "--read-only",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges:true",
+        "--network=none",
+        "--init",
+        "--ipc=private",
+        "--restart=no",
+        "--pids-limit=512",  # capped: a request never raises the limits
+        "--memory=4096m",
+        "--memory-swap=4096m",  # no swap
+        "--cpus=2",
+        "--oom-score-adj=500",
+    ):
+        assert flag in args, flag
+    assert args[args.index("--user") + 1] == "10001:10001"
+    assert args[args.index("--tmpfs") + 1] == "/tmp:rw,nosuid,nodev,size=1g"
+    mount = args[args.index("--mount") + 1]
+    assert mount == f"type=bind,src=/srv/workspaces/{ORG}/{PROJECT}/worktrees/_run-1,dst=/workspace"
+    assert "--privileged" not in args
+    assert not any("docker.sock" in a for a in args)
+    assert "--runtime=runsc" not in args  # runc in local
+    assert args[-3:] == ["aifp/sbx-python312:latest", "sleep", "infinity"]
+    assert f"aifp.sandbox={request.sandbox_id}" in args
+    assert "aifp.expires_at=1900000000" in args
+
+    gvisor = settings(env=Environment.PRODUCTION, sandbox_runtime=SandboxRuntime.RUNSC)
+    hardened = container_args(
+        CreateSandbox.model_validate(spec(mount_mode="ro", network="project")),
+        gvisor,
+        expires_at=1,
+    )
+    assert "--runtime=runsc" in hardened
+    assert hardened[hardened.index("--mount") + 1].endswith(",readonly")
+    assert f"--network=aifp-p-{PROJECT.hex[:12]}" in hardened
+    volume = container_args(
+        request, settings(workspace_root=None, workspace_volume="aifp-workspaces"), expires_at=1
+    )
+    assert "volume-subpath=" in volume[volume.index("--mount") + 1]
+    with pytest.raises(ValueError, match="unknown image"):
+        container_args(CreateSandbox.model_validate(spec(image="evil")), settings(), expires_at=1)
+
+
+def test_paths_and_env_are_validated() -> None:
+    for bad in ("../other", "/etc", "a/../../b", "a\\b", "", "a/$(x)"):
+        with pytest.raises(ValidationError):
+            CreateSandbox.model_validate(spec(workspace_path=bad))
+    with pytest.raises(ValidationError):
+        ExecRequest.model_validate({"exec_id": str(uuid4()), "argv": ["ls"], "cwd": "../.."})
+    with pytest.raises(ValidationError):
+        ExecRequest.model_validate({"exec_id": str(uuid4()), "argv": []})
+    env = {
+        "PYTHONPATH": "/workspace",
+        "APP_MODE": "test",
+        "AWS_SECRET_ACCESS_KEY": "x",
+        "bad key": "y",
+    }
+    assert filter_env(env, settings()) == (
+        {"APP_MODE": "test", "PYTHONPATH": "/workspace"},
+        ["AWS_SECRET_ACCESS_KEY", "bad key"],
+    )
+
+
+# --- the API ------------------------------------------------------------------------------------
+
+
+async def test_sandbox_exec_and_service_lifecycle() -> None:
+    engine = FakeEngine()
+    runner = Runner(engine)
+    body = spec(network="project")
+    sandbox_id = body["sandbox_id"]
+    created = await runner.call("POST", "/v1/sandboxes", body)
+    assert created.status_code == 201
+    assert created.json()["status"] == "ready"
+    assert created.json()["network_name"] == f"aifp-p-{PROJECT.hex[:12]}"
+    assert engine.networks == [f"aifp-p-{PROJECT.hex[:12]}"]
+    name = f"aifp-sbx-{sandbox_id}"
+    assert "--cap-drop=ALL" in engine.created[name]
+    # Idempotent on the id; a different specification under the same id is refused.
+    assert (await runner.call("POST", "/v1/sandboxes", body)).status_code == 200
+    assert (await runner.call("POST", "/v1/sandboxes", {**body, "kind": "task"})).status_code == 409
+    assert len(engine.created) == 1
+
+    base = f"/v1/sandboxes/{sandbox_id}"
+    exec_id = str(uuid4())
+    engine.script["pytest"] = Completed(1, b"1 failed\n", b"boom\n", 9, 5, False)
+    started = await runner.call(
+        "POST",
+        f"{base}/exec",
+        {
+            "exec_id": exec_id,
+            "argv": ["pytest", "-q"],
+            "cwd": "backend",
+            "env": {"PYTHONPATH": "/workspace", "SECRET_TOKEN": "x"},
+            "timeout_s": 120,
+        },
+    )
+    assert started.status_code == 202
+    assert started.json()["dropped_env"] == ["SECRET_TOKEN"]
+    result = (await runner.call("GET", f"{base}/exec/{exec_id}?wait_s=5")).json()
+    assert (result["status"], result["exit_code"], result["stdout"], result["stderr"]) == (
+        "exited",
+        1,
+        "1 failed\n",
+        "boom\n",
+    )
+    _, argv, workdir, env, detach = engine.execs[-1]
+    assert argv[:3] == ["setsid", "-w", "sh"]  # its own process group, under `timeout`
+    assert argv[-3:] == ["120", "pytest", "-q"]
+    assert (workdir, env, detach) == ("/workspace/backend", {"PYTHONPATH": "/workspace"}, False)
+    # The same exec id is not run twice.
+    again = await runner.call(
+        "POST", f"{base}/exec", {"exec_id": exec_id, "argv": ["pytest", "-q"]}
+    )
+    assert again.json()["status"] == "exited"
+    assert sum(1 for e in engine.execs if "pytest" in e[1]) == 1
+
+    service_id = str(uuid4())
+    service = await runner.call(
+        "POST",
+        f"{base}/services",
+        {
+            "service_id": service_id,
+            "name": "backend",
+            "argv": ["uvicorn", "app.main:app"],
+            "port": 8000,
+        },
+    )
+    assert service.status_code == 201
+    assert service.json()["status"] == "running"
+    assert engine.execs[-1][4] is True  # detached
+    engine.script["curl"] = Completed(0, b"200", b"", 3, 0, False)
+    probe = await runner.call("POST", f"{base}/services/{service_id}/probe", {"path": "/health"})
+    assert probe.json() == {"reachable": True, "status_code": 200}
+    assert engine.execs[-1][1][-1] == "http://127.0.0.1:8000/health"
+    engine.script["curl"] = Completed(7, b"000", b"", 3, 0, False)
+    refused = await runner.call("POST", f"{base}/services/{service_id}/probe", {"path": "/health"})
+    assert refused.json() == {"reachable": False, "status_code": None}
+    stopped = await runner.call("DELETE", f"{base}/services/{service_id}")
+    assert stopped.json()["status"] == "exited"
+
+    assert (await runner.call("GET", base)).json()["services"][0]["stopped"] is True
+    assert (await runner.call("DELETE", base)).json() == {
+        "sandbox_id": sandbox_id,
+        "status": "destroyed",
+    }
+    assert engine.created == {}
+    assert (await runner.call("GET", base)).status_code == 404
+    assert (await runner.call("DELETE", base)).status_code == 200  # idempotent
+    assert (await runner.call("POST", "/v1/sandboxes", spec(image="nope"))).status_code == 400
+
+
+async def test_timeouts_kills_and_limits() -> None:
+    engine = FakeEngine()
+    config = settings(sandbox_max_execs=1, sandbox_max_per_host=1)
+    manager = SandboxManager(engine, config)
+    request = CreateSandbox.model_validate(spec())
+    sandbox, _ = await manager.create(request)
+    sid = request.sandbox_id
+
+    # `timeout` ended the command: exit 124 after its time is up.
+    slow = ExecRequest(exec_id=uuid4(), argv=["sleep", "9"], timeout_s=1)
+    engine.script["sleep"] = Completed(124, b"", b"", 0, 0, False)
+    state = manager.start_exec(sid, slow)
+    state.started -= 2  # two seconds ago
+    await state.done.wait()
+    assert (state.status, state.exit_code) == ("timed_out", None)
+    # The same exit code within the time limit is the program's own.
+    quick = manager.start_exec(sid, ExecRequest(exec_id=uuid4(), argv=["sleep", "0"], timeout_s=60))
+    await quick.done.wait()
+    assert (quick.status, quick.exit_code) == ("exited", 124)
+
+    # A running command is killed through its process group, and limits apply meanwhile.
+    engine.gate = asyncio.Event()
+    blocked = manager.start_exec(sid, ExecRequest(exec_id=uuid4(), argv=["block"]))
+    await asyncio.sleep(0)
+    with pytest.raises(Exception, match="too many commands"):
+        manager.start_exec(sid, ExecRequest(exec_id=uuid4(), argv=["ls"]))
+    killer = asyncio.create_task(manager.kill_exec(sid, blocked.id))
+    await asyncio.sleep(0.05)
+    assert any(e[1][0] == "sh" and e[1][-1] == "TERM" for e in engine.execs)
+    engine.gate.set()
+    assert (await killer).status == "killed"
+
+    with pytest.raises(Exception, match="at capacity"):
+        await manager.create(CreateSandbox.model_validate(spec()))
+    assert sandbox.status == "ready"
+
+
+async def test_reaper_removes_expired_and_unknown_containers() -> None:
+    engine = FakeEngine()
+    manager = SandboxManager(engine, settings())
+    kept = CreateSandbox.model_validate(spec(ttl_s=3600))
+    gone = CreateSandbox.model_validate(spec(ttl_s=60))
+    await manager.create(kept)
+    await manager.create(gone)
+    engine.labels["aifp-sbx-orphan-old"] = {"aifp.sandbox": "x", "aifp.expires_at": "100"}
+    future = str(int(time.time()) + 3600)
+    engine.labels["aifp-sbx-orphan-new"] = {"aifp.sandbox": "y", "aifp.expires_at": future}
+
+    removed = await manager.reap(now=time.time() + 120)
+    assert sorted(removed) == sorted([f"aifp-sbx-{gone.sandbox_id}", "aifp-sbx-orphan-old"])
+    assert list(engine.created) == [f"aifp-sbx-{kept.sandbox_id}"]
+    assert "aifp-sbx-orphan-new" in engine.labels  # another runner's live sandbox is left alone
+    assert manager.get(kept.sandbox_id).status == "ready"
+    assert isinstance(UUID(str(kept.sandbox_id)), UUID)

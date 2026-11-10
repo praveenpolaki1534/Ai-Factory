@@ -1,0 +1,229 @@
+"""The worker's client for the hardened sandbox-runner (08 Part C, 09 SC-18, SC-28).
+
+:class:`RunnerSandbox` implements :class:`~aifp.sandbox.client.SandboxClient` over the runner's
+``/v1`` API. It is the only **isolated** backend: commands run in a container with no network,
+no capabilities and a read-only root, so agents get ``exec.*`` on it.
+
+- One sandbox per work directory, created on first use (``POST /v1/sandboxes``, idempotent on
+  the id) and destroyed by :meth:`release`. The runner mounts the same workspace volume the
+  worker writes to; the client sends the directory relative to ``AIFP_WORKSPACE_ROOT``.
+- A command is started, then polled with long waits until it ends; past its timeout plus a
+  margin it is killed. Output arrives capped at 1 MiB per stream.
+- Services (the ``backend_start`` gate) start detached; health probes run inside the sandbox.
+- Every request is signed (key id, timestamp, nonce, HMAC-SHA256 over the method, path and body
+  hash); :func:`sign` must stay byte-identical to ``sandbox_runner.auth.sign``.
+- An unreachable runner, a 429 (capacity) or a 5xx raise :class:`SandboxUnavailableError`:
+  infrastructure trouble, never a verdict on the code.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import json
+import secrets
+import time
+from pathlib import Path
+from typing import Any
+from uuid import UUID
+
+import httpx
+
+from aifp.core.ids import uuid7
+from aifp.sandbox.client import (
+    ExecResult,
+    ExecStatus,
+    SandboxUnavailableError,
+    ServiceHandle,
+)
+
+WAIT_S = 25
+KILL_MARGIN_S = 60
+SANDBOX_TTL_S = 2 * 3600
+
+
+def sign(secret: str, timestamp: str, nonce: str, method: str, path: str, body: bytes) -> str:
+    digest = hashlib.sha256(body).hexdigest()
+    message = "\n".join([timestamp, nonce, method.upper(), path, digest]).encode("utf-8")
+    return hmac.new(secret.encode("utf-8"), message, hashlib.sha256).hexdigest()
+
+
+class RunnerSandbox:
+    isolated = True
+    egress = False  # the allowlisting egress proxy (08 §C8) is not built: no installs yet
+
+    def __init__(
+        self,
+        url: str,
+        *,
+        key_id: str,
+        secret: str,
+        workspace_root: str | Path,
+        image: str = "python312",
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self.url = url.rstrip("/")
+        self.host = httpx.URL(self.url).host or "runner"
+        self.key_id, self.secret = key_id, secret
+        self.workspace_root = Path(workspace_root)
+        self.image = image
+        self._http = httpx.AsyncClient(
+            base_url=self.url, transport=transport, timeout=httpx.Timeout(WAIT_S + 15, connect=5)
+        )
+        self._sandboxes: dict[Path, UUID] = {}
+        self._lock = asyncio.Lock()
+
+    async def aclose(self) -> None:
+        await self._http.aclose()
+
+    # --- transport ------------------------------------------------------------------------------
+
+    async def _call(self, method: str, path: str, body: Any = None) -> dict[str, Any]:
+        data = json.dumps(body, sort_keys=True).encode("utf-8") if body is not None else b""
+        timestamp, nonce = str(int(time.time())), secrets.token_hex(16)
+        headers = {
+            "X-AIFP-Key-Id": self.key_id,
+            "X-AIFP-Timestamp": timestamp,
+            "X-AIFP-Nonce": nonce,
+            "X-AIFP-Signature": sign(self.secret, timestamp, nonce, method, path, data),
+        }
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+        try:
+            response = await self._http.request(method, path, content=data, headers=headers)
+        except httpx.HTTPError as exc:
+            raise SandboxUnavailableError(
+                f"sandbox-runner unreachable: {type(exc).__name__}"
+            ) from exc
+        if response.status_code == 429 or response.status_code >= 500:
+            raise SandboxUnavailableError(f"sandbox-runner answered {response.status_code}")
+        if response.status_code >= 400:
+            detail = response.text[:300]
+            raise RuntimeError(
+                f"sandbox-runner refused {method} {path}: {response.status_code} {detail}"
+            )
+        result: dict[str, Any] = response.json()
+        return result
+
+    def _relative(self, workdir: Path) -> str:
+        try:
+            return workdir.resolve().relative_to(self.workspace_root.resolve()).as_posix()
+        except ValueError as exc:
+            msg = f"{workdir} is outside the workspace root"
+            raise RuntimeError(msg) from exc
+
+    async def _sandbox(self, workdir: Path) -> UUID:
+        async with self._lock:
+            known = self._sandboxes.get(workdir)
+            if known is not None:
+                return known
+            relative = self._relative(workdir)
+            parts = relative.split("/")
+            sandbox_id = uuid7()
+            await self._call(
+                "POST",
+                "/v1/sandboxes",
+                {
+                    "sandbox_id": str(sandbox_id),
+                    "org_id": parts[0],
+                    "project_id": parts[1],
+                    "kind": "gate",
+                    "image": self.image,
+                    "workspace_path": relative,
+                    "ttl_s": SANDBOX_TTL_S,
+                },
+            )
+            self._sandboxes[workdir] = sandbox_id
+            return sandbox_id
+
+    # --- SandboxClient --------------------------------------------------------------------------
+
+    async def exec(
+        self,
+        workdir: Path,
+        argv: list[str],
+        *,
+        cwd: str = ".",
+        env: dict[str, str] | None = None,
+        timeout_s: int = 900,
+    ) -> ExecResult:
+        sandbox_id = await self._sandbox(workdir)
+        exec_id = uuid7()
+        base = f"/v1/sandboxes/{sandbox_id}/exec"
+        started = time.perf_counter()
+        await self._call(
+            "POST",
+            base,
+            {
+                "exec_id": str(exec_id),
+                "argv": argv,
+                "cwd": cwd or ".",
+                "env": env or {},
+                "timeout_s": timeout_s,
+            },
+        )
+        state: dict[str, Any] = {"status": "running"}
+        while state["status"] == "running":
+            if time.perf_counter() - started > timeout_s + KILL_MARGIN_S:
+                state = await self._call("POST", f"{base}/{exec_id}/kill")
+                break
+            state = await self._call("GET", f"{base}/{exec_id}?wait_s={WAIT_S}")
+        status: ExecStatus = state["status"] if state["status"] != "running" else "lost"
+        return ExecResult(
+            status=status,
+            exit_code=state.get("exit_code"),
+            stdout=state.get("stdout") or "",
+            stderr=state.get("stderr") or "",
+            duration_ms=state.get("duration_ms") or round((time.perf_counter() - started) * 1000),
+            stdout_bytes=state.get("stdout_bytes") or 0,
+            stderr_bytes=state.get("stderr_bytes") or 0,
+            output_truncated=bool(state.get("output_truncated")),
+        )
+
+    async def start_service(
+        self,
+        workdir: Path,
+        name: str,
+        argv: list[str],
+        *,
+        port: int,
+        env: dict[str, str] | None = None,
+    ) -> ServiceHandle:
+        sandbox_id = await self._sandbox(workdir)
+        service_id = uuid7()
+        await self._call(
+            "POST",
+            f"/v1/sandboxes/{sandbox_id}/services",
+            {
+                "service_id": str(service_id),
+                "name": name,
+                "argv": argv,
+                "env": env or {},
+                "port": port,
+            },
+        )
+        return ServiceHandle(
+            name=name, port=port, ref=f"/v1/sandboxes/{sandbox_id}/services/{service_id}"
+        )
+
+    async def probe(self, handle: ServiceHandle, path: str) -> int | None:
+        assert handle.ref is not None
+        answer = await self._call("POST", f"{handle.ref}/probe", {"path": path, "timeout_s": 3})
+        status = answer.get("status_code")
+        return int(status) if status is not None else None
+
+    async def service_exit(self, handle: ServiceHandle) -> int | None:
+        assert handle.ref is not None
+        code = (await self._call("GET", handle.ref)).get("exit_code")
+        return int(code) if code is not None else None
+
+    async def stop_service(self, handle: ServiceHandle) -> str:
+        assert handle.ref is not None
+        return str((await self._call("DELETE", handle.ref)).get("log_tail") or "")
+
+    async def release(self, workdir: Path) -> None:
+        async with self._lock:
+            sandbox_id = self._sandboxes.pop(workdir, None)
+        if sandbox_id is not None:
+            await self._call("DELETE", f"/v1/sandboxes/{sandbox_id}")

@@ -1,0 +1,383 @@
+"""Sandbox lifecycle, execs and services (08 §C2-C3, §C7, §C10).
+
+State lives in memory. After a runner restart its sandboxes are unknown (404): the worker
+treats them as lost and opens new ones, and the reaper removes the old containers when their
+``aifp.expires_at`` label says so.
+
+- **Create** is idempotent on the client's ``sandbox_id``. It refuses new sandboxes beyond the
+  host limit with :class:`Capacity` (429, 08 §C11).
+- **Exec** runs ``argv`` directly (no shell on the host). Inside the sandbox the command gets its
+  own session and process group (``setsid``) under ``timeout``, so a timeout or a kill reaches
+  every process it started. Output is kept up to 1 MiB per stream with a truncation flag. At
+  most ``sandbox_max_execs`` run at once per sandbox.
+- **Services** are detached commands in the same container, with their output in a log file and
+  their exit code recorded; probes run ``curl`` inside the sandbox, so no port leaves it.
+- **The reaper** destroys sandboxes past their ``expires_at`` and containers labelled ``aifp.*``
+  that this runner does not know and whose label says they expired.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import time
+from dataclasses import dataclass, field
+from typing import Literal
+from uuid import UUID
+
+from sandbox_runner.engine import Completed, Engine, EngineError
+from sandbox_runner.settings import Settings
+from sandbox_runner.spec import (
+    CreateSandbox,
+    ExecRequest,
+    ServiceRequest,
+    container_args,
+    container_name,
+    filter_env,
+    network_name,
+)
+
+STATE_DIR = "/tmp/.aifp"  # noqa: S108 - inside the sandbox's tmpfs
+KILL_GRACE_S = 10
+ExecStatus = Literal["running", "exited", "timed_out", "killed", "lost"]
+# Runs the command as a session and group leader under `timeout`, recording its pid.
+_EXEC = (
+    f'mkdir -p {STATE_DIR}; echo $$ > "$1"; t="$2"; shift 2; '
+    f'exec timeout -k {KILL_GRACE_S} "$t" "$@"'
+)
+_SERVICE = (
+    f'mkdir -p {STATE_DIR}; echo $$ > "$1"; log="$2"; code="$3"; shift 3; '
+    '"$@" > "$log" 2>&1; echo $? > "$code"'
+)
+_KILL = 'kill -"$2" -- "-$(cat "$1")" 2>/dev/null || true'
+
+
+class NotFound(Exception):  # noqa: N818 - maps to 404
+    pass
+
+
+class Conflict(Exception):  # noqa: N818 - maps to 409
+    pass
+
+
+class Capacity(Exception):  # noqa: N818 - maps to 429
+    pass
+
+
+@dataclass
+class ExecState:
+    id: UUID
+    started: float
+    timeout_s: int
+    status: ExecStatus = "running"
+    exit_code: int | None = None
+    duration_ms: int | None = None
+    stdout: bytes = b""
+    stderr: bytes = b""
+    stdout_bytes: int = 0
+    stderr_bytes: int = 0
+    truncated: bool = False
+    dropped_env: list[str] = field(default_factory=list)
+    kill_requested: bool = False
+    done: asyncio.Event = field(default_factory=asyncio.Event)
+    task: asyncio.Task[None] | None = None
+
+
+@dataclass
+class ServiceState:
+    id: UUID
+    name: str
+    port: int
+    stopped: bool = False
+    exit_code: int | None = None
+
+
+@dataclass
+class Sandbox:
+    spec: CreateSandbox
+    created_at: float
+    expires_at: float
+    status: Literal["provisioning", "ready", "failed", "destroyed"] = "provisioning"
+    execs: dict[UUID, ExecState] = field(default_factory=dict)
+    services: dict[UUID, ServiceState] = field(default_factory=dict)
+
+    @property
+    def name(self) -> str:
+        return container_name(self.spec.sandbox_id)
+
+
+class SandboxManager:
+    def __init__(self, engine: Engine, settings: Settings) -> None:
+        self.engine = engine
+        self.settings = settings
+        self.sandboxes: dict[UUID, Sandbox] = {}
+        self._lock = asyncio.Lock()
+
+    # --- sandboxes ------------------------------------------------------------------------------
+
+    async def create(self, spec: CreateSandbox) -> tuple[Sandbox, bool]:
+        """The sandbox and whether this call created it."""
+        async with self._lock:
+            existing = self.sandboxes.get(spec.sandbox_id)
+            if existing is not None and existing.status != "destroyed":
+                if existing.spec != spec:
+                    raise Conflict("this sandbox_id exists with a different specification")
+                return existing, False
+            live = sum(1 for s in self.sandboxes.values() if s.status in {"provisioning", "ready"})
+            if live >= self.settings.sandbox_max_per_host:
+                raise Capacity("the sandbox host is at capacity")
+            now = time.time()
+            ttl = min(spec.ttl_s, self.settings.sandbox_max_ttl_s)
+            sandbox = Sandbox(spec, now, now + ttl)
+            args = container_args(spec, self.settings, expires_at=int(sandbox.expires_at))
+            self.sandboxes[spec.sandbox_id] = sandbox
+        try:
+            if spec.network == "project":
+                await self.engine.ensure_network(network_name(spec.project_id))
+            await self.engine.run(args)
+        except EngineError:
+            sandbox.status = "failed"
+            with contextlib.suppress(EngineError):
+                await self.engine.remove(sandbox.name)
+            raise
+        sandbox.status = "ready"
+        return sandbox, True
+
+    def get(self, sandbox_id: UUID) -> Sandbox:
+        sandbox = self.sandboxes.get(sandbox_id)
+        if sandbox is None or sandbox.status == "destroyed":
+            raise NotFound("no such sandbox")
+        return sandbox
+
+    async def destroy(self, sandbox_id: UUID) -> None:
+        sandbox = self.sandboxes.get(sandbox_id)
+        if sandbox is not None:
+            sandbox.status = "destroyed"
+            for state in sandbox.execs.values():
+                if state.status == "running":
+                    state.kill_requested = True
+        await self.engine.remove(container_name(sandbox_id))
+        if sandbox is not None:
+            for state in sandbox.execs.values():
+                if state.task is not None:
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                        await asyncio.wait_for(state.task, 15)
+
+    # --- execs ----------------------------------------------------------------------------------
+
+    def _ready(self, sandbox_id: UUID) -> Sandbox:
+        sandbox = self.get(sandbox_id)
+        if sandbox.status != "ready":
+            raise Conflict(f"the sandbox is {sandbox.status}")
+        return sandbox
+
+    def start_exec(self, sandbox_id: UUID, request: ExecRequest) -> ExecState:
+        sandbox = self._ready(sandbox_id)
+        existing = sandbox.execs.get(request.exec_id)
+        if existing is not None:
+            return existing
+        running = sum(1 for e in sandbox.execs.values() if e.status == "running")
+        if running >= self.settings.sandbox_max_execs:
+            raise Capacity("too many commands are running in this sandbox")
+        env, dropped = filter_env(request.env, self.settings)
+        state = ExecState(request.exec_id, time.monotonic(), request.timeout_s, dropped_env=dropped)
+        sandbox.execs[request.exec_id] = state
+        state.task = asyncio.create_task(self._run_exec(sandbox, state, request, env))
+        return state
+
+    async def _run_exec(
+        self, sandbox: Sandbox, state: ExecState, request: ExecRequest, env: dict[str, str]
+    ) -> None:
+        pidfile = f"{STATE_DIR}/{state.id}.pid"
+        argv = ["setsid", "-w", "sh", "-c", _EXEC, "aifp", pidfile, str(request.timeout_s)]
+        done: Completed | None = None
+        try:
+            done = await self.engine.exec(
+                sandbox.name,
+                [*argv, *request.argv],
+                workdir=_workdir(request.cwd),
+                env=env,
+                stdin=request.stdin.encode("utf-8") if request.stdin is not None else None,
+                timeout_s=request.timeout_s + KILL_GRACE_S + 20,
+            )
+        except (EngineError, OSError):
+            done = None
+        state.duration_ms = round((time.monotonic() - state.started) * 1000)
+        if done is None or done.exit_code is None:
+            state.status = "lost"
+        else:
+            state.stdout, state.stderr = done.stdout, done.stderr
+            state.stdout_bytes, state.stderr_bytes = done.stdout_bytes, done.stderr_bytes
+            state.truncated = done.truncated
+            over = state.duration_ms >= request.timeout_s * 1000
+            if state.kill_requested:
+                state.status = "killed"
+            elif done.exit_code in {124, 137} and over:
+                state.status = "timed_out"  # `timeout` ended it (TERM, or KILL after the grace)
+            else:
+                state.status, state.exit_code = "exited", done.exit_code
+        state.done.set()
+
+    def exec_state(self, sandbox_id: UUID, exec_id: UUID) -> ExecState:
+        state = self.get(sandbox_id).execs.get(exec_id)
+        if state is None:
+            raise NotFound("no such exec")
+        return state
+
+    async def kill_exec(self, sandbox_id: UUID, exec_id: UUID) -> ExecState:
+        sandbox = self.get(sandbox_id)
+        state = self.exec_state(sandbox_id, exec_id)
+        if state.status != "running":
+            return state
+        state.kill_requested = True
+        pidfile = f"{STATE_DIR}/{state.id}.pid"
+        await self._signal(sandbox, pidfile, "TERM")
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(state.done.wait(), KILL_GRACE_S)
+        if not state.done.is_set():
+            await self._signal(sandbox, pidfile, "KILL")
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(state.done.wait(), KILL_GRACE_S)
+        return state
+
+    async def _signal(self, sandbox: Sandbox, pidfile: str, signal: str) -> None:
+        with contextlib.suppress(EngineError, OSError):
+            await self.engine.exec(
+                sandbox.name,
+                ["sh", "-c", _KILL, "aifp", pidfile, signal],
+                workdir="/workspace",
+                env={},
+                timeout_s=15,
+            )
+
+    # --- services -------------------------------------------------------------------------------
+
+    async def start_service(self, sandbox_id: UUID, request: ServiceRequest) -> ServiceState:
+        sandbox = self._ready(sandbox_id)
+        existing = sandbox.services.get(request.service_id)
+        if existing is not None:
+            return existing
+        env, _ = filter_env(request.env, self.settings)
+        base = f"{STATE_DIR}/svc-{request.service_id}"
+        argv = [
+            "setsid",
+            "sh",
+            "-c",
+            _SERVICE,
+            "aifp",
+            f"{base}.pid",
+            f"{base}.log",
+            f"{base}.code",
+        ]
+        done = await self.engine.exec(
+            sandbox.name,
+            [*argv, *request.argv],
+            workdir=_workdir(request.cwd),
+            env=env,
+            timeout_s=30,
+            detach=True,
+        )
+        if done.exit_code != 0:
+            raise EngineError(
+                "the service could not be started", done.stderr.decode("utf-8", "replace")
+            )
+        state = ServiceState(request.service_id, request.name, request.port)
+        sandbox.services[request.service_id] = state
+        return state
+
+    def _service(self, sandbox_id: UUID, service_id: UUID) -> tuple[Sandbox, ServiceState]:
+        sandbox = self.get(sandbox_id)
+        state = sandbox.services.get(service_id)
+        if state is None:
+            raise NotFound("no such service")
+        return sandbox, state
+
+    async def _quick(self, sandbox: Sandbox, argv: list[str], timeout_s: float = 15) -> Completed:
+        return await self.engine.exec(
+            sandbox.name, argv, workdir="/workspace", env={}, timeout_s=timeout_s
+        )
+
+    async def service_status(self, sandbox_id: UUID, service_id: UUID) -> tuple[ServiceState, str]:
+        """The service's state (exit code once it ended) and the tail of its output."""
+        sandbox, state = self._service(sandbox_id, service_id)
+        base = f"{STATE_DIR}/svc-{service_id}"
+        code = await self._quick(
+            sandbox, ["sh", "-c", 'cat "$1" 2>/dev/null', "aifp", f"{base}.code"]
+        )
+        text = code.stdout.decode("utf-8", "replace").strip()
+        if text.lstrip("-").isdigit():
+            state.exit_code = int(text)
+        log = await self._quick(
+            sandbox, ["sh", "-c", 'tail -c 16384 "$1" 2>/dev/null', "aifp", f"{base}.log"]
+        )
+        return state, log.stdout.decode("utf-8", "replace")
+
+    async def probe(
+        self, sandbox_id: UUID, service_id: UUID, path: str, timeout_s: int
+    ) -> int | None:
+        """The HTTP status the service answers inside the sandbox; None when unreachable."""
+        sandbox, state = self._service(sandbox_id, service_id)
+        url = f"http://127.0.0.1:{state.port}{path}"
+        done = await self._quick(
+            sandbox,
+            [
+                "curl",
+                "-s",
+                "-o",
+                "/dev/null",
+                "-w",
+                "%{http_code}",
+                "--max-time",
+                str(timeout_s),
+                url,
+            ],
+            timeout_s=timeout_s + 10,
+        )
+        text = done.stdout.decode("utf-8", "replace").strip()
+        return int(text) if done.exit_code == 0 and text.isdigit() and text != "000" else None
+
+    async def stop_service(self, sandbox_id: UUID, service_id: UUID) -> tuple[ServiceState, str]:
+        sandbox, state = self._service(sandbox_id, service_id)
+        if not state.stopped:
+            pidfile = f"{STATE_DIR}/svc-{service_id}.pid"
+            await self._signal(sandbox, pidfile, "TERM")
+            await asyncio.sleep(0.2)
+            await self._signal(sandbox, pidfile, "KILL")
+            state.stopped = True
+        return await self.service_status(sandbox_id, service_id)
+
+    # --- reaper ---------------------------------------------------------------------------------
+
+    async def reap(self, now: float | None = None) -> list[str]:
+        """Destroy expired sandboxes and unknown expired containers; returns what was removed."""
+        now = time.time() if now is None else now
+        removed: list[str] = []
+        for sandbox_id, sandbox in list(self.sandboxes.items()):
+            if sandbox.status == "destroyed":
+                if now - sandbox.expires_at > 600:
+                    del self.sandboxes[sandbox_id]
+                continue
+            if sandbox.expires_at <= now or sandbox.status == "failed":
+                with contextlib.suppress(EngineError):
+                    await self.destroy(sandbox_id)
+                    removed.append(sandbox.name)
+        known = {s.name for s in self.sandboxes.values() if s.status != "destroyed"}
+        with contextlib.suppress(EngineError):
+            for container in await self.engine.containers():
+                expires = container.labels.get("aifp.expires_at", "0")
+                expired = not expires.isdigit() or int(expires) <= now
+                if container.name not in known and (expired or not container.running):
+                    with contextlib.suppress(EngineError):
+                        await self.engine.remove(container.name)
+                        removed.append(container.name)
+        return removed
+
+    async def reap_forever(self, interval_s: float = 60.0) -> None:
+        while True:
+            await asyncio.sleep(interval_s)
+            with contextlib.suppress(Exception):
+                await self.reap()
+
+
+def _workdir(cwd: str) -> str:
+    return "/workspace" if cwd == "." else f"/workspace/{cwd}"

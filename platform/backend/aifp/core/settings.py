@@ -140,6 +140,9 @@ class Settings(BaseSettings):
     # local = plain subprocesses in the worktree, for development and CI only (never production).
     sandbox_backend: Literal["none", "local", "runner"] = "none"
     sandbox_runner_url: str | None = None
+    # "<key id>:<secret of 32+ characters>": signs every request to the runner (09 SC-18).
+    sandbox_runner_key: SecretStr | None = None
+    sandbox_image: str = "python312"  # the runner's image key for gate and task sandboxes
 
     # --- object store (ADR-014, 12 §8) ---
     object_store: ObjectStoreKind = ObjectStoreKind.LOCAL
@@ -200,9 +203,15 @@ class Settings(BaseSettings):
         if self.sandbox_backend == "local" and self.env not in {Environment.LOCAL, Environment.CI}:
             msg = f"AIFP_SANDBOX_BACKEND=local is not allowed when AIFP_ENV={self.env.value}"
             raise ValueError(msg)
-        if self.sandbox_backend == "runner" and not self.sandbox_runner_url:
-            msg = "AIFP_SANDBOX_BACKEND=runner needs AIFP_SANDBOX_RUNNER_URL"
-            raise ValueError(msg)
+        if self.sandbox_backend == "runner":
+            key = self.sandbox_runner_key.get_secret_value() if self.sandbox_runner_key else ""
+            key_id, _, secret = key.partition(":")
+            if not self.sandbox_runner_url or not key_id or len(secret) < 32:
+                msg = (
+                    "AIFP_SANDBOX_BACKEND=runner needs AIFP_SANDBOX_RUNNER_URL and "
+                    "AIFP_SANDBOX_RUNNER_KEY (<key id>:<secret of 32+ characters>)"
+                )
+                raise ValueError(msg)
         return self
 
     @model_validator(mode="after")

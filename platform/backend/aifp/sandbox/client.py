@@ -1,5 +1,9 @@
 """Sandbox clients (08 §C2, §C7).
 
+:class:`SandboxClient` is what gates and ``exec.*`` tools run commands through. Two backends:
+the hardened container runner (:mod:`aifp.sandbox.runner`, isolated) and the local development
+backend below.
+
 :class:`LocalProcessSandbox` runs fixed adapter commands as subprocesses inside the attempt
 worktree. It has **no isolation**: it exists so gates can be developed and tested where the
 container runner is unavailable, and the settings refuse it outside ``local``/``ci``. Agent tools
@@ -20,15 +24,25 @@ import contextlib
 import os
 import sys
 import time
+import urllib.error
+import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 
 from aifp.workspace.paths import resolve
+
+if TYPE_CHECKING:
+    from aifp.core.settings import Settings
 
 MAX_STREAM_BYTES = 1024 * 1024
 _BASE_ENV = ("PATH", "SYSTEMROOT", "TEMP", "TMP", "COMSPEC", "LANG", "LC_ALL", "PATHEXT")
 ExecStatus = Literal["exited", "timed_out", "killed", "lost"]
+
+
+class SandboxUnavailableError(Exception):
+    """The sandbox backend cannot run commands right now (unreachable, at capacity): an
+    infrastructure condition, retried by the caller; never a verdict on the code."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,13 +65,15 @@ class ExecResult:
 class ServiceHandle:
     name: str
     port: int
-    process: asyncio.subprocess.Process | None = None
+    process: asyncio.subprocess.Process | None = None  # the local backend's process
+    ref: str | None = None  # the runner's service path
     started: float = field(default_factory=time.monotonic)
 
 
 class SandboxClient(Protocol):
     host: str  # recorded as sandbox_environments.runner_host
     isolated: bool  # False for the local development backend
+    egress: bool  # True when package installs can reach their registries (08 §C8)
 
     async def exec(
         self,
@@ -79,7 +95,21 @@ class SandboxClient(Protocol):
         env: dict[str, str] | None = None,
     ) -> ServiceHandle: ...
 
-    async def stop_service(self, handle: ServiceHandle) -> None: ...
+    async def probe(self, handle: ServiceHandle, path: str) -> int | None:
+        """The HTTP status the service answers on ``path``; None while it is unreachable."""
+        ...
+
+    async def service_exit(self, handle: ServiceHandle) -> int | None:
+        """The service's exit code once it has ended; None while it runs."""
+        ...
+
+    async def stop_service(self, handle: ServiceHandle) -> str:
+        """Stop the service; returns the tail of its output."""
+        ...
+
+    async def release(self, workdir: Path) -> None:
+        """Free what the backend holds for this work directory (its container)."""
+        ...
 
 
 def _env(workdir: Path, extra: dict[str, str] | None) -> dict[str, str]:
@@ -119,9 +149,18 @@ async def _read(stream: asyncio.StreamReader | None) -> tuple[bytes, int, bool]:
     return data[:MAX_STREAM_BYTES], total, total > MAX_STREAM_BYTES
 
 
+def _http_status(url: str) -> int:
+    try:
+        with urllib.request.urlopen(url, timeout=2) as response:  # noqa: S310 - fixed loopback URL
+            return int(response.status)
+    except urllib.error.HTTPError as exc:
+        return int(exc.code)
+
+
 class LocalProcessSandbox:
     host = "local"
     isolated = False
+    egress = False
 
     async def exec(
         self,
@@ -180,20 +219,50 @@ class LocalProcessSandbox:
         )
         return ServiceHandle(name=name, port=port, process=process)
 
-    async def stop_service(self, handle: ServiceHandle) -> None:
+    async def probe(self, handle: ServiceHandle, path: str) -> int | None:
+        url = f"http://127.0.0.1:{handle.port}{path}"
+        try:
+            return await asyncio.to_thread(_http_status, url)
+        except OSError:  # refused while starting, timeouts
+            return None
+
+    async def service_exit(self, handle: ServiceHandle) -> int | None:
+        return handle.process.returncode if handle.process is not None else None
+
+    async def stop_service(self, handle: ServiceHandle) -> str:
         process = handle.process
-        if process is None or process.returncode is not None:
-            return
-        with contextlib.suppress(ProcessLookupError):
-            process.kill()
-        await process.wait()
+        if process is None:
+            return ""
+        if process.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                process.kill()
+            await process.wait()
+        stderr = await process.stderr.read() if process.stderr is not None else b""
+        return stderr.decode("utf-8", "replace")
+
+    async def release(self, workdir: Path) -> None:
+        return None
 
 
-def create_sandbox_client(backend: str) -> SandboxClient | None:
-    """``none`` → None (gates report ``not_run``); ``local`` → the development backend."""
+def create_sandbox_client(backend: str, settings: Settings | None = None) -> SandboxClient | None:
+    """``none`` → None (gates report ``not_run``); ``local`` → the development backend;
+    ``runner`` → the hardened container runner (needs its URL and signing key)."""
     if backend == "none":
         return None
     if backend == "local":
         return LocalProcessSandbox()
-    msg = "the sandbox-runner client arrives with E3.7; use AIFP_SANDBOX_BACKEND=none or local"
-    raise RuntimeError(msg)
+    if settings is None or not settings.sandbox_runner_url or settings.sandbox_runner_key is None:
+        msg = (
+            "AIFP_SANDBOX_BACKEND=runner needs AIFP_SANDBOX_RUNNER_URL and AIFP_SANDBOX_RUNNER_KEY"
+        )
+        raise RuntimeError(msg)
+    from aifp.sandbox.runner import RunnerSandbox
+
+    key_id, _, secret = settings.sandbox_runner_key.get_secret_value().partition(":")
+    return RunnerSandbox(
+        settings.sandbox_runner_url,
+        key_id=key_id,
+        secret=secret,
+        workspace_root=settings.workspace_root,
+        image=settings.sandbox_image,
+    )

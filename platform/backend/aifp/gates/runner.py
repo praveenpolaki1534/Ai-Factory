@@ -24,8 +24,6 @@ import json
 import socket
 import tempfile
 import time
-import urllib.error
-import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -38,7 +36,7 @@ from aifp.adapters import detect
 from aifp.adapters.base import TechnologyAdapter, TestReport, parse_junit
 from aifp.core.db import tenant_transaction
 from aifp.core.ids import uuid7
-from aifp.sandbox.client import ExecResult
+from aifp.sandbox.client import ExecResult, SandboxUnavailableError
 from aifp.sandbox.service import SandboxRef, SandboxService
 
 Status = Literal["pass", "warn", "fail", "not_run", "error"]
@@ -87,15 +85,6 @@ class GateOutcome:
         if self.status == "fail":
             result["suggested_next"] = {"role": "debugging", "reason": "A gate failed on evidence."}
         return result
-
-
-def _probe(url: str) -> int:
-    """GET the dev server's health path; the URL is always 127.0.0.1 on a port we chose."""
-    try:
-        with urllib.request.urlopen(url, timeout=2) as response:  # noqa: S310 - fixed loopback URL
-            return int(response.status)
-    except urllib.error.HTTPError as exc:
-        return int(exc.code)
 
 
 def _free_port() -> int:
@@ -155,7 +144,10 @@ class GateRunner:
             )
         try:
             for gate in wanted:
-                outcome = await self._one(gate, adapter, ref, outcomes, scope)
+                try:
+                    outcome = await self._one(gate, adapter, ref, outcomes, scope)
+                except SandboxUnavailableError as exc:  # infrastructure, not a verdict (08 §B3)
+                    outcome = GateOutcome(gate, "error", reason=f"sandbox unavailable: {exc}")
                 outcomes.append(outcome)
                 await self._persist(
                     checkpoint_name,
@@ -195,7 +187,7 @@ class GateRunner:
             return GateOutcome(gate, "not_run", reason="prerequisite compile failed")
         if gate == "install":
             command = adapter.install_cmd()
-            if command is None or not self.sandboxes.client.isolated:
+            if command is None or not self.sandboxes.client.egress:
                 return GateOutcome(
                     gate,
                     "not_run",
@@ -310,25 +302,20 @@ class GateRunner:
         started = time.perf_counter()
         status_code: int | None = None
         last_error = ""
-        url = f"http://127.0.0.1:{port}{adapter.health_path}"
-        while time.perf_counter() - started < self.probe_timeout_s:
-            process = handle.process
-            if process is not None and process.returncode is not None:
-                last_error = f"the server exited with code {process.returncode}"
-                break
-            try:
-                status_code = await asyncio.to_thread(_probe, url)
+        try:
+            while time.perf_counter() - started < self.probe_timeout_s:
+                exited = await client.service_exit(handle)
+                if exited is not None:
+                    last_error = f"the server exited with code {exited}"
+                    break
+                status_code = await client.probe(handle, adapter.health_path)
                 if status_code == 200:
                     break
-            except OSError as exc:  # refused while starting, timeouts
-                last_error = type(exc).__name__
-            await asyncio.sleep(0.5)
-        stderr = b""
-        if handle.process is not None and handle.process.stderr is not None:
-            await client.stop_service(handle)
-            stderr = await handle.process.stderr.read()
-        else:
-            await client.stop_service(handle)
+                if status_code is None:
+                    last_error = "the server is not answering"
+                await asyncio.sleep(0.5)
+        finally:
+            output = await client.stop_service(handle)
         duration = round((time.perf_counter() - started) * 1000)
         await self.sandboxes.record_end(
             ref,
@@ -337,7 +324,7 @@ class GateRunner:
                 status="killed",
                 exit_code=None,
                 stdout="",
-                stderr=stderr.decode("utf-8", "replace")[-8000:],
+                stderr=output[-8000:],
                 duration_ms=duration,
             ),
         )
@@ -357,7 +344,7 @@ class GateRunner:
                     "id": "start-1",
                     "severity": "error",
                     "summary": f"the backend did not become healthy: {detail}",
-                    "excerpt": stderr.decode("utf-8", "replace")[-2000:],
+                    "excerpt": output[-2000:],
                 }
             ]
         return outcome

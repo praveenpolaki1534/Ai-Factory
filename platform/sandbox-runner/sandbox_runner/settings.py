@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from enum import StrEnum
+from pathlib import Path
 
-from pydantic import model_validator
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -20,6 +21,25 @@ class SandboxRuntime(StrEnum):
     RUNSC = "runsc"  # gVisor (ADR-005)
 
 
+DEFAULT_IMAGES = {
+    "python312": "aifp/sbx-python312:latest",
+    "node22": "aifp/sbx-node22:latest",
+}
+DEFAULT_ENV_KEYS = (
+    "CI",
+    "DATABASE_URL",
+    "HOST",
+    "LANG",
+    "LC_ALL",
+    "NODE_ENV",
+    "PORT",
+    "PYTHONDONTWRITEBYTECODE",
+    "PYTHONPATH",
+    "PYTHONUNBUFFERED",
+    "TZ",
+)
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="AIFP_", case_sensitive=False, extra="ignore", frozen=True
@@ -27,6 +47,25 @@ class Settings(BaseSettings):
 
     env: Environment = Environment.LOCAL
     sandbox_runtime: SandboxRuntime = SandboxRuntime.RUNSC
+    # "<key id>:<secret>[,<key id>:<secret>]" (09 SC-18). Without keys every /v1 request is 401.
+    sandbox_runner_keys: SecretStr | None = None
+    # Where project workspaces live on the sandbox host: a directory (bind mounts) or a Docker
+    # volume (volume-subpath mounts, 09 SC-28). Exactly one is needed to create sandboxes.
+    workspace_root: Path | None = None
+    workspace_volume: str | None = None
+    # image key -> image reference. Production pins digests (08 §C4); requests name the key.
+    sandbox_images: dict[str, str] = Field(default_factory=lambda: dict(DEFAULT_IMAGES))
+    # Env keys an exec may set (08 §C1), plus any key starting with APP_.
+    sandbox_env_keys: tuple[str, ...] = DEFAULT_ENV_KEYS
+    # Caps a request can lower but never raise (00 §3.5, 09 SC-28).
+    sandbox_max_cpus: float = 2.0
+    sandbox_max_memory_mb: int = 4096
+    sandbox_max_pids: int = 512
+    sandbox_max_per_host: int = 12
+    sandbox_max_ttl_s: int = 4 * 3600
+    sandbox_max_execs: int = 4  # concurrent execs per sandbox (08 §C6)
+    sandbox_apparmor: str | None = None  # e.g. "docker-default" on Ubuntu hosts with runc
+    docker_bin: str = "docker"
 
     @model_validator(mode="after")
     def _runc_only_in_dev(self) -> Settings:
@@ -37,4 +76,17 @@ class Settings(BaseSettings):
         }:
             msg = f"AIFP_SANDBOX_RUNTIME=runc is not allowed when AIFP_ENV={self.env.value}"
             raise ValueError(msg)
+        if self.workspace_root is not None and self.workspace_volume is not None:
+            msg = "set AIFP_WORKSPACE_ROOT or AIFP_WORKSPACE_VOLUME, not both"
+            raise ValueError(msg)
         return self
+
+    def keys(self) -> dict[str, str]:
+        if self.sandbox_runner_keys is None:
+            return {}
+        found: dict[str, str] = {}
+        for item in self.sandbox_runner_keys.get_secret_value().split(","):
+            key_id, _, secret = item.strip().partition(":")
+            if key_id and len(secret) >= 32:
+                found[key_id] = secret
+        return found

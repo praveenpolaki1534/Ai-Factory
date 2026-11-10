@@ -1,0 +1,212 @@
+"""Request models and the hardened container specification (09 SC-28, 08 §C2, §C6).
+
+:func:`container_args` is the only place a ``docker run`` command line is built. Every flag of
+the SC-28 template is here: a non-root user, a read-only root filesystem, no capabilities,
+``no-new-privileges``, PID/memory/CPU limits without swap, a private IPC namespace, no network
+unless the project's internal bridge is asked for, ``tini`` as PID 1, and the ``aifp.*`` labels
+the reaper reconciles on. Requests can lower the resource limits, never raise them above the
+settings' caps.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import PurePosixPath
+from typing import Literal
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from sandbox_runner.settings import SandboxRuntime, Settings
+
+SANDBOX_USER = "10001:10001"
+_REL_PART = re.compile(r"^[A-Za-z0-9._-]+$")
+_ENV_KEY = re.compile(r"^[A-Z_][A-Z0-9_]{0,63}$")
+_SERVICE_NAME = re.compile(r"^[a-z][a-z0-9-]{0,30}$")
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+def relative_path(value: str, *, allow_dot: bool = True) -> str:
+    """A normalised relative POSIX path with no ``..``, drive, backslash or odd characters."""
+    if value in {"", "."}:
+        if allow_dot:
+            return "."
+        raise ValueError("a path is required")
+    if "\\" in value or value.startswith("/"):
+        raise ValueError("paths are relative and use forward slashes")
+    parts = [p for p in PurePosixPath(value).parts if p != "."]
+    if not parts or any(p == ".." or not _REL_PART.match(p) for p in parts):
+        raise ValueError("path segments may only contain letters, digits, '.', '_' and '-'")
+    return "/".join(parts)
+
+
+class Limits(_Model):
+    cpus: float = Field(default=2.0, gt=0, le=64)
+    memory_mb: int = Field(default=4096, ge=64, le=262_144)
+    pids: int = Field(default=512, ge=16, le=32_768)
+
+
+class CreateSandbox(_Model):
+    sandbox_id: UUID
+    org_id: UUID
+    project_id: UUID
+    run_id: UUID | None = None
+    kind: Literal["task", "gate", "preview", "analysis", "import"]
+    image: str = Field(min_length=1, max_length=64)
+    workspace_path: str = Field(max_length=1024)
+    mount_mode: Literal["rw", "ro"] = "rw"
+    limits: Limits = Field(default_factory=Limits)
+    network: Literal["none", "project"] = "none"
+    ttl_s: int = Field(default=3600, ge=60, le=86_400)
+
+    @field_validator("workspace_path")
+    @classmethod
+    def _workspace(cls, value: str) -> str:
+        return relative_path(value, allow_dot=False)
+
+
+class ExecRequest(_Model):
+    exec_id: UUID
+    argv: list[str] = Field(min_length=1, max_length=64)
+    cwd: str = "."
+    env: dict[str, str] = Field(default_factory=dict)
+    timeout_s: int = Field(default=300, ge=1, le=3600)
+    stdin: str | None = Field(default=None, max_length=65_536)
+
+    @field_validator("cwd")
+    @classmethod
+    def _cwd(cls, value: str) -> str:
+        return relative_path(value)
+
+    @field_validator("argv")
+    @classmethod
+    def _argv(cls, value: list[str]) -> list[str]:
+        if any("\x00" in a or len(a) > 8192 for a in value) or not value[0].strip():
+            raise ValueError("argv items must be non-empty text without NUL")
+        return value
+
+
+class ServiceRequest(_Model):
+    service_id: UUID
+    name: str
+    argv: list[str] = Field(min_length=1, max_length=64)
+    cwd: str = "."
+    env: dict[str, str] = Field(default_factory=dict)
+    port: int = Field(ge=1024, le=65_535)
+
+    @field_validator("cwd")
+    @classmethod
+    def _cwd(cls, value: str) -> str:
+        return relative_path(value)
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, value: str) -> str:
+        if not _SERVICE_NAME.match(value):
+            raise ValueError("service names are lowercase letters, digits and '-'")
+        return value
+
+
+class ProbeRequest(_Model):
+    path: str = Field(default="/", max_length=512, pattern=r"^/[A-Za-z0-9._~/%?=&-]*$")
+    timeout_s: int = Field(default=3, ge=1, le=10)
+
+
+def container_name(sandbox_id: UUID) -> str:
+    return f"aifp-sbx-{sandbox_id}"
+
+
+def network_name(project_id: UUID) -> str:
+    return f"aifp-p-{project_id.hex[:12]}"
+
+
+def filter_env(env: dict[str, str], settings: Settings) -> tuple[dict[str, str], list[str]]:
+    """The env an exec may set, and the keys that were dropped (08 §C1)."""
+    allowed: dict[str, str] = {}
+    dropped: list[str] = []
+    for key, value in sorted(env.items()):
+        ok = _ENV_KEY.match(key) and (key in settings.sandbox_env_keys or key.startswith("APP_"))
+        if ok and "\x00" not in value and len(value) <= 8192:
+            allowed[key] = value
+        else:
+            dropped.append(key)
+    return allowed, dropped
+
+
+def _mount(spec: CreateSandbox, settings: Settings) -> str:
+    readonly = ",readonly" if spec.mount_mode == "ro" else ""
+    if settings.workspace_volume is not None:
+        return (
+            f"type=volume,src={settings.workspace_volume},dst=/workspace,"
+            f"volume-subpath={spec.workspace_path}{readonly}"
+        )
+    if settings.workspace_root is None:
+        raise ValueError("no workspace root or volume is configured")
+    source = (settings.workspace_root / spec.workspace_path).as_posix()
+    return f"type=bind,src={source},dst=/workspace{readonly}"
+
+
+def container_args(spec: CreateSandbox, settings: Settings, *, expires_at: int) -> list[str]:
+    """The ``docker run`` arguments for a sandbox (after ``docker``), per 09 SC-28."""
+    image = settings.sandbox_images.get(spec.image)
+    if image is None:
+        raise ValueError(f"unknown image {spec.image!r}")
+    cpus = min(spec.limits.cpus, settings.sandbox_max_cpus)
+    memory = min(spec.limits.memory_mb, settings.sandbox_max_memory_mb)
+    pids = min(spec.limits.pids, settings.sandbox_max_pids)
+    args = ["run", "--detach", "--name", container_name(spec.sandbox_id)]
+    if settings.sandbox_runtime is SandboxRuntime.RUNSC:
+        args.append("--runtime=runsc")
+    args += [
+        "--user",
+        SANDBOX_USER,
+        "--read-only",
+        "--tmpfs",
+        "/tmp:rw,nosuid,nodev,size=1g",  # noqa: S108 - the sandbox's own tmpfs
+        "--mount",
+        _mount(spec, settings),
+        "--env",
+        "HOME=/tmp/home",
+        "--env",
+        "TMPDIR=/tmp",
+        "--workdir",
+        "/workspace",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges:true",
+    ]
+    if settings.sandbox_apparmor:
+        args.append(f"--security-opt=apparmor={settings.sandbox_apparmor}")
+    args += [
+        f"--pids-limit={pids}",
+        f"--memory={memory}m",
+        f"--memory-swap={memory}m",
+        f"--cpus={cpus:g}",
+        "--ulimit",
+        "nofile=4096:8192",
+        "--ulimit",
+        "core=0",
+        "--ipc=private",
+        "--network=" + ("none" if spec.network == "none" else network_name(spec.project_id)),
+        "--init",
+        "--restart=no",
+        "--stop-timeout=10",
+        "--oom-score-adj=500",
+        "--hostname=sandbox",
+        "--label",
+        f"aifp.org={spec.org_id}",
+        "--label",
+        f"aifp.project={spec.project_id}",
+        "--label",
+        f"aifp.sandbox={spec.sandbox_id}",
+        "--label",
+        f"aifp.kind={spec.kind}",
+        "--label",
+        f"aifp.expires_at={expires_at}",
+        image,
+        "sleep",
+        "infinity",
+    ]
+    return args

@@ -8,6 +8,7 @@ model text (08 §B3).
 
 from __future__ import annotations
 
+import contextlib
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -18,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from aifp.core.db import tenant_transaction
 from aifp.core.ids import uuid7
-from aifp.sandbox.client import ExecResult, SandboxClient
+from aifp.sandbox.client import ExecResult, SandboxClient, SandboxUnavailableError
 
 SANDBOX_TTL = timedelta(hours=4)
 EXCERPT_CHARS = 16_000
@@ -81,6 +82,8 @@ class SandboxService:
         return SandboxRef(sandbox_id, organization_id, project_id, run_id, task_id, workdir)
 
     async def close(self, ref: SandboxRef) -> None:
+        with contextlib.suppress(SandboxUnavailableError):  # the runner's reaper removes it
+            await self.client.release(ref.workdir)
         async with (
             self.sessions() as session,
             tenant_transaction(session, user_id=None, org_id=ref.organization_id),

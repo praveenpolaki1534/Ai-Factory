@@ -253,6 +253,11 @@ The doubles live in `platform/backend/aifp/llm/testing/`:
     - per-project and per-organization concurrency limits;
     - the `run_orchestrate` job;
     - the runs and tasks API with its permissions.
+- Since P4 slice 1: `tests/unit/test_document_extract.py` pins the chunking (Markdown structure and source lines, size splits, CSV row groups, OpenAPI operations and schemas from JSON and YAML, SQL tables). `tests/integration/test_ingest.py` uploads a Markdown PRD, an OpenAPI file, an exact duplicate and a PDF, runs the job and checks the chunks, statuses, events, the queued classification, idempotence and tenant isolation.
+- Since P3 slice 27, the sandbox runner:
+  - `platform/sandbox-runner/tests/test_runner.py` (no Docker): signature checks including replay and a swapped nonce; the hardened `docker run` arguments and their caps; path and env validation; the sandbox, exec and service API over an in-memory engine; timeouts, kills, limits and the reaper;
+  - `platform/sandbox-runner/tests/test_docker.py` (marker `docker`, skipped without an engine and the `python312` image): `docker inspect` of a real sandbox against SC-28, a read-only root, no network, a process-group timeout and a service probe;
+  - `tests/unit/test_runner_client.py`: the worker's client against a simulated runner (signed requests with fresh nonces, one sandbox per work directory, polling, services, unavailability).
 - Since P3 slice 26: `test_code_context.py` (unit) pins the +0.1 recency boost and its cap. `tests/integration/test_code_context.py::test_a_task_sees_what_its_upstream_task_changed` runs an `api` task, then its dependent `web` task, whose first message carries `app/api.py` in full though its spec does not mention it.
 - Since P3 slice 25:
   - `tests/unit/test_debug_grants.py` pins the suspects: blocker files, test ids and stack-trace paths, with secrets and unknown paths left out;

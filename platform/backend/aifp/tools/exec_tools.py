@@ -25,7 +25,7 @@ from sqlalchemy import text
 from aifp.adapters import exec_commands
 from aifp.core.db import tenant_transaction
 from aifp.core.objectstore import ObjectStore, project_key
-from aifp.sandbox.client import ExecResult
+from aifp.sandbox.client import ExecResult, SandboxUnavailableError
 from aifp.sandbox.policy import CommandDeniedError, check
 from aifp.sandbox.service import SandboxRef, SandboxService
 from aifp.workspace.files import FileOpError
@@ -114,15 +114,18 @@ async def run(access: ExecAccess, data: dict[str, Any]) -> dict[str, Any]:
         check(argv, exec_commands(access.workdir))
     except CommandDeniedError as exc:
         raise FileOpError("command_denied", str(exc)) from exc
-    ref = await access.sandbox()
-    exec_id, result = await access.sandboxes.exec(
-        ref,
-        argv,
-        origin="agent_tool",
-        timeout_s=int(data["timeout_s"]),
-        cwd=cwd,
-        agent_execution_id=access.agent_execution_id,
-    )
+    try:
+        ref = await access.sandbox()
+        exec_id, result = await access.sandboxes.exec(
+            ref,
+            argv,
+            origin="agent_tool",
+            timeout_s=int(data["timeout_s"]),
+            cwd=cwd,
+            agent_execution_id=access.agent_execution_id,
+        )
+    except SandboxUnavailableError as exc:
+        raise FileOpError("unavailable", f"the sandbox is unavailable, try again: {exc}") from exc
     output = combined(result)
     archived = await _archive(access, ref, exec_id, output)
     return {

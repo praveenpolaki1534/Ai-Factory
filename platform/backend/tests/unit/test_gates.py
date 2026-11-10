@@ -68,7 +68,7 @@ def test_local_backend_is_refused_outside_development() -> None:
     with pytest.raises(ValidationError, match="SANDBOX_RUNNER_URL"):
         Settings(env=Environment.LOCAL, sandbox_backend="runner")
     assert create_sandbox_client("none") is None
-    with pytest.raises(RuntimeError, match=r"E3\.7"):
+    with pytest.raises(RuntimeError, match="SANDBOX_RUNNER_KEY"):
         create_sandbox_client("runner")
 
 

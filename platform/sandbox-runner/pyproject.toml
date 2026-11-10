@@ -39,7 +39,7 @@ select = ["E", "W", "F", "I", "B", "UP", "N", "S", "C4", "SIM", "RUF", "ASYNC", 
 known-first-party = ["sandbox_runner", "tests"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S"]
+"tests/**" = ["S", "E501"]
 
 [tool.mypy]
 python_version = "3.12"

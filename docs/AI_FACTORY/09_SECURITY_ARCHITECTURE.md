@@ -360,7 +360,7 @@ CREATE POLICY tenant_isolation ON projects
 - Sandbox-runner HMAC: dual-secret window (`AIFP_SANDBOX_RUNNER_HMAC_SECRET`, `…_PREVIOUS`).
 
 **SC-18 Service-to-service authentication [P3]**
-- `worker`/`api` → `sandbox-runner`: header `X-AIFP-Timestamp` (unix seconds), `X-AIFP-Nonce` (16 random bytes), `X-AIFP-Signature = HMAC-SHA256(secret, ts + "\n" + method + "\n" + path + "\n" + sha256(body))`. Skew window ±60 s. Nonces are cached 120 s (replay protection). TLS on the private network in the split topology (12 §3.2). Firewall allows port 8100 only from the control VM.
+- `worker`/`api` → `sandbox-runner`: headers `X-AIFP-Key-Id`, `X-AIFP-Timestamp` (unix seconds), `X-AIFP-Nonce` (16 random bytes, hex) and `X-AIFP-Signature = hex(HMAC-SHA256(secret, ts + "\n" + nonce + "\n" + METHOD + "\n" + path_with_query + "\n" + sha256_hex(body)))`. Skew window ±60 s. Nonces are cached 120 s (replay protection). **The nonce is part of the signed string** (implemented in P3 slice 27): otherwise a captured request could be replayed under a fresh nonce. Secrets are at least 32 characters; the runner accepts several key ids so keys rotate with overlap, and refuses every `/v1` request when none is configured. TLS on the private network in the split topology (12 §3.2). Firewall allows port 8100 only from the control VM.
 
 **SC-19 Project environment secrets [P4]**
 - Users may define app env vars for their generated project (e.g. `STRIPE_SECRET_KEY` for test mode). Secret-flagged values are sealed (SC-14), injected **only** into that project's sandbox environment on exec, shown masked in UI, redacted in logs, excluded from exports (only names appear in `.env.example`), and **never** placed in LLM context: agents see `STRIPE_SECRET_KEY=«secret: set»`.

@@ -531,6 +531,16 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
   - **Result:** dependent tasks start from the contracts they build on.
   - **Not in this slice:** hub damping, recency across earlier runs, full-text search over files, and module summaries (14 §8 steps 3-4).
 
+- **Status, slice 27 of P3, "container sandbox runner" (E3.7, 08 Part C, 09 SC-18/SC-28):**
+  - **Done:**
+    - the `sandbox-runner` service: sandboxes, execs and services over signed requests, with the SC-28 hardening (non-root user, read-only root, no capabilities, `no-new-privileges`, no network, PID/memory/CPU limits without swap), env and path validation, a host limit and the reaper;
+    - the `python312` and `node22` sandbox images;
+    - the worker's `runner` backend, which gives gates and agents' `exec.*` an isolated place to run. Gates report `error`, not `fail`, when the runner is unavailable;
+    - the dev Compose file gives the runner the Docker socket and the workspace volume, and `.env.example` documents the new settings.
+  - **Result:** generated code can run in a hardened container instead of on the worker host.
+  - **Not verified here:** Docker does not work on the development machine, so `tests/test_docker.py` (the M1 container-inspect check) is written but has never run. It must be run on a host or CI runner with Docker before M1 is claimed.
+  - **Not in this slice:** the egress proxy (so `install` stays `not_run`), service sidecars, runner-side log streaming, resource-based admission, and previews.
+
 ---
 
 ### P4 — Build from scratch · W11–W14 · exit **M2 (MVP)**
@@ -558,6 +568,12 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
 - **FR coverage:** FR-DOC-04…13, FR-REQ-01…07, FR-BLD-01…12, FR-QG-03/05…09/11, FR-PRV-01/02/04/06, FR-EXE-06/07, FR-DEL-01…03/07, FR-TOK-10/11, FR-MEM-08 (generated), FR-MOD-09, FR-SEC-08/10, FR-UI-05…08.
 - **Team:** Backend ×2 (E4.1, E4.2, E4.8, E4.9), AI (E4.3, E4.5), Platform (E4.4 images, E4.7), Frontend (E4.10), QA (E4.12).
 - **Risks:** generation quality below SM-01 → prioritize templates (E4.4) and contract-first design; narrow AS-01 scope to the defined fixture expectations.
+- **Status, slice 1 of P4, "text document ingestion" (E4.1, 03 §8.1, 14 §6.1 step 1):**
+  - **Done:**
+    - the `ingest_document` job: uploads become `document_chunks` with structure and source lines. Markdown follows its headings, with tables and code blocks as their own chunks; CSV becomes row groups; OpenAPI (JSON or YAML) becomes one chunk per operation and schema; SQL becomes one chunk per `CREATE TABLE`; other text and source files are split by size;
+    - status transitions and the `document.status_changed` and `document.ingested` events;
+    - an exact duplicate is ingested without chunks; a `classify_document` job follows each ingested document.
+  - **Not in this slice:** PDF, DOCX, XLSX and image extraction (they need new packages; such documents stay `uploaded` with `metadata.ingestion.reason = needs_extractor`), the SC-38 injection scan and quarantine (`injection_verdict` is null; nothing reads chunks into agent context yet), and `doc.read_chunk`.
 
 ---
 

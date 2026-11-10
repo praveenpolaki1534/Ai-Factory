@@ -695,7 +695,7 @@ Debug tasks follow the **Canonical Regression-First Policy** (aif-fix). Each att
 - Sole holder of Docker API access (ADR-005). It runs on the sandbox host and listens only on the internal network.
 - Creates and destroys sandboxes, runs commands, manages long-running services, streams logs, attaches networks, registers ports, reaps expired resources.
 - Never receives LLM credentials or platform secrets (ADR-013). Environment variables passed to execs are filtered through an allowlist.
-- **Authentication:** every request carries `X-AIFP-Key-Id`, `X-AIFP-Timestamp` (Unix seconds, ±60 s skew) and `X-AIFP-Signature` = `hex(HMAC-SHA256(key, method + "\n" + path_with_query + "\n" + timestamp + "\n" + sha256_hex(body)))`. A replay cache of signatures is kept for 120 s. Keys rotate with overlap (09).
+- **Authentication:** every request carries `X-AIFP-Key-Id`, `X-AIFP-Timestamp` (Unix seconds, ±60 s skew), `X-AIFP-Nonce` and `X-AIFP-Signature`, as defined in 09 SC-18. Nonces are cached for 120 s against replay. Keys rotate with overlap (09).
 
 ## C2. Internal API (`/v1`, JSON; streams as NDJSON)
 
@@ -816,7 +816,7 @@ During an active run, runtime errors on checkpoint/final sandboxes feed gate res
 - **`AIFP_SANDBOX_BACKEND`** selects the backend:
   - `none` (default): gates report `not_run`;
   - `local`: plain subprocesses in the attempt worktree. The settings refuse it outside `local` and `ci` environments, and the worker logs a warning;
-  - `runner`: the hardened container runner described in this part. It needs `AIFP_SANDBOX_RUNNER_URL`, and its client is not built yet.
+  - `runner`: the hardened container runner described in this part. It needs `AIFP_SANDBOX_RUNNER_URL` and `AIFP_SANDBOX_RUNNER_KEY` (built in slice 27, below).
 - **The local backend has no isolation.** It runs only fixed adapter commands:
   - `python` is the worker's interpreter;
   - environment variables come from an allowlist, so no worker secrets reach commands;
@@ -824,8 +824,21 @@ During an active run, runtime errors on checkpoint/final sandboxes feed gate res
   - installs are never run on it.
 
 **Not yet:**
-- the sandbox-runner service and its client, images, hardening, egress proxy, services, quotas and the reaper (E3.7). The Docker engine on the current development machine does not work, so these must be built and verified on a host or CI runner with Docker;
+- the egress proxy and the remaining runner features listed under slice 27 below. The Docker engine on the current development machine does not work, so the runner's Docker tests must be run on a host or CI runner with Docker;
 - `exec.start_service` and `exec.stop_service`, and the runner's log streaming and gzip archive.
+
+**Since P3 slice 27, the container runner (E3.7):**
+- **The service** (`platform/sandbox-runner`): the §C2 API for sandboxes, execs and services, with signed requests (09 SC-18), over the Docker command line (argument arrays, no shell).
+  - Create is idempotent on `sandbox_id`. Containers follow the 09 SC-28 template (`sandbox_runner/spec.py`); requests can lower the CPU, memory and PID limits, never raise them.
+  - A command runs as its own session and process group under `timeout`, so a timeout or a kill ends everything it started. Output is kept up to 1 MiB per stream. `GET …/exec/{id}?wait_s=` waits for the end (an addition to §C2).
+  - Services run detached in the same container. Health probes run `curl` inside the sandbox (`POST …/services/{sid}/probe`, an addition), so no port leaves it.
+  - Env keys are allowlisted; paths must be relative, without `..`.
+  - The host limit answers `429 capacity_exhausted` (§C11, by count). The reaper removes expired sandboxes and expired unknown `aifp.*` containers every 60 s.
+- **Images** (`platform/sandbox-images`): `python312` (with the FastAPI adapter's toolchain preinstalled) and `node22`, both as uid 10001.
+- **The worker's client** (`aifp/sandbox/runner.py`): `AIFP_SANDBOX_BACKEND=runner` with `AIFP_SANDBOX_RUNNER_URL` and `AIFP_SANDBOX_RUNNER_KEY`. One sandbox per work directory, destroyed when the gate run or the attempt ends. It is the isolated backend, so agents get `exec.run` and `exec.logs` on it.
+- **Unavailability:** an unreachable runner, a 429 or a 5xx makes a gate `error` (never `fail`) and an `exec.run` tool error.
+- **Verification:** the runner's logic is tested without Docker over an in-memory engine. `tests/test_docker.py` checks the hardening on a real container (`docker inspect`), a read-only root, no network, the time limit and a service probe; it is skipped where Docker is unavailable, which includes this development machine. **It has not been run yet.**
+- **Not yet:** the egress proxy and `egress_profile` (§C8), so the `install` gate stays `not_run`; the project network's service sidecars; log streaming and the gzip archive from the runner (the worker archives `exec.run` output); admission by CPU/memory/disk; adopting sandboxes after a runner restart; `exec.start_service`/`exec.stop_service` as agent tools; previews (Part D).
 
 Since P3 slice 7, `exec.run` and `exec.logs` exist (04 §8.6). They are offered only on isolated sandboxes, so agents never get them on the local backend.
 

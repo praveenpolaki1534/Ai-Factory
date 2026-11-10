@@ -1,0 +1,190 @@
+"""The container engine behind the runner (ADR-005): the only code that talks to Docker.
+
+:class:`DockerCli` drives the ``docker`` command line with argument arrays, never a shell. The
+hardened ``docker run`` arguments come from :func:`sandbox_runner.spec.container_args`. Tests use
+an in-memory engine with the same interface.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+from dataclasses import dataclass, field
+from typing import Protocol
+
+MAX_STREAM_BYTES = 1024 * 1024
+CONTROL_TIMEOUT_S = 120.0
+
+
+class EngineError(Exception):
+    """A Docker operation failed; ``detail`` is for logs, not for tenants."""
+
+    def __init__(self, message: str, detail: str = "") -> None:
+        super().__init__(message)
+        self.detail = detail
+
+
+@dataclass(frozen=True, slots=True)
+class Completed:
+    exit_code: int | None  # None: the engine gave up waiting (host-side timeout)
+    stdout: bytes
+    stderr: bytes
+    stdout_bytes: int
+    stderr_bytes: int
+    truncated: bool
+
+
+@dataclass(frozen=True, slots=True)
+class Container:
+    name: str
+    running: bool
+    labels: dict[str, str] = field(default_factory=dict)
+
+
+class Engine(Protocol):
+    async def run(self, args: list[str]) -> None: ...
+
+    async def remove(self, name: str) -> None: ...
+
+    async def containers(self) -> list[Container]: ...
+
+    async def ensure_network(self, name: str) -> None: ...
+
+    async def exec(
+        self,
+        name: str,
+        argv: list[str],
+        *,
+        workdir: str,
+        env: dict[str, str],
+        stdin: bytes | None = None,
+        timeout_s: float,
+        detach: bool = False,
+    ) -> Completed: ...
+
+
+async def _read(stream: asyncio.StreamReader | None) -> tuple[bytes, int]:
+    if stream is None:
+        return b"", 0
+    kept: list[bytes] = []
+    size = total = 0
+    while chunk := await stream.read(65536):
+        total += len(chunk)
+        if size < MAX_STREAM_BYTES:
+            kept.append(chunk[: MAX_STREAM_BYTES - size])
+            size += len(kept[-1])
+    return b"".join(kept), total
+
+
+class DockerCli:
+    def __init__(self, binary: str = "docker") -> None:
+        self.binary = binary
+
+    async def _run(
+        self, args: list[str], *, stdin: bytes | None = None, timeout_s: float = CONTROL_TIMEOUT_S
+    ) -> Completed:
+        process = await asyncio.create_subprocess_exec(
+            self.binary,
+            *args,
+            stdin=asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        if stdin is not None and process.stdin is not None:
+            process.stdin.write(stdin)
+            with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+                await process.stdin.drain()
+            process.stdin.close()
+        readers = asyncio.gather(_read(process.stdout), _read(process.stderr))
+        code: int | None
+        try:
+            code = await asyncio.wait_for(process.wait(), timeout_s)
+        except TimeoutError:
+            with contextlib.suppress(ProcessLookupError):
+                process.kill()
+            await process.wait()
+            code = None
+        (out, out_total), (err, err_total) = await readers
+        return Completed(
+            code,
+            out,
+            err,
+            out_total,
+            err_total,
+            out_total > MAX_STREAM_BYTES or err_total > MAX_STREAM_BYTES,
+        )
+
+    async def _control(self, args: list[str]) -> str:
+        done = await self._run(args)
+        if done.exit_code != 0:
+            raise EngineError(f"docker {args[0]} failed", done.stderr.decode("utf-8", "replace"))
+        return done.stdout.decode("utf-8", "replace")
+
+    async def run(self, args: list[str]) -> None:
+        await self._control(args)
+
+    async def remove(self, name: str) -> None:
+        done = await self._run(["rm", "--force", "--volumes", name])
+        if done.exit_code != 0 and b"No such container" not in done.stderr:
+            raise EngineError("docker rm failed", done.stderr.decode("utf-8", "replace"))
+
+    async def containers(self) -> list[Container]:
+        out = await self._control(
+            [
+                "ps",
+                "--all",
+                "--no-trunc",
+                "--filter",
+                "label=aifp.sandbox",
+                "--format",
+                "{{json .}}",
+            ]
+        )
+        found: list[Container] = []
+        for line in out.splitlines():
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            labels = dict(
+                item.split("=", 1) for item in str(row.get("Labels", "")).split(",") if "=" in item
+            )
+            found.append(Container(str(row["Names"]), row.get("State") == "running", labels))
+        return found
+
+    async def ensure_network(self, name: str) -> None:
+        done = await self._run(["network", "inspect", name])
+        if done.exit_code == 0:
+            return
+        await self._control(
+            [
+                "network",
+                "create",
+                "--driver",
+                "bridge",
+                "--internal",
+                "--label",
+                "aifp.network=1",
+                name,
+            ]
+        )
+
+    async def exec(
+        self,
+        name: str,
+        argv: list[str],
+        *,
+        workdir: str,
+        env: dict[str, str],
+        stdin: bytes | None = None,
+        timeout_s: float,
+        detach: bool = False,
+    ) -> Completed:
+        args = ["exec", "--workdir", workdir]
+        if detach:
+            args.append("--detach")
+        elif stdin is not None:
+            args.append("--interactive")
+        for key, value in env.items():
+            args += ["--env", f"{key}={value}"]
+        return await self._run([*args, name, *argv], stdin=stdin, timeout_s=timeout_s)

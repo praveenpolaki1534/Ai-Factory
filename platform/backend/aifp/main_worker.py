@@ -180,7 +180,7 @@ def build_worker(
         "allow_private_provider_urls": settings.allow_private_provider_urls,
         "workspace": WorkspaceService(settings.workspace_root),
     }
-    sandbox = create_sandbox_client(settings.sandbox_backend)
+    sandbox = create_sandbox_client(settings.sandbox_backend, settings)
     if sandbox is not None and not sandbox.isolated:
         log.warning("worker.sandbox_unisolated", backend=settings.sandbox_backend)
     sandboxes = SandboxService(app_sessions, sandbox) if sandbox is not None else None

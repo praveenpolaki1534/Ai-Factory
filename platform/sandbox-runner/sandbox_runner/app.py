@@ -1,21 +1,61 @@
-"""sandbox-runner HTTP service (internal only, never published).
+"""sandbox-runner HTTP service (internal only, never published; ADR-005, 08 Part C).
 
-P0 ships liveness only. Sandbox lifecycle, exec, log streaming, HMAC request signing (SC-18) and
-the reaper arrive with the Sandbox MVP in P3 (roadmap E3.7, 08). The Docker socket is not mounted
-until then (least privilege).
+``/healthz`` is open (liveness). Everything under ``/v1`` needs a signed request
+(:mod:`sandbox_runner.auth`, 09 SC-18); without configured keys every ``/v1`` request is 401.
 
-Run with: ``uvicorn sandbox_runner.app:app --port 8100``.
+| Method & path | Purpose |
+|---|---|
+| ``POST /v1/sandboxes`` | Create a hardened container (idempotent on ``sandbox_id``) |
+| ``GET /v1/sandboxes/{id}`` | Inspect |
+| ``DELETE /v1/sandboxes/{id}`` | Destroy (idempotent) |
+| ``POST /v1/sandboxes/{id}/exec`` | Start a command |
+| ``GET /v1/sandboxes/{id}/exec/{exec_id}?wait_s=`` | Status and output; waits up to ``wait_s`` |
+| ``POST /v1/sandboxes/{id}/exec/{exec_id}/kill`` | Kill the command's process group |
+| ``POST /v1/sandboxes/{id}/services`` | Start a long-running service |
+| ``GET /v1/sandboxes/{id}/services/{sid}`` | Status and log tail |
+| ``POST /v1/sandboxes/{id}/services/{sid}/probe`` | HTTP probe from inside the sandbox |
+| ``DELETE /v1/sandboxes/{id}/services/{sid}`` | Stop; returns the log tail |
+
+Run with: ``uvicorn sandbox_runner.app:app --port 8100``. The runner needs the Docker socket and
+``AIFP_WORKSPACE_ROOT`` or ``AIFP_WORKSPACE_VOLUME``; it never receives platform secrets.
 """
 
 from __future__ import annotations
 
-from typing import Literal
+import asyncio
+import contextlib
+import logging
+from collections.abc import AsyncIterator
+from typing import Annotated, Any, Literal
+from uuid import UUID
 
-from fastapi import FastAPI, Response
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from sandbox_runner import __version__
+from sandbox_runner.auth import AuthError, Verifier
+from sandbox_runner.engine import DockerCli, Engine, EngineError
+from sandbox_runner.manager import (
+    Capacity,
+    Conflict,
+    ExecState,
+    NotFound,
+    Sandbox,
+    SandboxManager,
+    ServiceState,
+)
 from sandbox_runner.settings import SandboxRuntime, Settings
+from sandbox_runner.spec import (
+    CreateSandbox,
+    ExecRequest,
+    ProbeRequest,
+    ServiceRequest,
+    network_name,
+)
+
+log = logging.getLogger("sandbox_runner")
+MAX_WAIT_S = 30
 
 
 class HealthResponse(BaseModel):
@@ -25,16 +65,112 @@ class HealthResponse(BaseModel):
     runtime: SandboxRuntime
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+async def signed(request: Request) -> str:
+    """The key id of a correctly signed request (09 SC-18); 401 otherwise."""
+    verifier: Verifier = request.app.state.verifier
+    path = request.url.path + (f"?{request.url.query}" if request.url.query else "")
+    try:
+        return verifier.verify(request.headers, request.method, path, await request.body())
+    except AuthError as exc:
+        log.warning("auth_failed reason=%s path=%s", exc.reason, request.url.path)
+        raise HTTPException(status_code=401, detail="unauthorized") from exc
+
+
+Signed = Annotated[str, Depends(signed)]
+
+
+def _sandbox_json(sandbox: Sandbox) -> dict[str, Any]:
+    spec = sandbox.spec
+    return {
+        "sandbox_id": str(spec.sandbox_id),
+        "status": sandbox.status,
+        "kind": spec.kind,
+        "network_name": network_name(spec.project_id) if spec.network == "project" else None,
+        "created_at": sandbox.created_at,
+        "expires_at": sandbox.expires_at,
+        "running_execs": sum(1 for e in sandbox.execs.values() if e.status == "running"),
+        "services": [
+            {"service_id": str(s.id), "name": s.name, "port": s.port, "stopped": s.stopped}
+            for s in sandbox.services.values()
+        ],
+    }
+
+
+def _exec_json(state: ExecState) -> dict[str, Any]:
+    return {
+        "exec_id": str(state.id),
+        "status": state.status,
+        "exit_code": state.exit_code,
+        "duration_ms": state.duration_ms,
+        "stdout": state.stdout.decode("utf-8", "replace"),
+        "stderr": state.stderr.decode("utf-8", "replace"),
+        "stdout_bytes": state.stdout_bytes,
+        "stderr_bytes": state.stderr_bytes,
+        "output_truncated": state.truncated,
+        "dropped_env": state.dropped_env,
+    }
+
+
+def _service_json(state: ServiceState, log_tail: str) -> dict[str, Any]:
+    return {
+        "service_id": str(state.id),
+        "name": state.name,
+        "internal_host": "127.0.0.1",
+        "internal_port": state.port,
+        "status": "exited" if state.exit_code is not None or state.stopped else "running",
+        "exit_code": state.exit_code,
+        "log_tail": log_tail,
+    }
+
+
+def create_app(settings: Settings | None = None, engine: Engine | None = None) -> FastAPI:
     settings = settings or Settings()
+    manager = SandboxManager(engine or DockerCli(settings.docker_bin), settings)
+
+    @contextlib.asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        reaper = asyncio.create_task(manager.reap_forever())
+        try:
+            yield
+        finally:
+            reaper.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await reaper
+
     app = FastAPI(
         title="AI Factory sandbox-runner",
         version=__version__,
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
+        lifespan=lifespan,
     )
     app.state.settings = settings
+    app.state.manager = manager
+    app.state.verifier = Verifier(settings.keys())
+
+    @app.exception_handler(NotFound)
+    async def _not_found(_: Request, exc: NotFound) -> Response:
+        return _problem(404, "not_found", str(exc))
+
+    @app.exception_handler(Conflict)
+    async def _conflict(_: Request, exc: Conflict) -> Response:
+        return _problem(409, "conflict", str(exc))
+
+    @app.exception_handler(Capacity)
+    async def _capacity(_: Request, exc: Capacity) -> Response:
+        response = _problem(429, "capacity_exhausted", str(exc), retry_after_s=15)
+        response.headers["Retry-After"] = "15"
+        return response
+
+    @app.exception_handler(EngineError)
+    async def _engine(_: Request, exc: EngineError) -> Response:
+        log.error("engine_error %s: %s", exc, exc.detail[-2000:])
+        return _problem(502, "engine_error", str(exc))
+
+    @app.exception_handler(ValueError)
+    async def _value(_: Request, exc: ValueError) -> Response:
+        return _problem(400, "invalid_request", str(exc))
 
     @app.get("/healthz", response_model=HealthResponse)
     async def healthz(response: Response) -> HealthResponse:
@@ -46,7 +182,78 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             runtime=settings.sandbox_runtime,
         )
 
+    @app.get("/v1/health")
+    async def health(_: Signed) -> dict[str, Any]:
+        live = sum(1 for s in manager.sandboxes.values() if s.status in {"provisioning", "ready"})
+        return {
+            "status": "ok",
+            "runtime": settings.sandbox_runtime.value,
+            "sandboxes": live,
+            "capacity": settings.sandbox_max_per_host,
+            "images": sorted(settings.sandbox_images),
+        }
+
+    @app.post("/v1/sandboxes")
+    async def create(spec: CreateSandbox, response: Response, _: Signed) -> dict[str, Any]:
+        sandbox, created = await manager.create(spec)
+        response.status_code = 201 if created else 200
+        return _sandbox_json(sandbox)
+
+    @app.get("/v1/sandboxes/{sandbox_id}")
+    async def inspect(sandbox_id: UUID, _: Signed) -> dict[str, Any]:
+        return _sandbox_json(manager.get(sandbox_id))
+
+    @app.delete("/v1/sandboxes/{sandbox_id}")
+    async def destroy(sandbox_id: UUID, _: Signed) -> dict[str, Any]:
+        await manager.destroy(sandbox_id)
+        return {"sandbox_id": str(sandbox_id), "status": "destroyed"}
+
+    @app.post("/v1/sandboxes/{sandbox_id}/exec", status_code=202)
+    async def start_exec(sandbox_id: UUID, body: ExecRequest, _: Signed) -> dict[str, Any]:
+        state = manager.start_exec(sandbox_id, body)
+        return {"exec_id": str(state.id), "status": state.status, "dropped_env": state.dropped_env}
+
+    @app.get("/v1/sandboxes/{sandbox_id}/exec/{exec_id}")
+    async def exec_status(
+        sandbox_id: UUID,
+        exec_id: UUID,
+        _: Signed,
+        wait_s: Annotated[int, Query(ge=0, le=MAX_WAIT_S)] = 0,
+    ) -> dict[str, Any]:
+        state = manager.exec_state(sandbox_id, exec_id)
+        if wait_s and state.status == "running":
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(state.done.wait(), wait_s)
+        return _exec_json(state)
+
+    @app.post("/v1/sandboxes/{sandbox_id}/exec/{exec_id}/kill")
+    async def kill(sandbox_id: UUID, exec_id: UUID, _: Signed) -> dict[str, Any]:
+        return _exec_json(await manager.kill_exec(sandbox_id, exec_id))
+
+    @app.post("/v1/sandboxes/{sandbox_id}/services", status_code=201)
+    async def start_service(sandbox_id: UUID, body: ServiceRequest, _: Signed) -> dict[str, Any]:
+        return _service_json(await manager.start_service(sandbox_id, body), "")
+
+    @app.get("/v1/sandboxes/{sandbox_id}/services/{service_id}")
+    async def service(sandbox_id: UUID, service_id: UUID, _: Signed) -> dict[str, Any]:
+        return _service_json(*await manager.service_status(sandbox_id, service_id))
+
+    @app.post("/v1/sandboxes/{sandbox_id}/services/{service_id}/probe")
+    async def probe(
+        sandbox_id: UUID, service_id: UUID, body: ProbeRequest, _: Signed
+    ) -> dict[str, Any]:
+        status = await manager.probe(sandbox_id, service_id, body.path, body.timeout_s)
+        return {"reachable": status is not None, "status_code": status}
+
+    @app.delete("/v1/sandboxes/{sandbox_id}/services/{service_id}")
+    async def stop_service(sandbox_id: UUID, service_id: UUID, _: Signed) -> dict[str, Any]:
+        return _service_json(*await manager.stop_service(sandbox_id, service_id))
+
     return app
+
+
+def _problem(status: int, code: str, detail: str, **extra: Any) -> Response:
+    return JSONResponse({"code": code, "detail": detail, **extra}, status_code=status)
 
 
 app = create_app()

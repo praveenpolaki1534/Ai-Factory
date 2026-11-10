@@ -1,0 +1,187 @@
+"""The worker's sandbox-runner client (08 Part C, 09 SC-18) against a simulated runner: signed
+requests, one sandbox per work directory, exec polling, services, and unavailability."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from pydantic import SecretStr, ValidationError
+
+from aifp.core.settings import Environment, Settings
+from aifp.sandbox.client import SandboxUnavailableError, create_sandbox_client
+from aifp.sandbox.runner import RunnerSandbox, sign
+
+SECRET = "s" * 40
+ORG, PROJECT = "0193a000-0000-7000-8000-000000000001", "0193a000-0000-7000-8000-000000000002"
+
+
+class FakeRunner:
+    """Answers the runner's API and checks every signature."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str, Any]] = []
+        self.polls = 0
+        self.fail: int | None = None
+        self.nonces: set[str] = set()
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.raw_path.decode()
+        headers = request.headers
+        expected = sign(
+            SECRET,
+            headers["x-aifp-timestamp"],
+            headers["x-aifp-nonce"],
+            request.method,
+            path,
+            request.content,
+        )
+        assert headers["x-aifp-key-id"] == "worker"
+        assert headers["x-aifp-signature"] == expected
+        assert headers["x-aifp-nonce"] not in self.nonces  # a fresh nonce per request
+        self.nonces.add(headers["x-aifp-nonce"])
+        body: Any = json.loads(request.content) if request.content else {}
+        self.calls.append((request.method, path, body))
+        if self.fail is not None:
+            return httpx.Response(self.fail, json={"code": "x"})
+        if request.method == "POST" and path == "/v1/sandboxes":
+            return httpx.Response(201, json={"sandbox_id": body["sandbox_id"], "status": "ready"})
+        if request.method == "POST" and path.endswith("/exec"):
+            return httpx.Response(202, json={"exec_id": body["exec_id"], "status": "running"})
+        if request.method == "GET" and "/exec/" in path:
+            self.polls += 1
+            if self.polls < 2:
+                return httpx.Response(200, json={"status": "running"})
+            return httpx.Response(
+                200,
+                json={
+                    "status": "exited",
+                    "exit_code": 1,
+                    "duration_ms": 1234,
+                    "stdout": "1 failed\n",
+                    "stderr": "boom\n",
+                    "stdout_bytes": 9,
+                    "stderr_bytes": 5,
+                    "output_truncated": False,
+                },
+            )
+        if request.method == "POST" and path.endswith("/services"):
+            return httpx.Response(201, json={"service_id": body["service_id"], "status": "running"})
+        if request.method == "POST" and path.endswith("/probe"):
+            return httpx.Response(200, json={"reachable": True, "status_code": 200})
+        if request.method == "GET" and "/services/" in path:
+            return httpx.Response(200, json={"status": "running", "exit_code": None})
+        if request.method == "DELETE" and "/services/" in path:
+            return httpx.Response(200, json={"status": "exited", "log_tail": "started\n"})
+        if request.method == "DELETE":
+            return httpx.Response(200, json={"status": "destroyed"})
+        return httpx.Response(404, json={"code": "not_found"})
+
+
+def client(runner: FakeRunner, root: Path) -> RunnerSandbox:
+    return RunnerSandbox(
+        "http://runner:8100",
+        key_id="worker",
+        secret=SECRET,
+        workspace_root=root,
+        transport=httpx.MockTransport(runner),
+    )
+
+
+async def test_exec_services_and_release(tmp_path: Path) -> None:
+    runner = FakeRunner()
+    sandbox = client(runner, tmp_path)
+    assert (sandbox.isolated, sandbox.egress, sandbox.host) == (True, False, "runner")
+    workdir = tmp_path / ORG / PROJECT / "worktrees" / "_run-1"
+    workdir.mkdir(parents=True)
+
+    result = await sandbox.exec(workdir, ["pytest", "-q"], cwd="backend", env={"CI": "1"})
+    assert (result.status, result.exit_code, result.stdout, result.stderr, result.duration_ms) == (
+        "exited",
+        1,
+        "1 failed\n",
+        "boom\n",
+        1234,
+    )
+    created = runner.calls[0]
+    assert created[:2] == ("POST", "/v1/sandboxes")
+    assert created[2]["workspace_path"] == f"{ORG}/{PROJECT}/worktrees/_run-1"
+    assert (created[2]["org_id"], created[2]["project_id"], created[2]["image"]) == (
+        ORG,
+        PROJECT,
+        "python312",
+    )
+    started = runner.calls[1][2]
+    assert (started["argv"], started["cwd"], started["env"], started["timeout_s"]) == (
+        ["pytest", "-q"],
+        "backend",
+        {"CI": "1"},
+        900,
+    )
+    assert runner.polls == 2  # polled until it ended
+
+    # The same work directory reuses its sandbox.
+    await sandbox.exec(workdir, ["ls"])
+    assert sum(1 for c in runner.calls if c[:2] == ("POST", "/v1/sandboxes")) == 1
+
+    handle = await sandbox.start_service(workdir, "backend", ["uvicorn", "app.main:app"], port=8000)
+    assert await sandbox.service_exit(handle) is None
+    assert await sandbox.probe(handle, "/health") == 200
+    assert await sandbox.stop_service(handle) == "started\n"
+
+    await sandbox.release(workdir)
+    assert runner.calls[-1][0] == "DELETE"
+    await sandbox.release(workdir)  # nothing left to free
+    assert sum(1 for c in runner.calls if c[0] == "DELETE" and "/services/" not in c[1]) == 1
+    await sandbox.aclose()
+
+
+async def test_unavailable_runner_and_bad_paths(tmp_path: Path) -> None:
+    runner = FakeRunner()
+    sandbox = client(runner, tmp_path)
+    workdir = tmp_path / ORG / PROJECT / "worktrees" / "_run-1"
+    workdir.mkdir(parents=True)
+    for status in (429, 502):
+        runner.fail = status
+        with pytest.raises(SandboxUnavailableError):
+            await sandbox.exec(workdir, ["ls"])
+    runner.fail = 400
+    with pytest.raises(RuntimeError, match="refused"):
+        await sandbox.exec(workdir, ["ls"])
+    with pytest.raises(RuntimeError, match="outside the workspace root"):
+        await sandbox.exec(tmp_path.parent, ["ls"])
+
+    def down(_: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused")
+
+    offline = RunnerSandbox(
+        "http://runner:8100",
+        key_id="worker",
+        secret=SECRET,
+        workspace_root=tmp_path,
+        transport=httpx.MockTransport(down),
+    )
+    with pytest.raises(SandboxUnavailableError, match="unreachable"):
+        await offline.exec(workdir, ["ls"])
+
+
+def test_runner_settings() -> None:
+    with pytest.raises(ValidationError, match="SANDBOX_RUNNER_KEY"):
+        Settings(
+            env=Environment.LOCAL,
+            sandbox_backend="runner",
+            sandbox_runner_url="http://runner:8100",
+            sandbox_runner_key=SecretStr("worker:short"),
+        )
+    settings = Settings(
+        env=Environment.LOCAL,
+        sandbox_backend="runner",
+        sandbox_runner_url="http://runner:8100",
+        sandbox_runner_key=SecretStr(f"worker:{SECRET}"),
+    )
+    made = create_sandbox_client("runner", settings)
+    assert isinstance(made, RunnerSandbox)
+    assert (made.key_id, made.secret, made.image) == ("worker", SECRET, "python312")

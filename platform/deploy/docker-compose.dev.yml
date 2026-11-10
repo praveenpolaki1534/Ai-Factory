@@ -139,10 +139,18 @@ services:
 
   sandbox-runner:
     build: { context: ../sandbox-runner }
+    # The Docker Desktop socket is root-only; on Linux hosts use `group_add: [<docker gid>]`.
+    user: "0:0"
     environment:
       AIFP_ENV: local
       # reduced isolation: gVisor is unavailable on Docker Desktop (12 §2, §16)
       AIFP_SANDBOX_RUNTIME: runc
+      # "<key id>:<secret>"; the worker signs with the same pair (AIFP_SANDBOX_RUNNER_KEY)
+      AIFP_SANDBOX_RUNNER_KEYS: ${AIFP_SANDBOX_RUNNER_KEYS:-}
+      # sandboxes mount project workspaces from this volume by subpath (09 SC-28)
+      AIFP_WORKSPACE_VOLUME: ${AIFP_WORKSPACE_VOLUME:-aifp-workspaces}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
     networks: [control, sandbox_internal]
 
   preview-gateway:
@@ -184,6 +192,8 @@ secrets:
     file: ./secrets/master_public_key.pem
 
 volumes:
+  # Shared by the worker (git workspaces) and, by subpath, the sandboxes the runner creates.
+  aifp-workspaces: { name: "${AIFP_WORKSPACE_VOLUME:-aifp-workspaces}" }
   pgdata: {}
   minio-data: {}
   web-node-modules: {}
