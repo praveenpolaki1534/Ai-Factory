@@ -1921,6 +1921,60 @@
         "title": "ExecuteOptions",
         "type": "object"
       },
+      "ExtractIn": {
+        "additionalProperties": false,
+        "properties": {
+          "document_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                "maxItems": 200,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Document Ids"
+          },
+          "force": {
+            "default": false,
+            "title": "Force",
+            "type": "boolean"
+          }
+        },
+        "title": "ExtractIn",
+        "type": "object"
+      },
+      "ExtractOut": {
+        "properties": {
+          "queued": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "title": "Queued",
+            "type": "array"
+          },
+          "skipped": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "title": "Skipped",
+            "type": "array"
+          }
+        },
+        "required": [
+          "queued",
+          "skipped"
+        ],
+        "title": "ExtractOut",
+        "type": "object"
+      },
       "FailedRequestsOut": {
         "properties": {
           "calls": {
@@ -13428,6 +13482,60 @@
           }
         },
         "summary": "Create Requirement",
+        "tags": [
+          "requirements"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/requirements/extract": {
+      "post": {
+        "description": "Queue the requirements analyst (a model call per document part) for the project's\ningested documents, or the given ones. Documents already extracted are skipped unless\n``force``. Needs ``project:start_run``: it spends the project's budget.",
+        "operationId": "extract_requirements_api_v1_projects__project_id__requirements_extract_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExtractIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExtractOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Extract Requirements",
         "tags": [
           "requirements"
         ]

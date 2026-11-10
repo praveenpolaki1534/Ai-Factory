@@ -617,6 +617,14 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - `GET /traceability`: the matrix with coverage totals, also as CSV;
     - `openapi.json` is regenerated (additive).
   - **Not in this slice:** requirements from prose (the model-driven analyst), conflict and duplicate detection across documents, document precedence, and writing the specification into project memory for `context.get_spec`.
+- **Status, slice 7 of P4, "requirements analyst" (E4.2, 14 §6.1 step 3, 06 `extract_requirements`):**
+  - **Done:**
+    - the `extract_requirements` job: the analyst reads a document's prose in batches through the LLM gateway (routing, budgets, ledger) with a JSON-schema answer, and writes requirements, their sources and acceptance criteria through the store;
+    - quarantined chunks never reach the model, and document text is wrapped as untrusted data;
+    - `POST /requirements/extract` queues it for a project's documents; results are recorded on each document, and a rerun does not duplicate;
+    - `openapi.json` is regenerated (additive).
+  - **Verified with scripted model answers only.** A run against a real model needs a provider key on the worker and has not been done.
+  - **Not in this slice:** semantic duplicate detection (only identical titles are merged), conflict detection and document precedence (14 §6.1 steps 5-8), gap analysis, and the `/analyze` run that will wrap extraction.
 
 ---
 

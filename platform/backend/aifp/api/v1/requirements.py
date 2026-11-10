@@ -13,12 +13,15 @@ from uuid import UUID
 
 from fastapi import APIRouter, Query, Response, status
 from pydantic import Field
+from sqlalchemy import text
 
+from aifp.agents import analyst
 from aifp.api.deps import DbDep, MetaDep, PrincipalDep
 from aifp.api.v1.schemas import Page, RequestModel, ResponseModel, Timestamp
 from aifp.core.db import tenant_transaction
 from aifp.core.errors import field_error
 from aifp.core.pagination import DEFAULT_LIMIT, MAX_LIMIT
+from aifp.iam.policy import ProjectPermission
 from aifp.projects import service as projects
 from aifp.requirements import service, views
 
@@ -138,6 +141,54 @@ async def create_requirement(
             meta=meta,
         )
         return RequirementOut.model_validate(created)
+
+
+class ExtractIn(RequestModel):
+    document_ids: list[UUID] | None = Field(default=None, max_length=200)
+    force: bool = False
+
+
+class ExtractOut(ResponseModel):
+    queued: list[UUID]
+    skipped: list[UUID]
+
+
+@router.post("/extract", response_model=ExtractOut, status_code=status.HTTP_202_ACCEPTED)
+async def extract_requirements(
+    project_id: UUID, body: ExtractIn, db: DbDep, principal: PrincipalDep
+) -> ExtractOut:
+    """Queue the requirements analyst (a model call per document part) for the project's
+    ingested documents, or the given ones. Documents already extracted are skipped unless
+    ``force``. Needs ``project:start_run``: it spends the project's budget."""
+    async with tenant_transaction(db, user_id=principal.user_id):
+        access = await projects.load_access(db, user_id=principal.user_id, project_id=project_id)
+        projects.require(access, ProjectPermission.START_RUN)
+        rows = await db.execute(
+            text(
+                "SELECT d.id, d.metadata -> 'requirements' ->> 'status' = 'extracted' AS done "
+                "FROM project_documents d WHERE d.project_id = :p AND d.deleted_at IS NULL "
+                "AND d.status = 'ingested' AND d.duplicate_of_id IS NULL "
+                "AND (CAST(:ids AS uuid[]) IS NULL OR d.id = ANY(CAST(:ids AS uuid[]))) "
+                "AND EXISTS (SELECT 1 FROM document_chunks c WHERE c.document_id = d.id "
+                "  AND NOT c.quarantined AND c.kind IN ('text','heading','table','code')) "
+                "ORDER BY d.created_at, d.id"
+            ),
+            {"p": access.project.id, "ids": body.document_ids},
+        )
+        queued: list[UUID] = []
+        skipped: list[UUID] = []
+        for document_id, done in rows:
+            if done and not body.force:
+                skipped.append(document_id)
+                continue
+            await analyst.request(
+                db,
+                organization_id=access.project.organization_id,
+                document_id=document_id,
+                force=body.force,
+            )
+            queued.append(document_id)
+        return ExtractOut(queued=queued, skipped=skipped)
 
 
 @router.get("/{requirement_id}", response_model=RequirementDetail)
