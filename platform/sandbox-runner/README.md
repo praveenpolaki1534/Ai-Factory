@@ -32,10 +32,11 @@ uv sync
 uv run uvicorn sandbox_runner.app:app --port 8100
 uv run pytest && uv run ruff check . && uv run mypy
 uv run pytest -m docker        # needs a Docker engine and aifp/sbx-python312:latest
+                               # (docker build -t aifp/sbx-python312:latest ../sandbox-images/python312)
 ```
 
-The `docker` tests check the hardening on a real container. They are skipped where Docker is unavailable.
+The `docker` tests check the hardening on a real container, and egress through the real Squid image (`ubuntu/squid:6.6-24.04_beta`, needs Internet access). They are skipped where Docker or the images are unavailable.
 
 ## Not built yet
 
-Service sidecars on the project network, log streaming, resource-based admission and previews. Egress (08 §C8) is built but, like the hardening, has not yet run against a real Docker engine.
+Service sidecars on the project network, log streaming, resource-based admission and previews. gVisor (`runsc`) has not been tried; the Docker tests run with `runc`.

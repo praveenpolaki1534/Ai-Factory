@@ -121,7 +121,10 @@ async def test_container_is_hardened_and_runs_commands(docker: str, tmp_path: Pa
         # A command over its time limit is ended, with everything it started.
         status, code, _ = await run("sh", "-c", "sleep 30 & sleep 30", timeout_s=2)
         assert (status, code) == ("timed_out", None)
-        status, _, output = await run("sh", "-c", "pgrep -c sleep || true")
+        # The image has no procps, so the processes are counted from /proc.
+        count = 'n=0; for f in /proc/[0-9]*/comm; do read c < "$f" 2>/dev/null || continue; '
+        count += '[ "$c" = sleep ] && n=$((n+1)); done; echo $n'
+        status, _, output = await run("sh", "-c", count)
         assert output.strip() == "1"  # only the container's own `sleep infinity`
 
         service = ServiceRequest(
@@ -147,3 +150,111 @@ async def test_container_is_hardened_and_runs_commands(docker: str, tmp_path: Pa
         [docker, "ps", "--all", "--format", "{{.Names}}"], capture_output=True, check=True
     ).stdout.decode()
     assert container_name(spec.sandbox_id) not in names
+
+
+PROXY_IMAGE = "ubuntu/squid:6.6-24.04_beta"
+PROXY_CONFIG = Path(__file__).resolve().parents[2] / "deploy" / "egress-proxy"
+
+
+def _docker(binary: str, *args: str, check: bool = True) -> str:
+    done = subprocess.run([binary, *args], capture_output=True, timeout=120, check=check)
+    return done.stdout.decode()
+
+
+async def test_egress_reaches_only_allowed_registries(docker: str, tmp_path: Path) -> None:
+    """08 §C8, 09 SC-32 against the real proxy: an exec with an egress profile reaches PyPI
+    through Squid and nothing else; without one, and afterwards, the sandbox has no network.
+    Needs the Squid image and Internet access."""
+    if subprocess.run([docker, "image", "inspect", PROXY_IMAGE], capture_output=True).returncode:  # noqa: ASYNC221
+        pytest.skip(f"needs the {PROXY_IMAGE} image")
+    tag = uuid4().hex[:8]
+    network, proxy = f"aifp-egress-test-{tag}", f"aifp-proxy-test-{tag}"
+    workspace = tmp_path / "org" / "project"
+    workspace.mkdir(parents=True)
+    workspace.chmod(0o777)
+    settings = Settings(
+        env=Environment.LOCAL,
+        sandbox_runtime=SandboxRuntime.RUNC,
+        workspace_root=tmp_path,
+        egress_network=network,
+    )
+    manager = SandboxManager(DockerCli(docker), settings)
+    spec = CreateSandbox(
+        sandbox_id=uuid4(),
+        org_id=uuid4(),
+        project_id=uuid4(),
+        kind="gate",
+        image="python312",
+        workspace_path="org/project",
+    )
+    created = False
+    try:
+        _docker(docker, "network", "create", "--internal", network)
+        _docker(
+            docker,
+            "run",
+            "--detach",
+            "--name",
+            proxy,
+            "--network",
+            network,
+            "--network-alias",
+            "egress-proxy",
+            "--volume",
+            f"{PROXY_CONFIG / 'squid.conf'}:/etc/squid/squid.conf:ro",
+            "--volume",
+            f"{PROXY_CONFIG / 'conf.d'}:/etc/squid/conf.d:ro",
+            PROXY_IMAGE,
+        )
+        _docker(docker, "network", "connect", "bridge", proxy)  # the proxy's way out
+        await manager.create(spec)
+        created = True
+
+        async def curl(url: str, profile: str | None) -> tuple[int | None, str]:
+            request = ExecRequest(
+                exec_id=uuid4(),
+                argv=[
+                    "curl",
+                    "-s",
+                    "-o",
+                    "/dev/null",
+                    "-w",
+                    "%{http_code}",
+                    "--max-time",
+                    "20",
+                    url,
+                ],
+                timeout_s=40,
+                egress_profile=profile,
+            )
+            state = manager.start_exec(spec.sandbox_id, request)
+            await asyncio.wait_for(state.done.wait(), 80)
+            return state.exit_code, state.stdout.decode().strip()
+
+        def networks() -> list[str]:
+            info = _inspect(docker, container_name(spec.sandbox_id))
+            return sorted(info["NetworkSettings"]["Networks"])
+
+        assert (await curl("https://pypi.org/simple/pip/", None))[0] != 0  # no network at all
+        answered: tuple[int | None, str] = (None, "")
+        for _ in range(20):  # Squid needs a moment to listen
+            answered = await curl("https://pypi.org/simple/pip/", "pypi")
+            if answered[0] == 0:
+                break
+            await asyncio.sleep(1)
+        assert answered == (0, "200")
+        # A host outside the allowlist is refused by the proxy; plain HTTP is refused too.
+        code, _ = await curl("https://example.com/", "pypi")
+        assert code != 0
+        code, status = await curl("http://pypi.org/simple/pip/", "pypi")
+        assert status == "403"
+        assert networks() == ["none"]  # back to no network after every exec
+        assert (await curl("https://pypi.org/simple/pip/", None))[0] != 0
+        log = _docker(docker, "logs", proxy)
+        assert "CONNECT pypi.org:443" in log
+        assert "TCP_DENIED" in log
+    finally:
+        if created:
+            await manager.destroy(spec.sandbox_id)
+        _docker(docker, "rm", "--force", proxy, check=False)
+        _docker(docker, "network", "rm", network, check=False)
