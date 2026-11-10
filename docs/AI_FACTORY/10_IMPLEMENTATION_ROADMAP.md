@@ -632,6 +632,14 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - the `requirements_coverage` gate (`aifp/requirements/coverage.py`) computes `impl_status` and `impl_evidence` for every in-scope requirement from completed tasks and the tests that passed at the validated commit, adds `verified_by` links, and returns `fail` / `warn` / `pass` by priority, or `not_run` when the project has no requirements;
     - no migration and no API change: `/requirements` and `/traceability` show the computed status.
   - **Not in this slice:** TypeScript markers (`// @req`), the coverage table as an artifact, and the planner being required to cover every `must` requirement.
+- **Status, slice 9 of P4, "duplicates and conflicts" (E4.2, 14 §6.1 steps 5, 7, 8):**
+  - **Done:**
+    - `aifp/requirements/unify.py` compares a project's live requirements on their words, without a model;
+    - duplicates (same words, same numbers) are merged: one is kept with every source, the others become `duplicate`;
+    - the same statement with different numbers is a conflict; document precedence picks the winner and the others become `superseded`, or, without a single winner, all become `conflicting` with `impl_status = needs_human_input`;
+    - `POST /requirements/unify` runs it, and the `unify_requirements` job runs it after an extraction that added requirements;
+    - `openapi.json` is regenerated (additive).
+  - **Not in this slice:** model confirmation of borderline pairs (they are only counted), conflicts that are not numeric (`POST` vs `PUT`, contradicting prose), document versions (step 6), per-project precedence, and the batched question to the user.
 
 ---
 

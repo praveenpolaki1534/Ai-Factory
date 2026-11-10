@@ -64,6 +64,7 @@ from aifp.orchestrator import guards as orchestrator_guards
 from aifp.orchestrator import jobs as orchestrator_jobs
 from aifp.orchestrator.service import WAKEUP_CHANNEL
 from aifp.requirements import structured as structured_requirements
+from aifp.requirements import unify as unify_requirements
 from aifp.sandbox.client import create_sandbox_client
 from aifp.sandbox.service import SandboxService
 from aifp.workspace.service import WorkspaceService
@@ -82,6 +83,7 @@ HANDLERS: dict[str, Handler] = {
     **indexing_jobs.HANDLERS,  # index_codebase (14 §7)
     **document_ingest.HANDLERS,  # ingest_document (03 §8.1)
     **structured_requirements.HANDLERS,  # extract_structured_requirements (14 §6.1)
+    **unify_requirements.HANDLERS,  # unify_requirements (14 §6.1 steps 5, 7, 8)
 }
 # Handlers that unseal credentials: registered only when the worker holds a KEK private key, so
 # a worker without one leaves those jobs queued for a worker that has it.

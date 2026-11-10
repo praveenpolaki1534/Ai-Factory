@@ -23,7 +23,7 @@ from aifp.core.errors import field_error
 from aifp.core.pagination import DEFAULT_LIMIT, MAX_LIMIT
 from aifp.iam.policy import ProjectPermission
 from aifp.projects import service as projects
-from aifp.requirements import service, views
+from aifp.requirements import service, unify, views
 
 router = APIRouter(prefix="/projects/{project_id}/requirements", tags=["requirements"])
 views_router = APIRouter(prefix="/projects/{project_id}", tags=["requirements"])
@@ -189,6 +189,28 @@ async def extract_requirements(
             )
             queued.append(document_id)
         return ExtractOut(queued=queued, skipped=skipped)
+
+
+class UnifyOut(ResponseModel):
+    compared: int
+    duplicates: int
+    superseded: int
+    conflict_groups: int
+    borderline: int
+
+
+@router.post("/unify", response_model=UnifyOut)
+async def unify_requirements(project_id: UUID, db: DbDep, principal: PrincipalDep) -> UnifyOut:
+    """Merge duplicate requirements and group contradicting ones (no model call). A conflict
+    with a single winner by document precedence is resolved; the others wait for a person.
+    Needs ``project:manage_sources``."""
+    async with tenant_transaction(db, user_id=principal.user_id):
+        access = await projects.load_access(db, user_id=principal.user_id, project_id=project_id)
+        projects.require(access, ProjectPermission.MANAGE_SOURCES)
+        result = await unify.unify(
+            db, organization_id=access.project.organization_id, project_id=access.project.id
+        )
+        return UnifyOut(**result.summary())
 
 
 @router.get("/{requirement_id}", response_model=RequirementDetail)

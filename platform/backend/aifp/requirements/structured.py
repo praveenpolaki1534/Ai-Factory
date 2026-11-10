@@ -29,7 +29,7 @@ from aifp.core.logging import get_logger
 from aifp.jobs import queue
 from aifp.jobs.queue import Job
 from aifp.jobs.worker import Handler, JobContext, PermanentJobError
-from aifp.requirements import service
+from aifp.requirements import service, unify
 
 log = get_logger(__name__)
 
@@ -164,6 +164,8 @@ async def extract_structured_requirements(job: Job, ctx: JobContext) -> None:
         msg = "payload field 'document_id' is missing or not a UUID"
         raise PermanentJobError(msg) from exc
     created, linked = await extract(ctx.app_sessions, job.organization_id, document_id)
+    if created:
+        await unify.request_for_document(ctx.app_sessions, job.organization_id, document_id)
     log.info(
         "requirements.structured",
         job_id=job.id,

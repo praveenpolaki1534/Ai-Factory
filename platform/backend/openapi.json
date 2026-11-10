@@ -8294,6 +8294,39 @@
         "title": "TrendPointOut",
         "type": "object"
       },
+      "UnifyOut": {
+        "properties": {
+          "borderline": {
+            "title": "Borderline",
+            "type": "integer"
+          },
+          "compared": {
+            "title": "Compared",
+            "type": "integer"
+          },
+          "conflict_groups": {
+            "title": "Conflict Groups",
+            "type": "integer"
+          },
+          "duplicates": {
+            "title": "Duplicates",
+            "type": "integer"
+          },
+          "superseded": {
+            "title": "Superseded",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "compared",
+          "duplicates",
+          "superseded",
+          "conflict_groups",
+          "borderline"
+        ],
+        "title": "UnifyOut",
+        "type": "object"
+      },
       "UploadResult": {
         "properties": {
           "items": {
@@ -13536,6 +13569,50 @@
           }
         },
         "summary": "Extract Requirements",
+        "tags": [
+          "requirements"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/requirements/unify": {
+      "post": {
+        "description": "Merge duplicate requirements and group contradicting ones (no model call). A conflict\nwith a single winner by document precedence is resolved; the others wait for a person.\nNeeds ``project:manage_sources``.",
+        "operationId": "unify_requirements_api_v1_projects__project_id__requirements_unify_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnifyOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Unify Requirements",
         "tags": [
           "requirements"
         ]

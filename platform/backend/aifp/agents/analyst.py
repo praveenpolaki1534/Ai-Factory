@@ -53,7 +53,7 @@ from aifp.llm.types import (
     OutputSchema,
     Refused,
 )
-from aifp.requirements import service
+from aifp.requirements import service, unify
 
 log = get_logger(__name__)
 
@@ -444,13 +444,15 @@ async def extract_requirements(job: Job, ctx: JobContext) -> None:
     if gateway is None:
         msg = "this worker has no LLM gateway (AIFP_MASTER_KEY is not configured)"
         raise PermanentJobError(msg)
-    await extract(
+    result = await extract(
         ctx.app_sessions,
         gateway,
         job.organization_id,
         document_id,
         force=bool(job.payload.get("force")),
     )
+    if result.get("created"):  # new statements may repeat or contradict others (14 §6.1)
+        await unify.request_for_document(ctx.app_sessions, job.organization_id, document_id)
 
 
 HANDLERS: dict[str, Handler] = {EXTRACT_JOB: extract_requirements}

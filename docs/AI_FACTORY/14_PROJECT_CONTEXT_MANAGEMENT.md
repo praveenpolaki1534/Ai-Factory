@@ -127,6 +127,13 @@ Input: every ingested `project_documents` row (PRD, SRS, BRD, specs, OpenAPI, DB
 | 9. Gap analysis | App-type checklist (auth & roles, error handling, validation, pagination, NFRs, data retention, audit, i18n, accessibility) → missing items become questions **or** recorded assumptions (`decision` with `status=proposed`, flagged "assumption") | t2 `unify_spec` |
 | 10. Publish | Unified spec v*n*: `project_requirements` with stable ids (`REQ-0001`…), traceability skeleton, `requirements.md` projection; the user reviews conflicts, assumptions and questions in the Requirements panel | — |
 
+**Implementation status of steps 5, 7 and 8 (P4 slice 9, `aifp/requirements/unify.py`).** The deterministic part is built, on exact word-set similarity instead of MinHash (a project has at most a few thousand requirements):
+
+- **Duplicates:** word similarity ≥ 0.9 with the same numbers. The kept requirement is the one a person confirmed, then the one with the highest precedence, then the oldest; it takes over the sources of the others. Pairs between 0.75 and 0.9 are counted and left alone until a model confirms them.
+- **Conflicts:** word similarity ≥ 0.8 with different numbers on both sides. Conflicts without numbers are not detected yet.
+- **Precedence:** confirmed by a person, written by a person, then `prd > srs > brd > tech_spec > api_spec > db_schema > reference`, other kinds last. It is not editable per project yet. A single winner supersedes the others; otherwise the group is `conflicting` and waits for the user's choice in the API.
+- Acceptance criteria follow their parent when it becomes `duplicate` or `superseded`.
+
 ### 6.2 Traceability
 
 `requirement_links` relate a requirement to: `derived_from` (document chunk), `duplicates`, `conflicts_with`, `supersedes`, `implemented_by` (task, file path at commit), `verified_by` (test case, gate result). The **traceability matrix** is a query over these links. The final `requirements_coverage` gate (08) requires every non-deferred requirement to have ≥ 1 `implemented_by` and ≥ 1 `verified_by` with a passing result, or an explicit `impl_status` other than `implemented` with a reason. Original documents are never discarded or modified; links point to their immutable chunks.
