@@ -158,3 +158,45 @@ async def test_exec_run_and_logs_on_an_isolated_sandbox(
         w.owner_url, "SELECT kind, runner_host, status FROM sandbox_environments"
     )
     assert tuple(sandbox) == ("task", "test-isolated", "destroyed")  # closed with the attempt
+
+
+class IsolatedWithDatabase(IsolatedForTests):
+    def __init__(self) -> None:
+        self.asked = 0
+
+    async def database(self, workdir: Path) -> str | None:
+        self.asked += 1
+        return f"postgresql://app:pw@db:5432/d_{self.asked}"
+
+
+async def test_exec_run_gets_the_attempts_database(world: World) -> None:  # noqa: F811
+    w = world
+    client = IsolatedWithDatabase()
+    w.executor.runtime.sandboxes = SandboxService(w.sessions, client)
+    await plan(w, task("items"))
+    script = "import os\n\nprint(os.environ.get('DATABASE_URL'))\n"
+    show = ["python", "app/show.py"]
+    w.provider.turns = [
+        [("fs.write_new", {"path": "app/show.py", "content": script})],
+        [("exec.run", {"argv": show})],  # no stack yet: no database
+        [("fs.write_new", {"path": "app/main.py", "content": "X = 1\n"})],
+        [("exec.run", {"argv": show}), ("exec.run", {"argv": show})],
+        [
+            (
+                "task.report",
+                {
+                    "status": "completed",
+                    "summary": "Ran it.",
+                    "changed_files": ["app/main.py", "app/show.py"],
+                },
+            )
+        ],
+    ]
+    assert await w.execute("items") is Outcome.REPORTED
+    outputs = [c[2]["output"].strip() for c in await results(w) if c[0] == "exec.run"]
+    assert outputs == [
+        "None",
+        "postgresql+psycopg://app:pw@db:5432/d_1",
+        "postgresql+psycopg://app:pw@db:5432/d_1",  # one database for the whole attempt
+    ]
+    assert client.asked == 1

@@ -5,7 +5,9 @@
 - compile: ``python -m compileall -q app``;
 - tests: ``pytest`` with a JUnit report (no cache directory, so the worktree stays clean);
 - dev server: ``uvicorn app.main:app`` on 127.0.0.1; the start probe is ``GET /health``;
-- migrations: Alembic, when ``alembic.ini`` exists; its ``env.py`` reads ``DATABASE_URL``.
+- migrations: Alembic, when ``alembic.ini`` exists; its ``env.py`` reads ``DATABASE_URL``;
+- database: ``DATABASE_URL`` as ``postgresql+psycopg://`` (SQLAlchemy with psycopg 3, which
+  the sandbox image carries).
 """
 
 from __future__ import annotations
@@ -59,5 +61,7 @@ class FastAPIAdapter:
         return Migration(
             up=["python", "-m", "alembic", "upgrade", "head"],
             down_one=["python", "-m", "alembic", "downgrade", "-1"],
-            postgres_scheme="postgresql+psycopg",  # SQLAlchemy with psycopg 3 (sandbox image)
         )
+
+    def database_env(self, url: str) -> dict[str, str]:
+        return {"DATABASE_URL": "postgresql+psycopg://" + url.split("://", 1)[1]}

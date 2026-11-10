@@ -864,6 +864,10 @@ During an active run, runtime errors on checkpoint/final sandboxes feed gate res
   - **Network: one internal network per sandbox** (`aifp-s-<sandbox>`), not the project network of §C5: two sandboxes of a project must not see each other's `db`. A sandbox created with no network is moved from `none` to this network; it still has no route out. Egress for one exec is added on top as before.
   - Destroying the sandbox removes the sidecar and the network. Expired sidecars of an unknown sandbox are removed by the reaper; an orphaned network is not removed yet.
   - The worker's client: `SandboxClient.database(workdir)` (None on the local backend).
+  - **Who gets a database (slice 14).** The adapter turns the URL into its environment (`TechnologyAdapter.database_env`; `DATABASE_URL=postgresql+psycopg://…` for FastAPI):
+    - `db_migration`, `unit_tests` and `backend_start` each get a new empty database. `backend_start` applies the migrations to it before starting the server; a failing migration fails the gate with the blocker `start-migrate`, and the server is not started;
+    - an agent's `exec.run` commands share one database for the whole attempt, asked for on the first command after a stack is detected;
+    - the gates record `metrics.database = "postgres"` when they had one.
   - **Verified against Docker:** `test_database_sidecar_is_private_to_its_sandbox` checks the hardening with `docker inspect`, a query from the sandbox, a second empty database, a refused wrong password, no route out, and the clean-up. A manual run of the backend client against a live runner applied, reversed and re-applied an Alembic migration with PostgreSQL-only DDL.
 - **Not yet:** other sidecars (MySQL, Redis, mocks) and the shared project network; log streaming and the gzip archive from the runner (the worker archives `exec.run` output); admission by CPU/memory/disk; adopting sandboxes after a runner restart; `exec.start_service`/`exec.stop_service` as agent tools; previews (Part D).
 

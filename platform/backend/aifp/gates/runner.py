@@ -23,6 +23,11 @@ the container runner the database is a new empty PostgreSQL database in the sand
 (08 §C5). On a backend without a database service (local development) it is a new SQLite file
 inside the workspace, removed afterwards. The URL reaches the tool through the adapter's
 variable, and ``metrics.database`` records which one was used.
+
+Where the backend has a database service, ``unit_tests`` and ``backend_start`` each get a new
+empty PostgreSQL database in the adapter's environment (08 §C5). ``backend_start`` applies the
+migrations to it first, as a deployment would; a failing migration fails the gate before the
+server starts.
 """
 
 from __future__ import annotations
@@ -255,6 +260,13 @@ class GateRunner:
             outcome.blockers = [_tail_blocker(gate, result.output_tail)]
         return outcome
 
+    async def _database_env(self, ref: SandboxRef, adapter: TechnologyAdapter) -> dict[str, str]:
+        """A new empty database for one gate, as the adapter's environment; empty when the
+        backend has no database service."""
+        assert self.sandboxes is not None
+        server = await self.sandboxes.client.database(ref.workdir)
+        return adapter.database_env(server) if server is not None else {}
+
     async def _migration(
         self, ref: SandboxRef, adapter: TechnologyAdapter, scope: str
     ) -> GateOutcome:
@@ -264,9 +276,10 @@ class GateRunner:
         if plan is None:
             return GateOutcome("db_migration", "not_run", reason="the project has no migrations")
         name = f".aifp-db-{uuid7().hex}.sqlite3"
-        server = await self.sandboxes.client.database(ref.workdir)
-        url = plan.postgres_url(server) if server is not None else f"sqlite:///./{name}"
-        env = {plan.env_key: url}
+        env = await self._database_env(ref, adapter)
+        server = bool(env)
+        if not env:
+            env = {plan.env_key: f"sqlite:///./{name}"}
         outcome = GateOutcome(
             "db_migration",
             "pass",
@@ -312,6 +325,7 @@ class GateRunner:
         name = f".aifp-junit-{uuid7().hex}.xml"
         report_path = ref.workdir / name
         command = adapter.test_cmd(Path(name))
+        env = await self._database_env(ref, adapter)
         try:
             exec_id, result = await self.sandboxes.exec(
                 ref,
@@ -320,6 +334,7 @@ class GateRunner:
                 timeout_s=TIMEOUTS["unit_tests"],
                 gate_type="unit_tests",
                 gate_scope=scope,
+                env=env or None,
             )
             report = await asyncio.to_thread(parse_junit, report_path)
             marked = await asyncio.to_thread(markers.scan, ref.workdir)
@@ -335,6 +350,8 @@ class GateRunner:
             report=report,
         )
         outcome.metrics = {"framework": command.framework}
+        if env:
+            outcome.metrics["database"] = "postgres"
         outcome.requirement_keys = marked
         if result.status != "exited":
             outcome.status, outcome.reason = "error", f"command {result.status}"
@@ -372,6 +389,38 @@ class GateRunner:
         assert self.sandboxes is not None
         port = _free_port()
         argv = adapter.dev_cmd(port)
+        env = await self._database_env(ref, adapter)
+        plan = await asyncio.to_thread(adapter.migration, ref.workdir) if env else None
+        migrated: list[UUID] = []
+        if plan is not None:  # the schema first, as a deployment would (08 §D)
+            migrate_id, result = await self.sandboxes.exec(
+                ref,
+                plan.up,
+                origin="gate",
+                timeout_s=TIMEOUTS["db_migration"],
+                gate_type="backend_start",
+                gate_scope=scope,
+                env=env,
+            )
+            migrated = [migrate_id]
+            if result.status != "exited" or result.exit_code != 0:
+                failed = GateOutcome(
+                    "backend_start",
+                    "fail" if result.status == "exited" else "error",
+                    exec_ids=migrated,
+                    exit_code=result.exit_code,
+                    command=plan.up,
+                    duration_ms=result.duration_ms,
+                    metrics={"database": "postgres"},
+                )
+                if result.status == "exited":
+                    blocker = _tail_blocker("backend_start", result.output_tail)
+                    blocker["id"] = "start-migrate"
+                    blocker["summary"] = f"the migrations failed: {blocker['summary']}"[:300]
+                    failed.blockers = [blocker]
+                else:
+                    failed.reason = f"migrations {result.status}"
+                return failed
         exec_id = await self.sandboxes.record_start(
             ref,
             argv,
@@ -381,7 +430,9 @@ class GateRunner:
             gate_scope=scope,
         )
         client = self.sandboxes.client
-        handle = await client.start_service(ref.workdir, "backend", argv, port=port)
+        handle = await client.start_service(
+            ref.workdir, "backend", argv, port=port, env=env or None
+        )
         started = time.perf_counter()
         status_code: int | None = None
         last_error = ""
@@ -414,11 +465,13 @@ class GateRunner:
         outcome = GateOutcome(
             "backend_start",
             "pass",
-            exec_ids=[exec_id],
+            exec_ids=[*migrated, exec_id],
             command=argv,
             duration_ms=duration,
             metrics={"probe": adapter.health_path, "status_code": status_code},
         )
+        if env:
+            outcome.metrics["database"] = "postgres"
         if status_code != 200:
             outcome.status = "fail"
             detail = last_error or f"{adapter.health_path} answered {status_code}"

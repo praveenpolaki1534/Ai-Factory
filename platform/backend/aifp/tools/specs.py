@@ -447,7 +447,8 @@ TOOLS: dict[str, ToolDef] = {
         ToolDef(
             "exec.run",
             "Run a command in your sandbox, in the workspace, without a shell or network. Returns "
-            "the exit code and the head and tail of the output; page the rest with exec.logs.",
+            "the exit code and the head and tail of the output; page the rest with exec.logs. "
+            "DATABASE_URL, when set, points at an empty PostgreSQL database of your own.",
             ExecRunIn,
             "exec",
             "sandbox.exec",

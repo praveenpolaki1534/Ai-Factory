@@ -7,6 +7,8 @@ out of the tool list on the local development backend, so the model never sees t
   adapter's allowlist), opens the attempt's sandbox on first use, runs the command with a
   ``sandbox_execs`` evidence row (origin ``agent_tool``), archives the full output to the object
   store (``log_ref``) and returns the exit metadata with the head 4 KiB and tail 12 KiB of output.
+- Once a stack is detected and the backend has a database service, every command gets the
+  attempt's own empty PostgreSQL database in the stack's environment (``DATABASE_URL``).
 - ``exec.logs`` pages through that archive by byte range; commands of other projects are not
   visible (the row must belong to this project, and RLS scopes it to the tenant).
 """
@@ -22,7 +24,7 @@ from uuid import UUID
 
 from sqlalchemy import text
 
-from aifp.adapters import exec_commands
+from aifp.adapters import detect, exec_commands
 from aifp.core.db import tenant_transaction
 from aifp.core.objectstore import ObjectStore, project_key
 from aifp.sandbox.client import ExecResult, SandboxUnavailableError
@@ -47,6 +49,8 @@ class ExecAccess:
     agent_execution_id: UUID | None
     workdir: Path
     ref: SandboxRef | None = None
+    database: str | None = None  # the attempt's database URL, asked for once
+    database_asked: bool = False
 
     async def sandbox(self) -> SandboxRef:
         if self.ref is None:
@@ -60,6 +64,18 @@ class ExecAccess:
                 agent_execution_id=self.agent_execution_id,
             )
         return self.ref
+
+    async def environment(self) -> dict[str, str]:
+        """The attempt's own empty database, in the stack's environment (08 §C5). The same
+        database serves every command of the attempt; empty before a stack is detected or when
+        the backend has no database service."""
+        adapter = detect(self.workdir)
+        if adapter is None:
+            return {}
+        if not self.database_asked:
+            self.database = await self.sandboxes.client.database(self.workdir)
+            self.database_asked = True
+        return adapter.database_env(self.database) if self.database is not None else {}
 
     async def close(self) -> None:
         if self.ref is not None:
@@ -123,6 +139,7 @@ async def run(access: ExecAccess, data: dict[str, Any]) -> dict[str, Any]:
             timeout_s=int(data["timeout_s"]),
             cwd=cwd,
             agent_execution_id=access.agent_execution_id,
+            env=await access.environment() or None,
         )
     except SandboxUnavailableError as exc:
         raise FileOpError("unavailable", f"the sandbox is unavailable, try again: {exc}") from exc

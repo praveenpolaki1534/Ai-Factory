@@ -4,9 +4,13 @@ Real git, PostgreSQL and Alembic; a scripted model."""
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from aifp.agents.runtime import Outcome
+from aifp.gates.runner import GateRunner
+from aifp.sandbox.client import LocalProcessSandbox
+from aifp.sandbox.service import SandboxService
 from tests.integration.conftest import owner_sql
 from tests.integration.test_agent_runtime import (  # noqa: F401 - fixtures
     World,
@@ -154,3 +158,101 @@ async def test_migrations_are_applied_reversed_and_reapplied(world: World) -> No
     [blocker] = gate["blockers"]
     assert blocker["id"] == "db_migration-downgrade"
     assert "orders cannot be removed" in blocker["excerpt"]
+
+
+class WithDatabase(LocalProcessSandbox):
+    """The local backend, answering database requests the way the container runner does. The
+    host `db` does not exist here: the tests check what the commands are given."""
+
+    def __init__(self) -> None:
+        self.asked = 0
+
+    async def database(self, workdir: Path) -> str | None:
+        self.asked += 1
+        return f"postgresql://app:pw@db:5432/d_{self.asked}"
+
+
+APP_DB = """import os
+
+from fastapi import FastAPI
+
+app = FastAPI()
+URL = os.environ.get("DATABASE_URL", "")
+
+
+@app.get("/health")
+def health() -> dict[str, str]:
+    if not URL.startswith("postgresql+psycopg://app:pw@db:5432/d_"):
+        raise RuntimeError("no database")
+    return {"status": "ok"}
+"""
+TEST_DB = """import os
+
+
+def test_database_url() -> None:
+    assert os.environ["DATABASE_URL"].startswith("postgresql+psycopg://app:pw@db:5432/d_")
+"""
+
+
+async def test_test_and_start_gates_get_their_own_database(world: World) -> None:  # noqa: F811
+    w = world
+    client = WithDatabase()
+    w.executor.gates = GateRunner(
+        w.sessions, SandboxService(w.sessions, client), probe_timeout_s=60
+    )
+    await plan(
+        w,
+        task(
+            "service",
+            owned_paths=["app/**", "tests/**"],
+            gates=["compile", "unit_tests", "backend_start"],
+        ),
+        task(
+            "schema",
+            owned_paths=["migrations/**", "alembic.ini"],
+            gates=["backend_start"],
+            depends_on=["service"],
+        ),
+    )
+    files = {"app/__init__.py": "", "app/main.py": APP_DB, "tests/test_db.py": TEST_DB}
+    w.provider.turns = [
+        [("fs.write_new", {"path": path, "content": content}) for path, content in files.items()],
+        report(sorted(files)),
+    ]
+    assert await w.execute("service") is Outcome.REPORTED
+    gates = await owner_sql(
+        w.owner_url,
+        "SELECT gate_type, status, result -> 'metrics' ->> 'database' "
+        "FROM quality_gate_results ORDER BY created_at",
+    )
+    assert [tuple(g) for g in gates] == [
+        ("compile", "pass", None),
+        ("unit_tests", "pass", "postgres"),
+        ("backend_start", "pass", "postgres"),
+    ]
+    assert client.asked == 2  # one empty database per gate
+
+    # With migrations, the schema is applied before the server starts; here the database host
+    # does not exist, so the migration fails and the gate says so instead of starting.
+    await w.tick()
+    files = {
+        "alembic.ini": INI,
+        "migrations/env.py": ENV,
+        "migrations/script.py.mako": MAKO,
+        "migrations/versions/0001_items.py": ITEMS,
+    }
+    w.provider.turns = [
+        [("fs.write_new", {"path": path, "content": content}) for path, content in files.items()],
+        report(sorted(files)),
+    ]
+    assert await w.execute("schema") is Outcome.FAILED
+    schema = await w.task("schema")
+    assert schema.last_error is not None
+    [gate] = schema.last_error["gates"]
+    assert (gate["gate_type"], gate["status"]) == ("backend_start", "fail")
+    assert gate["blockers"][0]["id"] == "start-migrate"
+    execs = await owner_sql(
+        w.owner_url,
+        "SELECT argv FROM sandbox_execs WHERE gate_type = 'backend_start' ORDER BY started_at",
+    )
+    assert execs[-1][0][-2:] == ["upgrade", "head"]  # the server was not started

@@ -52,11 +52,6 @@ class Migration:
     down_one: list[str]
     env_key: str = "DATABASE_URL"
     tool: str = "alembic"
-    # The URL scheme the stack's driver expects for PostgreSQL (``postgresql://`` is rewritten).
-    postgres_scheme: str = "postgresql"
-
-    def postgres_url(self, url: str) -> str:
-        return f"{self.postgres_scheme}://{url.split('://', 1)[1]}"
 
 
 class TechnologyAdapter(Protocol):
@@ -76,6 +71,11 @@ class TechnologyAdapter(Protocol):
     def dev_cmd(self, port: int) -> list[str]: ...
 
     def migration(self, root: Path) -> Migration | None: ...
+
+    def database_env(self, url: str) -> dict[str, str]:
+        """The environment that points the stack at a ``postgresql://`` sandbox database
+        (08 §C5), with the URL in the form its driver expects."""
+        ...
 
 
 def parse_junit(path: Path) -> TestReport | None:

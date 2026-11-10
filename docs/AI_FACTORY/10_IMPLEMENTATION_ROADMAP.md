@@ -668,7 +668,13 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - the worker's client asks for one (`SandboxClient.database`), and the `db_migration` gate uses it, so migrations are proven on PostgreSQL when the backend is the runner;
     - the `python312` sandbox image has `psycopg` 3.
   - **Verified on real Docker** (runner test and a manual end-to-end run through the backend client); the gate itself is tested against the local backend, where it uses SQLite.
-  - **Not in this slice:** a database for the `unit_tests` and `backend_start` gates and for agents' `exec.run`, MySQL/Redis sidecars, persistent preview volumes, and counting sidecars in host capacity.
+  - **Not in this slice:** a database for the `unit_tests` and `backend_start` gates and for agents' `exec.run` (slice 14), MySQL/Redis sidecars, persistent preview volumes, and counting sidecars in host capacity.
+- **Status, slice 14 of P4, "a database for tests, start and agents" (E4.4, E4.6):**
+  - **Done:**
+    - `unit_tests` and `backend_start` get their own empty PostgreSQL database where the backend has one; `backend_start` applies the migrations first;
+    - an agent's `exec.run` commands get one database for the attempt, and the tool description says so.
+  - **Verified** with a test backend that answers database requests like the runner (the commands receive the right environment); the commands were not run against a real PostgreSQL in these tests. The real sidecar is covered by slice 13.
+  - **Not in this slice:** seed data before `backend_start`, and a test that runs these gates through a live runner.
 
 ---
 
