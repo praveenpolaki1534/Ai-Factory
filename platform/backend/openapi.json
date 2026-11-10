@@ -919,6 +919,21 @@
         "title": "ChunkOut",
         "type": "object"
       },
+      "ConflictResolution": {
+        "additionalProperties": false,
+        "properties": {
+          "keep_id": {
+            "format": "uuid",
+            "title": "Keep Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "keep_id"
+        ],
+        "title": "ConflictResolution",
+        "type": "object"
+      },
       "ConnectionStatus": {
         "description": "What the UI shows per provider (02 FR-LLM-02, plus ``untested``: saved, no result yet).",
         "enum": [
@@ -2125,6 +2140,77 @@
           "token"
         ],
         "title": "InvitationTokenIn",
+        "type": "object"
+      },
+      "LinkOut": {
+        "properties": {
+          "confidence": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "created_by": {
+            "title": "Created By",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "relation": {
+            "title": "Relation",
+            "type": "string"
+          },
+          "target_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Id"
+          },
+          "target_kind": {
+            "title": "Target Kind",
+            "type": "string"
+          },
+          "target_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Ref"
+          }
+        },
+        "required": [
+          "id",
+          "relation",
+          "target_kind",
+          "target_id",
+          "target_ref",
+          "confidence",
+          "created_by",
+          "created_at"
+        ],
+        "title": "LinkOut",
         "type": "object"
       },
       "LoginIn": {
@@ -3606,6 +3692,33 @@
           "items"
         ],
         "title": "Page[ProviderOut]",
+        "type": "object"
+      },
+      "Page_RequirementOut_": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/RequirementOut"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "Page[RequirementOut]",
         "type": "object"
       },
       "Page_RoutingPolicyVersionOut_": {
@@ -5713,6 +5826,487 @@
           "status"
         ],
         "title": "ReprocessOut",
+        "type": "object"
+      },
+      "RequirementCreate": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "default": "",
+            "maxLength": 20000,
+            "title": "Description",
+            "type": "string"
+          },
+          "kind": {
+            "default": "functional",
+            "enum": [
+              "functional",
+              "non_functional",
+              "constraint",
+              "user_story",
+              "acceptance_criterion"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "parent_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Id"
+          },
+          "priority": {
+            "default": "should",
+            "enum": [
+              "must",
+              "should",
+              "could",
+              "wont"
+            ],
+            "title": "Priority",
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "title": "RequirementCreate",
+        "type": "object"
+      },
+      "RequirementDetail": {
+        "properties": {
+          "ambiguity_notes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ambiguity Notes"
+          },
+          "children": {
+            "items": {
+              "$ref": "#/components/schemas/RequirementOut"
+            },
+            "title": "Children",
+            "type": "array"
+          },
+          "conflict_group_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conflict Group Id"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "created_by": {
+            "enum": [
+              "agent",
+              "user",
+              "system"
+            ],
+            "title": "Created By",
+            "type": "string"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "impl_evidence": {
+            "additionalProperties": true,
+            "title": "Impl Evidence",
+            "type": "object"
+          },
+          "impl_status": {
+            "enum": [
+              "implemented",
+              "partial",
+              "not_implemented",
+              "blocked",
+              "needs_human_input"
+            ],
+            "title": "Impl Status",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "functional",
+              "non_functional",
+              "constraint",
+              "user_story",
+              "acceptance_criterion"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "links": {
+            "items": {
+              "$ref": "#/components/schemas/LinkOut"
+            },
+            "title": "Links",
+            "type": "array"
+          },
+          "module_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Module Key"
+          },
+          "parent_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Id"
+          },
+          "priority": {
+            "enum": [
+              "must",
+              "should",
+              "could",
+              "wont"
+            ],
+            "title": "Priority",
+            "type": "string"
+          },
+          "req_key": {
+            "title": "Req Key",
+            "type": "string"
+          },
+          "req_status": {
+            "enum": [
+              "draft",
+              "confirmed",
+              "conflicting",
+              "duplicate",
+              "rejected",
+              "superseded"
+            ],
+            "title": "Req Status",
+            "type": "string"
+          },
+          "source_refs": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Source Refs",
+            "type": "array"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "req_key",
+          "kind",
+          "parent_id",
+          "title",
+          "description",
+          "priority",
+          "module_key",
+          "req_status",
+          "impl_status",
+          "impl_evidence",
+          "source_refs",
+          "conflict_group_id",
+          "ambiguity_notes",
+          "version",
+          "created_by",
+          "created_at",
+          "updated_at",
+          "children",
+          "links"
+        ],
+        "title": "RequirementDetail",
+        "type": "object"
+      },
+      "RequirementOut": {
+        "properties": {
+          "ambiguity_notes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ambiguity Notes"
+          },
+          "conflict_group_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conflict Group Id"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "created_by": {
+            "enum": [
+              "agent",
+              "user",
+              "system"
+            ],
+            "title": "Created By",
+            "type": "string"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "impl_evidence": {
+            "additionalProperties": true,
+            "title": "Impl Evidence",
+            "type": "object"
+          },
+          "impl_status": {
+            "enum": [
+              "implemented",
+              "partial",
+              "not_implemented",
+              "blocked",
+              "needs_human_input"
+            ],
+            "title": "Impl Status",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "functional",
+              "non_functional",
+              "constraint",
+              "user_story",
+              "acceptance_criterion"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "module_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Module Key"
+          },
+          "parent_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Id"
+          },
+          "priority": {
+            "enum": [
+              "must",
+              "should",
+              "could",
+              "wont"
+            ],
+            "title": "Priority",
+            "type": "string"
+          },
+          "req_key": {
+            "title": "Req Key",
+            "type": "string"
+          },
+          "req_status": {
+            "enum": [
+              "draft",
+              "confirmed",
+              "conflicting",
+              "duplicate",
+              "rejected",
+              "superseded"
+            ],
+            "title": "Req Status",
+            "type": "string"
+          },
+          "source_refs": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Source Refs",
+            "type": "array"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "req_key",
+          "kind",
+          "parent_id",
+          "title",
+          "description",
+          "priority",
+          "module_key",
+          "req_status",
+          "impl_status",
+          "impl_evidence",
+          "source_refs",
+          "conflict_group_id",
+          "ambiguity_notes",
+          "version",
+          "created_by",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "RequirementOut",
+        "type": "object"
+      },
+      "RequirementPatch": {
+        "additionalProperties": false,
+        "properties": {
+          "conflict_resolution": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ConflictResolution"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "description": {
+            "anyOf": [
+              {
+                "maxLength": 20000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "priority": {
+            "anyOf": [
+              {
+                "enum": [
+                  "must",
+                  "should",
+                  "could",
+                  "wont"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Priority"
+          },
+          "req_status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "confirmed",
+                  "rejected"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Req Status"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          }
+        },
+        "title": "RequirementPatch",
         "type": "object"
       },
       "ResetIn": {
@@ -12499,6 +13093,383 @@
         "summary": "Answer Question",
         "tags": [
           "inbox"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/requirements": {
+      "get": {
+        "description": "Ordered by key. ``cursor`` is the last key of the previous page.",
+        "operationId": "list_requirements_api_v1_projects__project_id__requirements_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "enum": [
+                      "functional",
+                      "non_functional",
+                      "constraint",
+                      "user_story",
+                      "acceptance_criterion"
+                    ],
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Kind"
+            }
+          },
+          {
+            "in": "query",
+            "name": "req_status",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "enum": [
+                      "draft",
+                      "confirmed",
+                      "conflicting",
+                      "duplicate",
+                      "rejected",
+                      "superseded"
+                    ],
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Req Status"
+            }
+          },
+          {
+            "in": "query",
+            "name": "impl_status",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "enum": [
+                      "implemented",
+                      "partial",
+                      "not_implemented",
+                      "blocked",
+                      "needs_human_input"
+                    ],
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Impl Status"
+            }
+          },
+          {
+            "in": "query",
+            "name": "priority",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "enum": [
+                      "must",
+                      "should",
+                      "could",
+                      "wont"
+                    ],
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Priority"
+            }
+          },
+          {
+            "in": "query",
+            "name": "module_key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 100,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Module Key"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 120,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Q"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^(REQ|US|AC)-[0-9.]{1,12}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_RequirementOut_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Requirements",
+        "tags": [
+          "requirements"
+        ]
+      },
+      "post": {
+        "operationId": "create_requirement_api_v1_projects__project_id__requirements_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RequirementCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequirementOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Requirement",
+        "tags": [
+          "requirements"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/requirements/{requirement_id}": {
+      "get": {
+        "operationId": "get_requirement_api_v1_projects__project_id__requirements__requirement_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "requirement_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Requirement Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequirementDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Requirement",
+        "tags": [
+          "requirements"
+        ]
+      },
+      "patch": {
+        "description": "``conflict_resolution.keep_id`` must be this requirement: it is confirmed and the others\nof its conflict group are rejected.",
+        "operationId": "update_requirement_api_v1_projects__project_id__requirements__requirement_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "requirement_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Requirement Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RequirementPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequirementOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Requirement",
+        "tags": [
+          "requirements"
         ]
       }
     },

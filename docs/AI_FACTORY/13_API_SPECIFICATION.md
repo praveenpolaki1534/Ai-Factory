@@ -693,6 +693,14 @@ All decisions are audit-logged and emit `approval.decided` / `question.answered`
 | GET | `/projects/{project_id}/architecture/versions` | proj:viewer | History |
 | GET | `/projects/{project_id}/modules` | proj:viewer | Modules with paths, owner role, status |
 
+Implementation notes (P4 slice 5):
+- **Served:** the four `/requirements` routes. `/spec`, `/traceability`, `/architecture*` and `/modules` arrive with the analyst and architect outputs.
+- **Keys:** `REQ-0001` (functional, non-functional, constraint), `US-0001` (user story), `AC-0003.2` (the second criterion of `US-0003` or `REQ-0003`; `AC-0001` without a parent). A criterion cannot have children (`422`).
+- **List:** ordered by key; `cursor` is the last key of the previous page. `kind`, `req_status`, `impl_status` and `priority` may repeat.
+- **Detail:** the requirement with `children` and `links` (`relation`, `target_kind`, `target_id` or `target_ref`, `confidence`, `created_by`).
+- **PATCH:** `req_status` accepts only `confirmed` and `rejected`. `conflict_resolution.keep_id` must be the edited requirement (`422` otherwise; `409` when it is in no conflict): it becomes `confirmed` and the others of its group `rejected`. An edit that changes nothing keeps the version. Unknown fields, `impl_status` included, are `422`.
+- **Events:** `requirement.created` (`requirement_id`, `req_key`, `kind`) and `requirement.updated` (`requirement_id`, `req_key`, `changed`, `rejected`). Edits are audited as `requirement.create` and `requirement.update`.
+
 ### 2.15 Files, search, diffs, commits [P3 tree/content, P4 diff/search]
 
 **Ref grammar** (query param `ref`, default `head`): `head` (project main branch), `baseline`, `v<version_no>` (checkpoint), `run:<run_no>` (run branch head), `task:<task_id>` (task worktree branch), or a 40-hex commit SHA. Unknown ref → `404 not_found`.

@@ -60,6 +60,10 @@ async def test_rls_enabled_and_forced_on_all_tenant_tables(db_urls: tuple[str, s
         "code_symbols",
         "code_edges",
         "embeddings",
+        "project_requirements",
+        "requirement_links",
+        "project_architectures",
+        "project_modules",
     } <= tables
     problems = [
         name

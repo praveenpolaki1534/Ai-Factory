@@ -27,6 +27,7 @@ from aifp.api.v1 import (
     projects,
     providers,
     registry,
+    requirements,
     run_views,
     runs,
     tokens,
@@ -156,6 +157,7 @@ def create_app(
     v1.include_router(runs.router)
     v1.include_router(run_views.router)
     v1.include_router(inbox.router)
+    v1.include_router(requirements.router)
     app.include_router(v1)
     return app
 

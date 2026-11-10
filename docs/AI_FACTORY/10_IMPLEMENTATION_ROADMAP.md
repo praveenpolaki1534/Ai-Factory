@@ -604,6 +604,12 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - the parsers run in a separate child process with a 120 s limit and a minimal environment, so a hostile file cannot hang or crash the worker. Corrupt, password-protected and too-slow files fail with a reason and can be reprocessed;
     - chunks carry their page (`page_from`/`page_to`), and the document its `page_count`. The scan and redaction of slice 2 apply unchanged.
   - **Not in this slice:** `pdfplumber` table extraction, OCR for scanned PDFs (they ingest with `note: no_text`), images through vision, legacy `.doc`/`.xls`, and classification from extracted text (the classifier still reads only text files).
+- **Status, slice 5 of P4, "requirements store and API" (E4.2, 05 §4.3, 13 §2.14):**
+  - **Done:**
+    - migration `0015_requirements_architecture`: `project_requirements`, `requirement_links`, `project_architectures` and `project_modules`, with tenant RLS;
+    - `aifp/requirements/service.py`: stable keys per kind, creation by agents and users, traceability links, filters, user edits with versions and audit, and conflict resolution;
+    - the `/requirements` list, detail, create and edit routes; `openapi.json` is regenerated (additive).
+  - **Not in this slice:** extraction of requirements from documents (the analyst), the unified spec and its `/spec` route, `/traceability`, the architecture routes, and `impl_status` from gate evidence (08 §B4).
 
 ---
 

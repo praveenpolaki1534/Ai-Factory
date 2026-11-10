@@ -1,0 +1,181 @@
+"""/api/v1/projects/{project_id}/requirements (13 §2.14): the unified specification as rows.
+
+Served: list (filters and paging by key), detail (children, links), manual create and user
+edits. ``impl_status`` is read-only: the final validation computes it (08 §B4). ``/spec``,
+``/traceability`` and the architecture routes arrive with the analyst and architect outputs.
+"""
+
+from __future__ import annotations
+
+from typing import Annotated, Any, Literal
+from uuid import UUID
+
+from fastapi import APIRouter, Query, status
+from pydantic import Field
+
+from aifp.api.deps import DbDep, MetaDep, PrincipalDep
+from aifp.api.v1.schemas import Page, RequestModel, ResponseModel, Timestamp
+from aifp.core.db import tenant_transaction
+from aifp.core.errors import field_error
+from aifp.core.pagination import DEFAULT_LIMIT, MAX_LIMIT
+from aifp.projects import service as projects
+from aifp.requirements import service
+
+router = APIRouter(prefix="/projects/{project_id}/requirements", tags=["requirements"])
+
+Kind = Literal["functional", "non_functional", "constraint", "user_story", "acceptance_criterion"]
+Priority = Literal["must", "should", "could", "wont"]
+ReqStatus = Literal["draft", "confirmed", "conflicting", "duplicate", "rejected", "superseded"]
+ImplStatus = Literal["implemented", "partial", "not_implemented", "blocked", "needs_human_input"]
+
+
+class RequirementOut(ResponseModel):
+    id: UUID
+    req_key: str
+    kind: Kind
+    parent_id: UUID | None
+    title: str
+    description: str
+    priority: Priority
+    module_key: str | None
+    req_status: ReqStatus
+    impl_status: ImplStatus
+    impl_evidence: dict[str, Any]
+    source_refs: list[dict[str, Any]]
+    conflict_group_id: UUID | None
+    ambiguity_notes: str | None
+    version: int
+    created_by: Literal["agent", "user", "system"]
+    created_at: Timestamp
+    updated_at: Timestamp
+
+
+class LinkOut(ResponseModel):
+    id: UUID
+    relation: str
+    target_kind: str
+    target_id: UUID | None
+    target_ref: str | None
+    confidence: float | None
+    created_by: str
+    created_at: Timestamp
+
+
+class RequirementDetail(RequirementOut):
+    children: list[RequirementOut]
+    links: list[LinkOut]
+
+
+class RequirementCreate(RequestModel):
+    kind: Kind = "functional"
+    title: str = Field(min_length=1, max_length=300)
+    description: str = Field(default="", max_length=20_000)
+    priority: Priority = "should"
+    parent_id: UUID | None = None
+
+
+class ConflictResolution(RequestModel):
+    keep_id: UUID
+
+
+class RequirementPatch(RequestModel):
+    title: str | None = Field(default=None, min_length=1, max_length=300)
+    description: str | None = Field(default=None, max_length=20_000)
+    priority: Priority | None = None
+    req_status: Literal["confirmed", "rejected"] | None = None
+    conflict_resolution: ConflictResolution | None = None
+
+
+@router.get("", response_model=Page[RequirementOut])
+async def list_requirements(
+    project_id: UUID,
+    db: DbDep,
+    principal: PrincipalDep,
+    kind: Annotated[list[Kind] | None, Query()] = None,
+    req_status: Annotated[list[ReqStatus] | None, Query()] = None,
+    impl_status: Annotated[list[ImplStatus] | None, Query()] = None,
+    priority: Annotated[list[Priority] | None, Query()] = None,
+    module_key: Annotated[str | None, Query(max_length=100)] = None,
+    q: Annotated[str | None, Query(max_length=120)] = None,
+    limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = DEFAULT_LIMIT,
+    cursor: Annotated[str | None, Query(pattern=r"^(REQ|US|AC)-[0-9.]{1,12}$")] = None,
+) -> Page[RequirementOut]:
+    """Ordered by key. ``cursor`` is the last key of the previous page."""
+    async with tenant_transaction(db, user_id=principal.user_id):
+        access = await projects.load_access(db, user_id=principal.user_id, project_id=project_id)
+        items, last = await service.list_requirements(
+            db,
+            access,
+            kinds=list(kind or []),
+            req_statuses=list(req_status or []),
+            impl_statuses=list(impl_status or []),
+            priorities=list(priority or []),
+            module_key=module_key,
+            q=q or None,
+            after=cursor,
+            limit=limit,
+        )
+        return Page(items=[RequirementOut.model_validate(r) for r in items], next_cursor=last)
+
+
+@router.post("", response_model=RequirementOut, status_code=status.HTTP_201_CREATED)
+async def create_requirement(
+    project_id: UUID, body: RequirementCreate, db: DbDep, principal: PrincipalDep, meta: MetaDep
+) -> RequirementOut:
+    async with tenant_transaction(db, user_id=principal.user_id):
+        access = await projects.load_access(db, user_id=principal.user_id, project_id=project_id)
+        created = await service.create_by_user(
+            db,
+            access,
+            user_id=principal.user_id,
+            kind=body.kind,
+            title=body.title,
+            description=body.description,
+            priority=body.priority,
+            parent_id=body.parent_id,
+            meta=meta,
+        )
+        return RequirementOut.model_validate(created)
+
+
+@router.get("/{requirement_id}", response_model=RequirementDetail)
+async def get_requirement(
+    project_id: UUID, requirement_id: UUID, db: DbDep, principal: PrincipalDep
+) -> RequirementDetail:
+    async with tenant_transaction(db, user_id=principal.user_id):
+        access = await projects.load_access(db, user_id=principal.user_id, project_id=project_id)
+        detail = await service.get_detail(db, access, requirement_id)
+        return RequirementDetail(
+            **RequirementOut.model_validate(detail.requirement).model_dump(),
+            children=[RequirementOut.model_validate(c) for c in detail.children],
+            links=[LinkOut.model_validate(link) for link in detail.links],
+        )
+
+
+@router.patch("/{requirement_id}", response_model=RequirementOut)
+async def update_requirement(
+    project_id: UUID,
+    requirement_id: UUID,
+    body: RequirementPatch,
+    db: DbDep,
+    principal: PrincipalDep,
+    meta: MetaDep,
+) -> RequirementOut:
+    """``conflict_resolution.keep_id`` must be this requirement: it is confirmed and the others
+    of its conflict group are rejected."""
+    changes = body.model_dump(exclude_unset=True, exclude={"conflict_resolution"})
+    if body.conflict_resolution is not None:
+        if body.conflict_resolution.keep_id != requirement_id:
+            raise field_error("conflict_resolution.keep_id", "must be the requirement being edited")
+        changes["keep"] = True
+    async with tenant_transaction(db, user_id=principal.user_id):
+        access = await projects.load_access(db, user_id=principal.user_id, project_id=project_id)
+        updated = await service.update(
+            db,
+            access,
+            requirement_id=requirement_id,
+            user_id=principal.user_id,
+            changes=changes,
+            meta=meta,
+        )
+        return RequirementOut.model_validate(updated)

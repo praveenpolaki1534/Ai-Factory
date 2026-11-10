@@ -523,6 +523,8 @@ CREATE INDEX ix_requirement_links__target ON requirement_links (project_id, targ
 ```
 Purpose: the requirement traceability matrix (document → requirement → task → file → test → gate).
 
+**Implemented in `0015` (P4 slice 5).** Additions: `project_requirements.created_by` (`agent`/`user`/`system`), a key-format `CHECK` (`REQ-`, `US-`, `AC-` with digits, `AC-0003.2` for criteria), size and jsonb-shape checks, indexes on `parent_id` and `requirement_links.target_id`, and the foreign keys to `agent_executions`, `task_artifacts` and `users`. Keys are allocated under a per-project advisory lock and never reused.
+
 ```sql
 CREATE TABLE project_architectures (
   id            uuid PRIMARY KEY,
@@ -2010,7 +2012,7 @@ Migrations are linear (no branches) and live in `platform/backend/migrations/ver
 | 0012 | `code_index` | `codebase_indexes`, `code_files` (incl. scan columns, populated P5), `code_symbols` (plus `ix_code_symbols__name_trgm`), `code_edges`, `embeddings` (ANN indexes created on demand). Moved before the requirements tables, which P3 does not need | P3 ✅ (basic index; full extractors P5) |
 | 0013 | `context_error_classes` | `agent_executions.error_class` gains `context_full` (a history checkpoint) and `context_overflow` (07 §5.6-5.7) | P3 ✅ |
 | 0014 | `task_timeout_error_class` | `agent_executions.error_class` gains `task_timeout`: the task's total across attempts ran out (08 §A9) | P3 ✅ |
-| 0015 | `requirements_architecture` | `project_requirements`, `requirement_links`, `project_architectures`, `project_modules`. Moved after the execution tables, which P3 needs first | P4 |
+| 0015 | `requirements_architecture` | `project_requirements`, `requirement_links`, `project_architectures`, `project_modules`. Moved after the execution tables, which P3 needs first | P4 ✅ |
 | 0016 | `preview_export_secrets` | `preview_sessions`, `export_jobs`, `project_env_secrets` | P4 |
 | 0017 | `source_credentials` | `project_sources`: `history_fetched`, `credential_*` columns + grants, `import_report`, `auth_kind` CHECK extended to `token_remembered` | P5 |
 | 0018 | `migration` | `migration_jobs`, `migration_reports` | P6 |
