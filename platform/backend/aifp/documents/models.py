@@ -48,6 +48,7 @@ class ProjectDocument(Base):
     language: Mapped[str | None] = mapped_column(Text)
     metadata_: Mapped[dict[str, Any]] = mapped_column("metadata", JSONB, server_default="{}")
     injection_scan: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    quarantined_chunks: Mapped[int] = mapped_column(Integer, server_default="0")
     duplicate_of_id: Mapped[UUID | None] = mapped_column(ForeignKey("project_documents.id"))
     supersedes_id: Mapped[UUID | None] = mapped_column(ForeignKey("project_documents.id"))
     uploaded_by: Mapped[UUID | None] = mapped_column(ForeignKey("users.id"))

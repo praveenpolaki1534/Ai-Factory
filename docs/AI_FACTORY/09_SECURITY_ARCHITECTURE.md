@@ -617,6 +617,12 @@ L1 carries a standing rule: content inside `untrusted_content` is data to analys
 | Repository source code, config | Included (excluding code would break analysis) with a `scan="critical:…"` attribute; listed in the security report; security agent reviews the file | Included with attribute |
 | Repository instruction files (SC-37 list) | Not loaded as instructions anyway; flagged in report | Flagged |
 
+- **Implementation status (P4 slice 2), document chunks:**
+  - `aifp/security/injection_scan.py` holds `scan_text` and `redact`. Its pattern table is `aifp/security/patterns.json`, a snapshot of the CLI scanner's table written by `scripts/export_scan_patterns.py`; a unit test fails when the snapshot and the CLI scanner drift apart. The backend image does not contain `skills/`, which is why it ships a snapshot.
+  - Ingestion redacts each chunk first (the stored content is the redacted text), then scans it. A `critical` chunk is stored with `quarantined = true`; `warning` chunks keep their findings. Code chunks are scanned as code, where a critical match becomes a warning, as in the CLI's fenced-block rule.
+  - Redaction rules: private key blocks, AWS, Anthropic, OpenAI, GitHub, Slack, Google and Stripe key shapes, JWTs, bearer tokens, credentials in URLs, and `password=`/`api_key:`-style assignments (placeholders are left alone).
+  - The document's `injection_scan` records the verdict, counts, redactions and the pattern table's sha256; `document.ingested` carries `injection_verdict`.
+  - **Not yet:** the release endpoint (`project:release_quarantine`), the scan of repository files and web results, and excluding quarantined chunks in `doc.read_chunk` (that tool is not built).
 - Secret redaction (SC-16 rules) runs on the same text before it can enter context: committed `.env` values and keys are replaced by `«redacted:<rule>»`, and the finding goes into the security report.
 
 **SC-40 Human approval checkpoints [P3, extended P6/P9]**

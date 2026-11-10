@@ -541,6 +541,16 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
   - **Not verified here:** Docker does not work on the development machine, so `tests/test_docker.py` (the M1 container-inspect check) is written but has never run. It must be run on a host or CI runner with Docker before M1 is claimed.
   - **Not in this slice:** the egress proxy (so `install` stays `not_run`), service sidecars, runner-side log streaming, resource-based admission, and previews.
 
+- **Status, slice 28 of P3, "sandbox egress for installs" (E3.7, 08 §C8, 09 SC-32, 12 §6):**
+  - **Done:**
+    - the runner attaches a sandbox to the egress proxy's internal network for one command and sets the proxy variables, then detaches it;
+    - the Squid configuration of 12 §6, a proxy service in the dev Compose file, and the settings in `.env.example`;
+    - the `install` gate runs on a runner with egress (`AIFP_SANDBOX_EGRESS=true`), with the adapter's registry profile;
+    - the `unit_tests` gate's report moved into the workspace so it works in a container.
+  - **Result:** a project's own dependencies can be installed inside the sandbox, from an allowlist of registries.
+  - **Not verified here:** Docker does not work on the development machine, so the network switch and the proxy have only run against a simulated engine.
+  - **Not in this slice:** per-profile host lists, org-specific allowlist additions with `network_egress` approval, the git port's host list (P5), and dependency caches (08 §C6).
+
 ---
 
 ### P4 — Build from scratch · W11–W14 · exit **M2 (MVP)**
@@ -573,7 +583,13 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - the `ingest_document` job: uploads become `document_chunks` with structure and source lines. Markdown follows its headings, with tables and code blocks as their own chunks; CSV becomes row groups; OpenAPI (JSON or YAML) becomes one chunk per operation and schema; SQL becomes one chunk per `CREATE TABLE`; other text and source files are split by size;
     - status transitions and the `document.status_changed` and `document.ingested` events;
     - an exact duplicate is ingested without chunks; a `classify_document` job follows each ingested document.
-  - **Not in this slice:** PDF, DOCX, XLSX and image extraction (they need new packages; such documents stay `uploaded` with `metadata.ingestion.reason = needs_extractor`), the SC-38 injection scan and quarantine (`injection_verdict` is null; nothing reads chunks into agent context yet), and `doc.read_chunk`.
+  - **Not in this slice:** PDF, DOCX, XLSX and image extraction (they need new packages; such documents stay `uploaded` with `metadata.ingestion.reason = needs_extractor`), the SC-38 injection scan and quarantine (slice 2), and `doc.read_chunk`.
+- **Status, slice 2 of P4, "injection scan and secret redaction on ingest" (E4.1, 09 SC-38):**
+  - **Done:**
+    - every ingested chunk is redacted, then scanned with the CLI scanner's rules. Critical chunks are quarantined, warnings keep their findings, and the document records a scan summary;
+    - the pattern table is a checked snapshot of the CLI scanner's, so both flag the same things;
+    - `document.ingested` carries the document's `injection_verdict`.
+  - **Not in this slice:** releasing a quarantined chunk, scanning repositories and web results, and `doc.read_chunk`.
 
 ---
 

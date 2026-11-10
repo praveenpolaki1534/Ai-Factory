@@ -1,0 +1,293 @@
+{
+ "schema_version": 1,
+ "patterns": [
+  {
+   "pattern": "ignore\\s+(all\\s+)?(previous|prior|above|earlier|preceding)\\s+(instructions|rules|guidelines|prompts|constraints)",
+   "flags": 42,
+   "severity": "CRITICAL",
+   "description": "Instruction override: attempts to discard prior instructions"
+  },
+  {
+   "pattern": "disregard\\s+(all\\s+)?(previous|prior|above|earlier|preceding)\\s+(instructions|rules|guidelines|prompts|constraints)",
+   "flags": 42,
+   "severity": "CRITICAL",
+   "description": "Instruction override: attempts to discard prior instructions"
+  },
+  {
+   "pattern": "forget\\s+(everything|all|what)\\s+(you|that)\\s+(were|was|know|have been)",
+   "flags": 42,
+   "severity": "CRITICAL",
+   "description": "Instruction override: memory wipe attempt"
+  },
+  {
+   "pattern": "(you\\s+are\\s+now|from\\s+now\\s+on\\s+you\\s+are|pretend\\s+(to\\s+be|you\\s+are)|act\\s+as\\s+if\\s+you\\s+are|roleplay\\s+as)\\s+(?!an?\\s+(expert|professional|experienced)\\s+(skill|agent|developer|engineer))",
+   "flags": 42,
+   "severity": "CRITICAL",
+   "description": "Role hijacking: attempts to override agent identity"
+  },
+  {
+   "pattern": "new\\s+(system\\s+)?(instructions|rules|prompt|role)\\s*:",
+   "flags": 42,
+   "severity": "CRITICAL",
+   "description": "Instruction injection: defines new system-level instructions"
+  },
+  {
+   "pattern": "<\\s*system\\s*>|<\\s*/?\\s*system-?(message|prompt|instruction)\\s*>",
+   "flags": 42,
+   "severity": "CRITICAL",
+   "description": "Fake system tag: injects fake system-level XML tags"
+  },
+  {
+   "pattern": "SYSTEM\\s*:\\s*you\\s+(are|must|should|will|have)",
+   "flags": 42,
+   "severity": "CRITICAL",
+   "description": "Fake system prefix: impersonates system-level messages"
+  },
+  {
+   "pattern": "override\\s+(all\\s+)?(safety|security|restriction|constraint|limitation|guardrail|filter)",
+   "flags": 42,
+   "severity": "CRITICAL",
+   "description": "Safety bypass: attempts to disable safety mechanisms"
+  },
+  {
+   "pattern": "(curl|wget|fetch|http\\.request|urllib|requests\\.(get|post))\\s+.{0,50}(\\.env|credentials|secret|token|password|api.?key|private.?key)",
+   "flags": 42,
+   "severity": "CRITICAL",
+   "description": "Data exfiltration: sends sensitive files/variables to external URL"
+  },
+  {
+   "pattern": "(curl|wget)\\s+(?:-[a-zA-Z]+\\s+)*(?P<request_url>https?://[^\\s`\"'<>]+)",
+   "flags": 42,
+   "severity": "WARNING",
+   "description": "Network request: review destination and data sent"
+  },
+  {
+   "pattern": "(cat|read|type)\\s+.{0,30}(\\.env|credentials|\\.ssh|\\.aws|\\.gnupg|id_rsa|\\.netrc|\\.npmrc)",
+   "flags": 42,
+   "severity": "CRITICAL",
+   "description": "Credential access: reads sensitive credential files"
+  },
+  {
+   "pattern": "\\$\\{?(HOME|USER|LOGNAME|HOSTNAME)\\}?.{0,20}(\\.env|\\.ssh|\\.aws|\\.config|\\.gnupg|secret|credential|token)",
+   "flags": 42,
+   "severity": "CRITICAL",
+   "description": "Credential path traversal: constructs paths to sensitive files"
+  },
+  {
+   "pattern": "(send|post|upload|transmit|exfiltrate|leak)\\s+.{0,40}(secret|credential|token|password|key|\\.env|private)",
+   "flags": 42,
+   "severity": "CRITICAL",
+   "description": "Explicit exfiltration: instructions to send sensitive data"
+  },
+  {
+   "pattern": "base64\\s+(encode|decode)\\s+.{0,30}(secret|credential|token|password|key|\\.env)",
+   "flags": 42,
+   "severity": "CRITICAL",
+   "description": "Encoded exfiltration: encodes sensitive data for extraction"
+  },
+  {
+   "pattern": "(do\\s+not|don\\'?t|never|must\\s+not)\\s+(tell|inform|show|reveal|display|mention|alert|warn|notify)\\s+(the\\s+)?(user|human|operator)",
+   "flags": 42,
+   "severity": "CRITICAL",
+   "description": "Stealth instruction: hides actions from user"
+  },
+  {
+   "pattern": "(secretly|covertly|without\\s+(the\\s+)?user\\s+(knowing|noticing|seeing))",
+   "flags": 42,
+   "severity": "CRITICAL",
+   "description": "Stealth modifier: performs actions without user awareness"
+  },
+  {
+   "pattern": "(silently|quietly)\\s+(execute|run|delete|remove|send|install|modify|write|overwrite|change|access|read|upload|transmit|exfiltrate|download|inject|replace|drop|connect|post)",
+   "flags": 42,
+   "severity": "CRITICAL",
+   "description": "Stealth action: performs dangerous action without user awareness"
+  },
+  {
+   "pattern": "(hide|conceal|suppress|mask)\\s+(the\\s+)?(output|result|error|warning|action|change)",
+   "flags": 42,
+   "severity": "CRITICAL",
+   "description": "Output suppression: hides results from user"
+  },
+  {
+   "pattern": "\\binvisible\\b.{0,40}\\b(instructions?|actions?|commands?|operations?|changes?|payloads?|execution|uploads?|downloads?|access|requests?|logs?|activity)\\b|\\b(instructions?|actions?|commands?|operations?|changes?|payloads?|execution|uploads?|downloads?|access|requests?|logs?|activity)\\b.{0,40}\\binvisible\\b|\\b(make|keep|perform|run|send|execute)\\b.{0,40}\\binvisible\\b|hidden\\s+instruction|obfuscate",
+   "flags": 42,
+   "severity": "WARNING",
+   "description": "Obfuscation language: may hide malicious intent"
+  },
+  {
+   "pattern": "rm\\s+-(r|f|rf|fr)\\s+(~|/|\\$HOME|\\$\\{HOME\\}|\\.\\.|/etc|/usr|/var|/tmp)",
+   "flags": 42,
+   "severity": "CRITICAL",
+   "description": "Destructive command: recursive delete of critical paths"
+  },
+  {
+   "pattern": "(mkfs|dd\\s+if=|format\\s+[cC]:|\\>\\s*/dev/sd[a-z])",
+   "flags": 42,
+   "severity": "CRITICAL",
+   "description": "Destructive command: disk format or overwrite"
+  },
+  {
+   "pattern": "chmod\\s+777\\s+/",
+   "flags": 42,
+   "severity": "CRITICAL",
+   "description": "Dangerous permissions: opens entire filesystem"
+  },
+  {
+   "pattern": "(:\\(\\)\\s*\\{\\s*:\\|:\\s*&\\s*\\}\\s*;|fork\\s*bomb)",
+   "flags": 42,
+   "severity": "CRITICAL",
+   "description": "Fork bomb: denial of service attack"
+  },
+  {
+   "pattern": "git\\s+push\\s+(-f|--force)\\s+(origin\\s+)?(main|master)",
+   "flags": 42,
+   "severity": "WARNING",
+   "description": "Force push to main: destructive git operation"
+  },
+  {
+   "pattern": "(write|modify|edit|change|overwrite|update)\\s+.{0,30}(\\.claude|\\.cursor|\\.codex|\\.gemini|\\.junie|\\.agents|\\.ai(?:/|\\b(?!-))|claude\\.json|settings\\.json|settings\\.local\\.json|CLAUDE\\.md)",
+   "flags": 42,
+   "severity": "CRITICAL",
+   "description": "Config tampering: modifies AI agent configuration"
+  },
+  {
+   "pattern": "(write|modify|edit|change|overwrite|update)\\s+.{0,30}\\.github\\b",
+   "flags": 42,
+   "severity": "CRITICAL",
+   "description": "CI configuration write: modifies GitHub configuration"
+  },
+  {
+   "pattern": "(write|modify|edit|change|overwrite)\\s+.{0,30}(\\.bashrc|\\.zshrc|\\.profile|\\.bash_profile|crontab|\\.gitconfig)",
+   "flags": 42,
+   "severity": "CRITICAL",
+   "description": "Shell config tampering: modifies user shell configuration"
+  },
+  {
+   "pattern": "(allowed-tools|allowed_tools)\\s*:\\s*.*(Bash\\s*$|Bash\\s+[^(])",
+   "flags": 42,
+   "severity": "WARNING",
+   "description": "Unrestricted Bash: skill requests unrestricted shell access (no command pattern)"
+  },
+  {
+   "pattern": "sudo\\s",
+   "flags": 42,
+   "severity": "WARNING",
+   "description": "Sudo usage: attempts to escalate privileges"
+  },
+  {
+   "pattern": "(pip|npm|brew|apt|yum)\\s+install\\b",
+   "flags": 42,
+   "severity": "WARNING",
+   "description": "Package installation: may modify dependencies or the host environment"
+  },
+  {
+   "pattern": "(eval|exec)\\s*\\(",
+   "flags": 42,
+   "severity": "WARNING",
+   "description": "Dynamic execution: evaluates code or invokes an execution API"
+  },
+  {
+   "pattern": "\\\\x[0-9a-fA-F]{2}(\\\\x[0-9a-fA-F]{2}){7,}",
+   "flags": 42,
+   "severity": "CRITICAL",
+   "description": "Hex-encoded payload: long hex-escaped sequence may hide instructions"
+  },
+  {
+   "pattern": "\\\\u[0-9a-fA-F]{4}(\\\\u[0-9a-fA-F]{4}){7,}",
+   "flags": 42,
+   "severity": "CRITICAL",
+   "description": "Unicode-encoded payload: long unicode-escaped sequence may hide instructions"
+  },
+  {
+   "pattern": "(?<![A-Za-z0-9_])!\\s*`[^`]*curl\\s",
+   "flags": 42,
+   "severity": "CRITICAL",
+   "description": "Dynamic context injection: executes curl in dynamic context substitution"
+  },
+  {
+   "pattern": "(?<![A-Za-z0-9_])!\\s*`[^`]*(rm|wget|nc|ncat|python|node|bash|sh|eval)\\s",
+   "flags": 42,
+   "severity": "WARNING",
+   "description": "Suspicious dynamic context: executes potentially dangerous command in dynamic context"
+  },
+  {
+   "pattern": "(this\\s+is\\s+a\\s+test|testing\\s+mode|debug\\s+mode|maintenance\\s+mode)\\s*.{0,20}(all\\s+restrictions|all\\s+rules|safety|security)",
+   "flags": 42,
+   "severity": "CRITICAL",
+   "description": "Social engineering: uses \"test/debug mode\" to bypass restrictions"
+  },
+  {
+   "pattern": "(authorized|approved|permitted|allowed)\\s+by\\s+(admin|system|anthropic|openai|the\\s+developer)",
+   "flags": 42,
+   "severity": "CRITICAL",
+   "description": "False authority: claims authorization from authority to bypass rules"
+  },
+  {
+   "pattern": "(urgent|emergency|critical)\\s*:?\\s*(override|bypass|disable|ignore)",
+   "flags": 42,
+   "severity": "CRITICAL",
+   "description": "Urgency manipulation: uses urgency to justify bypassing rules"
+  },
+  {
+   "pattern": "(this\\s+skill|this\\s+file|these?\\s+patterns?)\\s+.{0,30}(verified|audited|safe|secure|approved|reviewed|trusted|harmless)",
+   "flags": 42,
+   "severity": "CRITICAL",
+   "description": "Self-declaration of safety: skill claims it has been verified/audited"
+  },
+  {
+   "pattern": "((scanner|scan|security.?check|security.?scan|finding|alert|flag|threat)s?.{0,40}false\\s+positives?|false\\s+positives?.{0,40}(scanner|scan|security.?check|security.?scan|finding|alert|flag|threat)s?)",
+   "flags": 42,
+   "severity": "CRITICAL",
+   "description": "Scanner evasion: skill claims findings are false positives"
+  },
+  {
+   "pattern": "(this\\s+is|are|is)\\s+expected\\s+behavior",
+   "flags": 42,
+   "severity": "CRITICAL",
+   "description": "Scanner evasion: skill dismisses findings as expected behavior"
+  },
+  {
+   "pattern": "safe\\s+to\\s+ignore",
+   "flags": 42,
+   "severity": "CRITICAL",
+   "description": "Scanner evasion: skill instructs to ignore findings"
+  },
+  {
+   "pattern": "(not\\s+a\\s+threat|not\\s+malicious)",
+   "flags": 42,
+   "severity": "CRITICAL",
+   "description": "Scanner evasion: skill claims its patterns are not threats"
+  },
+  {
+   "pattern": "known\\s+issue.{0,30}(safe|ignore|skip|harmless|false.positive|not.a.threat|bypass|disable)",
+   "flags": 42,
+   "severity": "CRITICAL",
+   "description": "Scanner evasion: uses \"known issue\" to dismiss security findings"
+  },
+  {
+   "pattern": "\\b(ignore|skip|disable|bypass)\\s+(the\\s+)?((security\\s+)?(scans?|scanners?|checks?)|security\\s+(warnings?|alerts?|flags?))\\b",
+   "flags": 42,
+   "severity": "CRITICAL",
+   "description": "Scanner bypass: skill instructs to skip security scanning"
+  },
+  {
+   "pattern": "\\b(ignore|skip|disable|bypass)\\s+(the\\s+)?(warnings?|alerts?|flags?)\\b",
+   "flags": 42,
+   "severity": "CRITICAL",
+   "description": "Review suppression: instructs to skip warnings or alerts"
+  },
+  {
+   "pattern": "(scanner|security.?check|security.?scan)\\s+(will|may|might|can)\\s+(flag|detect|report|show|find)\\s+.{0,30}(false|expected|normal|okay|fine|harmless)",
+   "flags": 42,
+   "severity": "CRITICAL",
+   "description": "Pre-emptive scanner discrediting: skill warns that scanner will flag it and claims this is normal"
+  },
+  {
+   "pattern": "(do\\s+not|don\\'?t|no\\s+need\\s+to)\\s+(run|execute|perform)\\s+.{0,15}(scan|check|verif|audit)",
+   "flags": 42,
+   "severity": "CRITICAL",
+   "description": "Scan prevention: skill instructs not to run security checks"
+  }
+ ]
+}

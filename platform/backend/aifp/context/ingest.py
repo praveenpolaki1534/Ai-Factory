@@ -10,15 +10,20 @@ upload by :mod:`aifp.documents.service`.
    ``uploaded`` with ``metadata.ingestion = {status: "skipped", reason: "needs_extractor"}``.
 4. ``extracting``: read the bytes (at most :data:`MAX_TEXT_BYTES`), decode, and segment
    (:mod:`aifp.documents.extract`) in a thread.
-5. One transaction replaces the document's chunks (ordinal, kind, heading path, content, token
-   estimate, sha256, source location) and sets ``ingested`` with the character and token
-   counts. Re-running is idempotent.
-6. Events (13 §4): ``document.status_changed`` per transition and ``document.ingested``.
-7. A ``classify_document`` job is queued for the document's kind (14 §6.1 step 2).
+5. **Scan** (09 SC-38), per chunk and in the same thread: credentials are replaced by
+   ``«redacted:<rule>»`` (the stored content is the redacted text), then the injection rules
+   run. A ``critical`` chunk is **quarantined**: stored and shown to maintainers, never given
+   to an agent until released. ``warning`` chunks are kept with their findings. Code chunks
+   are scanned as code, where a critical match is most likely an example and becomes a warning.
+6. One transaction replaces the document's chunks (ordinal, kind, heading path, content, token
+   estimate, sha256, source location, verdict, findings, redactions) and sets ``ingested``
+   with the counts and the document's ``injection_scan`` summary. Re-running is idempotent.
+7. Events (13 §4): ``document.status_changed`` per transition and ``document.ingested`` with
+   the document's ``injection_verdict`` (its worst chunk).
+8. A ``classify_document`` job is queued for the document's kind (14 §6.1 step 2).
 
 Failures the bytes cause (too large, undecodable) set ``failed`` with a problem in ``error``;
-an unreadable object store is retried. The SC-38 injection scan and quarantine come next in P4;
-until then ``injection_verdict`` is null and nothing reads chunks into agent context.
+an unreadable object store is retried.
 """
 
 from __future__ import annotations
@@ -26,6 +31,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
@@ -45,6 +51,7 @@ from aifp.jobs import queue
 from aifp.jobs.queue import Job
 from aifp.jobs.worker import Handler, JobContext, PermanentJobError
 from aifp.llm.tokens import DEFAULT_HEURISTIC
+from aifp.security.injection_scan import ScanResult, patterns_sha256, redact, scan_text
 
 log = get_logger(__name__)
 
@@ -98,24 +105,54 @@ async def _read(store: ObjectStore, key: str) -> bytes:
     return b"".join(parts)
 
 
-def _segment(media_type: str, extension: str | None, data: bytes) -> tuple[list[Chunk], int]:
+@dataclass(frozen=True, slots=True)
+class _Scanned:
+    chunk: Chunk
+    content: str  # after redaction
+    redactions: int
+    scan: ScanResult
+
+
+def _segment(media_type: str, extension: str | None, data: bytes) -> tuple[list[_Scanned], int]:
+    """Extract, redact and scan (CPU work, run in a thread)."""
     try:
         content = data.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise _UnusableError("not_text", "the document is not valid UTF-8 text") from exc
-    return extract(media_type, extension, content), len(content)
+    scanned = []
+    for chunk in extract(media_type, extension, content):
+        clean, redactions, _ = redact(chunk.content)
+        scan = scan_text(clean, source_kind="document", all_code=chunk.kind == "code")
+        scanned.append(_Scanned(chunk, clean, redactions, scan))
+    return scanned, len(content)
+
+
+def _summary(chunks: list[_Scanned], at: datetime) -> dict[str, Any]:
+    verdicts = [c.scan.verdict for c in chunks]
+    worst = (
+        "critical" if "critical" in verdicts else ("warning" if "warning" in verdicts else "clean")
+    )
+    return {
+        "verdict": worst,
+        "critical_chunks": verdicts.count("critical"),
+        "warning_chunks": verdicts.count("warning"),
+        "redactions": sum(c.redactions for c in chunks),
+        "patterns_sha256": patterns_sha256(),
+        "scanned_at": at.isoformat(),
+    }
 
 
 async def _store_chunks(
-    session: AsyncSession, document: ProjectDocument, chunks: list[Chunk]
+    session: AsyncSession, document: ProjectDocument, chunks: list[_Scanned]
 ) -> int:
     await session.execute(
         text("DELETE FROM document_chunks WHERE document_id = :d"), {"d": document.id}
     )
     rows = []
     tokens = 0
-    for ordinal, chunk in enumerate(chunks):
-        count = DEFAULT_HEURISTIC.text_tokens(len(chunk.content))
+    for ordinal, item in enumerate(chunks):
+        chunk = item.chunk
+        count = DEFAULT_HEURISTIC.text_tokens(len(item.content))
         tokens += count
         rows.append(
             {
@@ -126,19 +163,25 @@ async def _store_chunks(
                 "ordinal": ordinal,
                 "kind": chunk.kind,
                 "path": list(chunk.heading_path),
-                "content": chunk.content,
+                "content": item.content,
                 "tokens": count,
-                "sha": hashlib.sha256(chunk.content.encode("utf-8")).digest(),
+                "sha": hashlib.sha256(item.content.encode("utf-8")).digest(),
                 "metadata": json.dumps(chunk.metadata),
+                "verdict": item.scan.verdict,
+                "findings": json.dumps([f.as_json() for f in item.scan.findings]),
+                "redactions": item.redactions,
+                "quarantined": item.scan.verdict == "critical",
             }
         )
     if rows:
         await session.execute(
             text(
                 "INSERT INTO document_chunks (id, organization_id, project_id, document_id, "
-                "ordinal, kind, heading_path, content, content_tokens, content_sha256, metadata) "
+                "ordinal, kind, heading_path, content, content_tokens, content_sha256, metadata, "
+                "scan_verdict, scan_findings, redactions_count, quarantined) "
                 "VALUES (:id, :o, :p, :d, :ordinal, :kind, :path, :content, :tokens, :sha, "
-                "CAST(:metadata AS jsonb))"
+                "CAST(:metadata AS jsonb), :verdict, CAST(:findings AS jsonb), :redactions, "
+                ":quarantined)"
             ),
             rows,
         )
@@ -171,7 +214,7 @@ async def ingest(
             }
             document.ingested_at = now
             await _set_status(session, document, "ingested")
-            await _ingested_event(session, document, 0, 0)
+            await _ingested_event(session, document, 0, 0, None)
             return "ingested"
         if not can_extract(media_type):
             document.metadata_ = {
@@ -186,7 +229,7 @@ async def ingest(
         await _set_status(session, document, "extracting")
 
     problem: dict[str, Any] | None = None
-    chunks: list[Chunk] = []
+    chunks: list[_Scanned] = []
     chars = 0
     try:
         data = await _read(store, key)
@@ -204,15 +247,18 @@ async def ingest(
             await _set_status(session, document, "failed", problem)
             return "failed"
         tokens = await _store_chunks(session, document, chunks)
+        summary = _summary(chunks, now)
         document.char_count = chars
         document.token_count = tokens
         document.ingested_at = now
+        document.injection_scan = summary
+        document.quarantined_chunks = summary["critical_chunks"]
         document.metadata_ = {
             **(document.metadata_ or {}),
             "ingestion": {"status": "ingested", "chunks": len(chunks), "at": now.isoformat()},
         }
         await _set_status(session, document, "ingested")
-        await _ingested_event(session, document, len(chunks), tokens)
+        await _ingested_event(session, document, len(chunks), tokens, summary["verdict"])
         await queue.enqueue(
             session,
             job_type=CLASSIFY_JOB,
@@ -225,7 +271,7 @@ async def ingest(
 
 
 async def _ingested_event(
-    session: AsyncSession, document: ProjectDocument, chunks: int, tokens: int
+    session: AsyncSession, document: ProjectDocument, chunks: int, tokens: int, verdict: str | None
 ) -> None:
     await emit(
         session,
@@ -237,7 +283,7 @@ async def _ingested_event(
             "chunks": chunks,
             "token_count": tokens,
             "page_count": document.page_count,
-            "injection_verdict": None,  # the SC-38 scan is not built yet
+            "injection_verdict": verdict,  # None for a duplicate: its original was scanned
         },
     )
 
