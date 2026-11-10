@@ -22,7 +22,9 @@ upload by :mod:`aifp.documents.service`.
    with the counts and the document's ``injection_scan`` summary. Re-running is idempotent.
 7. Events (13 §4): ``document.status_changed`` per transition and ``document.ingested`` with
    the document's ``injection_verdict`` (its worst chunk).
-8. A ``classify_document`` job is queued for the document's kind (14 §6.1 step 2).
+8. A ``classify_document`` job is queued for the document's kind (14 §6.1 step 2), and, for
+   documents with OpenAPI operations or schema entities, an
+   ``extract_structured_requirements`` job (14 §6.1 step 3).
 
 Failures the bytes cause (too large, undecodable) set ``failed`` with a problem in ``error``;
 an unreadable object store is retried.
@@ -60,6 +62,9 @@ from aifp.security.injection_scan import ScanResult, patterns_sha256, redact, sc
 log = get_logger(__name__)
 
 INGEST_JOB = "ingest_document"
+# Handled by aifp.requirements.structured (a sibling layer, so only its job type is known here).
+STRUCTURED_REQUIREMENTS_JOB = "extract_structured_requirements"
+STRUCTURED_KINDS = frozenset({"api_operation", "schema_entity"})
 MAX_TEXT_BYTES = 5 * 1024 * 1024
 MAX_BINARY_BYTES = 50 * 1024 * 1024  # the upload limit for documents (09 SC-24)
 READ_STEP = 1024 * 1024
@@ -317,6 +322,16 @@ async def ingest(
             dedupe_key=str(document_id),
             payload={"document_id": str(document_id)},
         )
+        if any(c.chunk.kind in STRUCTURED_KINDS for c in chunks):
+            # OpenAPI operations and schema entities become requirements without a model.
+            await queue.enqueue(
+                session,
+                job_type=STRUCTURED_REQUIREMENTS_JOB,
+                queue="ingestion",
+                organization_id=org_id,
+                dedupe_key=str(document_id),
+                payload={"document_id": str(document_id)},
+            )
     return "ingested"
 
 

@@ -7247,6 +7247,56 @@
         "title": "SkipIn",
         "type": "object"
       },
+      "SpecOut": {
+        "properties": {
+          "ambiguities": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Ambiguities",
+            "type": "array"
+          },
+          "conflicts": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Conflicts",
+            "type": "array"
+          },
+          "markdown": {
+            "title": "Markdown",
+            "type": "string"
+          },
+          "requirements_count": {
+            "title": "Requirements Count",
+            "type": "integer"
+          },
+          "sources": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Sources",
+            "type": "array"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "markdown",
+          "version",
+          "requirements_count",
+          "conflicts",
+          "ambiguities",
+          "sources"
+        ],
+        "title": "SpecOut",
+        "type": "object"
+      },
       "TaskDetailOut": {
         "properties": {
           "attempt_count": {
@@ -8145,6 +8195,31 @@
         ],
         "title": "TokenScope",
         "type": "string"
+      },
+      "TraceabilityOut": {
+        "properties": {
+          "rows": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Rows",
+            "type": "array"
+          },
+          "totals": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Totals",
+            "type": "object"
+          }
+        },
+        "required": [
+          "rows",
+          "totals"
+        ],
+        "title": "TraceabilityOut",
+        "type": "object"
       },
       "TrendPointOut": {
         "properties": {
@@ -14014,6 +14089,49 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/spec": {
+      "get": {
+        "operationId": "get_spec_api_v1_projects__project_id__spec_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpecOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Spec",
+        "tags": [
+          "requirements"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/tasks": {
       "get": {
         "operationId": "list_tasks_api_v1_projects__project_id__tasks_get",
@@ -14527,6 +14645,64 @@
         "summary": "Skip Task",
         "tags": [
           "runs"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/traceability": {
+      "get": {
+        "operationId": "get_traceability_api_v1_projects__project_id__traceability_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "format",
+            "required": false,
+            "schema": {
+              "default": "json",
+              "enum": [
+                "json",
+                "csv"
+              ],
+              "title": "Format",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TraceabilityOut"
+                }
+              },
+              "text/csv": {}
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Traceability",
+        "tags": [
+          "requirements"
         ]
       }
     },

@@ -610,6 +610,13 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - `aifp/requirements/service.py`: stable keys per kind, creation by agents and users, traceability links, filters, user edits with versions and audit, and conflict resolution;
     - the `/requirements` list, detail, create and edit routes; `openapi.json` is regenerated (additive).
   - **Not in this slice:** extraction of requirements from documents (the analyst), the unified spec and its `/spec` route, `/traceability`, the architecture routes, and `impl_status` from gate evidence (08 §B4).
+- **Status, slice 6 of P4, "structured requirements, `/spec` and `/traceability`" (E4.2, 14 §6.1 step 3, 13 §2.14):**
+  - **Done:**
+    - the `extract_structured_requirements` job, queued by ingestion for documents with OpenAPI operations or schema entities: one requirement per operation (linked to its endpoint) and per entity, each citing its chunk. It is idempotent, adds only a source link when the endpoint or entity already has a requirement, and never uses a quarantined chunk;
+    - `GET /spec`: the specification as Markdown with conflicts, ambiguities and sources;
+    - `GET /traceability`: the matrix with coverage totals, also as CSV;
+    - `openapi.json` is regenerated (additive).
+  - **Not in this slice:** requirements from prose (the model-driven analyst), conflict and duplicate detection across documents, document precedence, and writing the specification into project memory for `context.get_spec`.
 
 ---
 

@@ -1,8 +1,9 @@
 """/api/v1/projects/{project_id}/requirements (13 §2.14): the unified specification as rows.
 
 Served: list (filters and paging by key), detail (children, links), manual create and user
-edits. ``impl_status`` is read-only: the final validation computes it (08 §B4). ``/spec``,
-``/traceability`` and the architecture routes arrive with the analyst and architect outputs.
+edits, plus ``/spec`` (the specification as Markdown with conflicts, ambiguities and sources)
+and ``/traceability`` (the matrix, also as CSV). ``impl_status`` is read-only: the final
+validation computes it (08 §B4). The architecture routes arrive with the architect's output.
 """
 
 from __future__ import annotations
@@ -10,7 +11,7 @@ from __future__ import annotations
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Query, status
+from fastapi import APIRouter, Query, Response, status
 from pydantic import Field
 
 from aifp.api.deps import DbDep, MetaDep, PrincipalDep
@@ -19,9 +20,10 @@ from aifp.core.db import tenant_transaction
 from aifp.core.errors import field_error
 from aifp.core.pagination import DEFAULT_LIMIT, MAX_LIMIT
 from aifp.projects import service as projects
-from aifp.requirements import service
+from aifp.requirements import service, views
 
 router = APIRouter(prefix="/projects/{project_id}/requirements", tags=["requirements"])
+views_router = APIRouter(prefix="/projects/{project_id}", tags=["requirements"])
 
 Kind = Literal["functional", "non_functional", "constraint", "user_story", "acceptance_criterion"]
 Priority = Literal["must", "should", "could", "wont"]
@@ -179,3 +181,47 @@ async def update_requirement(
             meta=meta,
         )
         return RequirementOut.model_validate(updated)
+
+
+class SpecOut(ResponseModel):
+    markdown: str
+    version: int
+    requirements_count: int
+    conflicts: list[dict[str, Any]]
+    ambiguities: list[dict[str, Any]]
+    sources: list[dict[str, Any]]
+
+
+class TraceabilityOut(ResponseModel):
+    rows: list[dict[str, Any]]
+    totals: dict[str, int]
+
+
+@views_router.get("/spec", response_model=SpecOut)
+async def get_spec(project_id: UUID, db: DbDep, principal: PrincipalDep) -> SpecOut:
+    async with tenant_transaction(db, user_id=principal.user_id):
+        access = await projects.load_access(db, user_id=principal.user_id, project_id=project_id)
+        return SpecOut(**await views.spec(db, access))
+
+
+@views_router.get(
+    "/traceability",
+    response_model=TraceabilityOut,
+    responses={200: {"content": {"text/csv": {}}}},
+)
+async def get_traceability(
+    project_id: UUID,
+    db: DbDep,
+    principal: PrincipalDep,
+    format: Annotated[Literal["json", "csv"], Query()] = "json",
+) -> Any:
+    async with tenant_transaction(db, user_id=principal.user_id):
+        access = await projects.load_access(db, user_id=principal.user_id, project_id=project_id)
+        matrix = await views.traceability(db, access)
+    if format == "csv":
+        return Response(
+            views.to_csv(matrix),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="traceability.csv"'},
+        )
+    return TraceabilityOut(**matrix)

@@ -694,7 +694,9 @@ All decisions are audit-logged and emit `approval.decided` / `question.answered`
 | GET | `/projects/{project_id}/modules` | proj:viewer | Modules with paths, owner role, status |
 
 Implementation notes (P4 slice 5):
-- **Served:** the four `/requirements` routes. `/spec`, `/traceability`, `/architecture*` and `/modules` arrive with the analyst and architect outputs.
+- **Served:** the four `/requirements` routes and, since slice 6, `/spec` and `/traceability`. `/architecture*` and `/modules` arrive with the architect's output.
+- **`/spec`:** `markdown` groups the requirements by kind, with children under their parents; rejected, duplicate and superseded requirements are left out. `version` is the sum of the requirements' versions, so it grows with every addition and edit. `conflicts` lists each open conflict group, `ambiguities` the requirements with notes, `sources` the documents requirements were derived from.
+- **`/traceability`:** `rows` carry `sources`, `tasks`, `files`, `endpoints`, `tests` and `gates` per requirement. `totals` count requirements with an implementation link (task or file), with a verification link (test or gate), and with `impl_status = implemented`. `?format=csv` downloads the same rows; cells that start with `=`, `+`, `-` or `@` are prefixed with `'` (spreadsheet formula injection).
 - **Keys:** `REQ-0001` (functional, non-functional, constraint), `US-0001` (user story), `AC-0003.2` (the second criterion of `US-0003` or `REQ-0003`; `AC-0001` without a parent). A criterion cannot have children (`422`).
 - **List:** ordered by key; `cursor` is the last key of the previous page. `kind`, `req_status`, `impl_status` and `priority` may repeat.
 - **Detail:** the requirement with `children` and `links` (`relation`, `target_kind`, `target_id` or `target_ref`, `confidence`, `created_by`).
