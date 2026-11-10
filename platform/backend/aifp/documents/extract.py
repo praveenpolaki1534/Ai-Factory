@@ -14,8 +14,9 @@ where each piece came from (``metadata.lines``), so requirements can cite their 
 - **Source files:** ``code`` chunks. **Anything else that is text:** ``text`` paragraphs.
 
 Chunks hold at most :data:`MAX_CHARS` characters; larger blocks are split at line boundaries.
-Binary formats (PDF, DOCX, XLSX, images) need extractors that arrive later in P4;
-:func:`can_extract` says whether a document is handled here. Pure functions, no I/O.
+PDF, DOCX and XLSX are handled by :mod:`aifp.documents.binary`, in a separate process; images
+need vision and are not built. :func:`can_extract` says whether a document is text handled
+here. Pure functions, no I/O.
 """
 
 from __future__ import annotations
@@ -53,6 +54,7 @@ class Chunk:
     content: str
     heading_path: tuple[str, ...] = ()
     metadata: dict[str, Any] = field(default_factory=dict)
+    page: int | None = None  # paged formats (PDF)
 
 
 def can_extract(media_type: str) -> bool:

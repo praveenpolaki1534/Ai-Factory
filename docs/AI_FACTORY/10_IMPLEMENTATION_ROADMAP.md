@@ -597,6 +597,13 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - `openapi.json` is regenerated for the frontend session.
   - **Result:** the requirements analyst can read what the user uploaded, and a person decides about anything the scan held back.
   - **Not in this slice:** PDF, DOCX, XLSX and image extraction, and images through vision.
+- **Status, slice 4 of P4, "PDF, DOCX and XLSX extraction" (E4.1):**
+  - **Done:**
+    - new backend dependencies: `pypdf`, `python-docx` and `openpyxl`;
+    - `aifp/documents/binary.py` extracts PDFs page by page, DOCX bodies with their heading structure and tables, and XLSX sheets as row groups;
+    - the parsers run in a separate child process with a 120 s limit and a minimal environment, so a hostile file cannot hang or crash the worker. Corrupt, password-protected and too-slow files fail with a reason and can be reprocessed;
+    - chunks carry their page (`page_from`/`page_to`), and the document its `page_count`. The scan and redaction of slice 2 apply unchanged.
+  - **Not in this slice:** `pdfplumber` table extraction, OCR for scanned PDFs (they ingest with `note: no_text`), images through vision, legacy `.doc`/`.xls`, and classification from extracted text (the classifier still reads only text files).
 
 ---
 

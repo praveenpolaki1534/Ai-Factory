@@ -12,8 +12,11 @@ dependencies = [
     "boto3>=1.43.123",
     "cryptography>=50.0.2",
     "fastapi>=0.162.0",
+    "openpyxl>=3.1",
     "pydantic>=2.14.2",
     "pydantic-settings>=2.16.2",
+    "pypdf>=5",
+    "python-docx>=1.1",
     "python-multipart>=0.0.33",
     "pyyaml>=6.0.3",
     "sqlalchemy[asyncio]>=2.1.8",
@@ -154,4 +157,9 @@ forbidden_modules = ["fastapi", "starlette", "uvicorn"]
 [[tool.mypy.overrides]]
 # asyncpg ships no type information; it is used directly only for LISTEN (aifp.events.broker).
 module = ["asyncpg", "asyncpg.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# openpyxl ships no type information; it is used only in the document extractor's child process.
+module = ["openpyxl", "openpyxl.*"]
 ignore_missing_imports = true

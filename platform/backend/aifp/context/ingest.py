@@ -6,10 +6,12 @@ upload by :mod:`aifp.documents.service`.
 1. Load the document in a tenant transaction. Missing, deleted or already ``ingested``: done.
 2. **Duplicates:** a document the upload marked ``duplicate_of_id`` is ``ingested`` without
    chunks; its original carries them (exact-duplicate detection, 14 §6.1).
-3. **Formats without an extractor yet** (PDF, DOCX, XLSX, images, archives): the document stays
-   ``uploaded`` with ``metadata.ingestion = {status: "skipped", reason: "needs_extractor"}``.
-4. ``extracting``: read the bytes (at most :data:`MAX_TEXT_BYTES`), decode, and segment
-   (:mod:`aifp.documents.extract`) in a thread.
+3. **Formats without an extractor** (images, archives, legacy Office files): the document
+   stays ``uploaded`` with ``metadata.ingestion = {status: "skipped", reason:
+   "needs_extractor"}``.
+4. ``extracting``: text documents are read (at most :data:`MAX_TEXT_BYTES`), decoded and
+   segmented (:mod:`aifp.documents.extract`) in a thread. PDF, DOCX and XLSX go to a separate,
+   time-limited process (:mod:`aifp.documents.binary`); the page count is recorded.
 5. **Scan** (09 SC-38), per chunk and in the same thread: credentials are replaced by
    ``«redacted:<rule>»`` (the stored content is the redacted text), then the injection rules
    run. A ``critical`` chunk is **quarantined**: stored and shown to maintainers, never given
@@ -44,6 +46,8 @@ from aifp.core.db import tenant_transaction
 from aifp.core.ids import uuid7
 from aifp.core.logging import get_logger
 from aifp.core.objectstore import ObjectStore, ObjectStoreError
+from aifp.documents import binary
+from aifp.documents.binary import BinaryExtractError
 from aifp.documents.extract import Chunk, can_extract, extract
 from aifp.documents.models import ProjectDocument
 from aifp.events.service import emit
@@ -57,6 +61,7 @@ log = get_logger(__name__)
 
 INGEST_JOB = "ingest_document"
 MAX_TEXT_BYTES = 5 * 1024 * 1024
+MAX_BINARY_BYTES = 50 * 1024 * 1024  # the upload limit for documents (09 SC-24)
 READ_STEP = 1024 * 1024
 
 
@@ -88,11 +93,11 @@ async def _set_status(
     )
 
 
-async def _read(store: ObjectStore, key: str) -> bytes:
+async def _read(store: ObjectStore, key: str, limit: int = MAX_TEXT_BYTES) -> bytes:
     data, total = await store.read_range(key, 0, READ_STEP)
-    if total > MAX_TEXT_BYTES:
+    if total > limit:
         raise _UnusableError(
-            "too_large", f"text documents over {MAX_TEXT_BYTES // (1024 * 1024)} MiB are not read"
+            "too_large", f"documents of this type over {limit // (1024 * 1024)} MiB are not read"
         )
     parts = [data]
     read = len(data)
@@ -119,12 +124,16 @@ def _segment(media_type: str, extension: str | None, data: bytes) -> tuple[list[
         content = data.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise _UnusableError("not_text", "the document is not valid UTF-8 text") from exc
+    return _scan(extract(media_type, extension, content)), len(content)
+
+
+def _scan(chunks: list[Chunk]) -> list[_Scanned]:
     scanned = []
-    for chunk in extract(media_type, extension, content):
+    for chunk in chunks:
         clean, redactions, _ = redact(chunk.content)
         scan = scan_text(clean, source_kind="document", all_code=chunk.kind == "code")
         scanned.append(_Scanned(chunk, clean, redactions, scan))
-    return scanned, len(content)
+    return scanned
 
 
 def _summary(chunks: list[_Scanned], at: datetime) -> dict[str, Any]:
@@ -177,6 +186,7 @@ async def _store_chunks(
                 "ordinal": ordinal,
                 "kind": chunk.kind,
                 "path": list(chunk.heading_path),
+                "page": chunk.page,
                 "content": item.content,
                 "tokens": count,
                 "sha": sha,
@@ -194,10 +204,12 @@ async def _store_chunks(
         await session.execute(
             text(
                 "INSERT INTO document_chunks (id, organization_id, project_id, document_id, "
-                "ordinal, kind, heading_path, content, content_tokens, content_sha256, metadata, "
+                "ordinal, kind, heading_path, page_from, page_to, content, content_tokens, "
+                "content_sha256, metadata, "
                 "scan_verdict, scan_findings, redactions_count, quarantined, released_by, "
                 "released_at, release_note) "
-                "VALUES (:id, :o, :p, :d, :ordinal, :kind, :path, :content, :tokens, :sha, "
+                "VALUES (:id, :o, :p, :d, :ordinal, :kind, :path, :page, :page, :content, "
+                ":tokens, :sha, "
                 "CAST(:metadata AS jsonb), :verdict, CAST(:findings AS jsonb), :redactions, "
                 ":quarantined, :released_by, :released_at, :release_note)"
             ),
@@ -234,7 +246,7 @@ async def ingest(
             await _set_status(session, document, "ingested")
             await _ingested_event(session, document, 0, 0, None)
             return "ingested"
-        if not can_extract(media_type):
+        if not can_extract(media_type) and not binary.can_extract(media_type):
             document.metadata_ = {
                 **(document.metadata_ or {}),
                 "ingestion": {
@@ -249,10 +261,22 @@ async def ingest(
     problem: dict[str, Any] | None = None
     chunks: list[_Scanned] = []
     chars = 0
+    pages: int | None = None
+    truncated: str | None = None
     try:
-        data = await _read(store, key)
-        chunks, chars = await asyncio.to_thread(_segment, media_type, extension, data)
-    except _UnusableError as exc:
+        if binary.can_extract(media_type):
+            data = await _read(store, key, MAX_BINARY_BYTES)
+            extracted = await binary.extract_isolated(media_type, data)
+            chunks = await asyncio.to_thread(_scan, extracted.chunks)
+            chars, pages, truncated = (
+                extracted.char_count,
+                extracted.page_count,
+                extracted.truncated,
+            )
+        else:
+            data = await _read(store, key)
+            chunks, chars = await asyncio.to_thread(_segment, media_type, extension, data)
+    except (_UnusableError, BinaryExtractError) as exc:
         problem = {"code": exc.code, "detail": exc.detail}
     except ObjectStoreError as exc:
         raise RuntimeError("document bytes are not readable yet") from exc  # retried
@@ -267,13 +291,21 @@ async def ingest(
         tokens, quarantined = await _store_chunks(session, document, chunks)
         summary = _summary(chunks, now)
         document.char_count = chars
+        document.page_count = pages
         document.token_count = tokens
         document.ingested_at = now
         document.injection_scan = summary
         document.quarantined_chunks = quarantined  # critical chunks nobody released
         document.metadata_ = {
             **(document.metadata_ or {}),
-            "ingestion": {"status": "ingested", "chunks": len(chunks), "at": now.isoformat()},
+            "ingestion": {
+                "status": "ingested",
+                "chunks": len(chunks),
+                "at": now.isoformat(),
+                **({"truncated": truncated} if truncated else {}),
+                # A PDF without a text layer (a scan) has pages but nothing to read.
+                **({"note": "no_text"} if not chunks else {}),
+            },
         }
         await _set_status(session, document, "ingested")
         await _ingested_event(session, document, len(chunks), tokens, summary["verdict"])
