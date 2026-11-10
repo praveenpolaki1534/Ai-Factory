@@ -27,7 +27,11 @@ def table() -> list[dict[str, Any]]:
         msg = f"cannot load {SCANNER}"
         raise RuntimeError(msg)
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    previous, sys.dont_write_bytecode = sys.dont_write_bytecode, True  # no __pycache__ in skills/
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = previous
     return [
         {
             "pattern": regex.pattern,
