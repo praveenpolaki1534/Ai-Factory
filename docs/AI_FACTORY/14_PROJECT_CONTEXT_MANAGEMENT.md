@@ -116,7 +116,7 @@ Input: every ingested `project_documents` row (PRD, SRS, BRD, specs, OpenAPI, DB
 
 | Step | What happens | Model use |
 |---|---|---|
-| 1. Segment | Chunks with structure: section path, page, table/row, OpenAPI operation, DB table (done at ingestion, 03 §8.1) | None |
+| 1. Segment | Chunks with structure: section path, page, table/row, OpenAPI operation, DB table (done at ingestion, 03 §8.1). Built for text formats in P4 slice 1 (`aifp/documents/extract.py`); PDF, DOCX, XLSX and images follow | None |
 | 2. Classify | Document role: `prd`, `srs`, `brd`, `tech_spec`, `api_spec`, `db_schema`, `ui_reference`, `reference`, `prompt` | t1 `classify_input` |
 | 3. Extract | Candidate requirements per document with `source_ref` (document, chunk, page/section), `kind` (functional, non_functional, constraint, api, data, ui), priority, actors, acceptance criteria. Structured parsers handle OpenAPI and SQL/DDL; LLM extraction handles prose | t2 `extract_requirements`; deterministic for OpenAPI/DDL |
 | 4. Normalize | Canonical statement; referenced entities resolved against the `glossary`; endpoints as `METHOD /path`; data fields as `Entity.field: type` | Deterministic + glossary |

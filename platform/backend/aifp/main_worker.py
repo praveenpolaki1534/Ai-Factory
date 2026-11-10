@@ -7,7 +7,7 @@ Registered handlers (05 §4.9): ``run_orchestrate`` (P3, one per active run), ``
 ``index_codebase`` (P3, the code index after merges, 14 §7), and, only when
 ``AIFP_MASTER_KEY`` is set (they unseal provider keys):
 ``credential_test`` (P1 E1.7) and ``classify_document`` (P2, through the LLM gateway).
-``ingest_document`` extraction arrives in P4, so those jobs stay queued. The worker also runs
+``ingest_document`` (P4) extracts text documents into chunks. The worker also runs
 platform maintenance: reaping expired job leases, keeping ``run_events`` partitions two months
 ahead (05 §6), releasing budget reservations left by crashed model calls (07 §7.4), rolling
 ``model_usage`` up into ``token_usage`` (07 §11.1), and expiring approvals nobody decided
@@ -30,6 +30,7 @@ from aifp.agents import triage as agent_triage
 from aifp.agents.playbooks import PlaybookLoader
 from aifp.analytics.rollup import rollup_token_usage
 from aifp.context import classify
+from aifp.context import ingest as document_ingest
 from aifp.core.db import create_engine, create_sessionmaker
 from aifp.core.logging import configure_logging, get_logger
 from aifp.core.objectstore import create_object_store
@@ -77,6 +78,7 @@ HANDLERS: dict[str, Handler] = {
     **orchestrator_jobs.HANDLERS,
     **orchestrator_checkpoints.HANDLERS,
     **indexing_jobs.HANDLERS,  # index_codebase (14 §7)
+    **document_ingest.HANDLERS,  # ingest_document (03 §8.1)
 }
 # Handlers that unseal credentials: registered only when the worker holds a KEK private key, so
 # a worker without one leaves those jobs queued for a worker that has it.
