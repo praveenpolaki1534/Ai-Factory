@@ -685,7 +685,16 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - the FastAPI adapter keeps the suites in `tests/api` and `tests/integration`, and the unit suite no longer runs them.
     - the `testing`, `backend_dev` and `database` playbooks tell agents what these gates expect: the suite directories, `APP_BASE_URL`, `DATABASE_URL`, `/health`, requirement markers and reversible Alembic migrations.
   - **Verified** on the local backend and, for `api_tests`, in a real container through the live runner.
-  - **Not in this slice:** `frontend_start` and `build` (they need the Node adapter), `code_review`, `security`, `runtime`, `e2e_tests` and `regression_tests`.
+  - **Not in this slice:** `frontend_start` and `build` (slice 17), `code_review`, `security`, `runtime`, `e2e_tests` and `regression_tests`.
+- **Status, slice 17 of P4, "the React/Vite adapter and the frontend gates" (E4.4, E4.6):**
+  - **Done:**
+    - the `react-vite-ts` adapter, and detection of a frontend at the root or in `frontend/`, `web/`, `client/`, `ui/`;
+    - one sandbox per work directory and image, so backend and frontend commands run in their own images;
+    - `install` and `compile` per stack; the `frontend_start` and `build` gates;
+    - on Windows the local development backend ends a service's whole process tree, so a dev server started through `npm` does not stay behind.
+  - **Verified** on the local backend and in a real `node22` container, with a frontend whose scripts are plain Node programs.
+  - **Not verified:** a real Vite project (`npm ci` through the egress proxy, `tsc`, `vitest`).
+  - **Not in this slice:** a backend in a subdirectory, Next.js/Express/NestJS adapters, the frontend playbook's conventions, and `e2e_tests`.
 
 ---
 

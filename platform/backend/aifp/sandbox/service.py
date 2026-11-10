@@ -188,6 +188,7 @@ class SandboxService:
         cwd: str = ".",
         agent_execution_id: UUID | None = None,
         egress: str | None = None,
+        image: str | None = None,
     ) -> tuple[UUID, ExecResult]:
         exec_id = await self.record_start(
             ref,
@@ -200,7 +201,7 @@ class SandboxService:
             agent_execution_id=agent_execution_id,
         )
         result = await self.client.exec(
-            ref.workdir, argv, cwd=cwd, env=env, timeout_s=timeout_s, egress=egress
+            ref.workdir, argv, cwd=cwd, env=env, timeout_s=timeout_s, egress=egress, image=image
         )
         await self.record_end(ref, exec_id, result)
         return exec_id, result

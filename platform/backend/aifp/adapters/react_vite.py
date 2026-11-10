@@ -1,0 +1,77 @@
+"""React + Vite + TypeScript adapter (08 §E3, 10 E4.4): the frontend of a generated app.
+
+- detect: a ``package.json`` whose dependencies include both ``react`` and ``vite``;
+- install: ``npm ci`` (only in an isolated sandbox with the egress proxy, profile ``npm``);
+- compile: ``tsc --noEmit``; build: ``npm run build``;
+- tests: ``vitest run`` with a JUnit report;
+- dev server: ``npm run dev`` on 127.0.0.1 with a strict port; the start probe is ``GET /``.
+
+``npx --no-install`` keeps a missing tool a clear failure instead of a download: a sandbox has
+no network outside the install gate. The frontend has no database and no migrations.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from aifp.adapters.base import Migration, SuiteKind, TestCommand
+
+MAX_MANIFEST_BYTES = 1024 * 1024
+
+
+class ReactViteAdapter:
+    key = "react-vite-ts"
+    kind = "frontend"
+    image = "node22"
+    health_path = "/"
+    exec_commands = frozenset({"node", "npm", "npx"})
+    egress_profile = "npm"
+
+    def detect(self, root: Path) -> bool:
+        manifest = root / "package.json"
+        try:
+            if not manifest.is_file() or manifest.stat().st_size > MAX_MANIFEST_BYTES:
+                return False
+            data = json.loads(manifest.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        if not isinstance(data, dict):
+            return False
+        names: set[str] = set()
+        for section in ("dependencies", "devDependencies"):
+            packages = data.get(section)
+            if isinstance(packages, dict):
+                names.update(str(name) for name in packages)
+        return {"react", "vite"} <= names
+
+    def install_cmd(self) -> list[str] | None:
+        return ["npm", "ci", "--no-audit", "--no-fund"]
+
+    def compile_cmd(self) -> list[str]:
+        return ["npx", "--no-install", "tsc", "--noEmit", "-p", "."]
+
+    def build_cmd(self) -> list[str] | None:
+        return ["npm", "run", "build"]
+
+    def test_cmd(self, report_path: Path, scope: SuiteKind = "unit") -> TestCommand:
+        argv = [
+            "npx", "--no-install", "vitest", "run",
+            "--reporter=junit", f"--outputFile={report_path.as_posix()}",
+        ]  # fmt: skip
+        return TestCommand(argv=argv, framework="vitest", suite_kind=scope)
+
+    def has_tests(self, root: Path, scope: SuiteKind) -> bool:
+        return scope in {"unit", "frontend"}
+
+    def dev_cmd(self, port: int) -> list[str]:
+        return [
+            "npm", "run", "dev", "--",
+            "--host", "127.0.0.1", "--port", str(port), "--strictPort",
+        ]  # fmt: skip
+
+    def migration(self, root: Path) -> Migration | None:
+        return None
+
+    def database_env(self, url: str) -> dict[str, str]:
+        return {}

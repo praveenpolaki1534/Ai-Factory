@@ -22,6 +22,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import shutil
+import subprocess
 import sys
 import time
 import urllib.error
@@ -84,9 +86,11 @@ class SandboxClient(Protocol):
         env: dict[str, str] | None = None,
         timeout_s: int = 900,
         egress: str | None = None,
+        image: str | None = None,
     ) -> ExecResult:
         """Run ``argv``. ``egress`` names a registry profile (``pypi``, ``npm``…) the command
-        may reach through the allowlisting proxy; backends without egress ignore it."""
+        may reach through the allowlisting proxy; backends without egress ignore it. ``image``
+        is the sandbox image key the command needs (the backend's default when None)."""
         ...
 
     async def start_service(
@@ -97,6 +101,8 @@ class SandboxClient(Protocol):
         *,
         port: int,
         env: dict[str, str] | None = None,
+        cwd: str = ".",
+        image: str | None = None,
     ) -> ServiceHandle: ...
 
     async def probe(self, handle: ServiceHandle, path: str) -> int | None:
@@ -139,7 +145,26 @@ def _env(workdir: Path, extra: dict[str, str] | None) -> dict[str, str]:
 def _argv(argv: list[str]) -> list[str]:
     if argv and argv[0] in {"python", "python3"}:
         return [sys.executable, *argv[1:]]
+    if argv and sys.platform == "win32":
+        # npm and npx are .cmd shims on Windows: only their resolved path can be started.
+        found = shutil.which(argv[0])
+        if found is not None:
+            return [found, *argv[1:]]
     return list(argv)
+
+
+def _kill_tree(process: asyncio.subprocess.Process) -> None:
+    """End a service and what it started. On Windows a shim (npm.cmd) is not the server, so
+    the whole tree is ended; elsewhere the process itself is."""
+    if sys.platform == "win32":
+        subprocess.run(  # noqa: S603 - fixed arguments, the pid of our own child
+            ["taskkill", "/PID", str(process.pid), "/T", "/F"],  # noqa: S607
+            capture_output=True,
+            check=False,
+            timeout=20,
+        )
+    with contextlib.suppress(ProcessLookupError):
+        process.kill()
 
 
 async def _read(stream: asyncio.StreamReader | None) -> tuple[bytes, int, bool]:
@@ -180,6 +205,7 @@ class LocalProcessSandbox:
         env: dict[str, str] | None = None,
         timeout_s: int = 900,
         egress: str | None = None,
+        image: str | None = None,
     ) -> ExecResult:
         directory = workdir if cwd in {"", "."} else resolve(workdir, cwd)
         started = time.perf_counter()
@@ -219,10 +245,13 @@ class LocalProcessSandbox:
         *,
         port: int,
         env: dict[str, str] | None = None,
+        cwd: str = ".",
+        image: str | None = None,
     ) -> ServiceHandle:
+        directory = workdir if cwd in {"", "."} else resolve(workdir, cwd)
         process = await asyncio.create_subprocess_exec(
             *_argv(argv),
-            cwd=str(workdir),
+            cwd=str(directory),
             env=_env(workdir, env),
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.PIPE,
@@ -244,8 +273,7 @@ class LocalProcessSandbox:
         if process is None:
             return ""
         if process.returncode is None:
-            with contextlib.suppress(ProcessLookupError):
-                process.kill()
+            await asyncio.to_thread(_kill_tree, process)
             await process.wait()
         stderr = await process.stderr.read() if process.stderr is not None else b""
         return stderr.decode("utf-8", "replace")

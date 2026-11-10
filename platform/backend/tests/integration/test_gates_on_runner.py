@@ -41,6 +41,7 @@ from tests.integration.test_budget_gateway import (  # noqa: F401 - fixtures use
     system_sessions,
 )
 from tests.integration.test_db_migration_gate import ENV, INI, MAKO
+from tests.integration.test_frontend_gates import FILES as WEB_FILES
 
 pytestmark = pytest.mark.docker
 RUNNER_DIR = Path(__file__).resolve().parents[3] / "sandbox-runner"
@@ -247,3 +248,95 @@ async def test_gates_run_in_a_container_with_postgres(world: World, runner: str)
     assert "aifp-db-" not in names
     tree = w.executor.workspace.run_worktree(w.org, w.project, 1)
     assert not list(tree.glob(".aifp-*"))
+
+
+NODE_IMAGE = "aifp/sbx-node22:latest"
+
+
+async def test_frontend_gates_run_in_the_node_image(world: World, runner: str) -> None:  # noqa: F811
+    """A frontend in ``frontend/`` next to a backend: its gates run in a second sandbox of the
+    Node image, in that directory, and both sandboxes are removed afterwards."""
+    docker = shutil.which("docker") or "docker"
+    if subprocess.run([docker, "image", "inspect", NODE_IMAGE], capture_output=True).returncode:  # noqa: ASYNC221
+        pytest.skip(f"needs the {NODE_IMAGE} image")
+    w = world
+    root = w.executor.workspace.root
+    client = RunnerSandbox(runner, key_id="worker", secret=SECRET, workspace_root=root)
+    w.executor.gates = GateRunner(
+        w.sessions, SandboxService(w.sessions, client), probe_timeout_s=90
+    )
+    await plan(
+        w,
+        task(
+            "app",
+            owned_paths=["app/**", "frontend/**"],
+            gates=["compile", "frontend_start", "build"],
+        ),
+    )
+    files = {"app/__init__.py": "", "app/main.py": "X = 1\n", **WEB_FILES}
+    w.provider.turns = [
+        [("fs.write_new", {"path": path, "content": content}) for path, content in files.items()],
+        report(sorted(files)),
+    ]
+    try:
+        outcome = await w.execute("app")
+    finally:
+        await client.aclose()
+    app = await w.task("app")
+    gates = await owner_sql(
+        w.owner_url,
+        "SELECT gate_type, status, result -> 'blockers' FROM quality_gate_results "
+        "ORDER BY created_at",
+    )
+    # `compile` runs for both stacks; the frontend's `tsc` is not installed here, so it fails
+    # and the frontend gates are held back: the prerequisite rule holds across stacks.
+    assert [(g[0], g[1]) for g in gates] == [
+        ("compile", "fail"),
+        ("frontend_start", "not_run"),
+        ("build", "not_run"),
+    ], gates
+    assert outcome is Outcome.FAILED, app.last_error
+    names = subprocess.run(  # noqa: ASYNC221
+        [docker, "ps", "--all", "--format", "{{.Names}}"], capture_output=True, check=True
+    ).stdout.decode()
+    assert "aifp-sbx-" not in names
+
+
+async def test_frontend_starts_and_builds_in_the_node_image(world: World, runner: str) -> None:  # noqa: F811
+    docker = shutil.which("docker") or "docker"
+    if subprocess.run([docker, "image", "inspect", NODE_IMAGE], capture_output=True).returncode:  # noqa: ASYNC221
+        pytest.skip(f"needs the {NODE_IMAGE} image")
+    w = world
+    root = w.executor.workspace.root
+    client = RunnerSandbox(runner, key_id="worker", secret=SECRET, workspace_root=root)
+    w.executor.gates = GateRunner(
+        w.sessions, SandboxService(w.sessions, client), probe_timeout_s=90
+    )
+    await plan(w, task("web", owned_paths=["frontend/**"], gates=["frontend_start", "build"]))
+    w.provider.turns = [
+        [
+            ("fs.write_new", {"path": path, "content": content})
+            for path, content in WEB_FILES.items()
+        ],
+        report(sorted(WEB_FILES)),
+    ]
+    try:
+        outcome = await w.execute("web")
+    finally:
+        await client.aclose()
+    web = await w.task("web")
+    assert outcome is Outcome.REPORTED, web.last_error
+    gates = await owner_sql(
+        w.owner_url,
+        "SELECT gate_type, status, result -> 'metrics' FROM quality_gate_results "
+        "ORDER BY created_at",
+    )
+    assert [(g[0], g[1]) for g in gates] == [("frontend_start", "pass"), ("build", "pass")]
+    assert gates[0][2] == {"probe": "/", "status_code": 200}
+    assert gates[1][2]["dist_files"] == 2
+    tree = w.executor.workspace.run_worktree(w.org, w.project, 1)
+    assert not (tree / "frontend" / "dist").exists()
+    names = subprocess.run(  # noqa: ASYNC221
+        [docker, "ps", "--all", "--format", "{{.Names}}"], capture_output=True, check=True
+    ).stdout.decode()
+    assert "aifp-sbx-" not in names

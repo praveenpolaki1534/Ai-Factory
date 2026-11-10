@@ -9,11 +9,12 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from aifp.adapters import detect
+from aifp.adapters import Stack, detect, exec_commands, frontend
 from aifp.adapters.base import parse_junit
 from aifp.adapters.fastapi import FastAPIAdapter
+from aifp.adapters.react_vite import ReactViteAdapter
 from aifp.core.settings import Environment, Settings
-from aifp.gates.runner import GateOutcome
+from aifp.gates.runner import GateOutcome, _measure, _merged
 from aifp.sandbox.client import LocalProcessSandbox, create_sandbox_client
 
 JUNIT = """<?xml version="1.0" encoding="utf-8"?>
@@ -139,3 +140,71 @@ def test_fastapi_suites_are_separate_directories(tmp_path: Path) -> None:
     (tmp_path / "tests" / "api").mkdir(parents=True)
     assert adapter.has_tests(tmp_path, "api")
     assert not adapter.has_tests(tmp_path, "integration")
+
+
+def test_react_vite_adapter_and_frontend_discovery(tmp_path: Path) -> None:
+    adapter = ReactViteAdapter()
+    assert (adapter.kind, adapter.image, adapter.egress_profile) == ("frontend", "node22", "npm")
+    assert frontend(tmp_path) is None
+    web = tmp_path / "frontend"
+    web.mkdir()
+    manifest = web / "package.json"
+    manifest.write_text('{"dependencies": {"react": "18"}}', encoding="utf-8")
+    assert not adapter.detect(web)  # React without Vite is another stack
+    manifest.write_text("not json", encoding="utf-8")
+    assert not adapter.detect(web)
+    manifest.write_text(
+        '{"dependencies": {"react": "18"}, "devDependencies": {"vite": "5"}}', encoding="utf-8"
+    )
+    assert adapter.detect(web)
+    found = frontend(tmp_path)
+    assert found is not None
+    assert (found.adapter.key, found.root, found.path(tmp_path)) == (
+        "react-vite-ts",
+        "frontend",
+        web,
+    )
+    assert detect(tmp_path) is None  # a frontend is never the backend
+    assert exec_commands(tmp_path) == {"node", "npm", "npx"}
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app" / "main.py").write_text("", encoding="utf-8")
+    assert exec_commands(tmp_path) >= {"python", "pytest", "npm"}
+    # A frontend-only project is the frontend at the root.
+    (tmp_path / "package.json").write_text(manifest.read_text(encoding="utf-8"), encoding="utf-8")
+    assert frontend(tmp_path) == Stack(found.adapter, ".")
+
+    assert adapter.install_cmd() == ["npm", "ci", "--no-audit", "--no-fund"]
+    assert adapter.compile_cmd() == ["npx", "--no-install", "tsc", "--noEmit", "-p", "."]
+    assert adapter.build_cmd() == ["npm", "run", "build"]
+    assert adapter.dev_cmd(5173)[-5:] == ["--host", "127.0.0.1", "--port", "5173", "--strictPort"]
+    tests = adapter.test_cmd(Path("r.xml"))
+    assert (tests.framework, tests.argv[-1]) == ("vitest", "--outputFile=r.xml")
+    assert adapter.migration(web) is None
+    assert adapter.database_env("postgresql://x") == {}
+    assert FastAPIAdapter().build_cmd() is None
+
+
+def test_a_gate_that_runs_per_stack_fails_when_one_fails(tmp_path: Path) -> None:
+    ok = GateOutcome("compile", "pass", command=["python"], duration_ms=10)
+    bad = GateOutcome(
+        "compile",
+        "fail",
+        blockers=[{"id": "compile-1"}],
+        command=["npx"],
+        exit_code=2,
+        duration_ms=5,
+    )
+    merged = _merged("compile", [ok, bad])
+    assert (merged.status, merged.command, merged.exit_code, merged.duration_ms) == (
+        "fail",
+        ["npx"],
+        2,
+        15,
+    )
+    assert merged.blockers == [{"id": "compile-1"}]
+    assert _merged("compile", [ok]) is ok
+    assert _merged("compile", []).status == "not_run"
+    assert _measure(tmp_path / "missing") == (0, 0)
+    (tmp_path / "a").mkdir()
+    (tmp_path / "a" / "x.js").write_text("12345", encoding="utf-8")
+    assert _measure(tmp_path) == (1, 5)

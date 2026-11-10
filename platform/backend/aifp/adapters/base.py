@@ -56,6 +56,8 @@ class Migration:
 
 class TechnologyAdapter(Protocol):
     key: str
+    kind: str  # "backend" or "frontend"
+    image: str  # the sandbox image key its commands run in (08 §C4)
     health_path: str
     exec_commands: frozenset[str]  # argv[0] allowlist for agent exec.* tools (09 SC-39)
     egress_profile: str  # the registry profile its install command needs (08 §C8)
@@ -65,6 +67,10 @@ class TechnologyAdapter(Protocol):
     def install_cmd(self) -> list[str] | None: ...
 
     def compile_cmd(self) -> list[str]: ...
+
+    def build_cmd(self) -> list[str] | None:
+        """The production build (08 §B2 ``build``); None when the stack has none."""
+        ...
 
     def test_cmd(self, report_path: Path, scope: SuiteKind = "unit") -> TestCommand: ...
 

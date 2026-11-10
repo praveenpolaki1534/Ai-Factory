@@ -4,7 +4,8 @@
 ``/v1`` API. It is the only **isolated** backend: commands run in a container with no network,
 no capabilities and a read-only root, so agents get ``exec.*`` on it.
 
-- One sandbox per work directory, created on first use (``POST /v1/sandboxes``, idempotent on
+- One sandbox per work directory and image, created on first use (``POST /v1/sandboxes``,
+  idempotent on
   the id) and destroyed by :meth:`release`. The runner mounts the same workspace volume the
   worker writes to; the client sends the directory relative to ``AIFP_WORKSPACE_ROOT``.
 - A command is started, then polled with long waits until it ends; past its timeout plus a
@@ -75,7 +76,7 @@ class RunnerSandbox:
         self._http = httpx.AsyncClient(
             base_url=self.url, transport=transport, timeout=httpx.Timeout(WAIT_S + 15, connect=5)
         )
-        self._sandboxes: dict[Path, UUID] = {}
+        self._sandboxes: dict[tuple[Path, str], UUID] = {}
         self._lock = asyncio.Lock()
 
     async def aclose(self) -> None:
@@ -117,9 +118,10 @@ class RunnerSandbox:
             msg = f"{workdir} is outside the workspace root"
             raise RuntimeError(msg) from exc
 
-    async def _sandbox(self, workdir: Path) -> UUID:
+    async def _sandbox(self, workdir: Path, image: str | None = None) -> UUID:
+        image = image or self.image
         async with self._lock:
-            known = self._sandboxes.get(workdir)
+            known = self._sandboxes.get((workdir, image))
             if known is not None:
                 return known
             relative = self._relative(workdir)
@@ -133,12 +135,12 @@ class RunnerSandbox:
                     "org_id": parts[0],
                     "project_id": parts[1],
                     "kind": "gate",
-                    "image": self.image,
+                    "image": image,
                     "workspace_path": relative,
                     "ttl_s": SANDBOX_TTL_S,
                 },
             )
-            self._sandboxes[workdir] = sandbox_id
+            self._sandboxes[(workdir, image)] = sandbox_id
             return sandbox_id
 
     # --- SandboxClient --------------------------------------------------------------------------
@@ -152,8 +154,9 @@ class RunnerSandbox:
         env: dict[str, str] | None = None,
         timeout_s: int = 900,
         egress: str | None = None,
+        image: str | None = None,
     ) -> ExecResult:
-        sandbox_id = await self._sandbox(workdir)
+        sandbox_id = await self._sandbox(workdir, image)
         exec_id = uuid7()
         base = f"/v1/sandboxes/{sandbox_id}/exec"
         started = time.perf_counter()
@@ -193,8 +196,10 @@ class RunnerSandbox:
         *,
         port: int,
         env: dict[str, str] | None = None,
+        cwd: str = ".",
+        image: str | None = None,
     ) -> ServiceHandle:
-        sandbox_id = await self._sandbox(workdir)
+        sandbox_id = await self._sandbox(workdir, image)
         service_id = uuid7()
         await self._call(
             "POST",
@@ -203,6 +208,7 @@ class RunnerSandbox:
                 "service_id": str(service_id),
                 "name": name,
                 "argv": argv,
+                "cwd": cwd or ".",
                 "env": env or {},
                 "port": port,
             },
@@ -235,6 +241,7 @@ class RunnerSandbox:
 
     async def release(self, workdir: Path) -> None:
         async with self._lock:
-            sandbox_id = self._sandboxes.pop(workdir, None)
-        if sandbox_id is not None:
+            mine = [key for key in self._sandboxes if key[0] == workdir]
+            sandbox_ids = [self._sandboxes.pop(key) for key in mine]
+        for sandbox_id in sandbox_ids:
             await self._call("DELETE", f"/v1/sandboxes/{sandbox_id}")

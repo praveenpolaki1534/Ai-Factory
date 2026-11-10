@@ -1,6 +1,6 @@
 """GateRunner (08 §B1-B3, 10 E3.8, E4.6): ``install``, ``compile``, ``db_migration``,
-``unit_tests``, ``backend_start``, ``api_tests``, ``integration_tests`` and the computed
-``requirements_coverage``.
+``unit_tests``, ``backend_start``, ``api_tests``, ``integration_tests``, ``frontend_start``,
+``build`` and the computed ``requirements_coverage``.
 
 Status comes from evidence only (08 §B3):
 
@@ -34,12 +34,20 @@ server starts.
 new database, the dev server healthy, and its address in ``APP_BASE_URL``. ``integration_tests``
 runs the integration suite with the migrated database and no server. A project without the suite
 reports ``not_run``.
+
+A project may have a backend stack at its root and a frontend stack at the root or in a
+conventional directory (:mod:`aifp.adapters`). ``install`` and ``compile`` run for both, each
+in its own directory and sandbox image. ``frontend_start`` starts the frontend's dev server and
+expects ``GET /`` to answer 200; ``build`` runs its production build and records the size of
+``dist/``, which is removed again when the gate created it. The other gates belong to the
+backend; in a frontend-only project ``unit_tests`` runs the frontend's suite.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 import socket
 import time
 from dataclasses import dataclass, field
@@ -50,7 +58,7 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from aifp.adapters import detect
+from aifp.adapters import Stack, detect, frontend
 from aifp.adapters.base import SuiteKind, TechnologyAdapter, TestReport, parse_junit
 from aifp.core.db import tenant_transaction
 from aifp.core.ids import uuid7
@@ -68,9 +76,20 @@ ORDER = (
     "backend_start",
     "api_tests",
     "integration_tests",
+    "frontend_start",
+    "build",
 )
+FRONTEND_GATES = frozenset({"frontend_start", "build"})
 NEEDS_COMPILE = frozenset(
-    {"db_migration", "unit_tests", "backend_start", "api_tests", "integration_tests"}
+    {
+        "db_migration",
+        "unit_tests",
+        "backend_start",
+        "api_tests",
+        "integration_tests",
+        "frontend_start",
+        "build",
+    }
 )
 # test gate -> the suite it runs (test_runs.suite_kind)
 SUITES: dict[str, SuiteKind] = {
@@ -86,6 +105,8 @@ TIMEOUTS = {
     "backend_start": 120,
     "api_tests": 900,
     "integration_tests": 1200,
+    "frontend_start": 120,
+    "build": 900,
 }
 MIGRATION_STEPS = ("upgrade", "downgrade", "reapply")
 START_PROBE_S = 90.0
@@ -141,6 +162,39 @@ def _free_port() -> int:
         return int(sock.getsockname()[1])
 
 
+def _measure(directory: Path) -> tuple[int, int]:
+    """Files and bytes under a build output directory (0, 0 when it does not exist)."""
+    files = size = 0
+    if directory.is_dir():
+        for path in directory.rglob("*"):
+            if path.is_file():
+                files += 1
+                size += path.stat().st_size
+    return files, size
+
+
+def _merged(gate: str, parts: list[GateOutcome]) -> GateOutcome:
+    """One outcome for a gate that ran once per stack: it fails when any part failed."""
+    if not parts:
+        return GateOutcome(gate, "not_run", reason="no stack has a command for this gate")
+    if len(parts) == 1:
+        return parts[0]
+    worst = next(
+        (s for s in ("error", "fail") if any(p.status == s for p in parts)), parts[0].status
+    )
+    blamed = next((p for p in parts if p.status == worst), parts[0])
+    return GateOutcome(
+        gate,
+        worst,
+        blockers=[b for p in parts for b in p.blockers],
+        exec_ids=[e for p in parts for e in p.exec_ids],
+        exit_code=blamed.exit_code,
+        reason=blamed.reason,
+        command=blamed.command,
+        duration_ms=sum(p.duration_ms or 0 for p in parts),
+    )
+
+
 def _tail_blocker(gate: str, output: str) -> dict[str, Any]:
     lines = [line for line in output.strip().splitlines() if line.strip()]
     return {
@@ -179,9 +233,10 @@ class GateRunner:
     ) -> list[GateOutcome]:
         wanted = [g for g in ORDER if g in gates] + [g for g in gates if g not in ORDER]
         outcomes: list[GateOutcome] = []
-        adapter = detect(workdir)
+        adapter = await asyncio.to_thread(detect, workdir)
+        front = await asyncio.to_thread(frontend, workdir)
         ref: SandboxRef | None = None
-        if self.sandboxes is not None and adapter is not None:
+        if self.sandboxes is not None and (adapter is not None or front is not None):
             ref = await self.sandboxes.open(
                 organization_id=organization_id,
                 project_id=project_id,
@@ -198,7 +253,7 @@ class GateRunner:
                             organization_id, project_id, run_id, commit_sha
                         )
                     else:
-                        outcome = await self._one(gate, adapter, ref, outcomes, scope)
+                        outcome = await self._one(gate, adapter, front, ref, outcomes, scope)
                 except SandboxUnavailableError as exc:  # infrastructure, not a verdict (08 §B3)
                     outcome = GateOutcome(gate, "error", reason=f"sandbox unavailable: {exc}")
                 outcomes.append(outcome)
@@ -222,6 +277,7 @@ class GateRunner:
         self,
         gate: str,
         adapter: TechnologyAdapter | None,
+        front: Stack | None,
         ref: SandboxRef | None,
         done: list[GateOutcome],
         scope: str,
@@ -233,22 +289,60 @@ class GateRunner:
                 else ("no technology adapter matches this project")
             )
             return GateOutcome(gate, "not_run", reason=reason)
-        assert adapter is not None
         if gate in NEEDS_COMPILE and any(
             o.gate_type == "compile" and o.status == "fail" for o in done
         ):
             return GateOutcome(gate, "not_run", reason="prerequisite compile failed")
+        stacks = [Stack(adapter)] if adapter is not None else []
+        stacks += [front] if front is not None else []
         if gate == "install":
-            command = adapter.install_cmd()
-            if command is None or not self.sandboxes.client.egress:
+            if not self.sandboxes.client.egress:
                 return GateOutcome(
                     gate,
                     "not_run",
                     reason="installs run only in an isolated sandbox with the egress proxy",
                 )
-            return await self._command(gate, ref, command, scope, egress=adapter.egress_profile)
+            return _merged(
+                gate,
+                [
+                    await self._command(
+                        gate,
+                        ref,
+                        command,
+                        scope,
+                        egress=stack.adapter.egress_profile,
+                        cwd=stack.root,
+                        image=stack.adapter.image,
+                    )
+                    for stack in stacks
+                    if (command := stack.adapter.install_cmd()) is not None
+                ],
+            )
         if gate == "compile":
-            return await self._command(gate, ref, adapter.compile_cmd(), scope)
+            return _merged(
+                gate,
+                [
+                    await self._command(
+                        gate,
+                        ref,
+                        stack.adapter.compile_cmd(),
+                        scope,
+                        cwd=stack.root,
+                        image=stack.adapter.image,
+                    )
+                    for stack in stacks
+                ],
+            )
+        if gate in FRONTEND_GATES:
+            if front is None:
+                return GateOutcome(gate, "not_run", reason="the project has no frontend")
+            if gate == "build":
+                return await self._build(ref, front, scope)
+            return await self._start(ref, front.adapter, scope, stack=front)
+        if adapter is None:
+            if gate == "unit_tests" and front is not None:  # a frontend-only project
+                return await self._tests(ref, front.adapter, scope, gate, {}, stack=front)
+            return GateOutcome(gate, "not_run", reason="the project has no backend")
         if gate == "unit_tests":
             return await self._tests(
                 ref, adapter, scope, "unit_tests", await self._database_env(ref, adapter)
@@ -264,7 +358,14 @@ class GateRunner:
         return GateOutcome(gate, "not_run", reason=f"the {gate} gate is not implemented yet")
 
     async def _command(
-        self, gate: str, ref: SandboxRef, argv: list[str], scope: str, egress: str | None = None
+        self,
+        gate: str,
+        ref: SandboxRef,
+        argv: list[str],
+        scope: str,
+        egress: str | None = None,
+        cwd: str = ".",
+        image: str | None = None,
     ) -> GateOutcome:
         assert self.sandboxes is not None
         exec_id, result = await self.sandboxes.exec(
@@ -275,6 +376,8 @@ class GateRunner:
             gate_type=gate,
             gate_scope=scope,
             egress=egress,
+            cwd=cwd,
+            image=image,
         )
         outcome = GateOutcome(
             gate,
@@ -289,6 +392,26 @@ class GateRunner:
         elif result.exit_code != 0:
             outcome.status = "fail"
             outcome.blockers = [_tail_blocker(gate, result.output_tail)]
+        return outcome
+
+    async def _build(self, ref: SandboxRef, front: Stack, scope: str) -> GateOutcome:
+        """The frontend's production build (08 §B2); ``dist/`` is measured, then removed when
+        this gate created it, so build output never reaches the repository."""
+        argv = front.adapter.build_cmd()
+        if argv is None:
+            return GateOutcome("build", "not_run", reason="the frontend has no build step")
+        dist = front.path(ref.workdir) / "dist"
+        existed = await asyncio.to_thread(dist.exists)
+        try:
+            outcome = await self._command(
+                "build", ref, argv, scope, cwd=front.root, image=front.adapter.image
+            )
+            if outcome.status == "pass":
+                files, size = await asyncio.to_thread(_measure, dist)
+                outcome.metrics = {"dist_files": files, "dist_bytes": size}
+        finally:
+            if not existed:
+                await asyncio.to_thread(shutil.rmtree, dist, True)
         return outcome
 
     async def _database_env(self, ref: SandboxRef, adapter: TechnologyAdapter) -> dict[str, str]:
@@ -492,15 +615,17 @@ class GateRunner:
         scope: str,
         gate: str,
         env: dict[str, str],
+        stack: Stack | None = None,
     ) -> GateOutcome:
         """Run the gate's suite with a JUnit report; ``env`` carries the database and, for the
-        API suite, the server address."""
+        API suite, the server address. ``stack`` is the frontend when the suite is its own."""
         assert self.sandboxes is not None
+        stack = stack or Stack(adapter)
         database = any(k != "APP_BASE_URL" for k in env)
         # The report is written inside the workspace, by a relative path: the command may run in
         # a container that shares only the workspace with this worker (08 Part C).
         name = f".aifp-junit-{uuid7().hex}.xml"
-        report_path = ref.workdir / name
+        report_path = stack.path(ref.workdir) / name
         command = adapter.test_cmd(Path(name), SUITES[gate])
         try:
             exec_id, result = await self.sandboxes.exec(
@@ -511,6 +636,8 @@ class GateRunner:
                 gate_type=gate,
                 gate_scope=scope,
                 env=env or None,
+                cwd=stack.root,
+                image=stack.adapter.image,
             )
             report = await asyncio.to_thread(parse_junit, report_path)
             marked = await asyncio.to_thread(markers.scan, ref.workdir)
@@ -562,24 +689,44 @@ class GateRunner:
             ] or [_tail_blocker(gate, result.output_tail)]
         return outcome
 
-    async def _start(self, ref: SandboxRef, adapter: TechnologyAdapter, scope: str) -> GateOutcome:
+    async def _start(
+        self,
+        ref: SandboxRef,
+        adapter: TechnologyAdapter,
+        scope: str,
+        stack: Stack | None = None,
+    ) -> GateOutcome:
+        """Start the dev server and expect its health path to answer 200: the backend (after
+        its migrations) or, with ``stack``, the frontend."""
         assert self.sandboxes is not None
+        gate = "backend_start" if stack is None else "frontend_start"
+        name = "backend" if stack is None else "frontend"
         port = _free_port()
         argv = adapter.dev_cmd(port)
-        env, migrated, failed = await self._migrated(ref, adapter, scope, "backend_start")
-        if failed is not None:
-            return failed
+        env: dict[str, str] = {}
+        migrated: list[UUID] = []
+        if stack is None:
+            env, migrated, failed = await self._migrated(ref, adapter, scope, gate)
+            if failed is not None:
+                return failed
         exec_id = await self.sandboxes.record_start(
             ref,
             argv,
             origin="gate",
-            timeout_s=TIMEOUTS["backend_start"],
-            gate_type="backend_start",
+            timeout_s=TIMEOUTS[gate],
+            gate_type=gate,
             gate_scope=scope,
+            cwd=stack.root if stack is not None else ".",
         )
         client = self.sandboxes.client
         handle = await client.start_service(
-            ref.workdir, "backend", argv, port=port, env=env or None
+            ref.workdir,
+            name,
+            argv,
+            port=port,
+            env=env or None,
+            cwd=stack.root if stack is not None else ".",
+            image=adapter.image,
         )
         started = time.perf_counter()
         status_code: int | None = None
@@ -601,7 +748,7 @@ class GateRunner:
             ),
         )
         outcome = GateOutcome(
-            "backend_start",
+            gate,
             "pass",
             exec_ids=[*migrated, exec_id],
             command=argv,
@@ -617,7 +764,7 @@ class GateRunner:
                 {
                     "id": "start-1",
                     "severity": "error",
-                    "summary": f"the backend did not become healthy: {detail}",
+                    "summary": f"the {name} did not become healthy: {detail}",
                     "excerpt": output[-2000:],
                 }
             ]

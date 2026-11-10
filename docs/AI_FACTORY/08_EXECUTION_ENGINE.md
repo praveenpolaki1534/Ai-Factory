@@ -574,6 +574,17 @@ Blocking defaults per mode: **B** = build, **M** = modernize/feature, **C** = mi
 
 Mode policy can tighten defaults (e.g. org setting "e2e mandatory"). Loosening a ✓ gate requires an org-admin setting and is recorded on the run.
 
+**Implementation status of `frontend_start`, `build` and the React/Vite adapter (P4 slice 17).**
+
+- **Stacks.** A project has at most one backend stack, at the root of the worktree, and at most one frontend stack, at the root or in `frontend/`, `web/`, `client/` or `ui/` (`aifp/adapters`). A backend in a subdirectory is not detected yet, and neither is more than one frontend.
+- **`react-vite-ts`** (`aifp/adapters/react_vite.py`): detected by a `package.json` that depends on both `react` and `vite`. Commands: `npm ci`, `npx --no-install tsc --noEmit -p .`, `npm run build`, `npx --no-install vitest run` with a JUnit report, and `npm run dev -- --host 127.0.0.1 --port <port> --strictPort`. `--no-install` keeps a missing tool a failure instead of a download.
+- **Images.** Each adapter names its sandbox image (`python312`, `node22`). The worker's client keeps one sandbox per work directory and image, so a project's backend and frontend commands run in different containers over the same workspace; both are destroyed together.
+- **`install` and `compile`** run once per stack, each in its directory; the gate fails when either fails.
+- **`frontend_start`** starts the frontend's dev server in its directory and expects `GET /` to answer 200 within the probe time.
+- **`build`** runs the frontend's production build and records `dist_files` and `dist_bytes`. A `dist/` the gate created is removed afterwards, so build output never reaches the repository.
+- Without a frontend, both gates are `not_run`. In a frontend-only project the backend gates are `not_run` and `unit_tests` runs the frontend's suite.
+- **Verified** with a frontend whose scripts are plain Node programs, on the local backend and in a real `node22` container through the live runner. **Not verified:** a real Vite project, because that needs `npm ci` through the egress proxy; `tsc`, `vitest` and the `install` gate for Node have not run for real.
+
 **Implementation status of `api_tests` and `integration_tests` (P4 slice 16).**
 
 - The adapter names the suites (`test_cmd(scope)`, `has_tests(root, scope)`). For FastAPI: `tests/api` and `tests/integration`; the unit suite is the rest of `tests` and no longer includes those two directories. A project without the directory reports `not_run`.

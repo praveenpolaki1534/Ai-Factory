@@ -23,6 +23,8 @@ SUITE_DIRS: dict[str, str] = {"api": "tests/api", "integration": "tests/integrat
 
 class FastAPIAdapter:
     key = "fastapi"
+    kind = "backend"
+    image = "python312"
     health_path = "/health"
     # Executables agents may run through exec.* on an isolated sandbox (09 SC-39).
     exec_commands = frozenset({"python", "python3", "pytest", "alembic", "ruff", "mypy"})
@@ -45,6 +47,9 @@ class FastAPIAdapter:
 
     def compile_cmd(self) -> list[str]:
         return ["python", "-m", "compileall", "-q", "app"]
+
+    def build_cmd(self) -> list[str] | None:
+        return None  # a Python service has no build step; `runtime` starts it
 
     def test_cmd(self, report_path: Path, scope: SuiteKind = "unit") -> TestCommand:
         base = ["python", "-m", "pytest", "-q", "-p", "no:cacheprovider"]

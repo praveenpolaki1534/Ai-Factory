@@ -1,24 +1,58 @@
 """Technology adapters (08 Part E): how the engine builds, tests and starts a stack without
-knowing it. ``detect`` picks the adapter for a worktree; gates ask it for fixed commands."""
+knowing it. Gates ask the adapters for fixed commands.
+
+A project has at most one **backend** stack, at the root of the worktree (:func:`detect`), and
+at most one **frontend** stack, at the root or in a conventional directory (:func:`frontend`).
+A backend in a subdirectory is not detected yet.
+"""
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 
 from aifp.adapters.base import TechnologyAdapter
 from aifp.adapters.fastapi import FastAPIAdapter
+from aifp.adapters.react_vite import ReactViteAdapter
 
-ADAPTERS: tuple[TechnologyAdapter, ...] = (FastAPIAdapter(),)
+BACKENDS: tuple[TechnologyAdapter, ...] = (FastAPIAdapter(),)
+FRONTENDS: tuple[TechnologyAdapter, ...] = (ReactViteAdapter(),)
+ADAPTERS: tuple[TechnologyAdapter, ...] = (*BACKENDS, *FRONTENDS)
+# Where a frontend lives when it is not the whole project.
+FRONTEND_DIRS = (".", "frontend", "web", "client", "ui")
+
+
+@dataclass(frozen=True, slots=True)
+class Stack:
+    """An adapter and the directory it applies to, relative to the worktree (``.`` = root)."""
+
+    adapter: TechnologyAdapter
+    root: str = "."
+
+    def path(self, workdir: Path) -> Path:
+        return workdir if self.root == "." else workdir / self.root
 
 
 def detect(root: Path) -> TechnologyAdapter | None:
-    """The first adapter whose detection matches the worktree (08 §E2)."""
-    return next((a for a in ADAPTERS if a.detect(root)), None)
+    """The backend adapter whose detection matches the worktree root (08 §E2)."""
+    return next((a for a in BACKENDS if a.detect(root)), None)
+
+
+def frontend(root: Path) -> Stack | None:
+    """The frontend stack of the worktree: at the root, else in ``frontend/``, ``web/``…"""
+    for directory in FRONTEND_DIRS:
+        candidate = root if directory == "." else root / directory
+        if not candidate.is_dir():
+            continue
+        adapter = next((a for a in FRONTENDS if a.detect(candidate)), None)
+        if adapter is not None:
+            return Stack(adapter, directory)
+    return None
 
 
 def exec_commands(root: Path) -> frozenset[str]:
-    """The detected adapter's exec allowlist; every adapter's before a stack exists (scaffold)."""
-    adapter = detect(root)
-    if adapter is not None:
-        return adapter.exec_commands
+    """The exec allowlist of the detected stacks; every adapter's before a stack exists."""
+    found = [a for a in (detect(root), getattr(frontend(root), "adapter", None)) if a is not None]
+    if found:
+        return frozenset().union(*(a.exec_commands for a in found))
     return frozenset().union(*(a.exec_commands for a in ADAPTERS))

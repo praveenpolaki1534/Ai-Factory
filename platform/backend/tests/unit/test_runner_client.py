@@ -147,6 +147,16 @@ async def test_exec_services_and_release(tmp_path: Path) -> None:
     assert first != second
     assert sum(1 for c in runner.calls if c[:2] == ("POST", "/v1/sandboxes")) == 1
 
+    # A command for another image gets its own sandbox for the same work directory.
+    runner.polls = 0
+    await sandbox.exec(workdir, ["npm", "run", "build"], cwd="frontend", image="node22")
+    opened = [c[2] for c in runner.calls if c[:2] == ("POST", "/v1/sandboxes")]
+    assert [c["image"] for c in opened] == ["python312", "node22"]
+    assert opened[0]["workspace_path"] == opened[1]["workspace_path"]
+    runner.polls = 0
+    await sandbox.exec(workdir, ["npm", "test"], cwd="frontend", image="node22")
+    assert sum(1 for c in runner.calls if c[:2] == ("POST", "/v1/sandboxes")) == 2
+
     handle = await sandbox.start_service(workdir, "backend", ["uvicorn", "app.main:app"], port=8000)
     assert await sandbox.service_exit(handle) is None
     assert await sandbox.probe(handle, "/health") == 200
@@ -155,7 +165,8 @@ async def test_exec_services_and_release(tmp_path: Path) -> None:
     await sandbox.release(workdir)
     assert runner.calls[-1][0] == "DELETE"
     await sandbox.release(workdir)  # nothing left to free
-    assert sum(1 for c in runner.calls if c[0] == "DELETE" and "/services/" not in c[1]) == 1
+    # Both sandboxes of the work directory were destroyed, once.
+    assert sum(1 for c in runner.calls if c[0] == "DELETE" and "/services/" not in c[1]) == 2
     await sandbox.aclose()
 
 
