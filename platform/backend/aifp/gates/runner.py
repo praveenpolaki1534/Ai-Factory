@@ -35,6 +35,8 @@ from aifp.adapters import detect
 from aifp.adapters.base import TechnologyAdapter, TestReport, parse_junit
 from aifp.core.db import tenant_transaction
 from aifp.core.ids import uuid7
+from aifp.gates import markers
+from aifp.requirements import coverage
 from aifp.sandbox.client import ExecResult, SandboxUnavailableError
 from aifp.sandbox.service import SandboxRef, SandboxService
 
@@ -57,6 +59,8 @@ class GateOutcome:
     report: TestReport | None = None
     command: list[str] = field(default_factory=list)
     duration_ms: int | None = None
+    # test id -> requirement keys from the tests' markers (08 §B4), for unit_tests
+    requirement_keys: dict[str, list[str]] = field(default_factory=dict)
 
     @property
     def blocking(self) -> bool:
@@ -144,7 +148,12 @@ class GateRunner:
         try:
             for gate in wanted:
                 try:
-                    outcome = await self._one(gate, adapter, ref, outcomes, scope)
+                    if gate == "requirements_coverage":
+                        outcome = await self._coverage(
+                            organization_id, project_id, run_id, commit_sha
+                        )
+                    else:
+                        outcome = await self._one(gate, adapter, ref, outcomes, scope)
                 except SandboxUnavailableError as exc:  # infrastructure, not a verdict (08 §B3)
                     outcome = GateOutcome(gate, "error", reason=f"sandbox unavailable: {exc}")
                 outcomes.append(outcome)
@@ -246,6 +255,7 @@ class GateRunner:
                 gate_scope=scope,
             )
             report = await asyncio.to_thread(parse_junit, report_path)
+            marked = await asyncio.to_thread(markers.scan, ref.workdir)
         finally:
             await asyncio.to_thread(report_path.unlink, missing_ok=True)
         outcome = GateOutcome(
@@ -258,6 +268,7 @@ class GateRunner:
             report=report,
         )
         outcome.metrics = {"framework": command.framework}
+        outcome.requirement_keys = marked
         if result.status != "exited":
             outcome.status, outcome.reason = "error", f"command {result.status}"
             return outcome
@@ -354,6 +365,28 @@ class GateRunner:
             ]
         return outcome
 
+    async def _coverage(
+        self, org: UUID, project: UUID, run_id: UUID, commit_sha: str
+    ) -> GateOutcome:
+        """``requirements_coverage`` (08 §B4): computed from links and test evidence, no command."""
+        async with (
+            self.sessions() as session,
+            tenant_transaction(session, user_id=None, org_id=org),
+        ):
+            result = await coverage.compute(
+                session,
+                organization_id=org,
+                project_id=project,
+                run_id=run_id,
+                commit_sha=commit_sha,
+            )
+        outcome = GateOutcome("requirements_coverage", result.status, metrics=dict(result.totals))
+        if result.status == "not_run":
+            outcome.reason = "the project has no requirements in scope"
+        elif result.status in {"fail", "warn"}:
+            outcome.blockers = result.blockers
+        return outcome
+
     async def _persist(
         self,
         checkpoint_name: str | None,
@@ -409,8 +442,9 @@ class GateRunner:
                     await session.execute(
                         text(
                             "INSERT INTO test_results (organization_id, project_id, test_run_id, "
-                            "test_id, name, file_path, status, duration_ms, failure_message) "
-                            "VALUES (:org, :project, :run, :tid, :name, :file, :status, :ms, :msg)"
+                            "test_id, name, file_path, status, duration_ms, failure_message, "
+                            "requirement_keys) VALUES (:org, :project, :run, :tid, :name, :file, "
+                            ":status, :ms, :msg, CAST(:keys AS text[]))"
                         ),
                         {
                             "org": org,
@@ -422,6 +456,7 @@ class GateRunner:
                             "status": case.status,
                             "ms": case.duration_ms,
                             "msg": case.failure_message,
+                            "keys": markers.keys_for(case.test_id, outcome.requirement_keys),
                         },
                     )
             await session.execute(

@@ -604,6 +604,13 @@ gate requirements_coverage:
 
 Test-to-requirement linking: generated tests carry a marker (`@pytest.mark.req("REQ-012")`, `// @req REQ-012` in a test title or comment). The adapter's report parser extracts markers, and they are joined to `test_results`. An unlinked test counts toward its gate but not toward coverage.
 
+**Implementation status (P4 slice 8).** Built in `aifp/requirements/coverage.py` and `aifp/gates/markers.py`:
+
+- In scope: `functional` requirements and acceptance criteria that are `draft` or `confirmed` and not `wont`.
+- Python markers are read from the test files with `ast` on the function, its class and the module's `pytestmark`; a parametrised case uses its function's markers. TypeScript markers are not read yet.
+- Test evidence is the latest result of each marked test at the commit the gate validates. A passing test without a completed task leaves the requirement `not_implemented`.
+- The gate runs no command, so it has no exec evidence; its result carries the totals and one blocker per `must` or `should` that is not implemented. With no in-scope requirement it is `not_run`.
+
 ## B5. Self-correction loop
 
 Applies to gate failures at **checkpoint and final scope**. Task-scope gate failures are attempt failures (04 §12).

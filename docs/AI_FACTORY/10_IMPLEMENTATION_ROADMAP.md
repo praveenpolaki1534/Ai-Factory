@@ -625,6 +625,13 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - `openapi.json` is regenerated (additive).
   - **Verified with scripted model answers only.** A run against a real model needs a provider key on the worker and has not been done.
   - **Not in this slice:** semantic duplicate detection (only identical titles are merged), conflict detection and document precedence (14 §6.1 steps 5-8), gap analysis, and the `/analyze` run that will wrap extraction.
+- **Status, slice 8 of P4, "requirements coverage" (E4.6 `requirements_coverage`, 08 §B4):**
+  - **Done:**
+    - a task that completes is linked `implemented_by` to the requirements it was planned for;
+    - the `unit_tests` gate reads `@pytest.mark.req(...)` markers from the test files (`aifp/gates/markers.py`, static, nothing is imported) and stores them in `test_results.requirement_keys`;
+    - the `requirements_coverage` gate (`aifp/requirements/coverage.py`) computes `impl_status` and `impl_evidence` for every in-scope requirement from completed tasks and the tests that passed at the validated commit, adds `verified_by` links, and returns `fail` / `warn` / `pass` by priority, or `not_run` when the project has no requirements;
+    - no migration and no API change: `/requirements` and `/traceability` show the computed status.
+  - **Not in this slice:** TypeScript markers (`// @req`), the coverage table as an artifact, and the planner being required to cover every `must` requirement.
 
 ---
 

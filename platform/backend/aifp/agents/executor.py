@@ -85,6 +85,7 @@ from aifp.orchestrator.fingerprint import error_fingerprint
 from aifp.orchestrator.models import ExecutionRun, ExecutionTask, FileLease
 from aifp.orchestrator.service import TASK_EXECUTE_JOB, AttemptOutcome
 from aifp.orchestrator.states import InvalidTransitionError
+from aifp.requirements import coverage
 from aifp.tools.gateway import LeaseHolder
 from aifp.workspace.service import (
     MergeResult,
@@ -1244,6 +1245,15 @@ class TaskExecutor:
                 project_id=ctx.project_id,
                 facts=facts,
                 report=report,
+            )
+            # Traceability (08 §B4): the task implements the requirements it was planned for.
+            await coverage.link_task(
+                session,
+                organization_id=org,
+                project_id=ctx.project_id,
+                task_id=ctx.task_id,
+                requirement_keys=ctx.requirement_keys,
+                agent_execution_id=ctx.execution_id,
             )
 
     async def _artifacts(
