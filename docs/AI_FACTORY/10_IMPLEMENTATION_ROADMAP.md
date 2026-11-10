@@ -674,7 +674,10 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - `unit_tests` and `backend_start` get their own empty PostgreSQL database where the backend has one; `backend_start` applies the migrations first;
     - an agent's `exec.run` commands get one database for the attempt, and the tool description says so.
   - **Verified** with a test backend that answers database requests like the runner (the commands receive the right environment); the commands were not run against a real PostgreSQL in these tests. The real sidecar is covered by slice 13.
-  - **Not in this slice:** seed data before `backend_start`, and a test that runs these gates through a live runner.
+  - **Not in this slice:** seed data before `backend_start`, and a test that runs these gates through a live runner (slice 15).
+- **Status, slice 15 of P4, "gates through a live runner" (E4.4, E4.12):**
+  - **Done:** `tests/integration/test_gates_on_runner.py` (marker `docker`) starts the sandbox-runner from its own virtualenv and runs a task whose `compile`, `db_migration`, `unit_tests` and `backend_start` gates execute in a hardened container against the PostgreSQL sidecar: PostgreSQL-only DDL up, down and up again, a test on its own empty database, and a server that answers `/health` from the migrated schema. Afterwards no container is left.
+  - **It passes on Docker 29.6 with `runc`.** It is skipped without Docker, the images or the runner's virtualenv, so CI needs those to keep it running. gVisor is still untried.
 
 ---
 
