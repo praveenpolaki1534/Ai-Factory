@@ -144,7 +144,19 @@ def _summary(chunks: list[_Scanned], at: datetime) -> dict[str, Any]:
 
 async def _store_chunks(
     session: AsyncSession, document: ProjectDocument, chunks: list[_Scanned]
-) -> int:
+) -> tuple[int, int]:
+    """Replace the document's chunks; returns (tokens, quarantined chunks)."""
+    # Releases survive a reprocess for chunks whose (redacted) content is unchanged.
+    released = {
+        bytes(r[0]): (r[1], r[2], r[3])
+        for r in await session.execute(
+            text(
+                "SELECT content_sha256, released_by, released_at, release_note "
+                "FROM document_chunks WHERE document_id = :d AND released_at IS NOT NULL"
+            ),
+            {"d": document.id},
+        )
+    }
     await session.execute(
         text("DELETE FROM document_chunks WHERE document_id = :d"), {"d": document.id}
     )
@@ -154,6 +166,8 @@ async def _store_chunks(
         chunk = item.chunk
         count = DEFAULT_HEURISTIC.text_tokens(len(item.content))
         tokens += count
+        sha = hashlib.sha256(item.content.encode("utf-8")).digest()
+        release = released.get(sha) if item.scan.verdict == "critical" else None
         rows.append(
             {
                 "id": uuid7(),
@@ -165,12 +179,15 @@ async def _store_chunks(
                 "path": list(chunk.heading_path),
                 "content": item.content,
                 "tokens": count,
-                "sha": hashlib.sha256(item.content.encode("utf-8")).digest(),
+                "sha": sha,
                 "metadata": json.dumps(chunk.metadata),
                 "verdict": item.scan.verdict,
                 "findings": json.dumps([f.as_json() for f in item.scan.findings]),
                 "redactions": item.redactions,
-                "quarantined": item.scan.verdict == "critical",
+                "quarantined": item.scan.verdict == "critical" and release is None,
+                "released_by": release[0] if release else None,
+                "released_at": release[1] if release else None,
+                "release_note": release[2] if release else None,
             }
         )
     if rows:
@@ -178,14 +195,15 @@ async def _store_chunks(
             text(
                 "INSERT INTO document_chunks (id, organization_id, project_id, document_id, "
                 "ordinal, kind, heading_path, content, content_tokens, content_sha256, metadata, "
-                "scan_verdict, scan_findings, redactions_count, quarantined) "
+                "scan_verdict, scan_findings, redactions_count, quarantined, released_by, "
+                "released_at, release_note) "
                 "VALUES (:id, :o, :p, :d, :ordinal, :kind, :path, :content, :tokens, :sha, "
                 "CAST(:metadata AS jsonb), :verdict, CAST(:findings AS jsonb), :redactions, "
-                ":quarantined)"
+                ":quarantined, :released_by, :released_at, :release_note)"
             ),
             rows,
         )
-    return tokens
+    return tokens, sum(1 for r in rows if r["quarantined"])
 
 
 async def ingest(
@@ -246,13 +264,13 @@ async def ingest(
         if problem is not None:
             await _set_status(session, document, "failed", problem)
             return "failed"
-        tokens = await _store_chunks(session, document, chunks)
+        tokens, quarantined = await _store_chunks(session, document, chunks)
         summary = _summary(chunks, now)
         document.char_count = chars
         document.token_count = tokens
         document.ingested_at = now
         document.injection_scan = summary
-        document.quarantined_chunks = summary["critical_chunks"]
+        document.quarantined_chunks = quarantined  # critical chunks nobody released
         document.metadata_ = {
             **(document.metadata_ or {}),
             "ingestion": {"status": "ingested", "chunks": len(chunks), "at": now.isoformat()},

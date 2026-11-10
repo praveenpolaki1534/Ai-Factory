@@ -1,6 +1,7 @@
 """/api/v1/projects/{project_id}/documents (13 §2.7).
 
-Not yet served: ``/chunks`` and ``/reprocess`` (ingestion arrives in P4).
+Since P4: ``/chunks`` (with scan verdicts), ``/chunks/{chunk_id}/release`` (maintainers release
+a quarantined chunk, 09 SC-38) and ``/reprocess``.
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Query, Request, Response, status
 from fastapi.responses import FileResponse, RedirectResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from aifp.api.deps import DbDep, MetaDep, PrincipalDep, SettingsDep
 from aifp.api.uploads import receive_multipart
@@ -23,6 +24,7 @@ from aifp.core.errors import ProblemCode, problem
 from aifp.core.objectstore import ObjectStore, content_disposition
 from aifp.core.pagination import DEFAULT_LIMIT, MAX_LIMIT
 from aifp.core.ratelimit import TokenBucketLimiter
+from aifp.documents import chunks as chunk_service
 from aifp.documents import service
 from aifp.documents.models import ProjectDocument
 from aifp.documents.sniff import ArchiveLimits
@@ -315,6 +317,99 @@ async def delete_document(
             db, access, document_id=document_id, user_id=principal.user_id, meta=meta
         )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+class ChunkOut(ResponseModel):
+    id: UUID
+    ordinal: int
+    kind: str
+    heading_path: list[str]
+    page_from: int | None
+    page_to: int | None
+    content: str
+    content_tokens: int
+    metadata: dict[str, Any]
+    scan_verdict: Literal["clean", "warning", "critical"]
+    scan_findings: list[dict[str, Any]]
+    redactions_count: int
+    quarantined: bool
+    released_by: UUID | None
+    released_at: Timestamp | None
+    release_note: str | None
+
+
+class ReleaseIn(RequestModel):
+    note: str = Field(min_length=3, max_length=1000)
+
+
+class ReprocessOut(ResponseModel):
+    document_id: UUID
+    status: str
+
+
+@router.get("/{document_id}/chunks", response_model=Page[ChunkOut])
+async def list_chunks(
+    project_id: UUID,
+    document_id: UUID,
+    db: DbDep,
+    principal: PrincipalDep,
+    quarantined: Annotated[bool | None, Query()] = None,
+    limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = DEFAULT_LIMIT,
+    cursor: Annotated[str | None, Query(pattern=r"^[0-9]{1,9}$")] = None,
+) -> Page[ChunkOut]:
+    """Chunks in reading order. ``cursor`` is the last ordinal of the previous page."""
+    async with tenant_transaction(db, user_id=principal.user_id):
+        access = await projects.load_access(db, user_id=principal.user_id, project_id=project_id)
+        items, last = await chunk_service.list_chunks(
+            db,
+            access,
+            document_id,
+            after=int(cursor) if cursor is not None else None,
+            limit=limit,
+            quarantined=quarantined,
+        )
+        return Page(
+            items=[ChunkOut.model_validate(c) for c in items],
+            next_cursor=str(last) if last is not None else None,
+        )
+
+
+@router.post("/{document_id}/chunks/{chunk_id}/release", response_model=ChunkOut)
+async def release_chunk(
+    project_id: UUID,
+    document_id: UUID,
+    chunk_id: UUID,
+    body: ReleaseIn,
+    db: DbDep,
+    principal: PrincipalDep,
+    meta: MetaDep,
+) -> ChunkOut:
+    async with tenant_transaction(db, user_id=principal.user_id):
+        access = await projects.load_access(db, user_id=principal.user_id, project_id=project_id)
+        chunk = await chunk_service.release_chunk(
+            db,
+            access,
+            document_id=document_id,
+            chunk_id=chunk_id,
+            user_id=principal.user_id,
+            note=body.note,
+            meta=meta,
+        )
+        return ChunkOut.model_validate(chunk)
+
+
+@router.post(
+    "/{document_id}/reprocess", response_model=ReprocessOut, status_code=status.HTTP_202_ACCEPTED
+)
+async def reprocess_document(
+    project_id: UUID, document_id: UUID, db: DbDep, principal: PrincipalDep, meta: MetaDep
+) -> ReprocessOut:
+    async with tenant_transaction(db, user_id=principal.user_id):
+        access = await projects.load_access(db, user_id=principal.user_id, project_id=project_id)
+        state = await chunk_service.reprocess(
+            db, access, document_id=document_id, user_id=principal.user_id, meta=meta
+        )
+        return ReprocessOut(document_id=document_id, status=state)
 
 
 @router.get("/{document_id}/download", response_model=None)

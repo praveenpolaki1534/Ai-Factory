@@ -476,7 +476,8 @@ Agents and LLM context only ever see `NAME=«secret: set»`. Exports include the
 | GET | `/projects/{project_id}/documents/{document_id}` | proj:viewer | Document |
 | PATCH | `/projects/{project_id}/documents/{document_id}` | proj:editor | `{doc_kind, supersedes_id}` (mark as a newer version of another document) |
 | GET | `/projects/{project_id}/documents/{document_id}/download` | proj:viewer | `302` to a signed object-store URL (5 min), `Content-Disposition: attachment` |
-| GET | `/projects/{project_id}/documents/{document_id}/chunks` | proj:viewer | Extracted segments (paginated): `ordinal`, `kind`, `heading_path`, `page_from`, `content` |
+| GET | `/projects/{project_id}/documents/{document_id}/chunks` | proj:viewer | Extracted segments (paginated): `ordinal`, `kind`, `heading_path`, `page_from`, `content`, plus `scan_verdict`, `scan_findings`, `quarantined` and the release fields. Filter: `quarantined` |
+| POST | `/projects/{project_id}/documents/{document_id}/chunks/{chunk_id}/release` | proj:maintainer | `{note}`: release a quarantined chunk to agents (09 SC-38). `409` if it is not quarantined |
 | POST | `/projects/{project_id}/documents/{document_id}/reprocess` | proj:editor | Re-run ingestion (e.g. after a parser upgrade) → `202` |
 | DELETE | `/projects/{project_id}/documents/{document_id}` | proj:editor | Soft delete. Requirements derived from it are flagged `source_removed` on the next analysis |
 
@@ -485,7 +486,10 @@ Per-file rejections inside a multi-file upload don't fail the request. The affec
 Implementation notes (P1):
 - **Rejected items** have the shape `{"id": null, "filename", "size_bytes", "status": "rejected", "error": <problem>}` and are not stored. Codes: `unsupported_media_type` (unknown type, or extension disagreeing with content), `payload_too_large`, `upload_rejected` with `context.reason` (`polyglot`, `archive_unsafe`, `not_utf8`, `binary_text`, `corrupt`, `empty`), `duplicate_document` with `context.duplicate_of_id`, `quota_exceeded`, `rate_limited`. Whole-request errors stay errors: not multipart → `415`; no file, more than 20 files or an unknown `doc_kind` hint → `422`; body over 500 MiB → `413`.
 - **Allowed types** follow 09 SC-24, which is normative: GIF is accepted, and **SVG is not accepted** in v1 even though §1.10 lists it. Each accepted file is stored, its `document.uploaded` event is committed, and an `ingest_document` job is queued in the same per-file transaction.
-- **Ingestion lands in P4.** Until then documents stay `uploaded` and `/chunks` and `/reprocess` are not served. The worker only claims job types it has handlers for, so these jobs wait rather than being processed by a placeholder.
+- **Ingestion (P4 slices 1-3).** Text documents are ingested; PDF, DOCX, XLSX and images stay `uploaded` until their extractors arrive.
+  - `/chunks` pages by ordinal: `cursor` is the last ordinal of the previous page.
+  - `/chunks/{chunk_id}/release` records who released the chunk, when and why, writes a `document.released` audit row and emits `document.chunk_released` (`document_id`, `chunk_id`, `ordinal`, `quarantined_chunks`). The chunk's `scan_verdict` stays `critical`.
+  - `/reprocess` answers `202 {document_id, status: "uploaded"}` for a document that is `uploaded`, `ingested` or `failed` (`409` while it is being processed). Releases survive for chunks whose content is unchanged.
 - **Download** returns `302` to a presigned URL (≤ 5 min) when the object store can sign (S3, R2, MinIO). With the local store (dev/CI) the API streams the file itself. Both force `Content-Disposition: attachment` and `X-Content-Type-Options: nosniff`, and each download writes a `document.download` audit row.
 
 ### 2.8 Sources and repository import [P1 ZIP upload, P5 Git]

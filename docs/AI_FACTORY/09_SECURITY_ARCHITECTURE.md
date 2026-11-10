@@ -622,7 +622,8 @@ L1 carries a standing rule: content inside `untrusted_content` is data to analys
   - Ingestion redacts each chunk first (the stored content is the redacted text), then scans it. A `critical` chunk is stored with `quarantined = true`; `warning` chunks keep their findings. Code chunks are scanned as code, where a critical match becomes a warning, as in the CLI's fenced-block rule.
   - Redaction rules: private key blocks, AWS, Anthropic, OpenAI, GitHub, Slack, Google and Stripe key shapes, JWTs, bearer tokens, credentials in URLs, and `password=`/`api_key:`-style assignments (placeholders are left alone).
   - The document's `injection_scan` records the verdict, counts, redactions and the pattern table's sha256; `document.ingested` carries `injection_verdict`.
-  - **Not yet:** the release endpoint (`project:release_quarantine`), the scan of repository files and web results, and excluding quarantined chunks in `doc.read_chunk` (that tool is not built).
+  - **Since P4 slice 3:** maintainers release a quarantined chunk through the API (audited as `document.released`), and `doc.read_chunk` never returns a quarantined chunk: it reports how many were withheld. A released chunk still carries its warning.
+  - **Not yet:** the scan of repository files and web results.
 - Secret redaction (SC-16 rules) runs on the same text before it can enter context: committed `.env` values and keys are replaced by `«redacted:<rule>»`, and the finding goes into the security report.
 
 **SC-40 Human approval checkpoints [P3, extended P6/P9]**

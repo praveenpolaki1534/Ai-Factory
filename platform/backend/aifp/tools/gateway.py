@@ -33,7 +33,7 @@ from uuid import UUID
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from aifp.tools import code_tools, context_tools, exec_tools
+from aifp.tools import code_tools, context_tools, doc_tools, exec_tools
 from aifp.tools.exec_tools import ExecAccess
 from aifp.tools.specs import TOOLS, ToolDef
 from aifp.workspace import files
@@ -332,6 +332,10 @@ class ToolGateway:
                 name,
                 data,
             )
+        if name == "doc.read_chunk":
+            if ctx.sessions is None:
+                raise FileOpError("unavailable", "documents are not available to this task")
+            return await doc_tools.call(ctx.sessions, ctx.org_id, ctx.project_id, data)
         if name in {"exec.run", "exec.logs"}:
             if ctx.sandbox is None:
                 raise FileOpError("unavailable", "commands need an isolated sandbox")

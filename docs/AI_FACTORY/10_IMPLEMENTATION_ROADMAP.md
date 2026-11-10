@@ -590,6 +590,13 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - the pattern table is a checked snapshot of the CLI scanner's, so both flag the same things;
     - `document.ingested` carries the document's `injection_verdict`.
   - **Not in this slice:** releasing a quarantined chunk, scanning repositories and web results, and `doc.read_chunk`.
+- **Status, slice 3 of P4, "chunks API, quarantine release and `doc.read_chunk`" (E4.1, 13 §2.7, 09 SC-38):**
+  - **Done:**
+    - `GET …/chunks` with verdicts and findings, `POST …/chunks/{id}/release` for maintainers (audited, with an event) and `POST …/reprocess`. Releases survive a reprocess when the chunk's content is unchanged;
+    - the `doc.read_chunk` agent tool: list, search and read documents, never returning quarantined chunks;
+    - `openapi.json` is regenerated for the frontend session.
+  - **Result:** the requirements analyst can read what the user uploaded, and a person decides about anything the scan held back.
+  - **Not in this slice:** PDF, DOCX, XLSX and image extraction, and images through vision.
 
 ---
 

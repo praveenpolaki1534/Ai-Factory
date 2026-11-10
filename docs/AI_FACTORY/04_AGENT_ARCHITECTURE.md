@@ -587,6 +587,7 @@ Truncation is always explicit (a `[truncated: …]` marker with a pointer), neve
   - `exec.run` checks the 09 SC-39 command policy (`aifp/sandbox/policy.py`) against the stack adapter's allowlist. It opens the attempt's sandbox on first use and closes it with the attempt, writes a `sandbox_execs` row with origin `agent_tool`, and archives the full output to the object store (`log_ref`). The result carries the exit metadata and the head 4 KiB and tail 12 KiB of output with an explicit marker (§8.4). At most 30 calls per attempt.
   - `exec.logs` reads byte ranges of that archive, for the project's own commands only.
 - **Still not built:** `code.*`, `exec.start_service`, `exec.stop_service`, `http.request`, `db.query`, `browser.check`, `web.research`, `doc.read_chunk`, and the security role's scanner-only command list.
+- **Since P4 slice 3:** `doc.read_chunk {document_id?, ordinal?, count?, query?}` (`aifp/tools/doc_tools.py`). Without arguments it lists the ingested documents; with `query` it searches all chunks; with `document_id` it reads chunks in order. Quarantined chunks are withheld and counted, content is the redacted text, and every chunk is marked `untrusted` with its scan verdict.
 
 **Since P3 slice 20:**
 - **Symbol lookup.** `code.search_symbols` and `code.get_symbol` (`aifp/tools/code_tools.py`) read the code index (14 §7) through `aifp/indexing/lookup.py`. Both are `read` tools with the permission `index.read`, so every role with the `@read` group gets them.
