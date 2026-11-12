@@ -758,16 +758,10 @@ function CommitRow({ projectId, commit }: { projectId: string; commit: Commit })
       <div className="min-w-0 flex-1">
         <p className="break-words">{title}</p>
         <p className="mt-0.5 flex flex-wrap gap-x-3 text-xs text-muted-foreground">
-          <span>{info ? info.name : (commit.author_name ?? humanize(commit.author_kind))}</span>
+          <span>{info ? info.name : commit.author_name || humanize(commit.author_kind)}</span>
           <span className="font-mono" title={commit.sha}>
             {shortId(commit.sha)}
           </span>
-          {commit.stats ? (
-            <span className="tabular">
-              <span className="text-success">+{commit.stats.insertions}</span>{" "}
-              <span className="text-destructive">−{commit.stats.deletions}</span>
-            </span>
-          ) : null}
           <span>{formatRelative(commit.created_at)}</span>
           {commit.task_id ? (
             <Link

@@ -162,31 +162,12 @@ export interface FileFlags {
   deleted?: boolean;
 }
 
-export interface FileEntry {
-  path: string;
-  type: "file" | "dir";
-  size?: number;
-  language?: string;
-  flags?: FileFlags;
-}
+/** A tree entry as served (`FileEntryOut`); `flags` comes from the status endpoint, not the tree. */
+export type FileEntry = Schemas["FileEntryOut"] & { flags?: FileFlags };
 
-export interface FileTree {
-  ref: string;
-  commit_sha: string;
-  path: string;
-  entries: FileEntry[];
-  truncated: boolean;
-}
-
-export interface FileContent {
-  path: string;
-  ref: string;
-  content: string | null;
-  language?: string | null;
-  size?: number;
-  truncated?: boolean;
-  download_url?: string | null;
-}
+// Served since P4 slice 27 where the api can read workspaces (`files.py`).
+export type FileTree = Schemas["FileTreeOut"];
+export type FileContent = Schemas["FileContentOut"];
 
 export interface DiffLine {
   op: "+" | "-" | " ";
@@ -225,16 +206,7 @@ export interface SearchHit {
   preview?: string;
 }
 
-export interface Commit {
-  sha: string;
-  message: string;
-  author_kind: string;
-  author_name?: string;
-  task_id: string | null;
-  run_id: string | null;
-  stats?: { insertions: number; deletions: number; files_changed: number };
-  created_at: string;
-}
+export type Commit = Schemas["CommitOut"];
 
 // ---------------------------------------------------------------- versions and export (13 §2.16, §2.23)
 

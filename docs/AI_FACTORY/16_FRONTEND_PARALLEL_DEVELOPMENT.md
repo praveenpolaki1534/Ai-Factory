@@ -98,7 +98,7 @@ Plus: checked in a real browser against the dev server (light, dark, phone width
 
 ## 3. Baseline on 2026-11-12
 
-The repository's backend publishes 132 operations (P3 built, P4 through slice 26). Rows say "Live" when the repository serves every operation the screen needs; the dev server must run a current build.
+The repository's backend publishes 139 operations (P3 built, P4 through slice 27). Rows say "Live" when the repository serves every operation the screen needs; the dev server must run a current build.
 
 Legend: **Live** = works against the current backend · **Gated** = built, waits for the named operations · **Missing** = not built.
 
@@ -116,7 +116,7 @@ Legend: **Live** = works against the current backend · **Gated** = built, waits
 | Run controls Start / Pause / Resume / Stop; Start offers build, plan only, analyze only, build from a finished plan, and a per-run spending cap | top bar | Live | — |
 | Agent workforce | `…/agents` | Live (derived from tasks and events) | as office |
 | Task manager: stages, table, DAG, retry, diff, artifacts, skip | `…/tasks` | Live | — |
-| File explorer, Monaco, diff, search (8.5) | `…/files` | Gated | `GET …/files`, `/files/content`, `/files/diff`, `/files/search`, `/files/status` |
+| File explorer, Monaco, diff, search (8.5) | `…/files` | Live in local development (slice 27); Gated where the api has no workspace access | Worker-routed reads for staging and production |
 | Architecture and modules | `…/architecture` | Live | — |
 | Version control, export ZIP (8.6, part of 8.8) | `…/versions` | Gated | `GET/POST …/versions`, `/versions/compare`, `/versions/{id}/restore`, `/commits`, `/exports` |
 | Live preview (frames, refresh, fullscreen, new tab) | `…/preview` | Gated | `GET …/preview`, `/preview/start|stop|restart`, `/preview/{id}/url` |

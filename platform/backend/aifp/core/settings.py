@@ -139,6 +139,11 @@ class Settings(BaseSettings):
     # none = gates report not_run; runner = the hardened sandbox-runner (AIFP_SANDBOX_RUNNER_URL);
     # local = plain subprocesses in the worktree, for development and CI only (never production).
     sandbox_backend: Literal["none", "local", "runner"] = "none"
+    # Whether the api may read project repositories for the file endpoints (13 §2.15).
+    # local = it reads AIFP_WORKSPACE_ROOT itself (development and CI only); none = the routes
+    # are not served (the production topology gives the api no workspace volume, 12 §3);
+    # auto = local in development and CI, none elsewhere.
+    api_workspace_access: Literal["auto", "none", "local"] = "auto"
     sandbox_runner_url: str | None = None
     # "<key id>:<secret of 32+ characters>": signs every request to the runner (09 SC-18).
     sandbox_runner_key: SecretStr | None = None
@@ -198,6 +203,23 @@ class Settings(BaseSettings):
     smtp_username: str | None = None
     smtp_password: SecretStr | None = None
     smtp_security: SmtpSecurity = SmtpSecurity.STARTTLS
+
+    @property
+    def api_reads_workspaces(self) -> bool:
+        if self.api_workspace_access == "auto":
+            return self.env in {Environment.LOCAL, Environment.CI}
+        return self.api_workspace_access == "local"
+
+    @model_validator(mode="after")
+    def _api_workspace_access(self) -> Settings:
+        # The api is the internet-facing service: it reads repositories only in development.
+        if self.api_workspace_access == "local" and self.env not in {
+            Environment.LOCAL,
+            Environment.CI,
+        }:
+            msg = f"AIFP_API_WORKSPACE_ACCESS=local is not allowed when AIFP_ENV={self.env.value}"
+            raise ValueError(msg)
+        return self
 
     @model_validator(mode="after")
     def _sandbox_backend(self) -> Settings:

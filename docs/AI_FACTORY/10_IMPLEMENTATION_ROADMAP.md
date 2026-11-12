@@ -764,6 +764,16 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
   - **Done:** `GET /orgs/{org_id}/dashboard?window=7d|30d|90d`: project counts by state, attempts running now and failed in the window, the run success rate, the build success rate (compile and build gates) and the test pass rate, tokens and cost from the usage ledger, the latest activity across projects and the most recently active projects. Only projects the caller can see contribute. The web UI's overview and analytics pages use it.
   - **Evidence:** `tests/integration/test_dashboard.py`: an empty organization has zeros and no rates; after a scripted task with real gates the rates and counts match the rows; an organization member outside a private project sees none of it, and sees no costs even after joining it; another organization gets `404`.
   - **Not in this slice:** the organization event stream (13 §3.4) that would refresh the dashboard live; the page refetches instead.
+- **Status (2026-11-12), slice 27 of P4, "files, search, diffs and commits" (E4.10 file explorer, 13 §2.15):**
+  - **Done:**
+    - `GET /projects/{id}/files` (tree), `/files/content`, `/files/raw`, `/files/search` (fixed-string text search and path search), `/files/diff` (two refs), `/files/status` and `GET /projects/{id}/commits`, all with `project:view_code`;
+    - refs `head`, `baseline`, `v<n>`, `run:<n>` and a commit SHA;
+    - `aifp/workspace/reader.py` reads through git plumbing on stored objects only: nothing is checked out or executed, and request paths are compared with git's paths, never used on the filesystem;
+    - setting `AIFP_API_WORKSPACE_ACCESS` (`auto`, `none`, `local`): the routes exist only where the api may read the workspaces, which is local development and CI; `local` is refused in other environments;
+    - the web UI's file explorer, code viewer, search, diff and commit list use the served shapes.
+  - **Evidence:** `tests/unit/test_workspace_reader.py` (path hygiene, listings, path search, the setting's rule) and `tests/integration/test_file_views.py`, which reads back what a scripted agent committed through every route, checks the download headers, the refs and paths that are `404`, the paths that are `422`, and that another organization sees nothing.
+  - **Decision recorded:** the production topology (12 §3) gives the api no workspace volume, and this slice does not change that. Serving files there needs reads routed through the worker or the sandbox-runner (08 §C, the `/v1/workspaces/{project_id}/files` endpoint planned for the split topology); until then the routes are absent in staging and production and the UI says so.
+  - **Not in this slice:** `task:<task_id>` refs, `mode=regex` and `mode=symbol` search, per-commit stats, and the explorer's generated/modified flags on tree entries.
 
 ---
 

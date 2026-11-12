@@ -458,6 +458,7 @@ Settings are loaded with `pydantic-settings` (backend, sandbox-runner) and a zod
 | `AIFP_SIGNED_URL_TTL_S` / `AIFP_EXPORT_URL_TTL_H` | `900` / `24` | api | Object downloads / exports (03 §9) |
 | `AIFP_SANDBOX_BACKEND` | `none` | worker | Where gate commands run: `none` (gates report `not_run`), `runner` (with `AIFP_SANDBOX_RUNNER_URL`, the hardened sandbox-runner) or `local` (development and CI only; refused elsewhere; no isolation) |
 | `AIFP_WORKSPACE_ROOT` | `/srv/aifp/workspaces` | worker, sandbox-runner | Mount point of `aifp-workspaces`. Used by `WorkspaceService` since P3 slice 2. Windows development hosts need a short path, because git worktrees hit the 260-character path limit |
+| `AIFP_API_WORKSPACE_ACCESS` | `auto` | api | Whether the api reads project repositories for the file endpoints (13 §2.15): `auto` (yes in `local` and `ci`, no elsewhere), `none`, or `local`. `local` is refused outside `local`/`ci`: the api has no workspace volume in staging and production (§3), where those routes are not served |
 | `AIFP_WORKSPACE_VOLUME` | `aifp-workspaces` | sandbox-runner | Volume name for sandbox `volume-subpath` mounts |
 | `AIFP_WORKER_CONCURRENCY` | `8` | worker | Async job slots per process |
 | `AIFP_JOB_LEASE_S` / `AIFP_HEARTBEAT_S` | `60` / `15` | worker | Lease semantics defined in 08 |

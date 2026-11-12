@@ -23,6 +23,7 @@ from aifp.api.v1 import (
     documents,
     events,
     exports,
+    files,
     inbox,
     invitations,
     orgs,
@@ -51,6 +52,7 @@ from aifp.core.sealing import Sealer, SealingError, sealer_from_settings
 from aifp.core.settings import Settings, get_settings, unknown_env_keys
 from aifp.events.broker import EventBroker, asyncpg_dsn
 from aifp.llm.service import EndpointPolicy
+from aifp.workspace.service import WorkspaceService
 
 log = get_logger(__name__)
 
@@ -124,6 +126,9 @@ def create_app(
     app.state.sessionmaker = create_sessionmaker(engine)
     app.state.readiness_checks = readiness_checks
     app.state.object_store = object_store
+    app.state.workspace = (
+        WorkspaceService(settings.workspace_root) if settings.api_reads_workspaces else None
+    )
     app.state.event_broker = broker
     app.state.sse_streams = {}
     app.state.auth_limiter = TokenBucketLimiter(settings.rate_limit_login_per_min, per_seconds=60)
@@ -162,6 +167,9 @@ def create_app(
     v1.include_router(quality.router)
     v1.include_router(agents.router)
     v1.include_router(exports.router)
+    if settings.api_reads_workspaces:
+        # 13 §2.15: only where the api can read the workspaces (development and CI).
+        v1.include_router(files.router)
     v1.include_router(inbox.router)
     v1.include_router(requirements.router)
     v1.include_router(requirements.views_router)

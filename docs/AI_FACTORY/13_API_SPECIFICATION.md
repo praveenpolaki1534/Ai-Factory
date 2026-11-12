@@ -762,6 +762,16 @@ GET /api/v1/projects/{project_id}/files/diff?from=v6&to=head&format=structured
                           "lines": [{ "op": "+", "text": "from fastapi import APIRouter" }] }] }],
   "truncated": false }
 ```
+Implementation notes (P4 slice 27):
+- **Served where the api can read the workspaces** (`AIFP_API_WORKSPACE_ACCESS`, local development and CI): every route above. Elsewhere they are absent from the OpenAPI document.
+- **Refs:** `head`, `baseline`, `v<version_no>`, `run:<run_no>` and a 40-hex SHA. `task:<task_id>` is not resolved yet. A project without a repository answers `404`.
+- **Tree** entries are `{path, type, size, language}`; the `flags` come from `/files/status`, which answers `{ref, commit_sha, base_ref, base_commit_sha, items: [{path, status}], truncated}`. Without `base` it compares with the checkpoint before the latest one, or with an empty tree when there is none.
+- **Content** is `{path, ref, commit_sha, blob_sha, size, language, binary, content, truncated}`; a binary file has `content: null`. There is no `download_url`: use `/files/raw`.
+- **Search** supports `mode=text` (fixed string, case-insensitive) and `mode=path`; items are `{path, line, preview}`.
+- **Diff** adds `format` and `patch` (for `format=unified`); `context` is not supported.
+- **Commits** are `{sha, message, author_kind, author_name, task_id, agent_execution_id, created_at}`, with `author_kind` one of `agent`, `platform`, `user`. There are no per-commit stats or `run_id`.
+- **Paths** must be repository-relative without `.`, `..` or `.git` segments, else `422`.
+
 Limits: ≤ 300 files and ≤ 1 MiB of patch text per response (`truncated: true` beyond; request per `path`). Search uses `git grep` on the workspace (fixed-string by default; `regex` runs with a 5 s timeout) and the symbol index for `mode=symbol` (P5).
 
 Agent commits follow 08 §A15.2: message `"[<role>] <title>"` with trailers `Task: <task_id>`, `Attempt: <n>`, `Agent-Execution: <agent_execution_id>`, author `AI Factory <role> <agents@aifactory.invalid>`. Branches and tags follow 08 §A15.1 (`aif/run/<run_no>`, `aif/baseline`, `aif/cp/…`). User-triggered restores use the user's display name.

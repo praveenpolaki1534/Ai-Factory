@@ -530,7 +530,7 @@ function FileView({
               : "This file is larger than 2 MiB, so only a download is offered."}
           </p>
           <a
-            href={content.data.download_url ?? rawFileUrl(projectId, file.path, gitRef)}
+            href={rawFileUrl(projectId, file.path, gitRef)}
             download
             className="inline-flex items-center gap-2 rounded-md bg-accent px-3 py-1.5 text-sm text-accent-foreground hover:bg-accent/90"
           >
