@@ -2,10 +2,10 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import type { Operation } from "@/api/capabilities";
-import type { Commit, Version } from "@/api/contract";
+import type { Commit, Version, VersionCompare } from "@/api/contract";
 import { newIdempotencyKey, projectPath, request, seg } from "@/api/request";
 import { canRequest, useServed } from "@/features/files/served";
-import { type ExportJobDetail, itemsOf, parseCompare } from "@/features/versions/types";
+import { type ExportJobDetail, itemsOf } from "@/features/versions/types";
 
 export const VERSION_OPS = {
   list: "GET /api/v1/projects/{project_id}/versions",
@@ -33,12 +33,12 @@ export function useVersions(projectId: string) {
     query: useQuery({
       queryKey: versionKeys.list(projectId),
       queryFn: async ({ signal }) =>
-        itemsOf<Version>(
-          await request<unknown>("GET", projectPath(projectId, "/versions"), {
+        (
+          await request<{ items: Version[] }>("GET", projectPath(projectId, "/versions"), {
             query: { limit: 100 },
             signal,
-          }),
-        ),
+          })
+        ).items,
       enabled: canRequest(served) && projectId !== "",
     }),
   };
@@ -68,13 +68,11 @@ export function useCompareVersions(projectId: string, pair: { from: string; to: 
     served,
     query: useQuery({
       queryKey: versionKeys.compare(projectId, pair?.from ?? "", pair?.to ?? ""),
-      queryFn: async ({ signal }) =>
-        parseCompare(
-          await request<unknown>("GET", projectPath(projectId, "/versions/compare"), {
-            query: { from: pair?.from, to: pair?.to },
-            signal,
-          }),
-        ),
+      queryFn: ({ signal }) =>
+        request<VersionCompare>("GET", projectPath(projectId, "/versions/compare"), {
+          query: { from: pair?.from, to: pair?.to },
+          signal,
+        }),
       enabled: canRequest(served) && pair !== null,
     }),
   };

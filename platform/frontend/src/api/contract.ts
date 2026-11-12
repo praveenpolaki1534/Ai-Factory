@@ -208,17 +208,9 @@ export type Commit = Schemas["CommitOut"];
 
 // ---------------------------------------------------------------- versions and export (13 §2.16, §2.23)
 
-export interface Version {
-  id: string;
-  version_no: number;
-  kind: string;
-  label: string | null;
-  description: string | null;
-  git_ref: string;
-  commit_sha: string;
-  run_id: string | null;
-  created_at: string;
-}
+// Served since P4 slice 37: generated from the backend (`versions.py`).
+export type Version = Schemas["VersionOut"];
+export type VersionCompare = Schemas["VersionCompareOut"];
 
 // Served since P4 slice 21: generated from the backend (`exports.py`).
 export type ExportJob = Schemas["ExportOut"];

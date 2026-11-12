@@ -91,13 +91,25 @@ async def read(
             if cut:
                 body = raw[:MAX_PATCH_BYTES].decode("utf-8", "ignore")
             return {"commit": commit, "base_commit": base, "patch": body, "cut": cut}, None
-        changed = await reader.changes(workspace, org, project, base or reader.EMPTY_TREE, commit)
-        return {
+        old = base or reader.EMPTY_TREE
+        changed = await reader.changes(workspace, org, project, old, commit)
+        result: dict[str, Any] = {
             "commit": commit,
             "base_commit": base,
             "items": [{"path": c.path, "status": c.status} for c in changed[: reader.MAX_STATUS]],
             "truncated": len(changed) > reader.MAX_STATUS,
-        }, None
+        }
+        if params.get("stats"):  # a comparison of two versions: line counts too
+            counts = await reader.line_counts(workspace, org, project, old, commit)
+            for item in result["items"]:
+                added, removed = counts.get(item["path"], (None, None))
+                item["additions"], item["deletions"] = added, removed
+            result["stats"] = {
+                "files_changed": len(changed),
+                "insertions": sum(a for a, _ in counts.values()),
+                "deletions": sum(d for _, d in counts.values()),
+            }
+        return result, None
     except WorkspaceError:
         raise ReadError("unavailable") from None
 

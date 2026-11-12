@@ -638,6 +638,14 @@ function VersionRow({
           <span className="rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground">
             {humanize(version.kind)}
           </span>
+          {version.is_current ? (
+            <span
+              className="rounded-full bg-success/15 px-2 py-0.5 text-xs text-success"
+              title="The checkpoint an export takes by default"
+            >
+              Current
+            </span>
+          ) : null}
         </p>
         {version.description ? (
           <p className="mt-0.5 text-muted-foreground">{version.description}</p>
@@ -647,6 +655,7 @@ function VersionRow({
             {version.commit_sha.slice(0, 10)}
           </span>
           <span>{formatDateTime(version.created_at)}</span>
+          {version.run_no !== null ? <span>run #{version.run_no}</span> : null}
           <Link
             to={`${projectUrl(projectId, "files")}?ref=${encodeURIComponent(ref)}`}
             className="text-accent hover:underline"

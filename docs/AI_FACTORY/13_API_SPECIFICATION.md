@@ -786,6 +786,12 @@ Agent commits follow 08 §A15.2: message `"[<role>] <title>"` with trailers `Tas
 | GET | `/projects/{project_id}/versions/compare` | proj:viewer | `?from=&to=` (refs or version ids) → stats + changed file list (no hunks; use `/files/diff` per file) |
 | POST | `/projects/{project_id}/versions/{version_id}/restore` | proj:maintainer | → `202`. First creates a `pre_restore` checkpoint of the current head, then a **new commit** on `main` whose tree equals the version, recorded as a `manual` version labelled `restored from v<n>` (08 §A15.5). History is never rewritten; `baseline` is never modified. Requires no active run |
 
+**Implementation notes (P4 slice 37).**
+
+- **Served:** `GET /versions`, `GET /versions/{version_id}` and `GET /versions/compare`. `POST /versions` and `POST /versions/{version_id}/restore` are not served yet.
+- **Version body:** `id`, `version_no`, `kind`, `label`, `description`, `git_ref`, `commit_sha`, `run_id`, `run_no`, `parent_version_id`, `is_current` (the checkpoint the project points at, which an export without `version_id` takes), `stats`, `gate_summary`, `created_by`, `created_at`. `GET /versions` returns `{items}` with up to `limit` (default 100, at most 200) checkpoints.
+- **Compare:** `from` and `to` are both required; each is a version id or a ref of §2.15 (`empty` only as `from`). The body is `{from, to, stats: {files_changed, insertions, deletions}, files: [{path, status, additions, deletions}], truncated}`; a binary file has null line counts. It needs `project:view_code` and is served where the file endpoints are (`AIFP_API_WORKSPACE_ACCESS`).
+
 ### 2.17 Features, modernization, migration [P6]
 
 All return `202 Run`, require `proj:editor` and `Idempotency-Key`, and share the §2.9 errors. Each starts with an analysis/impact phase and pauses for plan approval when `autonomy = supervised`.

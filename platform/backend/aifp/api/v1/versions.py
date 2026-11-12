@@ -1,0 +1,191 @@
+"""Versions and checkpoints, read-only (13 §2.16). ``project:view``; ``compare`` needs
+``project:view_code`` because it names files.
+
+- ``GET /versions``: the project's checkpoints, newest first, with the gates they passed.
+  ``is_current`` marks the checkpoint the project points at (what an export without a
+  ``version_id`` takes).
+- ``GET /versions/{version_id}``: one checkpoint.
+- ``GET /versions/compare?from=&to=``: what changed between two checkpoints: totals and the
+  changed files with their line counts, no hunks (``/files/diff`` has those, per file). ``from``
+  and ``to`` are version ids or refs of the file endpoints' grammar (``v3``, ``head``,
+  ``run:2``, ``empty`` for ``from``, …). Served where the file endpoints are
+  (``AIFP_API_WORKSPACE_ACCESS``).
+
+Not served yet: ``POST /versions`` (a manual checkpoint) and ``POST /versions/{id}/restore``.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Annotated, Any, Literal
+from uuid import UUID
+
+from fastapi import APIRouter, Query, Request
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import text
+
+from aifp.api.deps import DbDep, PrincipalDep
+from aifp.api.v1.files import RefOut, _open
+from aifp.core.db import tenant_transaction
+from aifp.core.errors import not_found
+from aifp.projects.service import load_access
+
+router = APIRouter(tags=["versions"])
+compare_router = APIRouter(tags=["versions"])
+
+VersionKind = Literal["baseline", "integration", "run_final", "manual", "pre_restore"]
+RefOrId = Annotated[str, Query(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9:_.-]+$")]
+
+_COLUMNS = (
+    "v.id, v.version_no, v.kind, v.label, v.description, v.git_ref, v.commit_sha, v.run_id, "
+    "r.run_no, v.parent_version_id, v.stats, v.gate_summary, v.created_by, v.created_at, "
+    "(p.current_version_id = v.id) AS is_current"
+)
+_FROM = (
+    "FROM project_versions v JOIN projects p ON p.id = v.project_id "
+    "LEFT JOIN execution_runs r ON r.id = v.run_id WHERE v.project_id = :p"
+)
+
+
+class VersionOut(BaseModel):
+    id: UUID
+    version_no: int
+    kind: VersionKind
+    label: str | None
+    description: str | None
+    git_ref: str
+    commit_sha: str
+    run_id: UUID | None
+    run_no: int | None
+    parent_version_id: UUID | None
+    is_current: bool
+    stats: dict[str, Any]
+    gate_summary: dict[str, Any]
+    created_by: UUID | None
+    created_at: datetime
+
+
+class VersionListOut(BaseModel):
+    items: list[VersionOut]
+
+
+class CompareFileOut(BaseModel):
+    path: str
+    status: Literal["added", "modified", "deleted"]
+    additions: int | None  # null for a binary file
+    deletions: int | None
+
+
+class CompareStats(BaseModel):
+    files_changed: int
+    insertions: int
+    deletions: int
+
+
+class VersionCompareOut(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    from_: RefOut = Field(alias="from")
+    to: RefOut
+    stats: CompareStats
+    files: list[CompareFileOut]
+    truncated: bool
+
+
+def _out(row: Any) -> VersionOut:
+    return VersionOut(
+        id=row.id,
+        version_no=row.version_no,
+        kind=row.kind,
+        label=row.label,
+        description=row.description,
+        git_ref=row.git_ref,
+        commit_sha=row.commit_sha.strip(),
+        run_id=row.run_id,
+        run_no=row.run_no,
+        parent_version_id=row.parent_version_id,
+        is_current=bool(row.is_current),
+        stats=row.stats or {},
+        gate_summary=row.gate_summary or {},
+        created_by=row.created_by,
+        created_at=row.created_at,
+    )
+
+
+@router.get("/projects/{project_id}/versions", response_model=VersionListOut)
+async def list_versions(
+    project_id: UUID,
+    db: DbDep,
+    principal: PrincipalDep,
+    limit: Annotated[int, Query(ge=1, le=200)] = 100,
+) -> VersionListOut:
+    async with tenant_transaction(db, user_id=principal.user_id):
+        await load_access(db, user_id=principal.user_id, project_id=project_id)
+        rows = await db.execute(
+            text(f"SELECT {_COLUMNS} {_FROM} ORDER BY v.version_no DESC LIMIT :limit"),
+            {"p": project_id, "limit": limit},
+        )
+        return VersionListOut(items=[_out(row) for row in rows])
+
+
+@compare_router.get(
+    "/projects/{project_id}/versions/compare",
+    response_model=VersionCompareOut,
+    response_model_by_alias=True,
+)
+async def compare_versions(
+    project_id: UUID,
+    request: Request,
+    db: DbDep,
+    principal: PrincipalDep,
+    to: RefOrId,
+    from_: Annotated[
+        str, Query(alias="from", min_length=1, max_length=64, pattern=r"^[A-Za-z0-9:_.-]+$")
+    ],
+) -> VersionCompareOut:
+    refs: list[str] = []
+    async with tenant_transaction(db, user_id=principal.user_id):
+        await load_access(db, user_id=principal.user_id, project_id=project_id)
+        for value in (to, from_):
+            refs.append(await _ref(db, project_id, value))
+    repo, [new, old] = await _open(request, db, principal.user_id, project_id, *refs)
+    found, _ = await repo.read("status", target=new, base_target=old, stats=True)
+    return VersionCompareOut(
+        from_=RefOut(ref=refs[1], commit_sha=found["base_commit"]),
+        to=RefOut(ref=refs[0], commit_sha=found["commit"]),
+        stats=CompareStats(**found["stats"]),
+        files=[CompareFileOut(**item) for item in found["items"]],
+        truncated=found["truncated"],
+    )
+
+
+async def _ref(db: DbDep, project_id: UUID, value: str) -> str:
+    """A version id becomes its ``v<n>`` ref; anything else is a ref already."""
+    try:
+        version_id = UUID(value)
+    except ValueError:
+        return value
+    number = await db.scalar(
+        text("SELECT version_no FROM project_versions WHERE project_id = :p AND id = :id"),
+        {"p": project_id, "id": version_id},
+    )
+    if number is None:
+        raise not_found()
+    return f"v{number}"
+
+
+@router.get("/projects/{project_id}/versions/{version_id}", response_model=VersionOut)
+async def get_version(
+    project_id: UUID, version_id: UUID, db: DbDep, principal: PrincipalDep
+) -> VersionOut:
+    async with tenant_transaction(db, user_id=principal.user_id):
+        await load_access(db, user_id=principal.user_id, project_id=project_id)
+        row = (
+            await db.execute(
+                text(f"SELECT {_COLUMNS} {_FROM} AND v.id = :id"),
+                {"p": project_id, "id": version_id},
+            )
+        ).one_or_none()
+    if row is None:
+        raise not_found()
+    return _out(row)

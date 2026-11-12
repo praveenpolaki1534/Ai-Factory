@@ -214,3 +214,19 @@ async def changes(
         Change(path, names.get(code[:1], "modified"))
         for code, path in zip(fields[0::2], fields[1::2], strict=False)
     ]
+
+
+async def line_counts(
+    workspace: WorkspaceService, org_id: UUID, project_id: UUID, base: str, head: str
+) -> dict[str, tuple[int, int]]:
+    """Added and removed lines per changed text file (``git diff --numstat``); binary files,
+    which git reports without counts, are left out."""
+    repo = workspace.repo_dir(org_id, project_id)
+    out = await workspace.git_bytes(repo, "diff", "--numstat", "-z", "--no-renames", base, head)
+    counts: dict[str, tuple[int, int]] = {}
+    for record in out.split(b"\0"):
+        added, _, rest = record.decode("utf-8", "replace").partition("\t")
+        removed, _, path = rest.partition("\t")
+        if path and added.isdigit() and removed.isdigit():
+            counts[path] = (int(added), int(removed))
+    return counts

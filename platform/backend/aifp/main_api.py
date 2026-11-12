@@ -36,6 +36,7 @@ from aifp.api.v1 import (
     runs,
     tokens,
     usage,
+    versions,
 )
 from aifp.core.db import create_engine, create_sessionmaker, expected_migration_heads
 from aifp.core.logging import configure_logging, get_logger
@@ -174,6 +175,9 @@ def create_app(
     if settings.api_workspace_mode != "none":
         # 13 §2.15: read by the api itself (development and CI) or through a worker.
         v1.include_router(files.router)
+        # Before versions.router: /versions/compare is a literal path.
+        v1.include_router(versions.compare_router)
+    v1.include_router(versions.router)
     v1.include_router(inbox.router)
     v1.include_router(requirements.router)
     v1.include_router(requirements.views_router)

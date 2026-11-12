@@ -843,6 +843,14 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - UI: the Changes panel says "no earlier checkpoint to compare with" and diffs against `empty`; the compare picker offers "nothing (all files)"; search and status use the generated types and the hand parsers are removed.
   - **Tests:** the file-endpoint integration test covers `empty`; a page test checks the label and that the diff request carries `from=empty`.
   - **Not verified in a browser:** the running stack on port 8000 predates these endpoints (it needs migrations 0016 to 0018 and a restart).
+- **Status (2026-11-12), slice 37 of P4, "versions, read-only" (13 §2.16):**
+  - **Problem found:** the Versions page, the ref pickers of the Files page and the Delivery page all call `GET /versions`, which the backend did not serve although it has written `project_versions` since P3.
+  - **Done:**
+    - `api/v1/versions.py`: `GET /versions` (newest first, with `is_current`, `run_no` and the gate summary), `GET /versions/{version_id}` and `GET /versions/compare` (totals and changed files with line counts, no hunks; version ids or refs);
+    - the `status` read operation takes `stats` and adds line counts (`git diff --numstat`), so compare works in both deployments without a new operation;
+    - UI: `Version` and the compare body are the generated types, the tolerant compare parser is removed, and a version row shows "Current" and its run number.
+  - **Tests:** an integration test lists, reads and compares the checkpoint of a validated run; a page test renders the served list.
+  - **Not in this slice:** `POST /versions` (manual checkpoint) and restore, which write to the repository and belong to the worker (P9 in 13 §2.16).
 
 ---
 

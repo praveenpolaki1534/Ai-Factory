@@ -62,6 +62,42 @@ describe("spec-only workspace pages", () => {
     expect(screen.queryByRole("link", { name: /Download ZIP/ })).not.toBeInTheDocument();
   });
 
+  it("versions: lists the served checkpoints and marks the current one", async () => {
+    stubApi({
+      ...catalogRoute(["GET /api/v1/projects/{project_id}/versions"]),
+      [`GET ${BASE}`]: { status: 200, body: PROJECT_BODY },
+      [`GET ${BASE}/versions`]: {
+        status: 200,
+        body: {
+          items: [
+            {
+              id: "01a1a7f7-2222-7000-8000-000000000002",
+              version_no: 2,
+              kind: "run_final",
+              label: "Run 1 validated",
+              description: null,
+              git_ref: "aif/cp/2",
+              commit_sha: "4be1c0ffee4be1c0ffee4be1c0ffee4be1c0ffee",
+              run_id: "01a1a7f7-3333-7000-8000-000000000003",
+              run_no: 1,
+              parent_version_id: null,
+              is_current: true,
+              stats: {},
+              gate_summary: { compile: "pass" },
+              created_by: null,
+              created_at: "2026-11-12T10:00:00Z",
+            },
+          ],
+        },
+      },
+    });
+    renderPage("versions", <VersionsPage />);
+    expect(await screen.findByText("Run 1 validated")).toBeInTheDocument();
+    expect(screen.getByText("Current")).toBeInTheDocument();
+    expect(screen.getByText("run #1")).toBeInTheDocument();
+    expect(screen.getByText("4be1c0ffee")).toBeInTheDocument();
+  });
+
   it("files: loads the real tree when the endpoint is served", async () => {
     stubApi({
       ...catalogRoute(["GET /api/v1/projects/{project_id}/files"]),
