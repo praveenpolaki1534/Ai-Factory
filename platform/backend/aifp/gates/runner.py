@@ -443,12 +443,13 @@ class GateRunner:
         return outcome
 
     async def _build(self, ref: SandboxRef, front: Stack, scope: str) -> GateOutcome:
-        """The frontend's production build (08 §B2); ``dist/`` is measured, then removed when
-        this gate created it, so build output never reaches the repository."""
+        """The frontend's production build (08 §B2); its output directory (``dist/``,
+        ``.next/``) is measured, then removed when this gate created it, so build output never
+        reaches the repository."""
         argv = front.adapter.build_cmd()
         if argv is None:
             return GateOutcome("build", "not_run", reason="the frontend has no build step")
-        dist = front.path(ref.workdir) / "dist"
+        dist = front.path(ref.workdir) / front.adapter.build_dir
         existed = await asyncio.to_thread(dist.exists)
         try:
             outcome = await self._command(
@@ -687,7 +688,7 @@ class GateRunner:
                 timeout_s=TIMEOUTS[gate],
                 gate_type=gate,
                 gate_scope=scope,
-                env=env or None,
+                env={**env, **command.env} or None,
                 cwd=stack.root,
                 image=stack.adapter.image,
             )

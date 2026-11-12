@@ -790,6 +790,15 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
   - **Evidence:** `tests/unit/test_gates.py` (detection against NestJS and React projects, the commands, the environment) and `tests/integration/test_express_gates.py`: a Node backend passes `backend_start` with `npm run dev` and `runtime` with `npm run start`, each finding its port in `PORT`.
   - **Not verified here:** the install, compile and test commands against a real Express and TypeScript project (they need an install with network access); the integration test's server is a plain Node program.
   - **Not in this slice:** database migrations for Node (Prisma, Knex), so `db_migration` is `not_run` for this stack; Jest; the Next.js and NestJS adapters; SQLite.
+- **Status (2026-11-12), slice 30 of P4, "the NestJS and Next.js adapters" (E4.4, 08 §E3):**
+  - **Done:**
+    - `aifp/adapters/node.py`: what the Node adapters share (reading `package.json`, npm install, `tsc`, `npm audit`, a server configured by `PORT`/`HOST`); Express now builds on it;
+    - `NestAdapter` (`nestjs`): detected from `@nestjs/core` and tried before Express, which a NestJS project also depends on; Jest with `jest-junit` (the report path goes in `JEST_JUNIT_OUTPUT_FILE`); the scaffold's `test/jest-e2e.json` is the integration suite; `npm run start:dev` and `npm run start:prod`;
+    - `NextAdapter` (`nextjs`): a frontend detected from `next`; `npm run dev` / `npm run start` with the host and port as arguments, `npm run build` into `.next/`;
+    - adapters name their build directory, so the `build` gate measures and cleans `.next/` as it does `dist/`; a test command can carry environment variables.
+  - **Evidence:** `tests/unit/test_gates.py`: NestJS wins over Express for a project with both dependencies, its Jest commands and suites, Next.js as a frontend in `web/` with its commands and build directory, and a Vite project still going to the React/Vite adapter. The Express, frontend and FastAPI gate suites still pass.
+  - **Not verified here:** neither adapter has run a real NestJS or Next.js project through the gates (that needs an npm install with network access); only their detection and commands are tested.
+  - **Not in this slice:** a `build` step before NestJS's `start:prod` in the `runtime` gate (the `build` gate is frontend-only), Node database migrations, and SQLite.
 
 ---
 

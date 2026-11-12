@@ -29,6 +29,7 @@ class ReactViteAdapter:
     health_path = "/"
     exec_commands = frozenset({"node", "npm", "npx"})
     egress_profile = "npm"
+    build_dir = "dist"
 
     def detect(self, root: Path) -> bool:
         manifest = root / "package.json"

@@ -280,8 +280,64 @@ def test_express_adapter_detects_a_node_backend_and_takes_its_port_from_the_envi
     assert adapter.database_env("postgresql://u@h/d") == {"DATABASE_URL": "postgresql://u@h/d"}
     # Other stacks keep their own adapters.
     manifest(express="^5.0.0", **{"@nestjs/core": "^11.0.0"})
-    assert detect(tmp_path) is None
+    assert not adapter.detect(tmp_path)  # a NestJS project: see the next test
     manifest(express="^5.0.0", react="^19.0.0", vite="^7.0.0")
     assert detect(tmp_path) is None
     # FastAPI's arguments carry the port; it needs nothing from the environment.
     assert FastAPIAdapter().service_env(8000, "prod") == {}
+
+
+def test_nestjs_adapter_wins_over_express_and_tests_with_jest(tmp_path: Path) -> None:
+    from aifp.adapters.nestjs import NestAdapter
+
+    # A NestJS project depends on express too (its default platform).
+    deps = {"@nestjs/core": "^11.0.0", "@nestjs/platform-express": "^11.0.0", "express": "^5.0.0"}
+    (tmp_path / "package.json").write_text(json.dumps({"dependencies": deps}))
+    adapter = detect(tmp_path)
+    assert isinstance(adapter, NestAdapter)
+    assert (adapter.key, adapter.kind, adapter.health_path) == ("nestjs", "backend", "/health")
+    assert adapter.dev_cmd(3000) == ["npm", "run", "start:dev"]
+    assert adapter.prod_cmd(3000) == ["npm", "run", "start:prod"]
+    assert adapter.service_env(3000, "prod")["PORT"] == "3000"
+    unit = adapter.test_cmd(Path("r.xml"))
+    assert unit.framework == "jest"
+    assert unit.argv[:4] == ["npx", "--no-install", "jest", "--ci"]
+    assert "--reporters=jest-junit" in unit.argv
+    assert unit.env == {"JEST_JUNIT_OUTPUT_FILE": "r.xml"}  # where the JUnit report goes
+    e2e = adapter.test_cmd(Path("r.xml"), "integration")
+    assert e2e.argv[-2:] == ["--config", "test/jest-e2e.json"]
+    # The scaffold's e2e suite boots the app itself: it is the integration suite, and there is
+    # no API suite against a started server.
+    assert not adapter.has_tests(tmp_path, "integration")
+    (tmp_path / "test").mkdir()
+    (tmp_path / "test" / "jest-e2e.json").write_text("{}")
+    assert adapter.has_tests(tmp_path, "integration")
+    assert not adapter.has_tests(tmp_path, "api")
+
+
+def test_nextjs_adapter_is_a_frontend_that_builds_into_dot_next(tmp_path: Path) -> None:
+    from aifp.adapters.nextjs import NextAdapter
+
+    web = tmp_path / "web"
+    web.mkdir()
+    deps = {"next": "^16.0.0", "react": "^19.0.0", "react-dom": "^19.0.0"}
+    (web / "package.json").write_text(json.dumps({"dependencies": deps}))
+    assert detect(tmp_path) is None  # not a backend
+    stack = frontend(tmp_path)
+    assert stack is not None
+    assert isinstance(stack.adapter, NextAdapter)
+    assert stack.root == "web"
+    adapter = stack.adapter
+    assert (adapter.kind, adapter.build_dir, adapter.health_path) == ("frontend", ".next", "/")
+    assert adapter.dev_cmd(3001)[-4:] == ["--hostname", "127.0.0.1", "--port", "3001"]
+    assert adapter.prod_cmd(3001)[:3] == ["npm", "run", "start"]
+    assert adapter.build_cmd() == ["npm", "run", "build"]
+    assert adapter.service_env(3001, "dev") == {}
+    assert adapter.test_cmd(Path("r.xml")).framework == "vitest"
+    # A Vite project is still the React/Vite adapter's; its build goes to dist/.
+    (web / "package.json").write_text(
+        json.dumps({"devDependencies": {"vite": "^7.0.0", "react": "^19.0.0"}})
+    )
+    vite = frontend(tmp_path)
+    assert vite is not None
+    assert vite.adapter.build_dir == "dist"

@@ -20,6 +20,8 @@ class TestCommand:
     argv: list[str]
     framework: str
     suite_kind: SuiteKind
+    # What the runner needs from the environment (Jest's reporter reads its output path there).
+    env: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,6 +63,7 @@ class TechnologyAdapter(Protocol):
     health_path: str
     exec_commands: frozenset[str]  # argv[0] allowlist for agent exec.* tools (09 SC-39)
     egress_profile: str  # the registry profile its install command needs (08 §C8)
+    build_dir: str  # where the production build writes, relative to the stack's root
 
     def detect(self, root: Path) -> bool: ...
 
