@@ -806,6 +806,12 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - the `scenario` marker for `tests/scenarios`, `local_postgres.py scenario` and `just test-scenarios-local`.
   - **What stands in:** the model is scripted (the scenario supplies the plan and the agents' tool calls) and the sandbox is the local development backend. The API, PostgreSQL with RLS, the git workspaces, the gates' commands and their parsed reports are real.
   - **Not in this slice:** the `ReplayProvider` variants of TS-A, TS-B, TS-C and the others, which replay recordings of real-model runs: recording them needs a provider key and a budget (11 §13). Also the React frontend half of TS-A, the `install`, `db_migration`, `api_tests` and `requirements_coverage` gates in a scenario, the nightly real-model evaluation, and running the scenarios in CI.
+- **Status (2026-11-12), slice 32 of P4, "SQLite for the start gates and the production build before `runtime`" (E4.4):**
+  - **Done:**
+    - without a database service, `backend_start`, `api_tests` and `runtime` now apply the project's migrations to a new SQLite file in the work directory and start the server on it, as `db_migration` already did. The file and its journal files are removed when the server stops or the migration fails. `metrics.database` says `sqlite` or `postgres`;
+    - `runtime` runs the backend adapter's production build first (`npm run --if-present build` for Express and NestJS), so NestJS's `start:prod` has its `dist/`. A failed build is the blocker `runtime-build` and nothing is started. A build directory the gate created is removed afterwards; `metrics.built` records whether a build ran.
+  - **Tests:** a FastAPI service whose `/health` reads a migrated table passes both gates on SQLite and leaves no file behind; a Node server whose `start` runs the build's output passes `runtime`, and a failing build fails it.
+  - **Not in this slice:** a project that declares SQLite as its own database (08 §E, the `.aifp-data/` file) and migrations for Node (Prisma, Knex). A project whose migrations are PostgreSQL-only fails these gates on the local backend, which has no database service; the container runner is unaffected.
 
 ---
 

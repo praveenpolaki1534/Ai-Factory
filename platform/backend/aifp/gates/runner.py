@@ -118,6 +118,7 @@ TIMEOUTS = {
 }
 MIGRATION_STEPS = ("upgrade", "downgrade", "reapply")
 START_PROBE_S = 90.0
+SQLITE_PREFIX = ".aifp-db-"
 # `runtime`: the health path must keep answering after the server came up.
 RUNTIME_PROBES = 3
 RUNTIME_PROBE_GAP_S = 0.5
@@ -478,7 +479,7 @@ class GateRunner:
         plan = await asyncio.to_thread(adapter.migration, ref.workdir)
         if plan is None:
             return GateOutcome("db_migration", "not_run", reason="the project has no migrations")
-        name = f".aifp-db-{uuid7().hex}.sqlite3"
+        name = f"{SQLITE_PREFIX}{uuid7().hex}.sqlite3"
         env = await self._database_env(ref, adapter)
         server = bool(env)
         if not env:
@@ -526,12 +527,18 @@ class GateRunner:
     ) -> tuple[dict[str, str], list[UUID], GateOutcome | None]:
         """A new database with the migrations applied, as a deployment would have it (08 §D):
         its environment, the migration's exec, and the gate's outcome when the migration failed.
-        Without a database service the environment is empty and nothing runs."""
+        Without a database service a project with migrations gets a SQLite file in its work
+        directory (the caller removes it with ``_drop_sqlite``); a project without migrations
+        gets nothing."""
         assert self.sandboxes is not None
         env = await self._database_env(ref, adapter)
-        plan = await asyncio.to_thread(adapter.migration, ref.workdir) if env else None
+        plan = await asyncio.to_thread(adapter.migration, ref.workdir)
         if plan is None:
             return env, [], None
+        database = "postgres"
+        if not env:
+            env = {plan.env_key: f"sqlite:///./{SQLITE_PREFIX}{uuid7().hex}.sqlite3"}
+            database = "sqlite"
         exec_id, result = await self.sandboxes.exec(
             ref,
             plan.up,
@@ -543,6 +550,7 @@ class GateRunner:
         )
         if result.status == "exited" and result.exit_code == 0:
             return env, [exec_id], None
+        await self._drop_sqlite(ref, env)
         failed = GateOutcome(
             gate,
             "fail" if result.status == "exited" else "error",
@@ -550,7 +558,7 @@ class GateRunner:
             exit_code=result.exit_code,
             command=plan.up,
             duration_ms=result.duration_ms,
-            metrics={"database": "postgres"},
+            metrics={"database": database},
         )
         if result.status == "exited":
             blocker = _tail_blocker(gate, result.output_tail)
@@ -560,6 +568,23 @@ class GateRunner:
         else:
             failed.reason = f"migrations {result.status}"
         return env, [exec_id], failed
+
+    @staticmethod
+    async def _drop_sqlite(ref: SandboxRef, env: dict[str, str]) -> None:
+        """Remove the SQLite file ``_migrated`` made for a gate, with its journal files."""
+        for value in env.values():
+            if not value.startswith(f"sqlite:///./{SQLITE_PREFIX}"):
+                continue
+            name = value.removeprefix("sqlite:///./")
+            for suffix in ("", "-journal", "-wal", "-shm"):
+                await asyncio.to_thread((ref.workdir / f"{name}{suffix}").unlink, missing_ok=True)
+
+    @staticmethod
+    def _database_kind(env: dict[str, str]) -> str | None:
+        if not env:
+            return None
+        sqlite = any(v.startswith("sqlite:") for v in env.values())
+        return "sqlite" if sqlite else "postgres"
 
     async def _healthy(
         self, handle: ServiceHandle, adapter: TechnologyAdapter
@@ -630,6 +655,7 @@ class GateRunner:
                 outcome = await self._tests(ref, adapter, scope, gate, suite_env)
         finally:
             output = await client.stop_service(handle)
+            await self._drop_sqlite(ref, env)
             await self.sandboxes.record_end(
                 ref,
                 server_id,
@@ -788,6 +814,7 @@ class GateRunner:
             status_code, last_error = await self._healthy(handle, adapter)
         finally:
             output = await client.stop_service(handle)
+            await self._drop_sqlite(ref, env)
         duration = round((time.perf_counter() - started) * 1000)
         await self.sandboxes.record_end(
             ref,
@@ -809,7 +836,7 @@ class GateRunner:
             metrics={"probe": adapter.health_path, "status_code": status_code},
         )
         if env:
-            outcome.metrics["database"] = "postgres"
+            outcome.metrics["database"] = self._database_kind(env)
         if status_code != 200:
             outcome.status = "fail"
             detail = last_error or f"{adapter.health_path} answered {status_code}"
@@ -834,8 +861,27 @@ class GateRunner:
         gate = "runtime"
         port = _free_port()
         argv = adapter.prod_cmd(port)
+        # A stack with a production build (a compiled Node server) is built first: the start
+        # command runs the build's output.
+        built: list[UUID] = []
+        build = adapter.build_cmd()
+        output_dir = ref.workdir / adapter.build_dir
+        had_output = await asyncio.to_thread(output_dir.exists)
+        if build is not None:
+            built_outcome = await self._command(gate, ref, build, scope, image=adapter.image)
+            if built_outcome.status != "pass":
+                if built_outcome.blockers:
+                    blocker = built_outcome.blockers[0]
+                    blocker["id"] = "runtime-build"
+                    blocker["summary"] = f"the production build failed: {blocker['summary']}"[:300]
+                if not had_output:
+                    await asyncio.to_thread(shutil.rmtree, output_dir, True)
+                return built_outcome
+            built = built_outcome.exec_ids
         env, migrated, failed = await self._migrated(ref, adapter, scope, gate)
         if failed is not None:
+            if build is not None and not had_output:
+                await asyncio.to_thread(shutil.rmtree, output_dir, True)
             return failed
         exec_id = await self.sandboxes.record_start(
             ref, argv, origin="gate", timeout_s=TIMEOUTS[gate], gate_type=gate, gate_scope=scope
@@ -866,6 +912,7 @@ class GateRunner:
                     probes_ok += 1
         finally:
             output = await client.stop_service(handle)
+            await self._drop_sqlite(ref, env)
         duration = round((time.perf_counter() - started) * 1000)
         await self.sandboxes.record_end(
             ref,
@@ -875,15 +922,19 @@ class GateRunner:
                 duration_ms=duration,
             ),
         )  # fmt: skip
+        if build is not None and not had_output:
+            # Build output never reaches the repository.
+            await asyncio.to_thread(shutil.rmtree, output_dir, True)
         errors = logscan.error_lines(output)
         outcome = GateOutcome(
             gate,
             "pass",
-            exec_ids=[*migrated, exec_id],
+            exec_ids=[*built, *migrated, exec_id],
             command=argv,
             duration_ms=duration,
             metrics={
                 "mode": "production",
+                "built": build is not None,
                 "probe": adapter.health_path,
                 "status_code": status_code,
                 "probes_ok": probes_ok,
@@ -891,7 +942,7 @@ class GateRunner:
             },
         )
         if env:
-            outcome.metrics["database"] = "postgres"
+            outcome.metrics["database"] = self._database_kind(env)
         if status_code != 200:
             detail = last_error or f"{adapter.health_path} answered {status_code}"
             outcome.blockers.append(

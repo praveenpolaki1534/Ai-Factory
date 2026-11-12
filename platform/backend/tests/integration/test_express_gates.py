@@ -91,3 +91,78 @@ async def test_a_node_backend_starts_in_development_and_production_mode(world: W
     assert runtime["evidence"]["command"] == ["npm", "run", "start"]
     assert (runtime["metrics"]["mode"], runtime["metrics"]["probes_ok"]) == ("production", 3)
     assert (await w.task("api")).status == "completed"
+
+
+BUILT_PACKAGE = json.dumps(
+    {
+        "name": "api",
+        "private": True,
+        "type": "module",
+        "scripts": {
+            "dev": "node server.mjs",
+            "build": "node build.mjs",
+            "start": "node dist/server.mjs",
+        },
+        "dependencies": {"express": "^5.0.0"},
+    },
+    indent=2,
+)
+BUILD = """import { copyFileSync, mkdirSync } from "node:fs";
+
+mkdirSync("dist", { recursive: true });
+copyFileSync("server.mjs", "dist/server.mjs");
+"""
+BROKEN_BUILD = 'console.error("cannot compile server.mjs");\nprocess.exit(2);\n'
+
+
+async def test_runtime_builds_the_server_before_it_starts_it(world: World) -> None:  # noqa: F811
+    w = world
+    gates_on(w)
+    owned = ["package.json", "server.mjs", "build.mjs"]
+    await plan(
+        w,
+        task("api", owned_paths=owned, gates=["runtime"]),
+        task("broken", owned_paths=["build.mjs"], gates=["runtime"], depends_on=["api"]),
+    )
+    files = {"package.json": BUILT_PACKAGE, "server.mjs": SERVER, "build.mjs": BUILD}
+    turns: list[Any] = [
+        [("fs.write_new", {"path": path, "content": content}) for path, content in files.items()],
+        [
+            (
+                "task.report",
+                {"status": "completed", "summary": "API.", "changed_files": sorted(files)},
+            )
+        ],
+    ]
+    w.provider.turns = turns
+    assert await w.execute("api") is Outcome.REPORTED, (await w.task("api")).last_error
+    [(status, execs, result)] = await owner_sql(
+        w.owner_url,
+        "SELECT status, cardinality(evidence_exec_ids), result FROM quality_gate_results",
+    )
+    assert (status, execs) == ("pass", 2)  # the build, then the server
+    assert result["metrics"]["built"] is True
+    assert result["evidence"]["command"] == ["npm", "run", "start"]
+    # `start` runs dist/server.mjs, which only the build makes; the output is not kept.
+    tree = w.executor.workspace.run_worktree(w.org, w.project, 1)
+    assert not (tree / "dist").exists()
+
+    # A build that fails is the gate's blocker, and nothing is started.
+    await w.tick()
+    w.provider.turns = [
+        [("fs.delete", {"path": "build.mjs"})],
+        [("fs.write_new", {"path": "build.mjs", "content": BROKEN_BUILD})],
+        [
+            (
+                "task.report",
+                {"status": "completed", "summary": "Build.", "changed_files": ["build.mjs"]},
+            )
+        ],
+    ]
+    assert await w.execute("broken") is Outcome.FAILED
+    broken = await w.task("broken")
+    assert broken.last_error is not None
+    [gate] = broken.last_error["gates"]
+    assert (gate["gate_type"], gate["status"]) == ("runtime", "fail")
+    assert gate["blockers"][0]["id"] == "runtime-build"
+    assert "cannot compile server.mjs" in gate["blockers"][0]["excerpt"]

@@ -256,3 +256,53 @@ async def test_test_and_start_gates_get_their_own_database(world: World) -> None
         "SELECT argv FROM sandbox_execs WHERE gate_type = 'backend_start' ORDER BY started_at",
     )
     assert execs[-1][0][-2:] == ["upgrade", "head"]  # the server was not started
+
+
+APP_SQLITE = """import os
+
+from fastapi import FastAPI
+from sqlalchemy import create_engine, text
+
+app = FastAPI()
+engine = create_engine(os.environ["DATABASE_URL"])
+
+
+@app.get("/health")
+def health() -> dict[str, int]:
+    with engine.connect() as connection:
+        return {"items": connection.execute(text("SELECT count(*) FROM items")).scalar_one()}
+"""
+
+
+async def test_without_a_database_service_the_start_gates_migrate_a_sqlite_file(
+    world: World,  # noqa: F811
+) -> None:
+    w = world
+    gates_on(w)
+    await plan(w, task("service", owned_paths=OWNED, gates=["backend_start", "runtime"]))
+    files = {
+        "app/__init__.py": "",
+        "app/main.py": APP_SQLITE,
+        "alembic.ini": INI,
+        "migrations/env.py": ENV,
+        "migrations/script.py.mako": MAKO,
+        "migrations/versions/0001_items.py": ITEMS,
+    }
+    w.provider.turns = [
+        [("fs.write_new", {"path": path, "content": content}) for path, content in files.items()],
+        report(sorted(files)),
+    ]
+    assert await w.execute("service") is Outcome.REPORTED, (await w.task("service")).last_error
+    gates = await owner_sql(
+        w.owner_url,
+        "SELECT gate_type, status, cardinality(evidence_exec_ids), "
+        "result -> 'metrics' ->> 'database' FROM quality_gate_results ORDER BY created_at",
+    )
+    # Each gate applied the migrations to its own file, then started the server on it.
+    assert [tuple(g) for g in gates] == [
+        ("backend_start", "pass", 2, "sqlite"),
+        ("runtime", "pass", 2, "sqlite"),
+    ]
+    tree = w.executor.workspace.run_worktree(w.org, w.project, 1)
+    assert not list(tree.glob(".aifp-db-*"))
+    assert (await w.task("service")).merged_commit is not None
