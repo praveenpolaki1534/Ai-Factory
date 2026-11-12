@@ -127,7 +127,9 @@ describe("testing page", () => {
     expect(screen.getByRole("cell", { name: "api tests" })).toBeInTheDocument();
     expect(screen.getByText("Fail")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("checkbox", { name: "End to end" }));
+    // End-to-end suites are not served, so they are not offered.
+    expect(screen.queryByRole("checkbox", { name: "End to end" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Integration" }));
     fireEvent.click(screen.getByRole("button", { name: "Run tests" }));
     await waitFor(() => {
       expect(requests.some((r) => r.method === "POST" && r.path === `${BASE}/tests/run`)).toBe(
@@ -135,7 +137,10 @@ describe("testing page", () => {
       );
     });
     const post = requests.find((r) => r.method === "POST" && r.path === `${BASE}/tests/run`);
-    expect(JSON.parse(post?.body ?? "{}")).toEqual({ suites: ["unit", "api", "e2e"], ref: "head" });
+    expect(JSON.parse(post?.body ?? "{}")).toEqual({
+      suites: ["unit", "api", "integration"],
+      ref: "head",
+    });
     expect(post?.headers.get("Idempotency-Key")).toBeTruthy();
   });
 

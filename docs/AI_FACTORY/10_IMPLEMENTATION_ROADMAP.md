@@ -851,6 +851,15 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - UI: `Version` and the compare body are the generated types, the tolerant compare parser is removed, and a version row shows "Current" and its run number.
   - **Tests:** an integration test lists, reads and compares the checkpoint of a validated run; a page test renders the served list.
   - **Not in this slice:** `POST /versions` (manual checkpoint) and restore, which write to the repository and belong to the worker (P9 in 13 §2.16).
+- **Status (2026-11-12), slice 38 of P4, "test runs on demand" (13 §2.20, the `test` run kind):**
+  - **Done:**
+    - `POST /tests/run` starts a `test` run for the suites `unit`, `api` and `integration` on the project's current code;
+    - `service.create_test_run`: the run has no planner and no tasks, only a `final` checkpoint with the suites' gates, so the tick goes straight to the gate job;
+    - the gate job observes for a test run: no `.ai-factory/` projection, tag, version, fast-forward, known issue or debugging task. The project's status is not touched by a test run;
+    - UI: the Testing page offers the three served suites (it offered `frontend` and `e2e`, which the API refuses).
+  - **Tests:** an integration test builds a project, starts a test run, and checks that it records a test run and nothing else; a suite that cannot run fails the run with its reason. The page test checks the request body.
+  - **Limits:** `ref` is only `head`; the run still creates its run branch and worktree (unchanged, at the main branch's commit); a failed suite reads as a failed run with `mandatory_gate_failed`, there is no separate reason for "the tests failed".
+  - **Not in this slice:** end-to-end suites, running one stack's unit tests alone, and `GET /tests/{id}/report`.
 
 ---
 

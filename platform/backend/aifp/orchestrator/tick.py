@@ -247,7 +247,10 @@ async def _pause(
 
 
 async def _project_status(session: AsyncSession, run: ExecutionRun) -> None:
-    """08 §A4: keep ``projects.status`` in step with the run."""
+    """08 §A4: keep ``projects.status`` in step with the run. A test run only observes the
+    code: the project stays what its last build made it."""
+    if run.kind == "test":
+        return
     if run.status == R.RUNNING:
         status = run.phase or "planning"
         await session.execute(

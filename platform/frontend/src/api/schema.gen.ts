@@ -1910,6 +1910,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/tests/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start Tests
+         * @description Start a ``test`` run (13 §2.20): the chosen suites run as gates on the project's current
+         *     code. No agent works and nothing is changed: no fix, no commit, no checkpoint. The run fails
+         *     when a suite fails or cannot run; its results are under ``/tests`` and ``/gates``.
+         */
+        post: operations["start_tests_api_v1_projects__project_id__tests_run_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/tests/{test_run_id}": {
         parameters: {
             query?: never;
@@ -5586,6 +5608,17 @@ export interface components {
             status: "passed" | "failed" | "skipped" | "error";
             /** Test Id */
             test_id: string;
+        };
+        /** TestRunIn */
+        TestRunIn: {
+            /**
+             * Ref
+             * @default head
+             * @constant
+             */
+            ref: "head";
+            /** Suites */
+            suites: ("unit" | "api" | "integration" | "frontend" | "e2e")[];
         };
         /** TestRunOut */
         TestRunOut: {
@@ -10325,6 +10358,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Page_TestRunOut_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    start_tests_api_v1_projects__project_id__tests_run_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TestRunIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunOut"];
                 };
             };
             /** @description Validation Error */

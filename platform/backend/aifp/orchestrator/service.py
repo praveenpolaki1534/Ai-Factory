@@ -232,6 +232,40 @@ async def create_run(
     return run
 
 
+async def create_test_run(
+    session: AsyncSession,
+    *,
+    organization_id: UUID,
+    project_id: UUID,
+    gates: list[str],
+    params: dict[str, Any],
+    requested_by: UUID | None = None,
+    idempotency_key: str | None = None,
+) -> ExecutionRun:
+    """A ``test`` run (13 §2.20): no planner and no tasks. Its plan is one ``final`` checkpoint
+    with the test gates, so the tick goes straight to the gate job, which only observes
+    (:mod:`aifp.orchestrator.checkpoints`)."""
+    run = await create_run(
+        session,
+        organization_id=organization_id,
+        project_id=project_id,
+        kind="test",
+        params=params,
+        requested_by=requested_by,
+        idempotency_key=idempotency_key,
+    )
+    if run.plan_version == 0 and run.status == R.QUEUED.value:  # not an idempotent replay
+        run.plan = {
+            "schema_version": 1,
+            "tasks": [],
+            "checkpoints": [{"name": "final", "after": [], "gates": gates}],
+        }
+        run.plan_version = 1
+        run.phase = "testing"
+        await session.flush()
+    return run
+
+
 async def insert_plan(
     session: AsyncSession, run: ExecutionRun, plan: ValidatedPlan
 ) -> list[ExecutionTask]:

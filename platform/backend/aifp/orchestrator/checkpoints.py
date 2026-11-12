@@ -28,6 +28,10 @@ every task in ``after`` is done; ``final`` once every task is done. State lives 
   A failure (``fail`` or ``not_run``) opens a ``known_issue`` (``checkpoint:<name>``) in project
   memory; the checkpoint's next pass resolves it (14 §5), so later attempts see what is broken.
 
+A ``test`` run (13 §2.20) uses the same job to observe: its only checkpoint is ``final`` with the
+chosen test gates, and the job writes no projection, tag, version or known issue and starts no
+debugging; failing or missing gates fail the checkpoint, and with it the run.
+
 Plans with gate-less checkpoints complete as before; the planner gives build plans default final
 gates (``compile``, ``unit_tests``, ``backend_start``).
 """
@@ -269,10 +273,13 @@ async def gate_run(job: Job, ctx: JobContext) -> None:
         owned = sorted(
             {p for t in (run.plan or {}).get("tasks", []) for p in t.get("owned_paths", [])}
         )
-        context = await projection.gather(session, run)
+        # A test run (13 §2.20) only observes: it writes nothing, tags nothing and fixes nothing.
+        observing = run.kind == "test"
+        context = None if observing else await projection.gather(session, run)
 
-    # `.ai-factory/` is projected before the gates, so the validated commit is the tagged one.
-    await projection.write(ctx.app_sessions, workspace, org, run, context)
+    if context is not None:
+        # `.ai-factory/` is projected before the gates, so the validated commit is the tagged one.
+        await projection.write(ctx.app_sessions, workspace, org, run, context)
     head = await workspace.ensure_run_branch(org, project_id, run_no)
     outcomes = await gates.run(
         organization_id=org,
@@ -294,7 +301,7 @@ async def gate_run(job: Job, ctx: JobContext) -> None:
     summary: dict[str, str] = {o.gate_type: o.status for o in outcomes}
     tag = f"aif/cp/{run_no}/{name}"
     main_sha: str | None = None
-    if not failed and not not_run:
+    if not failed and not not_run and not observing:
         # An earlier attempt of this job may have tagged it already; tags are immutable.
         with contextlib.suppress(WorkspaceError):
             await workspace.tag(org, project_id, tag, head, f"Run {run_no} checkpoint {name}")
@@ -318,6 +325,25 @@ async def gate_run(job: Job, ctx: JobContext) -> None:
             return
         state["gates"] = summary
         state["commit"] = head
+        if observing:
+            if failed or not_run:
+                parts = [f"{o.gate_type}: {o.reason or o.status}" for o in (*failed, *not_run)]
+                state.update(status="failed", reason="; ".join(parts)[:500])
+            else:
+                state["status"] = "passed"
+            states[name] = state
+            _save(run, states)
+            await emit_run(
+                session,
+                run,
+                "gate.completed",
+                checkpoint=name,
+                cycle=cycle,
+                status=state["status"],
+                gates=summary,
+            )
+            await wake(session, run.id)
+            return
         await writers.lock(session, run.project_id)  # known issues (14 §5)
         issue = writers.IssueScope(run.organization_id, run.project_id, name, run_no)
         if not failed and not not_run:

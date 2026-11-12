@@ -408,7 +408,7 @@ function RunTests({ projectId, canEdit }: { projectId: string; canEdit: boolean 
       <fieldset className="flex flex-wrap items-center gap-3">
         <legend className="sr-only">Suites</legend>
         {SUITES.map((s) => (
-          <label key={s.id} className="flex items-center gap-1.5 text-sm">
+          <label key={s.id} className="flex items-center gap-1.5 text-sm" title={s.hint}>
             <input
               type="checkbox"
               checked={suites.includes(s.id)}

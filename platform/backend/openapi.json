@@ -11071,6 +11071,38 @@
         "title": "TestResultOut",
         "type": "object"
       },
+      "TestRunIn": {
+        "additionalProperties": false,
+        "properties": {
+          "ref": {
+            "const": "head",
+            "default": "head",
+            "title": "Ref",
+            "type": "string"
+          },
+          "suites": {
+            "items": {
+              "enum": [
+                "unit",
+                "api",
+                "integration",
+                "frontend",
+                "e2e"
+              ],
+              "type": "string"
+            },
+            "maxItems": 5,
+            "minItems": 1,
+            "title": "Suites",
+            "type": "array"
+          }
+        },
+        "required": [
+          "suites"
+        ],
+        "title": "TestRunIn",
+        "type": "object"
+      },
       "TestRunOut": {
         "properties": {
           "command": {
@@ -20138,6 +20170,77 @@
         "summary": "List Test Runs",
         "tags": [
           "quality"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/tests/run": {
+      "post": {
+        "description": "Start a ``test`` run (13 §2.20): the chosen suites run as gates on the project's current\ncode. No agent works and nothing is changed: no fix, no commit, no checkpoint. The run fails\nwhen a suite fails or cannot run; its results are under ``/tests`` and ``/gates``.",
+        "operationId": "start_tests_api_v1_projects__project_id__tests_run_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TestRunIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Start Tests",
+        "tags": [
+          "runs"
         ]
       }
     },

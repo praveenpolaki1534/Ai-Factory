@@ -236,6 +236,24 @@ class FeatureIn(RequestModel):
 IdempotencyKey = Annotated[str | None, Header(alias="Idempotency-Key", max_length=200)]
 
 
+TestSuite = Literal["unit", "api", "integration", "frontend", "e2e"]
+# suite -> the gate that runs it (08 §B2). `unit` runs every stack's unit tests.
+SUITE_GATES: dict[str, str] = {
+    "unit": "unit_tests",
+    "api": "api_tests",
+    "integration": "integration_tests",
+}
+SUITES_NOT_BUILT: dict[str, str] = {
+    "frontend": "The frontend's unit tests run with the unit suite; there is no separate one",
+    "e2e": "End-to-end suites are not available yet",
+}
+
+
+class TestRunIn(RequestModel):
+    suites: list[TestSuite] = Field(min_length=1, max_length=5)
+    ref: Literal["head"] = "head"
+
+
 def _params(prompt: str | None, document_ids: list[UUID] | None) -> dict[str, Any]:
     params: dict[str, Any] = {}
     if prompt and prompt.strip():
@@ -705,6 +723,46 @@ async def start_feature(
             project_id=project_id,
             kind="feature",
             params=params,
+            requested_by=principal.user_id,
+            idempotency_key=idempotency_key,
+        )
+        return await _out(db, run)
+
+
+@router.post(
+    "/projects/{project_id}/tests/run", response_model=RunOut, status_code=status.HTTP_202_ACCEPTED
+)
+async def start_tests(
+    project_id: UUID,
+    body: TestRunIn,
+    db: DbDep,
+    principal: PrincipalDep,
+    idempotency_key: IdempotencyKey = None,
+) -> RunOut:
+    """Start a ``test`` run (13 §2.20): the chosen suites run as gates on the project's current
+    code. No agent works and nothing is changed: no fix, no commit, no checkpoint. The run fails
+    when a suite fails or cannot run; its results are under ``/tests`` and ``/gates``."""
+    async with tenant_transaction(db, user_id=principal.user_id):
+        access = await load_access(db, user_id=principal.user_id, project_id=project_id)
+        require(access, ProjectPermission.START_RUN)
+        unavailable = [s for s in body.suites if s in SUITES_NOT_BUILT]
+        if unavailable:
+            raise field_error("suites", SUITES_NOT_BUILT[unavailable[0]], "unsupported")
+        checkpoint = await db.scalar(
+            text("SELECT current_version_id FROM projects WHERE id = :p"), {"p": project_id}
+        )
+        if checkpoint is None:
+            raise conflict(
+                "The project has no validated checkpoint to test; build it first",
+                ProblemCode.INVALID_STATE_TRANSITION,
+            )
+        gates = list(dict.fromkeys(SUITE_GATES[s] for s in body.suites))
+        run = await service.create_test_run(
+            db,
+            organization_id=access.project.organization_id,
+            project_id=project_id,
+            gates=gates,
+            params={"suites": list(dict.fromkeys(body.suites)), "ref": body.ref},
             requested_by=principal.user_id,
             idempotency_key=idempotency_key,
         )

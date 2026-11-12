@@ -125,11 +125,14 @@ export function latestGates(gates: GateResult[]): GateResult[] {
   return [...byType.values()];
 }
 
+/**
+ * The suites `POST /tests/run` accepts. `unit` runs the unit tests of every stack, the frontend's
+ * included; end-to-end suites are not served yet, so they are not offered.
+ */
 export const SUITES = [
-  { id: "unit", label: "Unit" },
-  { id: "api", label: "API" },
-  { id: "frontend", label: "Frontend" },
-  { id: "e2e", label: "End to end" },
+  { id: "unit", label: "Unit", hint: "Unit tests of the backend and the frontend" },
+  { id: "api", label: "API", hint: "Tests in tests/api, against the started server" },
+  { id: "integration", label: "Integration", hint: "Tests in tests/integration" },
 ] as const;
 
 export type SuiteId = (typeof SUITES)[number]["id"];

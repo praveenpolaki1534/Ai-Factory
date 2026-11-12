@@ -14,8 +14,8 @@
   person fixes).
 
 Every status here was written by the gate runner from exit codes and parsed reports (03 §2);
-nothing is computed in this module. Not served yet: ``GET /tests/{id}/report`` and
-``POST /tests/run`` (the ``test`` run kind).
+nothing is computed in this module. Not served yet: ``GET /tests/{id}/report``.
+``POST /tests/run`` (the ``test`` run kind) is in :mod:`aifp.api.v1.runs`.
 """
 
 from __future__ import annotations
