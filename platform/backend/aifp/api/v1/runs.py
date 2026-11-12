@@ -210,6 +210,29 @@ class ExecuteIn(RequestModel):
     budget_usd: Decimal | None = Field(default=None, gt=0, max_digits=12, decimal_places=6)
 
 
+RegressionSuite = Literal["unit", "api", "integration"]
+
+
+def _default_suites() -> list[RegressionSuite]:
+    return ["unit"]
+
+
+class RegressionIn(RequestModel):
+    suites: list[RegressionSuite] = Field(
+        default_factory=_default_suites, min_length=1, max_length=3
+    )
+    require_baseline_pass: bool = False
+
+
+class FeatureIn(RequestModel):
+    description: str = Field(min_length=1, max_length=20_000)
+    document_ids: list[UUID] | None = Field(default=None, max_length=200)
+    constraints: list[Annotated[str, Field(min_length=1, max_length=500)]] = Field(
+        default_factory=list, max_length=20
+    )
+    regression: RegressionIn = Field(default_factory=RegressionIn)
+
+
 IdempotencyKey = Annotated[str | None, Header(alias="Idempotency-Key", max_length=200)]
 
 
@@ -630,6 +653,58 @@ async def start_plan(
             project_id=project_id,
             kind="plan",
             params=_params(body.prompt, body.document_ids),
+            requested_by=principal.user_id,
+            idempotency_key=idempotency_key,
+        )
+        return await _out(db, run)
+
+
+@router.post(
+    "/projects/{project_id}/features", response_model=RunOut, status_code=status.HTTP_202_ACCEPTED
+)
+async def start_feature(
+    project_id: UUID,
+    body: FeatureIn,
+    db: DbDep,
+    principal: PrincipalDep,
+    idempotency_key: IdempotencyKey = None,
+) -> RunOut:
+    """Start a ``feature`` run (13 §2.17): the planner gets the existing codebase and must put
+    an impact analysis before any change; the final checkpoint runs the regression suites. The
+    project needs a validated checkpoint to add to. The plan waits for approval by default."""
+    async with tenant_transaction(db, user_id=principal.user_id):
+        access = await load_access(db, user_id=principal.user_id, project_id=project_id)
+        require(access, ProjectPermission.START_RUN)
+        if body.regression.require_baseline_pass:
+            raise field_error(
+                "regression",
+                "A baseline test run before the change is not available yet",
+                "unsupported",
+            )
+        checkpoint = await db.scalar(
+            text("SELECT current_version_id FROM projects WHERE id = :p"), {"p": project_id}
+        )
+        if checkpoint is None:
+            raise conflict(
+                "The project has no validated checkpoint to add a feature to; build it first",
+                ProblemCode.INVALID_STATE_TRANSITION,
+            )
+        await budgets.require_room(
+            db,
+            organization_id=access.project.organization_id,
+            project_id=project_id,
+            approval_path=True,
+        )
+        params = _params(body.description, body.document_ids)
+        params["constraints"] = [c.strip() for c in body.constraints if c.strip()]
+        params["regression"] = {"suites": list(dict.fromkeys(body.regression.suites))}
+        params["base_version_id"] = str(checkpoint)
+        run = await service.create_run(
+            db,
+            organization_id=access.project.organization_id,
+            project_id=project_id,
+            kind="feature",
+            params=params,
             requested_by=principal.user_id,
             idempotency_key=idempotency_key,
         )

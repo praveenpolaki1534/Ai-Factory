@@ -773,6 +773,13 @@ Agent commits follow 08 §A15.2: message `"[<role>] <title>"` with trailers `Tas
 
 All return `202 Run`, require `proj:editor` and `Idempotency-Key`, and share the §2.9 errors. Each starts with an analysis/impact phase and pauses for plan approval when `autonomy = supervised`.
 
+Implementation notes (P4 slice 25):
+- **Served:** `POST /features`. `/modernize` and `/migrate` are not served yet.
+- **Body:** `description` (required), `document_ids`, `constraints` (up to 20), `regression.suites` (`unit`, `api`, `integration`; default `["unit"]`). `regression.require_baseline_pass: true` answers `422`: the baseline run is not built yet.
+- **Precondition:** the project has a validated checkpoint, else `409 invalid_state_transition`.
+- **Run parameters:** `{prompt, document_ids, constraints, regression: {suites}, base_version_id}`.
+- **Plan:** the planner's graph must contain an `impact_analysis` task that every implementation task depends on (rule V10). The final checkpoint's gates always include the regression suites.
+
 | Method | Path | Run `kind` | Description |
 |---|---|---|---|
 | POST | `/projects/{project_id}/features` | `feature` | Add a feature to the existing codebase with impact analysis and regression validation |

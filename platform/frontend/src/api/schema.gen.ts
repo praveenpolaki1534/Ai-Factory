@@ -1232,6 +1232,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/features": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start Feature
+         * @description Start a ``feature`` run (13 §2.17): the planner gets the existing codebase and must put
+         *     an impact analysis before any change; the final checkpoint runs the regression suites. The
+         *     project needs a validated checkpoint to add to. The plan waits for approval by default.
+         */
+        post: operations["start_feature_api_v1_projects__project_id__features_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/gates": {
         parameters: {
             query?: never;
@@ -2942,6 +2964,16 @@ export interface components {
              */
             tier: "t1_light" | "t2_balanced" | "t3_reasoning";
         };
+        /** FeatureIn */
+        FeatureIn: {
+            /** Constraints */
+            constraints?: string[];
+            /** Description */
+            description: string;
+            /** Document Ids */
+            document_ids?: string[] | null;
+            regression?: components["schemas"]["RegressionIn"];
+        };
         /** ForgotIn */
         ForgotIn: {
             /** Email */
@@ -4262,6 +4294,16 @@ export interface components {
             csrf_token: string;
             organization: components["schemas"]["OrgWithRole"];
             user: components["schemas"]["UserOut"];
+        };
+        /** RegressionIn */
+        RegressionIn: {
+            /**
+             * Require Baseline Pass
+             * @default false
+             */
+            require_baseline_pass: boolean;
+            /** Suites */
+            suites?: ("unit" | "api" | "integration")[];
         };
         /** RejectIn */
         RejectIn: {
@@ -8325,6 +8367,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    start_feature_api_v1_projects__project_id__features_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FeatureIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunOut"];
                 };
             };
             /** @description Validation Error */

@@ -46,9 +46,14 @@ function run(id: string, run_no: number, kind: Run["kind"], status: Run["status"
 
 const PLAN = run("r-plan", 2, "plan", "completed");
 
-function renderControls(runs: Run[], ops: string[] = OPS) {
+function renderControls(runs: Run[], ops: string[] = OPS, projectStatus = "created") {
   const requests = stubApi({
     ...catalogRoute(ops),
+    [`GET ${BASE}`]: {
+      status: 200,
+      body: { id: PROJECT, name: "Shopfront", status: projectStatus },
+    },
+    [`POST ${BASE}/features`]: { status: 202, body: run("r3", 3, "feature", "queued") },
     [`POST ${BASE}/execute`]: { status: 202, body: run("r3", 3, "build", "queued") },
     [`POST ${BASE}/plan`]: { status: 202, body: run("r3", 3, "plan", "queued") },
     [`POST ${BASE}/analyze`]: { status: 202, body: run("r3", 3, "analyze", "queued") },
@@ -132,5 +137,46 @@ describe("start factory", () => {
     expect(await within(dialog).findByRole("radio", { name: /Build end to end/ })).toBeChecked();
     expect(within(dialog).queryByRole("radio", { name: /Plan only/ })).not.toBeInTheDocument();
     expect(within(dialog).queryByRole("radio", { name: /Analyze only/ })).not.toBeInTheDocument();
+  });
+
+  it("adds a feature to a completed project, with what must not change", async () => {
+    const requests = renderControls(
+      [run("r1", 1, "build", "completed")],
+      [...OPS, "POST /api/v1/projects/{project_id}/features"],
+      "completed",
+    );
+    const dialog = await openDialog();
+    // On a built project, adding a feature is the preselected choice.
+    const feature = await within(dialog).findByRole("radio", { name: /Add a feature/ });
+    await waitFor(() => {
+      expect(feature).toBeChecked();
+    });
+    const submit = within(dialog).getByRole("button", { name: /Add the feature/ });
+    expect(submit).toBeDisabled(); // a feature needs a description
+    fireEvent.change(within(dialog).getByLabelText("What should be added?"), {
+      target: { value: "Let customers cancel an order." },
+    });
+    fireEvent.change(within(dialog).getByLabelText(/What must not change/), {
+      target: { value: "Keep GET /orders as it is\n\n  Keep the database schema  " },
+    });
+    fireEvent.click(submit);
+    await waitFor(() => {
+      expect(requests.some((r) => r.path === `${BASE}/features`)).toBe(true);
+    });
+    const post = requests.find((r) => r.path === `${BASE}/features`);
+    expect(post?.headers.get("Idempotency-Key")).toBeTruthy();
+    expect(JSON.parse(post?.body ?? "{}")).toEqual({
+      description: "Let customers cancel an order.",
+      document_ids: null,
+      constraints: ["Keep GET /orders as it is", "Keep the database schema"],
+      regression: { suites: ["unit"] },
+    });
+  });
+
+  it("does not offer a feature on a project that is not built", async () => {
+    renderControls([], [...OPS, "POST /api/v1/projects/{project_id}/features"]);
+    const dialog = await openDialog();
+    expect(await within(dialog).findByRole("radio", { name: /Build end to end/ })).toBeChecked();
+    expect(within(dialog).queryByRole("radio", { name: /Add a feature/ })).not.toBeInTheDocument();
   });
 });

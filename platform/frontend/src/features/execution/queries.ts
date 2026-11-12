@@ -151,12 +151,15 @@ function useInvalidateExecution(projectId: string) {
 }
 
 /** What to start: the whole build, only the plan, or only the requirements analysis (13 §2.9). */
-export type StartMode = "build" | "plan" | "analyze";
+/** `feature` adds to an existing, validated codebase (13 §2.17). */
+export type StartMode = "build" | "plan" | "analyze" | "feature";
 
 export interface StartOptions {
   mode?: StartMode;
   /** Build from this completed plan run instead of planning again. */
   planRunId?: string | null;
+  /** Feature runs: what must still hold after the change. */
+  constraints?: string[];
   prompt?: string | null;
   documentIds?: string[] | null;
   maxParallelTasks?: number;
@@ -170,13 +173,26 @@ export function useStartRun(projectId: string) {
   const available = useEndpoint("POST /api/v1/projects/{project_id}/execute");
   const plan = useEndpoint("POST /api/v1/projects/{project_id}/plan");
   const analyze = useEndpoint("POST /api/v1/projects/{project_id}/analyze");
+  const feature = useEndpoint("POST /api/v1/projects/{project_id}/features");
   return {
     available,
-    /** Whether the separate plan and analyze starts are served. */
-    stages: { plan: canTry(plan), analyze: canTry(analyze) },
+    /** Whether the separate plan, analyze and feature starts are served. */
+    stages: { plan: canTry(plan), analyze: canTry(analyze), feature: canTry(feature) },
     mutation: useMutation({
       mutationFn: (options: StartOptions) => {
         const mode = options.mode ?? "build";
+        if (mode === "feature") {
+          return request<Run>("POST", projectPath(projectId, "/features"), {
+            idempotencyKey: newIdempotencyKey(),
+            body: {
+              description: options.prompt ?? "",
+              document_ids: options.documentIds ?? null,
+              constraints: options.constraints ?? [],
+              // The existing unit tests run again at the final checkpoint.
+              regression: { suites: ["unit"] },
+            },
+          });
+        }
         if (mode !== "build") {
           return request<Run>(
             "POST",

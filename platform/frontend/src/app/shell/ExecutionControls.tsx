@@ -19,6 +19,7 @@ import {
   useStartRun,
 } from "@/features/execution/queries";
 import { activeRun, useExecution } from "@/features/execution/store";
+import { useProject } from "@/features/projects/queries";
 import { cn } from "@/lib/utils";
 
 const RESUMABLE = new Set(["paused", "budget_exhausted"]);
@@ -37,6 +38,8 @@ export function ExecutionControls({ projectId, projectName, myRole, compact = fa
   const run = useExecution(activeRun);
   const hydrated = useExecution((s) => s.hydrated);
   const runs = useExecution((s) => s.runs);
+  // A completed project has a validated checkpoint a feature can be added to.
+  const built = useProject(projectId).data?.status === "completed";
   const start = useStartRun(projectId);
   const pause = usePauseRun(projectId);
   const resume = useResumeRun(projectId);
@@ -68,16 +71,19 @@ export function ExecutionControls({ projectId, projectName, myRole, compact = fa
         missing={start.available === "missing"}
         pending={start.mutation.isPending}
         stages={start.stages}
+        built={built}
         plan={readyPlan(runs)}
         onStart={(options) => {
           start.mutation.mutate(options, {
             onSuccess: (created) => {
               toast.ok(
-                options.mode === "plan"
-                  ? "Planning started"
-                  : options.mode === "analyze"
-                    ? "Analysis started"
-                    : "Factory started",
+                options.mode === "feature"
+                  ? "Feature run started"
+                  : options.mode === "plan"
+                    ? "Planning started"
+                    : options.mode === "analyze"
+                      ? "Analysis started"
+                      : "Factory started",
                 `Run #${String(created.run_no)} is queued.`,
               );
             },
@@ -266,7 +272,9 @@ interface StartProps {
   disabledReason: string | null;
   missing: boolean;
   pending: boolean;
-  stages: { plan: boolean; analyze: boolean };
+  stages: { plan: boolean; analyze: boolean; feature: boolean };
+  /** The project is completed: a feature can be added to it. */
+  built: boolean;
   plan: ReadyPlan | null;
   onStart: (options: StartOptions) => void;
 }
@@ -278,14 +286,18 @@ function StartButton({
   missing,
   pending,
   stages,
+  built,
   plan,
   onStart,
 }: StartProps) {
   const [prompt, setPrompt] = useState("");
   const [picked, setPicked] = useState<Choice | null>(null);
   const [cap, setCap] = useState("");
-  // A finished plan is the obvious next step; the person can still choose otherwise.
-  const choice: Choice = picked ?? (plan ? "from_plan" : "build");
+  const [constraints, setConstraints] = useState("");
+  const canAddFeature = stages.feature && built;
+  // A finished plan is the obvious next step, then adding to what is built; the person can
+  // still choose otherwise.
+  const choice: Choice = picked ?? (plan ? "from_plan" : canAddFeature ? "feature" : "build");
   const choices: { id: Choice; title: string; detail: string }[] = [
     ...(plan
       ? [
@@ -293,6 +305,16 @@ function StartButton({
             id: "from_plan" as const,
             title: `Build from plan #${String(plan.runNo)}`,
             detail: `Builds the plan from run #${String(plan.runNo)}${plan.tasks === null ? "" : ` (${String(plan.tasks)} tasks)`} without planning again.`,
+          },
+        ]
+      : []),
+    ...(canAddFeature
+      ? [
+          {
+            id: "feature" as const,
+            title: "Add a feature",
+            detail:
+              "Change the existing code: impact analysis first, then the change, then the existing tests again. The plan waits for your approval.",
           },
         ]
       : []),
@@ -322,6 +344,7 @@ function StartButton({
   ];
   const builds = choice === "build" || choice === "from_plan";
   const capProblem = cap.trim() !== "" && !(Number(cap) > 0);
+  const needsDescription = choice === "feature" && prompt.trim() === "";
   return (
     <Popover
       label="Start Factory"
@@ -358,18 +381,28 @@ function StartButton({
             className="space-y-3 p-4 text-sm"
             onSubmit={(event) => {
               event.preventDefault();
-              if (builds && capProblem) return;
+              if ((builds && capProblem) || needsDescription) return;
               close();
               const text = prompt.trim() ? prompt.trim() : null;
               onStart(
                 choice === "from_plan"
                   ? { mode: "build", planRunId: plan?.runId ?? null, budgetUsd: cap.trim() || null }
-                  : choice === "build"
-                    ? { mode: "build", prompt: text, budgetUsd: cap.trim() || null }
-                    : { mode: choice, prompt: text },
+                  : choice === "feature"
+                    ? {
+                        mode: "feature",
+                        prompt: text,
+                        constraints: constraints
+                          .split("\n")
+                          .map((line) => line.trim())
+                          .filter(Boolean),
+                      }
+                    : choice === "build"
+                      ? { mode: "build", prompt: text, budgetUsd: cap.trim() || null }
+                      : { mode: choice, prompt: text },
               );
               setPrompt("");
               setCap("");
+              setConstraints("");
               setPicked(null);
             }}
           >
@@ -402,7 +435,11 @@ function StartButton({
             </fieldset>
             {choice === "from_plan" ? null : (
               <label className="block space-y-1.5">
-                <span className="font-medium">Instructions for this run (optional)</span>
+                <span className="font-medium">
+                  {choice === "feature"
+                    ? "What should be added?"
+                    : "Instructions for this run (optional)"}
+                </span>
                 <Textarea
                   value={prompt}
                   onChange={(e) => {
@@ -414,6 +451,20 @@ function StartButton({
                 />
               </label>
             )}
+            {choice === "feature" ? (
+              <label className="block space-y-1.5">
+                <span className="font-medium">What must not change (optional, one per line)</span>
+                <Textarea
+                  value={constraints}
+                  onChange={(e) => {
+                    setConstraints(e.target.value);
+                  }}
+                  className="min-h-16"
+                  maxLength={4000}
+                  placeholder="Do not change the public /orders response"
+                />
+              </label>
+            ) : null}
             {builds ? (
               <label className="block space-y-1.5">
                 <span className="font-medium">Spending cap for this run in USD (optional)</span>
@@ -442,14 +493,17 @@ function StartButton({
               <Button
                 type="submit"
                 size="sm"
+                disabled={needsDescription}
                 className="bg-accent text-accent-foreground hover:bg-accent/90"
               >
                 <Rocket aria-hidden="true" className="size-4" />{" "}
-                {choice === "plan"
-                  ? "Start planning"
-                  : choice === "analyze"
-                    ? "Start analysis"
-                    : "Start Factory"}
+                {choice === "feature"
+                  ? "Add the feature"
+                  : choice === "plan"
+                    ? "Start planning"
+                    : choice === "analyze"
+                      ? "Start analysis"
+                      : "Start Factory"}
               </Button>
             </div>
           </form>

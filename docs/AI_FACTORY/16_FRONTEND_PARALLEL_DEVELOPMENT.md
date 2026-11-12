@@ -98,7 +98,7 @@ Plus: checked in a real browser against the dev server (light, dark, phone width
 
 ## 3. Baseline on 2026-11-12
 
-The repository's backend publishes 130 operations (P3 built, P4 through slice 21). Rows say "Live" when the repository serves every operation the screen needs; the dev server must run a current build.
+The repository's backend publishes 131 operations (P3 built, P4 through slice 25). Rows say "Live" when the repository serves every operation the screen needs; the dev server must run a current build.
 
 Legend: **Live** = works against the current backend · **Gated** = built, waits for the named operations · **Missing** = not built.
 
@@ -215,7 +215,7 @@ Backend status: runs, tasks, plan, pause/resume/cancel and task retry are in the
 | File explorer: virtualized 10k-file tree, G/M/baseline indicators, two-ref compare | B | §2.15 | Built (gated); check virtualization with a 10k fixture |
 | Basic preview in the right panel | C | §2.18 | Built (gated) |
 | Delivery screen, basic (8.8): summary, gates table, Download ZIP | B | §2.23 exports, §2.20 gates, `GET …/architecture` | Done 2026-11-12 (`…/delivery`; ZIP and gate table gated) |
-| Add feature to a generated project | E | `POST …/features` | Contract-first, now |
+| Add feature to a generated project | E | `POST …/features` | Done 2026-11-12 (Start dialog, slice 25) |
 | Org dashboard KPIs and org live stream | D | `GET /orgs/{id}/dashboard`, `GET /orgs/{id}/events` (§3.4) | Built (gated); org stream contract-first |
 | E2E suites for TS-A/B/C UI paths | F | replay-provider stack | After the first green backend TS-A |
 

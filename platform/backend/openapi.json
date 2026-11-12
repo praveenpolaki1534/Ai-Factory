@@ -3244,6 +3244,51 @@
         "title": "FallbackRoute",
         "type": "object"
       },
+      "FeatureIn": {
+        "additionalProperties": false,
+        "properties": {
+          "constraints": {
+            "items": {
+              "maxLength": 500,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 20,
+            "title": "Constraints",
+            "type": "array"
+          },
+          "description": {
+            "maxLength": 20000,
+            "minLength": 1,
+            "title": "Description",
+            "type": "string"
+          },
+          "document_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                "maxItems": 200,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Document Ids"
+          },
+          "regression": {
+            "$ref": "#/components/schemas/RegressionIn"
+          }
+        },
+        "required": [
+          "description"
+        ],
+        "title": "FeatureIn",
+        "type": "object"
+      },
       "ForgotIn": {
         "additionalProperties": false,
         "properties": {
@@ -7737,6 +7782,32 @@
           "csrf_token"
         ],
         "title": "RegisterOut",
+        "type": "object"
+      },
+      "RegressionIn": {
+        "additionalProperties": false,
+        "properties": {
+          "require_baseline_pass": {
+            "default": false,
+            "title": "Require Baseline Pass",
+            "type": "boolean"
+          },
+          "suites": {
+            "items": {
+              "enum": [
+                "unit",
+                "api",
+                "integration"
+              ],
+              "type": "string"
+            },
+            "maxItems": 3,
+            "minItems": 1,
+            "title": "Suites",
+            "type": "array"
+          }
+        },
+        "title": "RegressionIn",
         "type": "object"
       },
       "RejectIn": {
@@ -16035,6 +16106,77 @@
         "summary": "Download Export",
         "tags": [
           "exports"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/features": {
+      "post": {
+        "description": "Start a ``feature`` run (13 §2.17): the planner gets the existing codebase and must put\nan impact analysis before any change; the final checkpoint runs the regression suites. The\nproject needs a validated checkpoint to add to. The plan waits for approval by default.",
+        "operationId": "start_feature_api_v1_projects__project_id__features_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FeatureIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Start Feature",
+        "tags": [
+          "runs"
         ]
       }
     },

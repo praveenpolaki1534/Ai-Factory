@@ -750,6 +750,16 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
   - **Evidence:** `tests/unit/test_orchestrator_core.py` (which tasks get a review; a plan that already reviews one is left alone; plain validation adds nothing) and `tests/integration/test_review_gate.py` (the final gate is `not_run`, then `fail` with the open finding, then `pass` after the fix and the second review).
   - **Cost:** each added review is one more agent attempt per sized task. Tasks without a size are not reviewed.
   - **Not in this slice:** `code_review` in the default final gates (a plan or checkpoint has to list it), and one review of the whole run's diff by a reviewer at the final checkpoint.
+- **Status (2026-11-12), slice 25 of P4, "feature runs on generated projects" (E4.11, FR-MOD-09, 13 §2.17):**
+  - **Done:**
+    - `POST /projects/{id}/features` starts a `feature` run from `{description, document_ids, constraints, regression: {suites}}`. The project needs a validated checkpoint (`409` otherwise);
+    - the planner's brief for a feature run says it changes an existing, working codebase, lists the constraints and the project's files from the code index (paths and line counts, no content), and gives the rules for such a plan;
+    - plan rule **V10**: a feature plan has an `impact_analysis` task, and every implementation task comes after one; a plan without it is returned to the planner with the problem;
+    - the final checkpoint of a feature run always includes the regression suites it was started with (`unit` → `unit_tests`, `api` → `api_tests`, `integration` → `integration_tests`), so the existing tests run again on the changed code;
+    - the plan waits for approval by default, as 08 §A12 says for feature runs;
+    - the web UI's Start dialog offers "Add a feature" on a completed project, with a description and what must not change.
+  - **Evidence:** `tests/unit/test_orchestrator_core.py` (V10), `tests/unit/test_feature_plan.py` (the brief and the regression gates) and `tests/integration/test_feature_runs.py`: the endpoint's checks, the stored parameters, a first plan without impact analysis rejected with V10 and a second one accepted, the V9 review added, the regression gates on the final checkpoint and the pending plan approval.
+  - **Not in this slice:** `require_baseline_pass` (a test run on the unchanged code before the feature; the endpoint answers `422` when it is asked for), an `impact_report` artifact with its own approval, and features on imported repositories (P5/P6).
 
 ---
 

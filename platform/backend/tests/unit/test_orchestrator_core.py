@@ -493,3 +493,26 @@ def test_a_plan_that_already_reviews_a_task_is_left_alone() -> None:
     plan = validate(raw, reviews=True)
     assert [t.key for t in plan.tasks] == ["orders", "check-orders"]
     assert not any(n.startswith("V9") for n in plan.notes)
+
+
+def test_a_feature_plan_puts_an_impact_analysis_before_every_change() -> None:
+    analysis = task(
+        "impact", role="architect", task_type="impact_analysis", owned_paths=[], gates=[]
+    )
+    change = task("orders", depends_on=["impact"])
+    indirect = task("billing", depends_on=["orders"])  # after the analysis through `orders`
+    plan = validate(graph(analysis, change, indirect), feature=True)
+    assert [t.key for t in plan.tasks] == ["impact", "orders", "billing"]
+
+    with pytest.raises(PlanRejectedError) as none:
+        validate(graph(task("orders")), feature=True)
+    assert "V10 a feature plan needs an impact_analysis task" in none.value.problems[0]
+
+    with pytest.raises(PlanRejectedError) as beside:
+        validate(graph(analysis, change, task("users")), feature=True)
+    assert beside.value.problems == [
+        "V10 users: an implementation task of a feature plan must depend on the "
+        "impact_analysis task (directly or through other tasks)"
+    ]
+    # A build plan has no such rule.
+    assert len(validate(graph(task("orders"))).tasks) == 1

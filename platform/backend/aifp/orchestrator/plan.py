@@ -262,8 +262,40 @@ def _with_reviews(graph: TaskGraph, notes: list[str]) -> TaskGraph:
     return graph.model_copy(update={"tasks": (*graph.tasks, *added)})
 
 
-def validate(raw: object, *, reviews: bool = False) -> ValidatedPlan:
-    """Validate a planner's task graph. With ``reviews``, add the V9 review tasks first."""
+def _impact_problems(tasks: tuple[PlannedTask, ...], edges: list[Edge]) -> list[str]:
+    """V10: a feature plan studies the existing code before it changes it. It has an
+    ``impact_analysis`` task, and every implementation task comes after one."""
+    analyses = {t.key for t in tasks if t.task_type == "impact_analysis"}
+    if not analyses:
+        return ["V10 a feature plan needs an impact_analysis task before the implementation tasks"]
+    parents: dict[str, set[str]] = {t.key: set() for t in tasks}
+    for edge in edges:
+        if edge.kind == "hard":
+            parents[edge.task].add(edge.depends_on)
+
+    def after_analysis(key: str) -> bool:
+        seen: set[str] = set()
+        stack = [key]
+        while stack:
+            for parent in parents[stack.pop()]:
+                if parent in analyses:
+                    return True
+                if parent not in seen:
+                    seen.add(parent)
+                    stack.append(parent)
+        return False
+
+    return [
+        f"V10 {t.key}: an implementation task of a feature plan must depend on the "
+        "impact_analysis task (directly or through other tasks)"
+        for t in tasks
+        if t.task_type in REVIEWED_TASK_TYPES and not after_analysis(t.key)
+    ]
+
+
+def validate(raw: object, *, reviews: bool = False, feature: bool = False) -> ValidatedPlan:
+    """Validate a planner's task graph. With ``reviews``, add the V9 review tasks first; with
+    ``feature``, apply V10 (impact analysis first)."""
     graph = _schema(raw)
     problems: list[str] = []
     notes: list[str] = []
@@ -301,6 +333,10 @@ def validate(raw: object, *, reviews: bool = False) -> ValidatedPlan:
         raise PlanRejectedError(problems)
     if topological_order(keys, edges) is None:
         raise PlanRejectedError(["V2 the dependency graph has a cycle"])
+    if feature:
+        impact = _impact_problems(graph.tasks, edges)
+        if impact:
+            raise PlanRejectedError(impact)
 
     edges += _serialize_overlaps(graph.tasks, edges, notes)
     checkpoints = list(graph.checkpoints)
