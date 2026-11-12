@@ -86,6 +86,11 @@ class TechnologyAdapter(Protocol):
         """How a deployment starts the stack (08 §B2 ``runtime``): no reload, no dev server."""
         ...
 
+    def audit_cmd(self, root: Path) -> tuple[str, list[str]] | None:
+        """The stack's dependency audit as ``(tool, argv)`` printing a JSON report (08 §B2
+        ``security``); None when the project has nothing to audit."""
+        ...
+
     def migration(self, root: Path) -> Migration | None: ...
 
     def database_env(self, url: str) -> dict[str, str]:

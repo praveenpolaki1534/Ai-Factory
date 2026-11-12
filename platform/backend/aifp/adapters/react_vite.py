@@ -73,6 +73,11 @@ class ReactViteAdapter:
             "--host", "127.0.0.1", "--port", str(port), "--strictPort",
         ]  # fmt: skip
 
+    def audit_cmd(self, root: Path) -> tuple[str, list[str]] | None:
+        if not (root / "package-lock.json").is_file():
+            return None  # npm audit needs the lockfile
+        return ("npm audit", ["npm", "audit", "--json"])
+
     def prod_cmd(self, port: int) -> list[str]:
         # Serves the built assets (`npm run build` first).
         return [

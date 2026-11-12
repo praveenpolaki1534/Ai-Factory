@@ -774,6 +774,15 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
   - **Evidence:** `tests/unit/test_workspace_reader.py` (path hygiene, listings, path search, the setting's rule) and `tests/integration/test_file_views.py`, which reads back what a scripted agent committed through every route, checks the download headers, the refs and paths that are `404`, the paths that are `422`, and that another organization sees nothing.
   - **Decision recorded:** the production topology (12 §3) gives the api no workspace volume, and this slice does not change that. Serving files there needs reads routed through the worker or the sandbox-runner (08 §C, the `/v1/workspaces/{project_id}/files` endpoint planned for the split topology); until then the routes are absent in staging and production and the UI says so.
   - **Not in this slice:** `task:<task_id>` refs, `mode=regex` and `mode=symbol` search, per-commit stats, and the explorer's generated/modified flags on tree entries.
+- **Status (2026-11-12), slice 28 of P4, "the security gate, basic" (E4.6, 08 §B2, 04 §11.6):**
+  - **Done:**
+    - the `security` gate scans the files git tracks at the commit with the platform's credential rules (those of ingest redaction and export, 09 SC-38/SC-44): a credential, or a secret-bearing file such as `.env` or a private key, is a blocker with the path and the rule, never the value;
+    - it runs each stack's dependency audit (`pip-audit` for FastAPI with a `requirements.txt`, `npm audit` for React/Vite with a lockfile) in the sandbox where it has egress, and reads the tool's JSON report: `critical` and `high` block, lower severities and advisories without a severity are warnings;
+    - when an audit cannot run (no egress, the tool is missing, no report), the gate says so in its reason and is at most `warn`;
+    - migration `0017_security_gate_evidence`: `security` may record a result without a sandbox command, because its secret scan's evidence is the commit.
+  - **Evidence:** `tests/unit/test_security_gate.py` (the scan, both report parsers, the adapters' audit commands) and `tests/integration/test_security_gate.py` on a local sandbox without egress: clean code is `warn` with "dependency audit not run", and a committed provider key fails the gate, is stored without its value and does not merge.
+  - **Not verified here:** the audits themselves have only been parsed from sample reports; `pip-audit` and `npm audit` have not run in a sandbox, because the development machine has no working Docker and the local sandbox has no egress. The sandbox images also need `pip-audit` installed.
+  - **Not in this slice:** gitleaks, SAST (semgrep), the `security` role's own findings, `composer` and `dotnet` audits, and the gate in the default final gates.
 
 ---
 

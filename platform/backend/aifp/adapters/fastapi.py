@@ -72,6 +72,15 @@ class FastAPIAdapter:
             "--port", str(port), "--no-access-log",
         ]  # fmt: skip
 
+    def audit_cmd(self, root: Path) -> tuple[str, list[str]] | None:
+        if not (root / "requirements.txt").is_file():
+            return None
+        return (
+            "pip-audit",
+            ["python", "-m", "pip_audit", "-r", "requirements.txt", "-f", "json",
+             "--progress-spinner", "off"],
+        )  # fmt: skip
+
     def prod_cmd(self, port: int) -> list[str]:
         return [
             "python", "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1",

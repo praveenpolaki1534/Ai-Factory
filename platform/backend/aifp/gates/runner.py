@@ -47,8 +47,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import shutil
 import socket
+import subprocess
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -62,7 +64,8 @@ from aifp.adapters import Stack, detect, frontend
 from aifp.adapters.base import SuiteKind, TechnologyAdapter, TestReport, parse_junit
 from aifp.core.db import tenant_transaction
 from aifp.core.ids import uuid7
-from aifp.gates import logscan, markers
+from aifp.exports import rules
+from aifp.gates import logscan, markers, security
 from aifp.requirements import coverage
 from aifp.sandbox.client import ExecResult, SandboxUnavailableError, ServiceHandle
 from aifp.sandbox.service import SandboxRef, SandboxService
@@ -79,6 +82,7 @@ ORDER = (
     "frontend_start",
     "build",
     "runtime",
+    "security",
 )
 FRONTEND_GATES = frozenset({"frontend_start", "build"})
 NEEDS_COMPILE = frozenset(
@@ -110,6 +114,7 @@ TIMEOUTS = {
     "frontend_start": 120,
     "build": 900,
     "runtime": 300,
+    "security": 600,
 }
 MIGRATION_STEPS = ("upgrade", "downgrade", "reapply")
 START_PROBE_S = 90.0
@@ -160,6 +165,37 @@ class GateOutcome:
         if self.status == "fail":
             result["suggested_next"] = {"role": "debugging", "reason": "A gate failed on evidence."}
         return result
+
+
+def _tracked_files(workdir: Path) -> dict[str, bytes]:
+    """The files git tracks in ``workdir`` (the committed tree, not build outputs or installs),
+    up to ``security.MAX_FILES`` text-scannable ones."""
+    listed = subprocess.run(
+        ["git", "ls-files", "-z"],  # noqa: S607
+        cwd=workdir,
+        capture_output=True,
+        check=False,
+        timeout=60,
+        env={k: v for k, v in os.environ.items() if k in {"PATH", "SYSTEMROOT", "TEMP", "TMP"}}
+        | {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_TERMINAL_PROMPT": "0"},
+    )
+    files: dict[str, bytes] = {}
+    if listed.returncode != 0:
+        return files
+    for name in listed.stdout.split(b"\0"):
+        if not name or len(files) >= security.MAX_FILES:
+            continue
+        path = name.decode("utf-8", "replace")
+        target = workdir / path
+        try:
+            if target.is_symlink() or not target.is_file():
+                continue
+            if target.stat().st_size > rules.MAX_SCANNED_BYTES:
+                continue
+            files[path] = target.read_bytes()
+        except OSError:
+            continue
+    return files
 
 
 def _free_port() -> int:
@@ -260,6 +296,8 @@ class GateRunner:
                         )
                     elif gate == "code_review":
                         outcome = await self._reviews(organization_id, project_id, run_id)
+                    elif gate == "security":
+                        outcome = await self._security(workdir, adapter, front, ref, scope)
                     else:
                         outcome = await self._one(gate, adapter, front, ref, outcomes, scope)
                 except SandboxUnavailableError as exc:  # infrastructure, not a verdict (08 §B3)
@@ -888,6 +926,81 @@ class GateRunner:
             outcome.reason = "the project has no requirements in scope"
         elif result.status in {"fail", "warn"}:
             outcome.blockers = result.blockers
+        return outcome
+
+    async def _security(
+        self,
+        workdir: Path,
+        adapter: TechnologyAdapter | None,
+        front: Stack | None,
+        ref: SandboxRef | None,
+        scope: str,
+    ) -> GateOutcome:
+        """``security``, basic (08 §B2): a secret scan of the tracked files, always; and each
+        stack's dependency audit where the sandbox can reach the advisory database."""
+        files = await asyncio.to_thread(_tracked_files, workdir)
+        outcome = GateOutcome("security", "pass", blockers=security.scan_files(files))
+        outcome.metrics = {
+            "files_scanned": len(files),
+            "secret_findings": len(outcome.blockers),
+            "audits": [],
+        }
+        stacks = [Stack(adapter)] if adapter is not None else []
+        stacks += [front] if front is not None else []
+        warnings: list[dict[str, Any]] = []
+        skipped: list[str] = []
+        for stack in stacks:
+            planned = stack.adapter.audit_cmd(stack.path(workdir))
+            if planned is None:
+                continue
+            tool, argv = planned
+            if self.sandboxes is None or ref is None or not self.sandboxes.client.egress:
+                audit = security.Audit(
+                    tool, ran=False, reason="the sandbox cannot reach the advisory database"
+                )
+            else:
+                exec_id, result = await self.sandboxes.exec(
+                    ref,
+                    argv,
+                    origin="gate",
+                    timeout_s=TIMEOUTS["security"],
+                    gate_type="security",
+                    gate_scope=scope,
+                    egress=stack.adapter.egress_profile,
+                    cwd=stack.root,
+                    image=stack.adapter.image,
+                )
+                outcome.exec_ids.append(exec_id)
+                outcome.command = argv
+                outcome.exit_code = result.exit_code
+                if result.status != "exited":
+                    audit = security.Audit(tool, ran=False, reason=f"the audit {result.status}")
+                else:
+                    # Audit tools exit non-zero when they find something: the report decides.
+                    audit = security.PARSERS[tool](result.stdout)
+            outcome.metrics["audits"].append(
+                {
+                    "tool": tool,
+                    "ran": audit.ran,
+                    "reason": audit.reason,
+                    "blocking": len(audit.blockers),
+                    "warnings": len(audit.warnings),
+                }
+            )
+            outcome.blockers += audit.blockers
+            warnings += audit.warnings
+            if not audit.ran:
+                skipped.append(f"{tool}: {audit.reason}")
+        for index, blocker in enumerate(outcome.blockers, start=1):
+            blocker.setdefault("id", f"sec-{index}")
+        outcome.blockers = outcome.blockers[: security.MAX_BLOCKERS]
+        outcome.metrics["dependency_warnings"] = warnings[:20]
+        if outcome.blockers:
+            outcome.status = "fail"
+        elif warnings or skipped:
+            outcome.status = "warn"
+        if skipped:
+            outcome.reason = "dependency audit not run (" + "; ".join(skipped) + ")"
         return outcome
 
     async def _reviews(self, org: UUID, project: UUID, run_id: UUID) -> GateOutcome:
