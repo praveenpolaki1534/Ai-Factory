@@ -888,6 +888,33 @@ class GateRunner:
             outcome.blockers = result.blockers
         return outcome
 
+    async def record(
+        self,
+        *,
+        organization_id: UUID,
+        project_id: UUID,
+        run_id: UUID,
+        task_id: UUID | None,
+        commit_sha: str,
+        outcome: GateOutcome,
+        scope: Literal["task", "checkpoint", "final"] = "task",
+        attempt: int = 1,
+        checkpoint_name: str | None = None,
+    ) -> None:
+        """Store the result of a gate that ran outside ``run`` (the ``code_review`` gate, whose
+        evidence is the reviewer's report rather than a command)."""
+        await self._persist(
+            checkpoint_name,
+            organization_id,
+            project_id,
+            run_id,
+            task_id,
+            scope,
+            attempt,
+            commit_sha,
+            outcome,
+        )
+
     async def _persist(
         self,
         checkpoint_name: str | None,

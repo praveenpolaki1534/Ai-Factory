@@ -735,6 +735,14 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - each failure is a blocker with the log line and its number; the start is recorded as the gate's evidence.
   - **Evidence:** `tests/integration/test_runtime_gate.py` runs it on a real FastAPI service as a local process: a quiet healthy service passes, and one that is healthy but logs an error at start fails and does not merge. `tests/unit/test_gates.py` covers the log patterns and the production command.
   - **Not in this slice:** the frontend served from its built assets, `browser.check` on key routes with console errors, and Compose-style multi-service start; they need the preview runtime and the Playwright image (P7). The gate is not in the default final gates yet.
+- **Status (2026-11-12), slice 23 of P4, "the code_review gate" (E4.6, 04 §11.5, 08 §B2):**
+  - **Done:**
+    - a task of role `code_review` reports its findings in `role_payload.findings`; code computes the gate result v2 from them (a finding blocks when it is an `error` with high confidence or validated; other errors and warnings make it `warn`), and stores it as a task-scope `code_review` gate result with the reviewed commit;
+    - blocking findings go to the files' owners as a change request (the mechanism of slice 10): the review task waits, and reviews again after the fixes merge, which records a second gate result;
+    - a report without `findings`, or with findings that do not follow the contract, is `output_invalid` and records no verdict;
+    - the reviewer's playbook states the contract.
+  - **Evidence:** `tests/unit/test_review_gate.py` (verdict rules, invalid payloads, the change request) and `tests/integration/test_review_gate.py`: a blocking finding fails the gate and opens a fix task for the file's owner; after the fix the second review records `warn` and the task completes; the results are read back through `GET /gates`.
+  - **Not in this slice:** the planner adding review tasks by itself for tasks of medium or higher complexity, the `code_review` gate at the final checkpoint (a review of the whole run's diff), the reviewed diff hash and report artifact as evidence references, and the nightly check of the reviewer against seeded defects (11 §Evals).
 
 ---
 

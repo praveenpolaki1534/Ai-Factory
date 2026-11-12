@@ -871,6 +871,8 @@ Schemas live in `platform/backend/aifp/agents/schemas/`. Abbreviated shapes:
 
 Mapping (code): blocking = `severity=error ∧ (confidence=high ∨ validated)`. `status = fail` if any blocking, `warn` if any warning, otherwise `pass`. Evidence = the reviewed diff hash plus `report_ref`.
 
+**Implementation (P4 slice 23, `aifp/gates/review.py`).** `findings` is required (`[]` when nothing was found); a missing or malformed list is `output_invalid`. A non-blocking `error` also makes the gate `warn`. The stored result has the blocking findings as `blockers` and `metrics: {reviewed_commit, findings, blocking, errors, warnings, non_blocking[]}`. On `fail`, the blocking findings become a change request to the files' owners (§9.3) and the reviewer runs again after they merge; when no owner can change the files, or the task used up its change requests, the attempt fails.
+
 ### 11.6 `security_findings` (security)
 
 Same shape as 11.5 plus `cwe`, `owasp`, `cvss` (optional) and `source: agent|dependency_audit|secret_scan|sast`. Severity mapping follows the CLI contract: `critical`/`high` → `error` (blocking); `medium`/`low` → `warning`.

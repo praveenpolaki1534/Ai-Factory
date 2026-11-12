@@ -75,6 +75,7 @@ from aifp.core.db import tenant_transaction
 from aifp.core.ids import uuid7
 from aifp.core.logging import get_logger
 from aifp.events import service as events
+from aifp.gates import review
 from aifp.gates.runner import GateRunner
 from aifp.indexing import jobs as indexing_jobs
 from aifp.jobs.queue import Job
@@ -841,6 +842,8 @@ class TaskExecutor:
                 result.error_message = f"report {status}: {blockers}"[:1000]
                 await self._failed(org, ctx, result)
                 return None
+            elif role == "code_review":
+                return await self._review(org, ctx, result, worktree)
             else:
                 return await self._complete(org, ctx, result, worktree)
         if result.outcome is Outcome.NEEDS_HUMAN_INPUT:
@@ -864,6 +867,39 @@ class TaskExecutor:
         log.info(
             "executor.attempt_done", task=ctx.task_key, role=role, outcome=result.outcome.value
         )
+        return None
+
+    async def _review(
+        self, org: UUID, ctx: AttemptContext, result: AttemptResult, worktree: Worktree
+    ) -> str | None:
+        """A reviewer's report becomes the ``code_review`` gate result (04 §11.5). Blocking
+        findings go to the files' owners as a change request; the review task waits for their
+        fixes and then reviews again."""
+        payload = (result.report or {}).get("role_payload") or {}
+        try:
+            findings = review.parse(payload)
+        except review.InvalidFindingsError as exc:
+            result.outcome, result.error_class = Outcome.FAILED, "output_invalid"
+            result.error_message = f"the review report is invalid: {exc}"[:1000]
+            await self._failed(org, ctx, result)
+            return None
+        outcome = review.outcome(findings, reviewed_commit=worktree.base_commit)
+        runner = self.gates or GateRunner(self.sessions, None)
+        await runner.record(
+            organization_id=org,
+            project_id=ctx.project_id,
+            run_id=ctx.run_id,
+            task_id=ctx.task_id,
+            commit_sha=worktree.base_commit,
+            outcome=outcome,
+            attempt=ctx.attempt_no,
+        )
+        if outcome.status != "fail":
+            return await self._complete(org, ctx, result, worktree)
+        log.info("executor.review_blocked", task=ctx.task_key, blocking=len(outcome.blockers))
+        result.outcome = Outcome.CHANGE_REQUEST
+        result.change_request = review.change_request(findings)
+        await self._request_change(org, ctx, result)
         return None
 
     async def _failed(
