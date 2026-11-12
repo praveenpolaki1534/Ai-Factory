@@ -760,6 +760,10 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - the web UI's Start dialog offers "Add a feature" on a completed project, with a description and what must not change.
   - **Evidence:** `tests/unit/test_orchestrator_core.py` (V10), `tests/unit/test_feature_plan.py` (the brief and the regression gates) and `tests/integration/test_feature_runs.py`: the endpoint's checks, the stored parameters, a first plan without impact analysis rejected with V10 and a second one accepted, the V9 review added, the regression gates on the final checkpoint and the pending plan approval.
   - **Not in this slice:** `require_baseline_pass` (a test run on the unchanged code before the feature; the endpoint answers `422` when it is asked for), an `impact_report` artifact with its own approval, and features on imported repositories (P5/P6).
+- **Status (2026-11-12), slice 26 of P4, "the organization dashboard" (E4.10, 13 §2.4):**
+  - **Done:** `GET /orgs/{org_id}/dashboard?window=7d|30d|90d`: project counts by state, attempts running now and failed in the window, the run success rate, the build success rate (compile and build gates) and the test pass rate, tokens and cost from the usage ledger, the latest activity across projects and the most recently active projects. Only projects the caller can see contribute. The web UI's overview and analytics pages use it.
+  - **Evidence:** `tests/integration/test_dashboard.py`: an empty organization has zeros and no rates; after a scripted task with real gates the rates and counts match the rows; an organization member outside a private project sees none of it, and sees no costs even after joining it; another organization gets `404`.
+  - **Not in this slice:** the organization event stream (13 §3.4) that would refresh the dashboard live; the page refetches instead.
 
 ---
 

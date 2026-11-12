@@ -430,6 +430,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/orgs/{org_id}/dashboard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Org Dashboard
+         * @description KPIs over the projects the caller can see. ``tokens`` and ``cost`` are null without
+         *     ``org:view_costs``; a rate with no data behind it has ``value: null``.
+         */
+        get: operations["get_org_dashboard_api_v1_orgs__org_id__dashboard_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/orgs/{org_id}/invitations": {
         parameters: {
             query?: never;
@@ -2645,6 +2666,106 @@ export interface components {
             /** Csrf Token */
             csrf_token: string;
         };
+        /** DashboardActivity */
+        DashboardActivity: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Id */
+            id: number;
+            project: components["schemas"]["DashboardProjectRef"];
+            /** Summary */
+            summary: string;
+            /** Type */
+            type: string;
+        };
+        /** DashboardAgents */
+        DashboardAgents: {
+            /** Running */
+            running: number;
+        };
+        /** DashboardCost */
+        DashboardCost: {
+            /** Month To Date Usd */
+            month_to_date_usd: string;
+            /** Org Budget Limit Usd */
+            org_budget_limit_usd: string | null;
+            /** Window Usd */
+            window_usd: string;
+        };
+        /** DashboardExecutions */
+        DashboardExecutions: {
+            /** Failed */
+            failed: number;
+            /** Window */
+            window: string;
+        };
+        /** DashboardProject */
+        DashboardProject: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Last Activity At
+             * Format: date-time
+             */
+            last_activity_at: string;
+            /** Mode */
+            mode: string;
+            /** Name */
+            name: string;
+            /** Status */
+            status: string;
+        };
+        /** DashboardProjectRef */
+        DashboardProjectRef: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+        };
+        /** DashboardProjects */
+        DashboardProjects: {
+            /** Active */
+            active: number;
+            /** Completed */
+            completed: number;
+            /** Failed */
+            failed: number;
+            /** Paused */
+            paused: number;
+            /** Total */
+            total: number;
+        };
+        /** DashboardRate */
+        DashboardRate: {
+            /** Definition */
+            definition: string;
+            /** Sample */
+            sample: number;
+            /** Value */
+            value: number | null;
+            /** Window */
+            window: string;
+        };
+        /** DashboardTokens */
+        DashboardTokens: {
+            /** Cache Read */
+            cache_read: number;
+            /** Input */
+            input: number;
+            /** Output */
+            output: number;
+            /** Window */
+            window: string;
+        };
         /** DeletedOut */
         DeletedOut: {
             /** Deleted At */
@@ -3478,6 +3599,21 @@ export interface components {
         OrgCreate: {
             /** Name */
             name: string;
+        };
+        /** OrgDashboardOut */
+        OrgDashboardOut: {
+            agents: components["schemas"]["DashboardAgents"];
+            build_success_rate: components["schemas"]["DashboardRate"];
+            cost: components["schemas"]["DashboardCost"] | null;
+            executions: components["schemas"]["DashboardExecutions"];
+            projects: components["schemas"]["DashboardProjects"];
+            /** Recent Activity */
+            recent_activity: components["schemas"]["DashboardActivity"][];
+            /** Recent Projects */
+            recent_projects: components["schemas"]["DashboardProject"][];
+            success_rate: components["schemas"]["DashboardRate"];
+            test_pass_rate: components["schemas"]["DashboardRate"];
+            tokens: components["schemas"]["DashboardTokens"] | null;
         };
         /** OrgOut */
         OrgOut: {
@@ -6260,6 +6396,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BudgetOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_org_dashboard_api_v1_orgs__org_id__dashboard_get: {
+        parameters: {
+            query?: {
+                window?: "7d" | "30d" | "90d";
+            };
+            header?: never;
+            path: {
+                org_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrgDashboardOut"];
                 };
             };
             /** @description Validation Error */

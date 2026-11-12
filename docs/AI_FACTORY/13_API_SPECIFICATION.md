@@ -404,6 +404,13 @@ GET /api/v1/orgs/{org_id}/dashboard?window=30d
 ```
 Only projects visible to the caller contribute. The values are computed from rows, never synthesised.
 
+Implementation notes (P4 slice 26):
+- **Served.** `window` is `7d`, `30d` (default) or `90d`.
+- **Additions:** `build_success_rate` (compile and build gates that passed / those that passed or failed) and `test_pass_rate` (tests passed / tests run), both with the shape of `success_rate`. Every rate also has `sample`, the number of rows behind it, and `value: null` when that is 0.
+- **Costs:** `tokens` and `cost` are `null` for callers without `org:view_costs` (members and viewers).
+- **Definitions:** `agents.running` counts attempts in status `running` now; `executions.failed` counts attempts that ended `failed` in the window; `projects.active` counts projects in a working status (`analyzing` … `reviewing`).
+- **`recent_activity`** holds the latest 12 events of types `run.created`, `run.status_changed`, `run.plan_ready`, `approval.requested`, `question.asked`, `project.checkpoint_created`, `document.uploaded` and `export.status_changed`; there is no `run.completed` event. `recent_projects` holds the 6 most recently active.
+
 ### 2.5 Projects [P1]
 
 | Method | Path | Role | Description |

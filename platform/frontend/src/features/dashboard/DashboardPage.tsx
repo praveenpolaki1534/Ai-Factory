@@ -235,9 +235,9 @@ function SpendPanel({ orgId }: { orgId: string }) {
 }
 
 function rate(value: OrgDashboard["test_pass_rate"]): { value: string; detail: string | null } {
-  const v = value?.value ?? null;
-  if (v === null) return { value: "–", detail: "Not reported by the API yet" };
-  return { value: percent(v), detail: value?.definition ?? null };
+  // No finished gate or test run in the window: no rate, never a guess.
+  if (value.value === null) return { value: "–", detail: `No data in the last ${value.window}` };
+  return { value: percent(value.value), detail: value.definition };
 }
 
 function QualityPanel({ dashboard }: { dashboard: Dashboard }) {

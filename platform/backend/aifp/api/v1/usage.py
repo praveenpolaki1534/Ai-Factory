@@ -7,7 +7,8 @@ a range covers at most 366 days (default: the last 30).
 
 from __future__ import annotations
 
-from datetime import date
+from dataclasses import asdict
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
@@ -15,7 +16,7 @@ from uuid import UUID
 from fastapi import APIRouter, Query
 from pydantic import BaseModel, Field
 
-from aifp.analytics import usage
+from aifp.analytics import dashboard, usage
 from aifp.api.deps import DbDep, PrincipalDep
 from aifp.api.v1.registry import MoneyOut
 from aifp.core.db import tenant_transaction
@@ -232,3 +233,104 @@ async def get_org_usage(
             db, user_id=principal.user_id, org_id=org_id, group_by=group_by, start=start, end=end
         )
         return _report(report)
+
+
+# --- organization dashboard (13 §2.4) -----------------------------------------------------------
+
+
+class DashboardProjects(BaseModel):
+    total: int
+    active: int
+    completed: int
+    failed: int
+    paused: int
+
+
+class DashboardAgents(BaseModel):
+    running: int
+
+
+class DashboardExecutions(BaseModel):
+    failed: int
+    window: str
+
+
+class DashboardTokens(BaseModel):
+    input: int
+    output: int
+    cache_read: int
+    window: str
+
+
+class DashboardCost(BaseModel):
+    window_usd: MoneyOut
+    month_to_date_usd: MoneyOut
+    org_budget_limit_usd: MoneyOut | None
+
+
+class DashboardRate(BaseModel):
+    value: float | None
+    definition: str
+    window: str
+    sample: int
+
+
+class DashboardProjectRef(BaseModel):
+    id: UUID
+    name: str
+
+
+class DashboardActivity(BaseModel):
+    id: int
+    type: str
+    project: DashboardProjectRef
+    summary: str
+    created_at: datetime
+
+
+class DashboardProject(BaseModel):
+    id: UUID
+    name: str
+    mode: str
+    status: str
+    last_activity_at: datetime
+
+
+class OrgDashboardOut(BaseModel):
+    projects: DashboardProjects
+    agents: DashboardAgents
+    executions: DashboardExecutions
+    tokens: DashboardTokens | None
+    cost: DashboardCost | None
+    success_rate: DashboardRate
+    build_success_rate: DashboardRate
+    test_pass_rate: DashboardRate
+    recent_activity: list[DashboardActivity]
+    recent_projects: list[DashboardProject]
+
+
+@router.get("/orgs/{org_id}/dashboard", response_model=OrgDashboardOut)
+async def get_org_dashboard(
+    org_id: UUID,
+    db: DbDep,
+    principal: PrincipalDep,
+    window: Literal["7d", "30d", "90d"] = "30d",
+) -> OrgDashboardOut:
+    """KPIs over the projects the caller can see. ``tokens`` and ``cost`` are null without
+    ``org:view_costs``; a rate with no data behind it has ``value: null``."""
+    async with tenant_transaction(db, user_id=principal.user_id):
+        d = await dashboard.org_dashboard(
+            db, user_id=principal.user_id, org_id=org_id, window=window
+        )
+    return OrgDashboardOut(
+        projects=DashboardProjects(**d.projects),
+        agents=DashboardAgents(running=d.agents_running),
+        executions=DashboardExecutions(failed=d.executions_failed, window=d.window),
+        tokens=DashboardTokens(**d.tokens, window=d.window) if d.tokens is not None else None,
+        cost=DashboardCost(**d.cost) if d.cost is not None else None,  # type: ignore[arg-type]
+        success_rate=DashboardRate(**asdict(d.success_rate)),
+        build_success_rate=DashboardRate(**asdict(d.build_success_rate)),
+        test_pass_rate=DashboardRate(**asdict(d.test_pass_rate)),
+        recent_activity=[DashboardActivity(**a) for a in d.recent_activity],
+        recent_projects=[DashboardProject(**p) for p in d.recent_projects],
+    )

@@ -393,31 +393,9 @@ export const EVENT_TYPES = [
 
 // ---------------------------------------------------------------- org dashboard (13 §2.4)
 
-export interface OrgDashboard {
-  projects: { total: number; active: number; completed: number; failed: number; paused: number };
-  agents: { running: number };
-  executions: { failed: number; window: string };
-  tokens: { input: number; output: number; cache_read: number; window: string };
-  cost: { window_usd: string; month_to_date_usd: string; org_budget_limit_usd: string | null };
-  success_rate: { value: number | null; definition: string; window: string };
-  /** Not in 13 §2.4 yet: shown only when the API reports them. */
-  build_success_rate?: { value: number | null; definition?: string; window?: string } | null;
-  test_pass_rate?: { value: number | null; definition?: string; window?: string } | null;
-  recent_activity: {
-    id: number;
-    type: string;
-    project: { id: string; name: string };
-    summary: string;
-    created_at: string;
-  }[];
-  recent_projects: {
-    id: string;
-    name: string;
-    mode: string;
-    status: string;
-    last_activity_at: string;
-  }[];
-}
+// Served since P4 slice 26: generated from the backend (`usage.py`). `tokens` and `cost` are null
+// without org:view_costs; a rate with no data has `value: null`.
+export type OrgDashboard = Schemas["OrgDashboardOut"];
 
 // ---------------------------------------------------------------- sources and migration (13 §2.8, §2.17)
 

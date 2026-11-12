@@ -2278,6 +2278,250 @@
         "title": "CsrfOut",
         "type": "object"
       },
+      "DashboardActivity": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "project": {
+            "$ref": "#/components/schemas/DashboardProjectRef"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          },
+          "type": {
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "project",
+          "summary",
+          "created_at"
+        ],
+        "title": "DashboardActivity",
+        "type": "object"
+      },
+      "DashboardAgents": {
+        "properties": {
+          "running": {
+            "title": "Running",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "running"
+        ],
+        "title": "DashboardAgents",
+        "type": "object"
+      },
+      "DashboardCost": {
+        "properties": {
+          "month_to_date_usd": {
+            "title": "Month To Date Usd",
+            "type": "string"
+          },
+          "org_budget_limit_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Org Budget Limit Usd"
+          },
+          "window_usd": {
+            "title": "Window Usd",
+            "type": "string"
+          }
+        },
+        "required": [
+          "window_usd",
+          "month_to_date_usd",
+          "org_budget_limit_usd"
+        ],
+        "title": "DashboardCost",
+        "type": "object"
+      },
+      "DashboardExecutions": {
+        "properties": {
+          "failed": {
+            "title": "Failed",
+            "type": "integer"
+          },
+          "window": {
+            "title": "Window",
+            "type": "string"
+          }
+        },
+        "required": [
+          "failed",
+          "window"
+        ],
+        "title": "DashboardExecutions",
+        "type": "object"
+      },
+      "DashboardProject": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "last_activity_at": {
+            "format": "date-time",
+            "title": "Last Activity At",
+            "type": "string"
+          },
+          "mode": {
+            "title": "Mode",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "mode",
+          "status",
+          "last_activity_at"
+        ],
+        "title": "DashboardProject",
+        "type": "object"
+      },
+      "DashboardProjectRef": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "DashboardProjectRef",
+        "type": "object"
+      },
+      "DashboardProjects": {
+        "properties": {
+          "active": {
+            "title": "Active",
+            "type": "integer"
+          },
+          "completed": {
+            "title": "Completed",
+            "type": "integer"
+          },
+          "failed": {
+            "title": "Failed",
+            "type": "integer"
+          },
+          "paused": {
+            "title": "Paused",
+            "type": "integer"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total",
+          "active",
+          "completed",
+          "failed",
+          "paused"
+        ],
+        "title": "DashboardProjects",
+        "type": "object"
+      },
+      "DashboardRate": {
+        "properties": {
+          "definition": {
+            "title": "Definition",
+            "type": "string"
+          },
+          "sample": {
+            "title": "Sample",
+            "type": "integer"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          },
+          "window": {
+            "title": "Window",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value",
+          "definition",
+          "window",
+          "sample"
+        ],
+        "title": "DashboardRate",
+        "type": "object"
+      },
+      "DashboardTokens": {
+        "properties": {
+          "cache_read": {
+            "title": "Cache Read",
+            "type": "integer"
+          },
+          "input": {
+            "title": "Input",
+            "type": "integer"
+          },
+          "output": {
+            "title": "Output",
+            "type": "integer"
+          },
+          "window": {
+            "title": "Window",
+            "type": "string"
+          }
+        },
+        "required": [
+          "input",
+          "output",
+          "cache_read",
+          "window"
+        ],
+        "title": "DashboardTokens",
+        "type": "object"
+      },
       "DeletedOut": {
         "properties": {
           "deleted_at": {
@@ -4968,6 +5212,76 @@
           "name"
         ],
         "title": "OrgCreate",
+        "type": "object"
+      },
+      "OrgDashboardOut": {
+        "properties": {
+          "agents": {
+            "$ref": "#/components/schemas/DashboardAgents"
+          },
+          "build_success_rate": {
+            "$ref": "#/components/schemas/DashboardRate"
+          },
+          "cost": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DashboardCost"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "executions": {
+            "$ref": "#/components/schemas/DashboardExecutions"
+          },
+          "projects": {
+            "$ref": "#/components/schemas/DashboardProjects"
+          },
+          "recent_activity": {
+            "items": {
+              "$ref": "#/components/schemas/DashboardActivity"
+            },
+            "title": "Recent Activity",
+            "type": "array"
+          },
+          "recent_projects": {
+            "items": {
+              "$ref": "#/components/schemas/DashboardProject"
+            },
+            "title": "Recent Projects",
+            "type": "array"
+          },
+          "success_rate": {
+            "$ref": "#/components/schemas/DashboardRate"
+          },
+          "test_pass_rate": {
+            "$ref": "#/components/schemas/DashboardRate"
+          },
+          "tokens": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DashboardTokens"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "projects",
+          "agents",
+          "executions",
+          "tokens",
+          "cost",
+          "success_rate",
+          "build_success_rate",
+          "test_pass_rate",
+          "recent_activity",
+          "recent_projects"
+        ],
+        "title": "OrgDashboardOut",
         "type": "object"
       },
       "OrgOut": {
@@ -12211,6 +12525,65 @@
         "summary": "Put Org Budget",
         "tags": [
           "budgets"
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/dashboard": {
+      "get": {
+        "description": "KPIs over the projects the caller can see. ``tokens`` and ``cost`` are null without\n``org:view_costs``; a rate with no data behind it has ``value: null``.",
+        "operationId": "get_org_dashboard_api_v1_orgs__org_id__dashboard_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Org Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "window",
+            "required": false,
+            "schema": {
+              "default": "30d",
+              "enum": [
+                "7d",
+                "30d",
+                "90d"
+              ],
+              "title": "Window",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrgDashboardOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Org Dashboard",
+        "tags": [
+          "usage"
         ]
       }
     },

@@ -124,7 +124,12 @@ function OrgSummary({ orgId }: { orgId: string }) {
             />
             <StatTile
               label="Month to date"
-              value={formatUsd(dashboard.query.data.cost.month_to_date_usd)}
+              // Null without org:view_costs.
+              value={
+                dashboard.query.data.cost
+                  ? formatUsd(dashboard.query.data.cost.month_to_date_usd)
+                  : "–"
+              }
             />
           </div>
         )}

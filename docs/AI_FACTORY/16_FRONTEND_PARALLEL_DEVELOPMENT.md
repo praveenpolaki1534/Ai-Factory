@@ -98,7 +98,7 @@ Plus: checked in a real browser against the dev server (light, dark, phone width
 
 ## 3. Baseline on 2026-11-12
 
-The repository's backend publishes 131 operations (P3 built, P4 through slice 25). Rows say "Live" when the repository serves every operation the screen needs; the dev server must run a current build.
+The repository's backend publishes 132 operations (P3 built, P4 through slice 26). Rows say "Live" when the repository serves every operation the screen needs; the dev server must run a current build.
 
 Legend: **Live** = works against the current backend · **Gated** = built, waits for the named operations · **Missing** = not built.
 
@@ -107,7 +107,7 @@ Legend: **Live** = works against the current backend · **Gated** = built, waits
 | Shell: nav rail, top bar, theme, notifications | all | Live | — |
 | Sign in, sign up, reset, verify, invite, members, providers, models, tokens | `/login` … `/settings/*` | Live | — |
 | Your account: name, password change, signed-in sessions | `/settings/account` | Live | — |
-| Overview dashboard (8.1) | `/` | Live counts and AI spend; run and quality KPIs Gated | `GET /orgs/{org_id}/dashboard` |
+| Overview dashboard (8.1) | `/` | Live, including run and quality KPIs and recent activity (slice 26) | — |
 | New project workspace, three modes (8.2) | `/projects/new` | Build mode Live end to end (create, upload, `POST …/execute`); Modernize/Migrate starts Gated | `…/repository`, `…/repository/upload`, `…/modernize`, `…/migrate` |
 | Project overview: documents with ingestion state and scan flag, budget, usage, people, recent activity | `/projects/:id` | Live | — |
 | Document review: chunks, injection-scan findings, quarantine release, reprocess | `/projects/:id/documents/:documentId` | Live | — |
