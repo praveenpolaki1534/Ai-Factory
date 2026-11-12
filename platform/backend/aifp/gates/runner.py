@@ -474,7 +474,8 @@ class GateRunner:
     async def _migration(
         self, ref: SandboxRef, adapter: TechnologyAdapter, scope: str
     ) -> GateOutcome:
-        """Up to head, down one, up again on a fresh database (08 §B2)."""
+        """Up to head, down one, up again on a fresh database (08 §B2). A tool with no
+        downgrade is applied twice: the second run must find nothing to do and succeed."""
         assert self.sandboxes is not None
         plan = await asyncio.to_thread(adapter.migration, ref.workdir)
         if plan is None:
@@ -483,6 +484,13 @@ class GateRunner:
         env = await self._database_env(ref, adapter)
         server = bool(env)
         if not env:
+            if not plan.sqlite:
+                return GateOutcome(
+                    "db_migration",
+                    "not_run",
+                    reason=f"{plan.tool} migrations need a database service; this sandbox has none",
+                    metrics={"tool": plan.tool},
+                )
             env = {plan.env_key: f"sqlite:///./{name}"}
         outcome = GateOutcome(
             "db_migration",
@@ -490,9 +498,14 @@ class GateRunner:
             command=plan.up,
             metrics={"tool": plan.tool, "database": "postgres" if server else "sqlite"},
         )
+        steps = list(zip(MIGRATION_STEPS, (plan.up, plan.down_one, plan.up), strict=True))
+        if plan.down_one is None:
+            outcome.metrics["downgrade"] = "unsupported"
         duration = 0
         try:
-            for step, argv in zip(MIGRATION_STEPS, (plan.up, plan.down_one, plan.up), strict=True):
+            for step, argv in steps:
+                if argv is None:
+                    continue
                 exec_id, result = await self.sandboxes.exec(
                     ref,
                     argv,
@@ -533,7 +546,7 @@ class GateRunner:
         assert self.sandboxes is not None
         env = await self._database_env(ref, adapter)
         plan = await asyncio.to_thread(adapter.migration, ref.workdir)
-        if plan is None:
+        if plan is None or (not env and not plan.sqlite):
             return env, [], None
         database = "postgres"
         if not env:

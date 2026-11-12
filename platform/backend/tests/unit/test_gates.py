@@ -117,8 +117,9 @@ def test_fastapi_adapter_plans_migrations_only_with_alembic(tmp_path: Path) -> N
     (tmp_path / "alembic.ini").write_text("[alembic]\n", encoding="utf-8")
     plan = adapter.migration(tmp_path)
     assert plan is not None
+    assert plan.down_one is not None
     assert (plan.up[-2:], plan.down_one[-2:]) == (["upgrade", "head"], ["downgrade", "-1"])
-    assert (plan.env_key, plan.tool) == ("DATABASE_URL", "alembic")
+    assert (plan.env_key, plan.tool, plan.sqlite) == ("DATABASE_URL", "alembic", True)
     # The PostgreSQL URL of a sandbox database is rewritten for the stack's driver.
     assert adapter.database_env("postgresql://app:pw@db:5432/d_1") == {
         "DATABASE_URL": "postgresql+psycopg://app:pw@db:5432/d_1"
@@ -341,3 +342,31 @@ def test_nextjs_adapter_is_a_frontend_that_builds_into_dot_next(tmp_path: Path) 
     vite = frontend(tmp_path)
     assert vite is not None
     assert vite.adapter.build_dir == "dist"
+
+
+def test_node_adapters_plan_prisma_and_knex_migrations(tmp_path: Path) -> None:
+    from aifp.adapters.express import ExpressAdapter
+
+    def manifest(*names: str) -> None:
+        deps = dict.fromkeys(("express", *names), "*")
+        (tmp_path / "package.json").write_text(json.dumps({"devDependencies": deps}))
+
+    adapter = ExpressAdapter()
+    # Knex: the package and a knexfile; a downgrade exists.
+    manifest("knex")
+    assert adapter.migration(tmp_path) is None  # no knexfile yet
+    (tmp_path / "knexfile.ts").write_text("export default {};", encoding="utf-8")
+    knex = adapter.migration(tmp_path)
+    assert knex is not None
+    assert knex.up == ["npx", "--no-install", "knex", "migrate:latest"]
+    assert knex.down_one == ["npx", "--no-install", "knex", "migrate:down"]
+    assert (knex.tool, knex.env_key, knex.sqlite) == ("knex", "DATABASE_URL", False)
+    # Prisma: the package and written migrations; it wins when both are present, and it has
+    # no downgrade.
+    manifest("knex", "prisma")
+    assert adapter.migration(tmp_path) == knex  # a schema without migrations is not a plan
+    (tmp_path / "prisma" / "migrations").mkdir(parents=True)
+    prisma = adapter.migration(tmp_path)
+    assert prisma is not None
+    assert prisma.up == ["npx", "--no-install", "prisma", "migrate", "deploy"]
+    assert (prisma.tool, prisma.down_one, prisma.sqlite) == ("prisma", None, False)

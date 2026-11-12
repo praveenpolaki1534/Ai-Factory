@@ -6,7 +6,7 @@
 - build: ``npm run build`` when the project defines it;
 - start: ``npm run dev`` for development and ``npm run start`` for the ``runtime`` gate.
 
-Database migrations (Prisma, Knex) are not driven yet: ``db_migration`` reports ``not_run``.
+Database migrations: Prisma or Knex, see ``node_migration``.
 """
 
 from __future__ import annotations

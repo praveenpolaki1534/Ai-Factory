@@ -1,4 +1,5 @@
-"""What the Node adapters share (08 §E3): reading ``package.json`` and the npm commands.
+"""What the Node adapters share (08 §E3): reading ``package.json``, the npm commands and the
+database migrations (Prisma, Knex).
 
 ``npx --no-install`` keeps a missing tool a clear failure instead of a download: a sandbox has no
 network outside the install gate.
@@ -14,6 +15,30 @@ from aifp.adapters.base import Migration, SuiteKind, TestCommand
 
 MAX_MANIFEST_BYTES = 1024 * 1024
 SUITE_DIRS: dict[str, str] = {"api": "tests/api", "integration": "tests/integration"}
+KNEXFILES = ("knexfile.js", "knexfile.cjs", "knexfile.mjs", "knexfile.ts")
+
+
+def node_migration(root: Path) -> Migration | None:
+    """Prisma or Knex migrations, read from the project's files and ``package.json``.
+
+    Both tools take the database from ``DATABASE_URL``. Neither runs on the SQLite stand-in: the
+    Prisma schema and the knexfile name their database client. Prisma has no downgrade."""
+    names = dependencies(root)
+    if "prisma" in names and (root / "prisma" / "migrations").is_dir():
+        return Migration(
+            up=["npx", "--no-install", "prisma", "migrate", "deploy"],
+            down_one=None,
+            tool="prisma",
+            sqlite=False,
+        )
+    if "knex" in names and any((root / name).is_file() for name in KNEXFILES):
+        return Migration(
+            up=["npx", "--no-install", "knex", "migrate:latest"],
+            down_one=["npx", "--no-install", "knex", "migrate:down"],
+            tool="knex",
+            sqlite=False,
+        )
+    return None
 
 
 def dependencies(root: Path) -> set[str]:
@@ -42,7 +67,7 @@ def vitest(report_path: Path, *extra: str) -> list[str]:
 
 
 class NodeAdapter:
-    """npm install, ``tsc``, ``npm audit`` and no database migrations: the common ground."""
+    """npm install, ``tsc``, ``npm audit`` and Prisma or Knex migrations: the common ground."""
 
     image = "node22"
     exec_commands = frozenset({"node", "npm", "npx"})
@@ -63,7 +88,7 @@ class NodeAdapter:
         return ("npm audit", ["npm", "audit", "--json"])
 
     def migration(self, root: Path) -> Migration | None:
-        return None
+        return node_migration(root)
 
 
 class NodeBackend(NodeAdapter):

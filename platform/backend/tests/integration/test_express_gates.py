@@ -10,11 +10,16 @@ from __future__ import annotations
 
 import json
 import shutil
+from pathlib import Path
 from typing import Any
 
 import pytest
 
+from aifp.adapters.base import Migration
+from aifp.adapters.node import NodeAdapter
 from aifp.agents.runtime import Outcome
+from aifp.gates.runner import GateRunner
+from aifp.sandbox.service import SandboxService
 from tests.integration.conftest import owner_sql
 from tests.integration.test_agent_runtime import (  # noqa: F401 - fixtures
     World,
@@ -27,6 +32,7 @@ from tests.integration.test_budget_gateway import (  # noqa: F401 - fixtures use
     app_sessions,
     system_sessions,
 )
+from tests.integration.test_db_migration_gate import WithDatabase
 from tests.integration.test_gates_runtime import gates_on
 
 pytestmark = pytest.mark.skipif(
@@ -166,3 +172,92 @@ async def test_runtime_builds_the_server_before_it_starts_it(world: World) -> No
     assert (gate["gate_type"], gate["status"]) == ("runtime", "fail")
     assert gate["blockers"][0]["id"] == "runtime-build"
     assert "cannot compile server.mjs" in gate["blockers"][0]["excerpt"]
+
+
+MIGRATE = """import { appendFileSync } from "node:fs";
+
+const url = process.env.DATABASE_URL ?? "";
+if (!url.startsWith("postgresql://app:pw@db:5432/d_")) {
+  console.error("no database: " + url);
+  process.exit(1);
+}
+appendFileSync("migrate.log", "deploy ");
+"""
+
+
+async def test_node_migrations_without_a_downgrade_are_applied_twice(
+    world: World,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The gate's handling of a tool like Prisma: no downgrade, no SQLite stand-in. The tool
+    itself is a plain Node script here, so nothing has to be installed."""
+
+    def migration(self: NodeAdapter, root: Path) -> Migration | None:
+        if not (root / "migrate.mjs").is_file():
+            return None
+        return Migration(up=["node", "migrate.mjs"], down_one=None, tool="prisma", sqlite=False)
+
+    monkeypatch.setattr(NodeAdapter, "migration", migration)
+    w = world
+    gates_on(w)  # the local backend: no database service
+    owned = ["package.json", "server.mjs", "migrate.mjs"]
+    await plan(
+        w,
+        task("api", owned_paths=owned, gates=["db_migration", "backend_start"]),
+        task("again", owned_paths=["notes.md"], gates=["db_migration"], depends_on=["api"]),
+    )
+    files = {**FILES, "migrate.mjs": MIGRATE}
+    turns: list[Any] = [
+        [("fs.write_new", {"path": path, "content": content}) for path, content in files.items()],
+        [
+            (
+                "task.report",
+                {"status": "completed", "summary": "API.", "changed_files": sorted(files)},
+            )
+        ],
+    ]
+    w.provider.turns = turns
+    assert await w.execute("api") is Outcome.REPORTED, (await w.task("api")).last_error
+    rows = await owner_sql(
+        w.owner_url,
+        "SELECT gate_type, status, cardinality(evidence_exec_ids), result "
+        "FROM quality_gate_results ORDER BY created_at",
+    )
+    # Nothing ran against a stand-in database, and the gate says why; the server still starts.
+    assert [tuple(r[:3]) for r in rows] == [
+        ("db_migration", "not_run", 0),
+        ("backend_start", "pass", 1),
+    ]
+    assert "need a database service" in rows[0][3]["reason"]
+
+    # With a database service: applied, then applied again, with the database's URL.
+    await w.tick()
+    w.executor.gates = GateRunner(
+        w.sessions, SandboxService(w.sessions, WithDatabase()), probe_timeout_s=60
+    )
+    w.provider.turns = [
+        [("fs.write_new", {"path": "notes.md", "content": "Migrations run at deploy."})],
+        [
+            (
+                "task.report",
+                {"status": "completed", "summary": "Notes.", "changed_files": ["notes.md"]},
+            )
+        ],
+    ]
+    assert await w.execute("again") is Outcome.REPORTED, (await w.task("again")).last_error
+    rows = await owner_sql(
+        w.owner_url,
+        "SELECT status, cardinality(evidence_exec_ids), result -> 'metrics' "
+        "FROM quality_gate_results WHERE gate_type = 'db_migration' ORDER BY created_at",
+    )
+    assert tuple(rows[-1]) == (
+        "pass",
+        2,
+        {
+            "tool": "prisma",
+            "database": "postgres",
+            "upgrade": "ok",
+            "downgrade": "unsupported",
+            "reapply": "ok",
+        },
+    )

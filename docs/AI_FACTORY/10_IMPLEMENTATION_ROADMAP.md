@@ -812,6 +812,14 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - `runtime` runs the backend adapter's production build first (`npm run --if-present build` for Express and NestJS), so NestJS's `start:prod` has its `dist/`. A failed build is the blocker `runtime-build` and nothing is started. A build directory the gate created is removed afterwards; `metrics.built` records whether a build ran.
   - **Tests:** a FastAPI service whose `/health` reads a migrated table passes both gates on SQLite and leaves no file behind; a Node server whose `start` runs the build's output passes `runtime`, and a failing build fails it.
   - **Not in this slice:** a project that declares SQLite as its own database (08 §E, the `.aifp-data/` file) and migrations for Node (Prisma, Knex). A project whose migrations are PostgreSQL-only fails these gates on the local backend, which has no database service; the container runner is unaffected.
+- **Status (2026-11-12), slice 33 of P4, "Prisma and Knex migrations for the Node adapters" (E4.4):**
+  - **Done:**
+    - `node_migration(root)` in `aifp/adapters/node.py`: a Prisma plan (`prisma migrate deploy`, no downgrade) or a Knex plan (`migrate:latest`, `migrate:down`), used by the Express and NestJS adapters;
+    - `Migration.down_one` may be None and `Migration.sqlite` says whether the SQLite stand-in is usable. `db_migration` applies a tool without a downgrade twice, and is `not_run` with a reason when the tool needs a database service the sandbox does not have;
+    - the database playbook tells agents what the gate expects from a Node project.
+  - **Tests:** the plans are unit-tested; the gate's two new paths (no downgrade, no stand-in) run in an integration test with a plain Node script in the tool's place.
+  - **Not verified:** the real `prisma` and `knex` commands against a real database. That needs the container runner (Docker) with its PostgreSQL sidecar and an install. Prisma also downloads its engines from `binaries.prisma.sh` at install, which the `npm` egress profile may not allow.
+  - **Not in this slice:** TypeORM, Sequelize and Drizzle migrations.
 
 ---
 

@@ -48,12 +48,15 @@ class TestReport:
 @dataclass(frozen=True, slots=True)
 class Migration:
     """How a stack applies its database migrations (08 §B2 ``db_migration``). ``env_key`` is
-    the variable the project's migration tool reads its database URL from."""
+    the variable the project's migration tool reads its database URL from. ``down_one`` is None
+    for a tool with no downgrade (Prisma). ``sqlite`` says whether the migrations can run on a
+    throwaway SQLite file when the sandbox has no database service."""
 
     up: list[str]
-    down_one: list[str]
+    down_one: list[str] | None
     env_key: str = "DATABASE_URL"
     tool: str = "alembic"
+    sqlite: bool = True
 
 
 class TechnologyAdapter(Protocol):
