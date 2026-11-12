@@ -613,7 +613,11 @@ class GateRunner:
         )
         client = self.sandboxes.client
         handle = await client.start_service(
-            ref.workdir, "backend", argv, port=port, env=env or None
+            ref.workdir,
+            "backend",
+            argv,
+            port=port,
+            env={**env, **adapter.service_env(port, "dev")} or None,
         )
         started = time.perf_counter()
         output = ""
@@ -772,7 +776,7 @@ class GateRunner:
             name,
             argv,
             port=port,
-            env=env or None,
+            env={**env, **adapter.service_env(port, "dev")} or None,
             cwd=stack.root if stack is not None else ".",
             image=adapter.image,
         )
@@ -837,7 +841,12 @@ class GateRunner:
         )
         client = self.sandboxes.client
         handle = await client.start_service(
-            ref.workdir, "backend", argv, port=port, env=env or None, image=adapter.image
+            ref.workdir,
+            "backend",
+            argv,
+            port=port,
+            env={**env, **adapter.service_env(port, "prod")} or None,
+            image=adapter.image,
         )
         started = time.perf_counter()
         status_code: int | None = None

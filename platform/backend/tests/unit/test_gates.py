@@ -3,6 +3,7 @@ backend guard and the local development backend."""
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -251,3 +252,36 @@ def test_log_scan_finds_failures_and_ignores_ordinary_text() -> None:
     ]
     assert error_lines("INFO: fine\nwarning: slow\n") == []
     assert len(error_lines("ERROR: x\n" * 50)) == MAX_FINDINGS
+
+
+def test_express_adapter_detects_a_node_backend_and_takes_its_port_from_the_environment(
+    tmp_path: Path,
+) -> None:
+    from aifp.adapters.express import ExpressAdapter
+
+    def manifest(**deps: str) -> None:
+        (tmp_path / "package.json").write_text(json.dumps({"dependencies": deps}))
+
+    assert detect(tmp_path) is None
+    manifest(express="^5.0.0")
+    adapter = detect(tmp_path)
+    assert isinstance(adapter, ExpressAdapter)
+    assert (adapter.kind, adapter.image, adapter.health_path) == ("backend", "node22", "/health")
+    assert adapter.dev_cmd(3000) == ["npm", "run", "dev"]
+    assert adapter.prod_cmd(3000) == ["npm", "run", "start"]
+    assert adapter.service_env(3000, "dev") == {"PORT": "3000", "HOST": "127.0.0.1"}
+    assert adapter.service_env(3000, "prod")["NODE_ENV"] == "production"
+    assert adapter.install_cmd(tmp_path) == ["npm", "install", "--no-audit", "--no-fund"]
+    unit = adapter.test_cmd(tmp_path / "r.xml").argv
+    assert "--exclude=tests/api/**" in unit
+    assert adapter.test_cmd(tmp_path / "r.xml", "api").argv[-2:] == ["--dir", "tests/api"]
+    assert not adapter.has_tests(tmp_path, "api")
+    assert adapter.migration(tmp_path) is None
+    assert adapter.database_env("postgresql://u@h/d") == {"DATABASE_URL": "postgresql://u@h/d"}
+    # Other stacks keep their own adapters.
+    manifest(express="^5.0.0", **{"@nestjs/core": "^11.0.0"})
+    assert detect(tmp_path) is None
+    manifest(express="^5.0.0", react="^19.0.0", vite="^7.0.0")
+    assert detect(tmp_path) is None
+    # FastAPI's arguments carry the port; it needs nothing from the environment.
+    assert FastAPIAdapter().service_env(8000, "prod") == {}

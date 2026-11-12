@@ -12,10 +12,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from aifp.adapters.base import TechnologyAdapter
+from aifp.adapters.express import ExpressAdapter
 from aifp.adapters.fastapi import FastAPIAdapter
 from aifp.adapters.react_vite import ReactViteAdapter
 
-BACKENDS: tuple[TechnologyAdapter, ...] = (FastAPIAdapter(),)
+BACKENDS: tuple[TechnologyAdapter, ...] = (FastAPIAdapter(), ExpressAdapter())
 FRONTENDS: tuple[TechnologyAdapter, ...] = (ReactViteAdapter(),)
 ADAPTERS: tuple[TechnologyAdapter, ...] = (*BACKENDS, *FRONTENDS)
 # Where a frontend lives when it is not the whole project.

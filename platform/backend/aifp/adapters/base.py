@@ -82,6 +82,11 @@ class TechnologyAdapter(Protocol):
 
     def dev_cmd(self, port: int) -> list[str]: ...
 
+    def service_env(self, port: int, mode: Literal["dev", "prod"]) -> dict[str, str]:
+        """Environment a started server needs besides the database: stacks that take their
+        port from the environment (Node's ``PORT``) say so here."""
+        ...
+
     def prod_cmd(self, port: int) -> list[str]:
         """How a deployment starts the stack (08 §B2 ``runtime``): no reload, no dev server."""
         ...

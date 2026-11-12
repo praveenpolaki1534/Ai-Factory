@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Literal
 
 from aifp.adapters.base import Migration, SuiteKind, TestCommand
 
@@ -71,6 +72,9 @@ class FastAPIAdapter:
             "python", "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1",
             "--port", str(port), "--no-access-log",
         ]  # fmt: skip
+
+    def service_env(self, port: int, mode: Literal["dev", "prod"]) -> dict[str, str]:
+        return {}  # the port and host are command-line arguments
 
     def audit_cmd(self, root: Path) -> tuple[str, list[str]] | None:
         if not (root / "requirements.txt").is_file():

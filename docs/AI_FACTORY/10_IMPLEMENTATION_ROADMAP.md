@@ -783,6 +783,13 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
   - **Evidence:** `tests/unit/test_security_gate.py` (the scan, both report parsers, the adapters' audit commands) and `tests/integration/test_security_gate.py` on a local sandbox without egress: clean code is `warn` with "dependency audit not run", and a committed provider key fails the gate, is stored without its value and does not merge.
   - **Not verified here:** the audits themselves have only been parsed from sample reports; `pip-audit` and `npm audit` have not run in a sandbox, because the development machine has no working Docker and the local sandbox has no egress. The sandbox images also need `pip-audit` installed.
   - **Not in this slice:** gitleaks, SAST (semgrep), the `security` role's own findings, `composer` and `dotnet` audits, and the gate in the default final gates.
+- **Status (2026-11-12), slice 29 of P4, "the Express adapter" (E4.4, 08 §E3):**
+  - **Done:**
+    - `ExpressAdapter` (`express-ts`): detected from a root `package.json` that depends on `express` (NestJS and React + Vite projects keep their own adapters); `npm ci`/`npm install`, `tsc --noEmit`, `npm run build` when defined, `vitest` with a JUnit report (`tests/api` and `tests/integration` as their own suites), `npm run dev` and `npm run start`, health probe `GET /health`, `npm audit` with a lockfile;
+    - adapters can now give a started server its environment (`service_env`): a Node server reads `PORT` and `HOST`, and `NODE_ENV=production` in the `runtime` gate. The start, API-test and runtime gates pass it on.
+  - **Evidence:** `tests/unit/test_gates.py` (detection against NestJS and React projects, the commands, the environment) and `tests/integration/test_express_gates.py`: a Node backend passes `backend_start` with `npm run dev` and `runtime` with `npm run start`, each finding its port in `PORT`.
+  - **Not verified here:** the install, compile and test commands against a real Express and TypeScript project (they need an install with network access); the integration test's server is a plain Node program.
+  - **Not in this slice:** database migrations for Node (Prisma, Knex), so `db_migration` is `not_run` for this stack; Jest; the Next.js and NestJS adapters; SQLite.
 
 ---
 
