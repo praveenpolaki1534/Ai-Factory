@@ -73,6 +73,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/agents/definitions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Agent Definitions */
+        get: operations["agent_definitions_api_v1_agents_definitions_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/csrf": {
         parameters: {
             query?: never;
@@ -754,6 +771,91 @@ export interface paths {
         head?: never;
         /** Update Project */
         patch: operations["update_project_api_v1_projects__project_id__patch"];
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/agent-executions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Executions */
+        get: operations["list_executions_api_v1_projects__project_id__agent_executions_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/agent-executions/{execution_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Execution */
+        get: operations["get_execution_api_v1_projects__project_id__agent_executions__execution_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/agent-executions/{execution_id}/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Messages */
+        get: operations["list_messages_api_v1_projects__project_id__agent_executions__execution_id__messages_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/agent-executions/{execution_id}/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Calls */
+        get: operations["list_calls_api_v1_projects__project_id__agent_executions__execution_id__usage_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/agents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Agent Monitor */
+        get: operations["agent_monitor_api_v1_projects__project_id__agents_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/projects/{project_id}/analyze": {
@@ -1683,6 +1785,247 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** AgentDefinitionOut */
+        AgentDefinitionOut: {
+            /** Allowed Tools */
+            allowed_tools: string[];
+            /** Default Effort */
+            default_effort: string | null;
+            /** Default Tier */
+            default_tier: string;
+            /** Description */
+            description: string;
+            /** Max Tool Turns */
+            max_tool_turns: number;
+            /** Name */
+            name: string;
+            /** Role */
+            role: string;
+            /** Role Kind */
+            role_kind: string;
+        };
+        /** AgentDefinitionsOut */
+        AgentDefinitionsOut: {
+            /** Items */
+            items: components["schemas"]["AgentDefinitionOut"][];
+        };
+        /** AgentExecutionDetailOut */
+        AgentExecutionDetailOut: {
+            /** Attempt Commit */
+            attempt_commit: string | null;
+            /**
+             * Attempt Kind
+             * @enum {string}
+             */
+            attempt_kind: "initial" | "retry" | "continuation";
+            /** Attempt No */
+            attempt_no: number;
+            /** Completed At */
+            completed_at: string | null;
+            /** Context Manifest */
+            context_manifest: {
+                [key: string]: unknown;
+            };
+            /** Continues Agent Execution Id */
+            continues_agent_execution_id: string | null;
+            /** Definition Version */
+            definition_version: number;
+            /** Effort */
+            effort: string | null;
+            /** Error */
+            error: {
+                [key: string]: unknown;
+            } | null;
+            /** Error Class */
+            error_class: string | null;
+            /** Escalated */
+            escalated: boolean;
+            /** Execution No */
+            execution_no: number;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Manifest Version */
+            manifest_version: string;
+            /** Model */
+            model: string | null;
+            /** Output */
+            output: {
+                [key: string]: unknown;
+            } | null;
+            /** Provider */
+            provider: string | null;
+            /** Role */
+            role: string;
+            /** Route Decision */
+            route_decision: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+            /**
+             * Started At
+             * Format: date-time
+             */
+            started_at: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "running" | "reported" | "needs_human_input" | "failed" | "cancelled" | "budget_denied" | "interrupted";
+            /**
+             * Task Id
+             * Format: uuid
+             */
+            task_id: string;
+            /** Task Key */
+            task_key: string;
+            /** Task Title */
+            task_title: string;
+            /** Tier */
+            tier: string | null;
+            /** Tool Calls */
+            tool_calls: number;
+            /** Tool Turns */
+            tool_turns: number;
+            usage: components["schemas"]["ExecutionUsage"];
+        };
+        /** AgentExecutionOut */
+        AgentExecutionOut: {
+            /**
+             * Attempt Kind
+             * @enum {string}
+             */
+            attempt_kind: "initial" | "retry" | "continuation";
+            /** Attempt No */
+            attempt_no: number;
+            /** Completed At */
+            completed_at: string | null;
+            /** Effort */
+            effort: string | null;
+            /** Error */
+            error: {
+                [key: string]: unknown;
+            } | null;
+            /** Error Class */
+            error_class: string | null;
+            /** Escalated */
+            escalated: boolean;
+            /** Execution No */
+            execution_no: number;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Model */
+            model: string | null;
+            /** Provider */
+            provider: string | null;
+            /** Role */
+            role: string;
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+            /**
+             * Started At
+             * Format: date-time
+             */
+            started_at: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "running" | "reported" | "needs_human_input" | "failed" | "cancelled" | "budget_denied" | "interrupted";
+            /**
+             * Task Id
+             * Format: uuid
+             */
+            task_id: string;
+            /** Task Key */
+            task_key: string;
+            /** Task Title */
+            task_title: string;
+            /** Tier */
+            tier: string | null;
+            /** Tool Calls */
+            tool_calls: number;
+            /** Tool Turns */
+            tool_turns: number;
+            usage: components["schemas"]["ExecutionUsage"];
+        };
+        /** AgentListOut */
+        AgentListOut: {
+            /** Items */
+            items: components["schemas"]["AgentRowOut"][];
+            /** Run Id */
+            run_id: string | null;
+        };
+        /** AgentMessageOut */
+        AgentMessageOut: {
+            /** Content */
+            content: unknown;
+            /** Content Tokens */
+            content_tokens: number | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Duration Ms */
+            duration_ms: number | null;
+            /** Is Error */
+            is_error: boolean;
+            /** Seq */
+            seq: number;
+            /** Tool Call Id */
+            tool_call_id: string | null;
+            /** Tool Name */
+            tool_name: string | null;
+            /** Type */
+            type: string;
+        };
+        /** AgentRowOut */
+        AgentRowOut: {
+            /** Completed At */
+            completed_at: string | null;
+            /** Cost Usd */
+            cost_usd: string;
+            current_task: components["schemas"]["TaskRef"] | null;
+            /** Executions */
+            executions: number;
+            /** Model */
+            model: string | null;
+            /** Name */
+            name: string;
+            /** Responsibility */
+            responsibility: string;
+            /** Retry Count */
+            retry_count: number;
+            /** Role */
+            role: string;
+            /** Started At */
+            started_at: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "pending" | "running" | "waiting" | "retrying" | "completed" | "failed" | "cancelled";
+            /** Tasks Completed */
+            tasks_completed: number;
+            /** Tasks Total */
+            tasks_total: number;
+            /** Tier */
+            tier: string | null;
+            tokens: components["schemas"]["Tokens"];
+        };
         /** AnalyzeIn */
         AnalyzeIn: {
             /** Document Ids */
@@ -2387,6 +2730,19 @@ export interface components {
              */
             skip_plan_approval: boolean;
         };
+        /** ExecutionUsage */
+        ExecutionUsage: {
+            /** Cache Read Input Tokens */
+            cache_read_input_tokens: number;
+            /** Cache Write Input Tokens */
+            cache_write_input_tokens: number;
+            /** Cost Usd */
+            cost_usd: string;
+            /** Input Tokens */
+            input_tokens: number;
+            /** Output Tokens */
+            output_tokens: number;
+        };
         /** ExtractIn */
         ExtractIn: {
             /** Document Ids */
@@ -2650,6 +3006,53 @@ export interface components {
             joined_at: string;
             role: components["schemas"]["OrgRole"];
             user: components["schemas"]["UserRef"];
+        };
+        /** ModelCallOut */
+        ModelCallOut: {
+            /** Cache Read Input Tokens */
+            cache_read_input_tokens: number;
+            /** Cache Write Input Tokens */
+            cache_write_input_tokens: number;
+            /** Call Kind */
+            call_kind: string;
+            /** Cost Usd */
+            cost_usd: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Effort */
+            effort: string | null;
+            /** Error Code */
+            error_code: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Input Tokens */
+            input_tokens: number;
+            /** Latency Ms */
+            latency_ms: number | null;
+            /** Model */
+            model: string;
+            /** Output Tokens */
+            output_tokens: number;
+            /** Provider */
+            provider: string;
+            /** Retry No */
+            retry_no: number;
+            /** Routing Reason */
+            routing_reason: string;
+            /** Served By Fallback */
+            served_by_fallback: boolean;
+            /** Status */
+            status: string;
+            /** Stop Reason */
+            stop_reason: string | null;
+            /** Tier */
+            tier: string;
         };
         /** ModelCostOut */
         ModelCostOut: {
@@ -2966,6 +3369,20 @@ export interface components {
             /** Slug */
             slug: string;
         };
+        /** Page[AgentExecutionOut] */
+        Page_AgentExecutionOut_: {
+            /** Items */
+            items: components["schemas"]["AgentExecutionOut"][];
+            /** Next Cursor */
+            next_cursor?: string | null;
+        };
+        /** Page[AgentMessageOut] */
+        Page_AgentMessageOut_: {
+            /** Items */
+            items: components["schemas"]["AgentMessageOut"][];
+            /** Next Cursor */
+            next_cursor?: string | null;
+        };
         /** Page[ApiTokenOut] */
         Page_ApiTokenOut_: {
             /** Items */
@@ -3019,6 +3436,13 @@ export interface components {
         Page_MemberOut_: {
             /** Items */
             items: components["schemas"]["MemberOut"][];
+            /** Next Cursor */
+            next_cursor?: string | null;
+        };
+        /** Page[ModelCallOut] */
+        Page_ModelCallOut_: {
+            /** Items */
+            items: components["schemas"]["ModelCallOut"][];
             /** Next Cursor */
             next_cursor?: string | null;
         };
@@ -4420,6 +4844,18 @@ export interface components {
             /** Tier */
             tier?: ("t1_light" | "t2_balanced" | "t3_reasoning") | null;
         };
+        /** TaskRef */
+        TaskRef: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Task Key */
+            task_key: string;
+            /** Title */
+            title: string;
+        };
         /** TaskRoute */
         TaskRoute: {
             /** Effort */
@@ -4583,6 +5019,17 @@ export interface components {
          * @enum {string}
          */
         TokenScope: "read" | "write" | "admin";
+        /** Tokens */
+        Tokens: {
+            /** Cache Read */
+            cache_read: number;
+            /** Cache Write */
+            cache_write: number;
+            /** Input */
+            input: number;
+            /** Output */
+            output: number;
+        };
         /** TraceabilityOut */
         TraceabilityOut: {
             /** Rows */
@@ -4915,6 +5362,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    agent_definitions_api_v1_agents_definitions_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentDefinitionsOut"];
                 };
             };
         };
@@ -6642,6 +7109,176 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ProjectOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_executions_api_v1_projects__project_id__agent_executions_get: {
+        parameters: {
+            query?: {
+                run_id?: string | null;
+                task_id?: string | null;
+                role?: string | null;
+                status?: ("running" | "reported" | "needs_human_input" | "failed" | "cancelled" | "budget_denied" | "interrupted") | null;
+                limit?: number;
+                cursor?: string | null;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_AgentExecutionOut_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_execution_api_v1_projects__project_id__agent_executions__execution_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                execution_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentExecutionDetailOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_messages_api_v1_projects__project_id__agent_executions__execution_id__messages_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                cursor?: string | null;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+                execution_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_AgentMessageOut_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_calls_api_v1_projects__project_id__agent_executions__execution_id__usage_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                execution_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_ModelCallOut_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    agent_monitor_api_v1_projects__project_id__agents_get: {
+        parameters: {
+            query?: {
+                run_id?: string | null;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentListOut"];
                 };
             };
             /** @description Validation Error */

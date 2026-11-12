@@ -4,20 +4,15 @@ import { Link } from "react-router";
 
 import type { Task } from "@/api/contract";
 import { projectUrl } from "@/app/shell/current-project";
-import { WaitingOnBackend } from "@/components/EndpointGate";
 import { EmptyState, ProblemAlert, Skeleton, StatusBadge } from "@/components/status";
 import { toast } from "@/components/toast-store";
 import { Button } from "@/components/ui/button";
 import { tabPanelId } from "@/components/ui/tab-ids";
 import { Tabs } from "@/components/ui/tabs";
+import { AttemptHistory } from "@/features/agents/AttemptHistory";
 import { RobotAvatar } from "@/features/agents/RobotAvatar";
 import type { AgentView, ExecutionInfo } from "@/features/execution/model";
-import {
-  canControlRuns,
-  useAgentExecutions,
-  useRetryTask,
-  useTaskDetail,
-} from "@/features/execution/queries";
+import { canControlRuns, useRetryTask, useTaskDetail } from "@/features/execution/queries";
 import { departmentName, roleInfo, tierLabel } from "@/features/execution/roles";
 import { useAgent, useExecution } from "@/features/execution/store";
 import { STATE_LOOK } from "@/features/office/robot-state";
@@ -487,7 +482,6 @@ function UsageTab({ view }: { view: AgentView }) {
   const runId = useExecution((s) => s.run?.id ?? null);
   const usage = useExecution((s) => s.roleUsage[view.role]);
   const exec = useExecutionInfo(view);
-  const executions = useAgentExecutions(source === "live" ? projectId : "", view.role, runId);
   return (
     <div className="space-y-5 text-sm">
       <section>
@@ -524,31 +518,9 @@ function UsageTab({ view }: { view: AgentView }) {
           <p className="text-muted-foreground">
             Attempt history is not part of the simulated replay.
           </p>
-        ) : executions.available === "missing" ? (
-          <WaitingOnBackend
-            compact
-            operation="GET /api/v1/projects/{project_id}/agent-executions"
-            feature="Attempt history"
-            phase="P3"
-          />
-        ) : executions.query.data ? (
-          executions.query.data.items.length === 0 ? (
-            <p className="text-muted-foreground">No attempts yet.</p>
-          ) : (
-            <ul className="divide-y divide-border rounded-md border border-border">
-              {executions.query.data.items.map((e) => (
-                <li key={e.id} className="flex items-center justify-between gap-3 px-3 py-2">
-                  <span>
-                    Attempt {e.attempt_no} <span className="text-muted-foreground">{e.model}</span>
-                  </span>
-                  <span className="tabular text-xs text-muted-foreground">
-                    {formatCount(e.usage.input_tokens + e.usage.output_tokens)} tokens
-                  </span>
-                </li>
-              ))}
-            </ul>
-          )
-        ) : null}
+        ) : (
+          <AttemptHistory projectId={projectId} role={view.role} runId={runId} />
+        )}
       </section>
     </div>
   );

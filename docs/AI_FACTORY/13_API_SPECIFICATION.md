@@ -651,6 +651,13 @@ GET /api/v1/projects/{project_id}/agents?run_id=…
 ```
 The `status` column is derived from the role's current task (`task_status` → UI label; `retrying` when the task is in `retrying`). It is never set independently.
 
+Implementation notes (P4 slice 20):
+- **Served:** every route above except `/playbook`.
+- **`GET /agents`** answers `{run_id, items}` (no cursor: at most one row per role). Rows add `name`, `tokens.cache_write`, `tasks_total` and `tasks_completed`. The current task is the one being worked on, else one that needs attention (`blocked`, `failed`), else the next to start, else the last finished; `blocked` shows as `failed`, `ready` as `pending`, `skipped` as `cancelled`.
+- **Attempts** are newest first. Items are `{id, run_id, task_id, task_key, task_title, role, execution_no, attempt_no, attempt_kind, status, error_class, model, provider, tier, effort, escalated, tool_turns, tool_calls, usage, started_at, completed_at, error}`; the detail adds `continues_agent_execution_id`, `definition_version`, `manifest_version`, `route_decision`, `context_manifest`, `output` and `attempt_commit`.
+- **Messages** are `{seq, type, tool_name, tool_call_id, content, content_tokens, is_error, duration_ms, created_at}` with `type` as stored (`system`, `user`, `assistant`, `tool_call`, `tool_result`, `report`, `request_change`, `human_question`, `note`). Contents are inline: each is stored after redaction and bounded to 64 KiB (a longer one is `{truncated, sha256, head}`), so there is no `content_url`.
+- **Permissions:** the monitor and attempts need `project:view`, the transcript `project:view_code`, the calls `project:view_costs`.
+
 ### 2.13 Approvals and human questions [P3]
 
 | Method | Path | Role | Description |

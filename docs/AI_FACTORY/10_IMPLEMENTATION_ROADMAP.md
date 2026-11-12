@@ -709,6 +709,15 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - the web UI's testing center and the delivery screen's gate table use these routes through the generated types.
   - **Evidence:** `tests/integration/test_quality_views.py` drives a final checkpoint that fails and is then fixed by a debugging task, and reads both states through the API as a project viewer; another organization's user gets `404`.
   - **Not in this slice:** `GET …/tests/{id}/report` (the raw report), `POST …/tests/run` (the `test` run kind), and links from a gate result to its logs (the log endpoints of 13 §2.19 do not exist yet).
+- **Status (2026-11-12), slice 20 of P4, "agents and attempts through the API" (E3.11 agent monitor, 13 §2.12):**
+  - **Done:**
+    - `GET /projects/{id}/agents`: one row per role with tasks in a run (the latest run by default), with the status derived from the role's current task, the model and tier of its latest attempt, and token and cost sums;
+    - `GET …/agent-executions` (filters `run_id`, `task_id`, `role`, `status`) and `GET …/agent-executions/{id}` (routing decision, context manifest, validated output);
+    - `GET …/agent-executions/{id}/messages`, the transcript by `seq`, and `GET …/agent-executions/{id}/usage`, the attempt's model calls from the ledger;
+    - `GET /agents/definitions`, the role catalogue;
+    - the web UI's agent panel lists a role's attempts and opens each transcript as plain text.
+  - **Evidence:** `tests/integration/test_agent_views.py` runs a scripted attempt and reads the monitor, the attempt, its transcript and its calls as a project viewer; the `system` entry holds the playbook role and prefix hash only; another organization's user gets `404`.
+  - **Not in this slice:** `GET …/agent-executions/{id}/playbook` (the rendered playbook text is not stored, only its hash).
 
 ---
 

@@ -1,16 +1,7 @@
 /** Runs, tasks, agents and run controls (13 §2.9–§2.12). */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
-import type {
-  AgentExecution,
-  AgentRow,
-  Paged,
-  Plan,
-  Run,
-  RunList,
-  TaskDetail,
-  TaskList,
-} from "@/api/contract";
+import type { AgentRow, Plan, Run, RunList, TaskDetail, TaskList } from "@/api/contract";
 import { api, call } from "@/api/http";
 import { newIdempotencyKey, projectPath, request, seg } from "@/api/request";
 import { canTry, useEndpoint } from "@/api/capabilities";
@@ -99,26 +90,14 @@ export function useAgentRows(projectId: string, runId: string | null) {
     query: useQuery({
       queryKey: executionKeys.agents(projectId, runId),
       queryFn: ({ signal }) =>
-        request<Paged<AgentRow>>("GET", projectPath(projectId, "/agents"), {
-          query: { run_id: runId },
-          signal,
-        }),
-      enabled: available === "available" && projectId !== "",
-    }),
-  };
-}
-
-export function useAgentExecutions(projectId: string, role: string, runId: string | null) {
-  const available = useEndpoint("GET /api/v1/projects/{project_id}/agent-executions");
-  return {
-    available,
-    query: useQuery({
-      queryKey: executionKeys.executions(projectId, role, runId),
-      queryFn: ({ signal }) =>
-        request<Paged<AgentExecution>>("GET", projectPath(projectId, "/agent-executions"), {
-          query: { role, run_id: runId },
-          signal,
-        }),
+        request<{ run_id: string | null; items: AgentRow[] }>(
+          "GET",
+          projectPath(projectId, "/agents"),
+          {
+            query: { run_id: runId },
+            signal,
+          },
+        ),
       enabled: available === "available" && projectId !== "",
     }),
   };

@@ -98,7 +98,7 @@ Plus: checked in a real browser against the dev server (light, dark, phone width
 
 ## 3. Baseline on 2026-11-12
 
-The repository's backend publishes 119 operations (P3 built, P4 through slice 19). Rows say "Live" when the repository serves every operation the screen needs; the dev server must run a current build.
+The repository's backend publishes 125 operations (P3 built, P4 through slice 20). Rows say "Live" when the repository serves every operation the screen needs; the dev server must run a current build.
 
 Legend: **Live** = works against the current backend · **Gated** = built, waits for the named operations · **Missing** = not built.
 
@@ -193,7 +193,7 @@ Backend status: runs, tasks, plan, pause/resume/cancel and task retry are in the
 | UI item (E3.11) | Lane | Consumes | Start |
 |---|---|---|---|
 | Execution workspace v0: office, timeline, stages, task manager | A | `GET …/runs`, `/tasks`, `/runs/{id}/plan`, SSE `run.*`, `task.*` | Built; verify on the restarted dev server |
-| Agent monitor table + drill-down: transcript, tool calls, `task.report`, context manifest | A | `GET …/agents`, `/agent-executions`, `/agent-executions/{id}/messages`, `/usage`; `agent.*`, `llm.usage` | Contract-first now; transcript rendering after the first real `messages` page |
+| Agent monitor table + drill-down: transcript, tool calls, `task.report`, context manifest | A | `GET …/agents`, `/agent-executions`, `/agent-executions/{id}/messages`, `/usage`; `agent.*`, `llm.usage` | Attempts and transcript done 2026-11-12 (slice 20); context-manifest and per-call views are next |
 | Approvals inbox, pending badge in the top bar, in-context dialogs (plan, budget overrun) | A | §2.13 approvals; `approval.requested/decided`; `run.plan_ready` | Done 2026-11-10 |
 | Human questions: answer from the office and the top bar | A | `GET …/questions`, `POST …/questions/{id}/answer`; `question.asked/answered/expired` | Done 2026-11-10 |
 | Run selector and run history (header, 8.3) | A | `GET …/runs`, `GET …/runs/{id}/timeline` | Done 2026-11-12 |

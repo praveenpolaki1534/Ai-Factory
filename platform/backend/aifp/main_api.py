@@ -17,6 +17,7 @@ from aifp.api.errors import register_error_handlers
 from aifp.api.middleware import RequestContextMiddleware
 from aifp.api.v1 import (
     admin,
+    agents,
     auth,
     budgets,
     documents,
@@ -158,6 +159,7 @@ def create_app(
     v1.include_router(runs.router)
     v1.include_router(run_views.router)
     v1.include_router(quality.router)
+    v1.include_router(agents.router)
     v1.include_router(inbox.router)
     v1.include_router(requirements.router)
     v1.include_router(requirements.views_router)

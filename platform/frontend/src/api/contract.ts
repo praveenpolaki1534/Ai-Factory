@@ -143,53 +143,10 @@ export interface Plan {
 
 // ---------------------------------------------------------------- agents (13 §2.12)
 
-export interface AgentRow {
-  role: string;
-  responsibility: string;
-  current_task: { id: string; title: string; task_key: string } | null;
-  status: string;
-  model: string | null;
-  tier: string | null;
-  tokens: { input: number; output: number; cache_read: number };
-  cost_usd: string;
-  started_at: string | null;
-  completed_at: string | null;
-  retry_count: number;
-  executions: number;
-}
-
-export interface AgentExecution {
-  id: string;
-  task_id: string;
-  run_id: string;
-  role: string;
-  attempt_no: number;
-  status: string;
-  model: string;
-  provider: string;
-  tier: string;
-  effort: string | null;
-  escalated: boolean;
-  tool_turns: number;
-  usage: {
-    input_tokens: number;
-    output_tokens: number;
-    cache_read_input_tokens: number;
-    cache_write_input_tokens: number;
-    cost_usd: string;
-  };
-  started_at: string | null;
-  completed_at: string | null;
-  error: { code?: string; message?: string } | null;
-}
-
-export interface AgentMessage {
-  seq: number;
-  kind: string;
-  content: string | null;
-  content_url: string | null;
-  created_at: string;
-}
+// Served since P4 slice 20: generated from the backend (`agents.py`).
+export type AgentRow = Schemas["AgentRowOut"];
+export type AgentExecution = Schemas["AgentExecutionOut"];
+export type AgentMessage = Schemas["AgentMessageOut"];
 
 export interface Paged<T> {
   items: T[];
