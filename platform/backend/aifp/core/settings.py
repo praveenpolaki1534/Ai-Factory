@@ -178,6 +178,9 @@ class Settings(BaseSettings):
     # aifp_system role (BYPASSRLS, 05 §2): job claim/lease/reap only; small separate pool.
     database_system_url: SecretStr | None = None
     worker_concurrency: int = Field(default=8, ge=1, le=256)
+    # Extra job slots only for work a person is waiting on (the api's file reads): they are
+    # never taken by agent, gate or ingestion jobs. 0 = such jobs share the ordinary slots.
+    worker_express_slots: int = Field(default=2, ge=0, le=32)
     job_lease_s: int = Field(default=60, ge=5, le=3600)
     heartbeat_s: int = Field(default=15, ge=1, le=600)
 

@@ -78,6 +78,10 @@ class WorkerConfig:
     partition_interval_s: float = 6 * 3600.0
     shutdown_grace_s: float = 60.0
     heartbeat_file: Path | None = None
+    # Job types a person is waiting on get slots of their own, so long jobs cannot starve
+    # them: ``concurrency`` counts every other job, ``express_slots`` only these.
+    express_types: frozenset[str] = frozenset()
+    express_slots: int = 0
 
 
 def default_worker_id() -> str:
@@ -103,13 +107,33 @@ class Worker:
         self.config = config
         self.worker_id = worker_id or default_worker_id()
         self._stopping = asyncio.Event()
+        self._wake = asyncio.Event()
         self._running: dict[int, asyncio.Task[None]] = {}
+        self._express: set[int] = set()
         self._last_reap = 0.0
         self._last_partitions = 0.0
         self.processed = 0
 
     def stop(self) -> None:
         self._stopping.set()
+        self._wake.set()
+
+    def wake(self) -> None:
+        """Look at the queue now instead of at the next poll (a ``job_wakeup`` notification)."""
+        self._wake.set()
+
+    def _lanes(self) -> list[tuple[list[str], int, bool]]:
+        """What may be claimed now: (job types, free slots, express) per lane."""
+        config = self.config
+        express = sorted(t for t in self.handlers if t in config.express_types)
+        if not express or config.express_slots <= 0:
+            return [(sorted(self.handlers), config.concurrency - len(self._running), False)]
+        ordinary = sorted(t for t in self.handlers if t not in config.express_types)
+        busy = len(self._express)
+        return [
+            (express, config.express_slots - busy, True),
+            (ordinary, config.concurrency - (len(self._running) - busy), False),
+        ]
 
     async def run(self) -> None:
         log.info(
@@ -122,34 +146,39 @@ class Worker:
             while not self._stopping.is_set():
                 self._touch_heartbeat_file()
                 await self._periodic()
-                free = self.config.concurrency - len(self._running)
-                claimed = await self._claim(free) if free > 0 else []
-                for job in claimed:
-                    task = asyncio.create_task(self._execute(job), name=f"job-{job.id}")
-                    self._running[job.id] = task
-                    task.add_done_callback(functools.partial(self._forget, job.id))
-                if not claimed:
+                self._wake.clear()  # a notification from here on is seen by the wait below
+                claimed = 0
+                for job_types, free, express in self._lanes():
+                    for job in await self._claim(free, job_types) if free > 0 else []:
+                        task = asyncio.create_task(self._execute(job), name=f"job-{job.id}")
+                        self._running[job.id] = task
+                        if express:
+                            self._express.add(job.id)
+                        task.add_done_callback(functools.partial(self._forget, job.id))
+                        claimed += 1
+                if not claimed and not self._stopping.is_set():
                     with contextlib.suppress(TimeoutError):
-                        await asyncio.wait_for(self._stopping.wait(), self.config.poll_interval_s)
+                        await asyncio.wait_for(self._wake.wait(), self.config.poll_interval_s)
         finally:
             await self._drain()
             log.info("worker.stopped", worker_id=self.worker_id, processed=self.processed)
 
     def _forget(self, job_id: int, _task: asyncio.Task[None]) -> None:
         self._running.pop(job_id, None)
+        self._express.discard(job_id)
 
     async def run_once(self) -> int:
         """Claim and execute one batch synchronously (tests and tooling). Returns jobs run."""
-        jobs = await self._claim(self.config.concurrency)
+        jobs = await self._claim(self.config.concurrency, sorted(self.handlers))
         await asyncio.gather(*(self._execute(job) for job in jobs))
         return len(jobs)
 
-    async def _claim(self, limit: int) -> list[Job]:
+    async def _claim(self, limit: int, job_types: list[str]) -> list[Job]:
         async with self.system_sessions() as session, session.begin():
             return await queue.claim(
                 session,
                 worker_id=self.worker_id,
-                job_types=sorted(self.handlers),
+                job_types=job_types,
                 limit=limit,
                 lease_s=self.config.lease_s,
             )

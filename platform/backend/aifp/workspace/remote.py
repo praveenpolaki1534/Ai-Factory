@@ -7,10 +7,10 @@
   deletes it. The api never gets a path into the volume, only the result of a named operation
   on a project the caller was allowed to read.
 
-Limits of the routed path: an answer waits for the worker's next queue poll (about a second at
-most with the default interval) and for a free job slot, and a raw file is limited to
-``MAX_REMOTE_BYTES`` because it travels through the database. A request the worker does not
-answer within ``timeout_s`` is ``unavailable``.
+The request wakes the workers (``notify_workers``) and ``workspace_read`` runs in the worker's
+express slots, so it waits neither for the next queue poll nor behind long jobs. A raw file is
+limited to ``MAX_REMOTE_BYTES`` because it travels through the database. A request the worker
+does not answer within ``timeout_s`` is ``unavailable``.
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from aifp.core.db import tenant_transaction
 from aifp.core.ids import uuid7
-from aifp.jobs.queue import Job, enqueue
+from aifp.jobs.queue import Job, enqueue, notify_workers
 from aifp.jobs.worker import Handler, JobContext, PermanentJobError
 from aifp.workspace import reader, views
 from aifp.workspace.service import WorkspaceService
@@ -90,6 +90,7 @@ class WorkerReads:
                 priority=READ_PRIORITY,
                 max_attempts=1,
             )
+            await notify_workers(s)
         deadline = time.monotonic() + self.timeout_s
         pause = 0.05
         while True:

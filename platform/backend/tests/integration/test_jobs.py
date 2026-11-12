@@ -226,3 +226,67 @@ async def test_partition_maintenance_is_idempotent(sessions, db_urls) -> None:  
     partitions = await owner_sql(db_urls[1], listing)
     assert len(partitions) == max(5 * tables, before)
     assert all(secured for _name, secured in partitions)
+
+
+async def test_express_jobs_have_their_own_slots_and_a_wake_up(sessions, db_urls) -> None:  # type: ignore[no-untyped-def]
+    """A job a person waits on (the api's file reads) is not held up by a long job in every
+    ordinary slot, nor by the poll interval: a ``job_wakeup`` notification starts it."""
+    from aifp.events.broker import EventBroker, asyncpg_dsn
+    from aifp.main_worker import relay_wakeups
+
+    app, system = sessions
+    release = asyncio.Event()
+    started = asyncio.Event()
+    quick_done = asyncio.Event()
+
+    async def slow(_job: Job, _ctx: JobContext) -> None:
+        started.set()
+        await release.wait()
+
+    async def quick(_job: Job, _ctx: JobContext) -> None:
+        quick_done.set()
+
+    worker = Worker(
+        handlers={"slow_job": slow, "quick_job": quick},
+        system_sessions=system,
+        context=JobContext(app_sessions=app),
+        # One ordinary slot, and a poll so slow that only a wake-up explains a prompt start.
+        config=WorkerConfig(
+            concurrency=1,
+            lease_s=60,
+            heartbeat_s=10,
+            poll_interval_s=30,
+            express_types=frozenset({"quick_job"}),
+            express_slots=1,
+        ),
+    )
+    broker = EventBroker(asyncpg_dsn(db_urls[0]), channel=queue.JOB_WAKEUP_CHANNEL)
+    await broker.start()
+    relay = asyncio.create_task(relay_wakeups(broker, worker))
+    await _enqueue(app, "slow_job")
+    await _enqueue(app, "slow_job", dedupe_key="second")
+    loop = asyncio.create_task(worker.run())
+    try:
+        await asyncio.wait_for(started.wait(), timeout=60)
+        for _ in range(100):  # the listener connects in the background
+            if broker.connected:
+                break
+            await asyncio.sleep(0.05)
+        assert broker.connected
+        await asyncio.sleep(0.2)  # the worker is now waiting for its next poll
+        async with app() as session, tenant_transaction(session, user_id=None, org_id=ORG):
+            await queue.enqueue(
+                session, job_type="quick_job", payload={}, organization_id=ORG, priority=90
+            )
+            await queue.notify_workers(session)
+        await asyncio.wait_for(quick_done.wait(), timeout=5)
+        rows = await owner_sql(db_urls[1], "SELECT job_type, status FROM jobs ORDER BY id")
+        # The quick job ran beside the slow one; the second slow job still waits for the slot.
+        assert rows[:2] == [("slow_job", "running"), ("slow_job", "queued")]
+        assert rows[2][0] == "quick_job"
+    finally:
+        release.set()
+        worker.stop()
+        await asyncio.wait_for(loop, timeout=60)
+        relay.cancel()
+        await broker.stop()

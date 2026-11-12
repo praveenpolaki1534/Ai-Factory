@@ -35,6 +35,10 @@ QUEUES = (
     "maintenance",
 )
 RETRY_BASE_S = 5.0
+# Workers LISTEN here; a NOTIFY makes them look at the queue now instead of at their next poll.
+# For jobs a person is waiting on (the api's file reads).
+JOB_WAKEUP_CHANNEL = "job_wakeup"
+JOB_WAKEUP_KEY = "jobs"
 RETRY_CAP_S = 15 * 60.0
 
 
@@ -106,6 +110,14 @@ _ENQUEUE_OR_ACTIVE = text(
     LIMIT 1
     """
 )
+
+
+async def notify_workers(session: AsyncSession) -> None:
+    """Wake the workers when this transaction commits (``JOB_WAKEUP_CHANNEL``)."""
+    await session.execute(
+        text("SELECT pg_notify(:channel, :key)"),
+        {"channel": JOB_WAKEUP_CHANNEL, "key": JOB_WAKEUP_KEY},
+    )
 
 
 async def enqueue_or_active(

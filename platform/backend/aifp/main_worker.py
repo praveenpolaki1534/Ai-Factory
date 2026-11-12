@@ -17,6 +17,7 @@ ahead (05 §6), releasing budget reservations left by crashed model calls (07 §
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import ctypes
 import os
 import signal
@@ -47,6 +48,7 @@ from aifp.events.broker import EventBroker, asyncpg_dsn
 from aifp.exports import service as export_service
 from aifp.gates.runner import GateRunner
 from aifp.indexing import jobs as indexing_jobs
+from aifp.jobs.queue import JOB_WAKEUP_CHANNEL, JOB_WAKEUP_KEY
 from aifp.jobs.worker import (
     Handler,
     JobContext,
@@ -153,6 +155,7 @@ APPROVAL_EXPIRY = MaintenanceTask(
     interval_s=60.0,
     run=orchestrator_approvals.expire,  # 08 §A9: an expired approval counts as a rejection
 )
+BROKERS = ("wakeups", "job_wakeups")
 USAGE_ROLLUP = MaintenanceTask(
     name="usage_rollup",
     lock_key=0x41494650_0004,
@@ -186,6 +189,10 @@ def build_worker(
         # The orchestrator's wake-ups (08 §A6.3); started and stopped by run().
         "wakeups": EventBroker(
             asyncpg_dsn(settings.database_url.get_secret_value()), channel=WAKEUP_CHANNEL
+        ),
+        # Jobs a person is waiting on (13 §2.15 file reads): started and stopped by run().
+        "job_wakeups": EventBroker(
+            asyncpg_dsn(settings.database_url.get_secret_value()), channel=JOB_WAKEUP_CHANNEL
         ),
         "object_store": create_object_store(settings),
         "keyring": keyring,
@@ -233,6 +240,8 @@ def build_worker(
             lease_s=settings.job_lease_s,
             heartbeat_s=settings.heartbeat_s,
             heartbeat_file=HEARTBEAT_FILE,
+            express_types=frozenset(workspace_remote.HANDLERS),
+            express_slots=settings.worker_express_slots,
         ),
     )
 
@@ -245,14 +254,34 @@ async def run(settings: Settings) -> None:
             loop.add_signal_handler(sig, worker.stop)
         except (NotImplementedError, RuntimeError):  # Windows event loops
             signal.signal(sig, lambda *_: loop.call_soon_threadsafe(worker.stop))
-    wakeups = worker.context.services.get("wakeups")
-    if isinstance(wakeups, EventBroker):
-        await wakeups.start()
+    services = worker.context.services
+    brokers = [b for name in BROKERS if isinstance(b := services.get(name), EventBroker)]
+    for broker in brokers:
+        await broker.start()
+    job_wakeups = services.get("job_wakeups")
+    relay = (
+        asyncio.create_task(relay_wakeups(job_wakeups, worker), name="job-wakeups")
+        if isinstance(job_wakeups, EventBroker)
+        else None
+    )
     try:
         await worker.run()
     finally:
-        if isinstance(wakeups, EventBroker):
-            await wakeups.stop()
+        if relay is not None:
+            relay.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await relay
+        for broker in brokers:
+            await broker.stop()
+
+
+async def relay_wakeups(broker: EventBroker, worker: Worker) -> None:
+    """Turn ``job_wakeup`` notifications into an immediate look at the queue."""
+    with broker.subscribe(JOB_WAKEUP_KEY) as event:
+        while True:
+            await event.wait()
+            event.clear()
+            worker.wake()
 
 
 def healthcheck() -> int:

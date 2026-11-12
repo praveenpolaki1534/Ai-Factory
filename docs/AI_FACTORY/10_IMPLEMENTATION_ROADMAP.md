@@ -829,6 +829,13 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
   - **Limits of the routed path:** an answer waits for the worker's queue poll (1 s interval by default) and for a free job slot, so a worker whose slots are all taken by long agent jobs delays file reads; `/files/raw` is limited to 8 MiB because the bytes travel through the database; finished `workspace_read` rows stay in `jobs` like every other job.
   - **Not verified:** a deployed staging stack with the api and worker in separate containers; the test runs both in one process.
   - **Not in this slice:** a wake-up for the worker (`NOTIFY`) or a reserved slot for reads, and the runner's `/v1/workspaces/{project_id}/files` endpoint for the split topology (08 §C).
+- **Status (2026-11-12), slice 35 of P4, "express slots and a wake-up for file reads" (13 §2.15, 08 §A7):**
+  - **Done:**
+    - `WorkerConfig.express_types` and `express_slots`: job types a person is waiting on are claimed into slots of their own, so a worker whose ordinary slots are all taken by agent or gate jobs still answers them. `AIFP_WORKER_EXPRESS_SLOTS` (default 2); `workspace_read` is the only express type;
+    - `queue.notify_workers` sends `NOTIFY job_wakeup` with the request; the worker listens (a second `EventBroker`) and looks at the queue at once instead of at its next poll. Without the listener the poll still finds the job.
+  - **Tests:** with one ordinary slot held by a long job, a second long job queued and a 30-second poll interval, an express job enqueued with a notification finishes within 5 seconds.
+  - **This lifts** the first limit of slice 34 (waiting for the poll and for a free slot). The 8 MiB limit of `/files/raw` stays.
+  - **Not measured:** the latency of a routed read on a deployed stack.
 
 ---
 

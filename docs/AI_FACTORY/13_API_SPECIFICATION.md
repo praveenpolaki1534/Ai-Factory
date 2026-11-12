@@ -763,7 +763,7 @@ GET /api/v1/projects/{project_id}/files/diff?from=v6&to=head&format=structured
   "truncated": false }
 ```
 Implementation notes (P4 slice 27):
-- **Served** (`AIFP_API_WORKSPACE_ACCESS`): every route above. In local development and CI the api reads the workspaces itself. In staging and production it hands each read to a worker (slice 34): the response is the same, it takes up to about a second longer, `/files/raw` is limited to 8 MiB (`413` beyond), and a read no worker answers in 20 seconds is `503`. With `none` the routes are absent from the OpenAPI document.
+- **Served** (`AIFP_API_WORKSPACE_ACCESS`): every route above. In local development and CI the api reads the workspaces itself. In staging and production it hands each read to a worker (slice 34): the response is the same, the read runs in the worker's express slots and is started by a notification (slice 35), `/files/raw` is limited to 8 MiB (`413` beyond), and a read no worker answers in 20 seconds is `503`. With `none` the routes are absent from the OpenAPI document.
 - **Refs:** `head`, `baseline`, `v<version_no>`, `run:<run_no>` and a 40-hex SHA. `task:<task_id>` is not resolved yet. A project without a repository answers `404`.
 - **Tree** entries are `{path, type, size, language}`; the `flags` come from `/files/status`, which answers `{ref, commit_sha, base_ref, base_commit_sha, items: [{path, status}], truncated}`. Without `base` it compares with the checkpoint before the latest one, or with an empty tree when there is none.
 - **Content** is `{path, ref, commit_sha, blob_sha, size, language, binary, content, truncated}`; a binary file has `content: null`. There is no `download_url`: use `/files/raw`.

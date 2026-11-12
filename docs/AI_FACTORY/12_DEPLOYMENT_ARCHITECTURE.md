@@ -461,6 +461,7 @@ Settings are loaded with `pydantic-settings` (backend, sandbox-runner) and a zod
 | `AIFP_API_WORKSPACE_ACCESS` | `auto` | api | How the api reaches project repositories for the file endpoints (13 §2.15): `local` (it reads `AIFP_WORKSPACE_ROOT` itself), `worker` (a worker reads for it, through the `workspace_reads` table and a `workspace_read` job), `none` (the routes are not served), or `auto` (`local` in `local` and `ci`, `worker` elsewhere). `local` is refused outside `local`/`ci`: the api has no workspace volume in staging and production (§3) |
 | `AIFP_WORKSPACE_VOLUME` | `aifp-workspaces` | sandbox-runner | Volume name for sandbox `volume-subpath` mounts |
 | `AIFP_WORKER_CONCURRENCY` | `8` | worker | Async job slots per process |
+| `AIFP_WORKER_EXPRESS_SLOTS` | `2` | worker | Extra job slots used only by jobs a person is waiting on (`workspace_read`, the api's file reads, 13 §2.15). Agent, gate and ingestion jobs never take them. `0` makes such jobs share the ordinary slots |
 | `AIFP_JOB_LEASE_S` / `AIFP_HEARTBEAT_S` | `60` / `15` | worker | Lease semantics defined in 08 |
 | `AIFP_SANDBOX_RUNNER_URL` | — | api, worker | e.g. `https://10.0.1.20:8100` |
 | `AIFP_SANDBOX_RUNNER_HMAC_SECRET` / `…_PREVIOUS` | — (secret) | api, worker, sandbox-runner, gateway | SC-18 |
