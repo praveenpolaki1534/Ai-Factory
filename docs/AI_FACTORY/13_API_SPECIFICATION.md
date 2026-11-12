@@ -864,6 +864,13 @@ The gateway exchanges the token at `/__aifp/auth?t=…` (signed, single-use, bou
 | GET | `/projects/{project_id}/gates` | proj:viewer | Latest result per `gate_type` for `run_id` (default: latest run); `?history=true` for all |
 | GET | `/projects/{project_id}/gates/{gate_result_id}` | proj:viewer | Full gate result v2 (00 §3.4) + links to logs and report |
 
+Implementation notes (P4 slice 19):
+- **Served:** `GET /gates`, `GET /gates/{gate_result_id}`, `GET /tests`, `GET /tests/{test_run_id}` and `GET /tests/{test_run_id}/results`. Not yet: `/tests/{id}/report` and `POST /tests/run`.
+- **Gate list items** are `{id, run_id, task_id, gate_type, scope, checkpoint_name, status, blocking, is_mandatory, attempt, blockers_count, summary, evidence_exit_code, test_run_id, commit_sha, created_at}`. `summary` is the first blocker's summary. The detail adds `result` (gate result v2), `evidence_exec_ids`, `log_ref` and `report_artifact_id`.
+- **`GET /gates`** answers `{items, next_cursor}`. Without `history` it returns one item per `gate_type` (the newest of the run, whatever its scope) and no cursor; with `history=true` it pages every result, newest first (`limit` ≤ 500).
+- **Test runs** are newest first; **results** are in recorded order. `status=failed` on results returns `failed` and `error`.
+- **Permissions:** lists need `project:view`; the gate detail and the per-test results quote code and output, so they need `project:view_code` (every project role has both today).
+
 ### 2.21 Usage, cost, budgets [P2]
 
 | Method | Path | Role | Description |

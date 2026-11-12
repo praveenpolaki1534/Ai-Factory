@@ -701,6 +701,14 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - `npm install` without a lockfile, `npm ci` with one;
     - the platform's exclude patterns in every project repository, so dependencies, bytecode and platform files are never committed.
   - **Not in this slice:** a lockfile written back to the repository after the first install, a dependency cache between sandboxes (every install downloads again), and pnpm/yarn.
+- **Status (2026-11-12), slice 19 of P4, "gate results and test runs through the API" (E4.10 testing center, 13 §2.20):**
+  - **Done:**
+    - `GET /projects/{id}/gates` (latest result per gate type of a run, the latest run by default; `history=true` pages every result newest first) and `GET …/gates/{gate_result_id}` (the stored gate result v2 with its evidence references);
+    - `GET …/tests` (filters `run_id`, `suite_kind`, `status`), `GET …/tests/{test_run_id}` and `GET …/tests/{test_run_id}/results` (`status=failed` also returns errors);
+    - read-only: every status comes from the rows the gate runner wrote from exit codes and parsed reports;
+    - the web UI's testing center and the delivery screen's gate table use these routes through the generated types.
+  - **Evidence:** `tests/integration/test_quality_views.py` drives a final checkpoint that fails and is then fixed by a debugging task, and reads both states through the API as a project viewer; another organization's user gets `404`.
+  - **Not in this slice:** `GET …/tests/{id}/report` (the raw report), `POST …/tests/run` (the `test` run kind), and links from a gate result to its logs (the log endpoints of 13 §2.19 do not exist yet).
 
 ---
 
