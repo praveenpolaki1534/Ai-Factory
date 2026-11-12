@@ -1,8 +1,9 @@
 """Shared test configuration (11 §2.1).
 
 Tests are marked by directory: ``tests/unit`` -> ``unit``, ``tests/integration`` ->
-``integration``. Integration tests need ``AIFP_TEST_DATABASE_URL`` (aifp_app role) and
-``AIFP_TEST_DATABASE_MIGRATION_URL`` (aifp_owner role). Without them they are skipped, unless
+``integration``, ``tests/scenarios`` -> ``scenario``. Integration and scenario tests need
+``AIFP_TEST_DATABASE_URL`` (aifp_app role) and ``AIFP_TEST_DATABASE_MIGRATION_URL``
+(aifp_owner role). Without them they are skipped, unless
 ``AIFP_REQUIRE_INTEGRATION=1`` (set in CI) turns the skip into a failure.
 """
 
@@ -17,7 +18,7 @@ from pydantic import SecretStr
 from aifp.core.settings import LogFormat, Settings
 
 TESTS_ROOT = Path(__file__).parent
-DIRECTORY_MARKERS = {"unit": "unit", "integration": "integration"}
+DIRECTORY_MARKERS = {"unit": "unit", "integration": "integration", "scenarios": "scenario"}
 
 # A syntactically valid URL that is never connected to by unit tests.
 UNIT_DATABASE_URL = "postgresql+asyncpg://aifp_app:unused@127.0.0.1:1/aifp_unit"

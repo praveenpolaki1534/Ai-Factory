@@ -482,6 +482,8 @@ async def test_TS_K_backend_tests_generated_and_executed(runner: ScenarioRunner)
 
 Helper assertions: `gate()`, `test_run()`, `requirements(impl_status=...)`, `traceability(req_id)`, `events()`, `git_diff(checkpoint_a, checkpoint_b)`, `export_zip_listing()`, `model_usage_sum()`, `sandbox_state()`.
 
+**Implementation status (P4 slice 31).** `tests/scenarios/harness.py` has `ScenarioRunner` with `tenant()`, `create_project()`, `execute()`, `drive()` (pumps the tick, the planner, the dispatched tasks and the due checkpoints in-process until the run is terminal), `export()` (requests, builds and lists a ZIP) and `get()` (a project route through the API). It runs with a scripted model (`ScenarioModel`: structured-output calls take the next plan, other calls the next agent turn) and the local sandbox; the `ReplayProvider` and a real sandbox come with the recordings. One scenario exists: `test_build_from_prompt.py`. Run them with `just test-scenarios-local`.
+
 ## 7. Scenario suites TS-A … TS-Q
 
 Required-from phases follow [00 §3.2](00_INDEX.md#32-phases-milestones-and-timeline). "Replay" means `ReplayProvider` + a real sandbox. Every suite also has a nightly real-model variant where marked.

@@ -140,15 +140,16 @@ def main(argv: list[str]) -> int:
     if command in {"up", "env"}:
         sys.stdout.writelines(f"{key}={value}\n" for key, value in variables.items())
         return 0
-    if command == "test":
+    if command in {"test", "scenario"}:
+        marker = "integration" if command == "test" else "scenario"
         result = subprocess.run(  # noqa: S603
             ["uv", "run", "--directory", str(PLATFORM / "backend"), "pytest",  # noqa: S607
-             "-m", "integration", *argv[2:]],
+             "-m", marker, *argv[2:]],
             env={**os.environ, **variables, "AIFP_REQUIRE_INTEGRATION": "1"},
             check=False,
         )
         return result.returncode
-    sys.stderr.write(f"unknown command {command!r}; use setup | up | env | test | down | reset\n")
+    sys.stderr.write(f"unknown command {command!r}; use setup | up | env | test | scenario | down | reset\n")
     return 2
 
 

@@ -799,6 +799,13 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
   - **Evidence:** `tests/unit/test_gates.py`: NestJS wins over Express for a project with both dependencies, its Jest commands and suites, Next.js as a frontend in `web/` with its commands and build directory, and a Vite project still going to the React/Vite adapter. The Express, frontend and FastAPI gate suites still pass.
   - **Not verified here:** neither adapter has run a real NestJS or Next.js project through the gates (that needs an npm install with network access); only their detection and commands are tested.
   - **Not in this slice:** a `build` step before NestJS's `start:prod` in the `runtime` gate (the `build` gate is frontend-only), Node database migrations, and SQLite.
+- **Status (2026-11-12), slice 31 of P4, "the scenario harness and the first scenario" (E4.12, 11 §6-§7):**
+  - **Done:**
+    - `tests/scenarios/harness.py`: `ScenarioRunner` starts a run with `POST /execute` and pumps the worker's jobs in-process with the real handlers (the tick, the planner, each dispatched task, each due checkpoint, the export job), then reads everything back through the public API;
+    - `tests/scenarios/test_build_from_prompt.py`: a prompt becomes a plan, three tasks (one of them the review the platform adds), commits, a final checkpoint that passes `compile`, `unit_tests`, `backend_start`, `runtime`, `security` and `code_review`, a completed project and a scanned ZIP. It asserts on the run, the tasks, each gate's evidence, the test results, the agents and a transcript, the files on the main branch, the commit history, the export, the timeline's order and the organization dashboard;
+    - the `scenario` marker for `tests/scenarios`, `local_postgres.py scenario` and `just test-scenarios-local`.
+  - **What stands in:** the model is scripted (the scenario supplies the plan and the agents' tool calls) and the sandbox is the local development backend. The API, PostgreSQL with RLS, the git workspaces, the gates' commands and their parsed reports are real.
+  - **Not in this slice:** the `ReplayProvider` variants of TS-A, TS-B, TS-C and the others, which replay recordings of real-model runs: recording them needs a provider key and a budget (11 §13). Also the React frontend half of TS-A, the `install`, `db_migration`, `api_tests` and `requirements_coverage` gates in a scenario, the nightly real-model evaluation, and running the scenarios in CI.
 
 ---
 

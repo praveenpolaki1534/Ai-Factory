@@ -74,6 +74,10 @@ db-local-down:
 test-integration-local:
     uv run --no-project --python 3.12 python deploy/scripts/local_postgres.py test
 
+# Without Docker: the scenario suites (scripted model, local sandbox) against the local PostgreSQL
+test-scenarios-local:
+    uv run --no-project --python 3.12 python deploy/scripts/local_postgres.py scenario tests/scenarios
+
 # Backend integration tests against the dev stack's PostgreSQL (run `just dev` first)
 test-integration $AIFP_TEST_DATABASE_URL="postgresql+asyncpg://aifp_app:aifp_app_dev@localhost:5432/aifp" $AIFP_TEST_DATABASE_MIGRATION_URL="postgresql+asyncpg://aifp_owner:aifp_owner_dev@localhost:5432/aifp" $AIFP_REQUIRE_INTEGRATION="1":
     uv run --directory backend pytest -m integration -q
