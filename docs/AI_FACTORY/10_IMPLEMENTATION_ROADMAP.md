@@ -820,6 +820,15 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
   - **Tests:** the plans are unit-tested; the gate's two new paths (no downgrade, no stand-in) run in an integration test with a plain Node script in the tool's place.
   - **Not verified:** the real `prisma` and `knex` commands against a real database. That needs the container runner (Docker) with its PostgreSQL sidecar and an install. Prisma also downloads its engines from `binaries.prisma.sh` at install, which the `npm` egress profile may not allow.
   - **Not in this slice:** TypeORM, Sequelize and Drizzle migrations.
+- **Status (2026-11-12), slice 34 of P4, "file reads through the worker" (13 §2.15, 12 §3):**
+  - **Done:**
+    - `aifp/workspace/views.py`: the six read operations behind the file endpoints (`tree`, `blob`, `search`, `diff`, `status`, `commits`) as data in, data out. The routes in `api/v1/files.py` now check access, turn the ref into a git target and call one operation;
+    - `aifp/workspace/remote.py`: `LocalReads` (the api reads the workspace) and `WorkerReads` (the api inserts a `workspace_reads` row and a `workspace_read` job, a worker runs the operation and stores the answer, the api polls, returns it and deletes the row);
+    - migration `0018_workspace_reads` (a tenant table with RLS), the handler in the worker, and `AIFP_API_WORKSPACE_ACCESS=worker`, which `auto` now selects outside local and CI. This lifts the limit recorded in slice 27: the file endpoints are served in staging and production.
+  - **Tests:** the whole file-endpoint test runs twice, once per deployment; the routed run uses a real `Worker` on the real queue and checks that no request row is left, and that an unanswered read is `503`.
+  - **Limits of the routed path:** an answer waits for the worker's queue poll (1 s interval by default) and for a free job slot, so a worker whose slots are all taken by long agent jobs delays file reads; `/files/raw` is limited to 8 MiB because the bytes travel through the database; finished `workspace_read` rows stay in `jobs` like every other job.
+  - **Not verified:** a deployed staging stack with the api and worker in separate containers; the test runs both in one process.
+  - **Not in this slice:** a wake-up for the worker (`NOTIFY`) or a reserved slot for reads, and the runner's `/v1/workspaces/{project_id}/files` endpoint for the split topology (08 §C).
 
 ---
 

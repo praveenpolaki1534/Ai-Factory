@@ -69,6 +69,7 @@ from aifp.requirements import structured as structured_requirements
 from aifp.requirements import unify as unify_requirements
 from aifp.sandbox.client import create_sandbox_client
 from aifp.sandbox.service import SandboxService
+from aifp.workspace import remote as workspace_remote
 from aifp.workspace.service import WorkspaceService
 
 log = get_logger(__name__)
@@ -87,6 +88,7 @@ HANDLERS: dict[str, Handler] = {
     **structured_requirements.HANDLERS,  # extract_structured_requirements (14 §6.1)
     **unify_requirements.HANDLERS,  # unify_requirements (14 §6.1 steps 5, 7, 8)
     **export_service.HANDLERS,  # export_build (13 §2.23, 09 SC-44)
+    **workspace_remote.HANDLERS,  # workspace_read (13 §2.15: the api's file reads)
 }
 # Handlers that unseal credentials: registered only when the worker holds a KEK private key, so
 # a worker without one leaves those jobs queued for a worker that has it.

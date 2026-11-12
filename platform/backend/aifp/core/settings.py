@@ -140,10 +140,10 @@ class Settings(BaseSettings):
     # local = plain subprocesses in the worktree, for development and CI only (never production).
     sandbox_backend: Literal["none", "local", "runner"] = "none"
     # Whether the api may read project repositories for the file endpoints (13 §2.15).
-    # local = it reads AIFP_WORKSPACE_ROOT itself (development and CI only); none = the routes
-    # are not served (the production topology gives the api no workspace volume, 12 §3);
-    # auto = local in development and CI, none elsewhere.
-    api_workspace_access: Literal["auto", "none", "local"] = "auto"
+    # local = it reads AIFP_WORKSPACE_ROOT itself (development and CI only); worker = a worker
+    # reads for it (the production topology gives the api no workspace volume, 12 §3);
+    # none = the routes are not served; auto = local in development and CI, worker elsewhere.
+    api_workspace_access: Literal["auto", "none", "local", "worker"] = "auto"
     sandbox_runner_url: str | None = None
     # "<key id>:<secret of 32+ characters>": signs every request to the runner (09 SC-18).
     sandbox_runner_key: SecretStr | None = None
@@ -205,10 +205,16 @@ class Settings(BaseSettings):
     smtp_security: SmtpSecurity = SmtpSecurity.STARTTLS
 
     @property
-    def api_reads_workspaces(self) -> bool:
+    def api_workspace_mode(self) -> Literal["none", "local", "worker"]:
+        """How the file endpoints reach the repositories: the api reads them itself, a worker
+        reads them for it, or the endpoints are not served."""
         if self.api_workspace_access == "auto":
-            return self.env in {Environment.LOCAL, Environment.CI}
-        return self.api_workspace_access == "local"
+            return "local" if self.env in {Environment.LOCAL, Environment.CI} else "worker"
+        return self.api_workspace_access
+
+    @property
+    def api_reads_workspaces(self) -> bool:
+        return self.api_workspace_mode == "local"
 
     @model_validator(mode="after")
     def _api_workspace_access(self) -> Settings:

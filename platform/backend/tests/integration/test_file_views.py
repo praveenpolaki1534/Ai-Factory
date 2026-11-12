@@ -1,12 +1,21 @@
 """Files, search, diffs and commits through the API (13 §2.15), read from a repository a
-scripted agent wrote to. No real model is called."""
+scripted agent wrote to. No real model is called.
+
+The same requests run in both deployments: the api reading the workspaces itself, and the api
+asking a worker (a real ``Worker`` on the real queue) because it has no workspace volume."""
 
 from __future__ import annotations
 
+import asyncio
 from uuid import uuid4
 
+import pytest
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
 from aifp.agents.runtime import Outcome
-from tests.integration.conftest import Users
+from aifp.jobs.worker import JobContext, Worker, WorkerConfig
+from aifp.workspace.remote import HANDLERS, WorkerReads
+from tests.integration.conftest import Users, owner_sql
 from tests.integration.test_agent_runtime import (  # noqa: F401 - fixtures
     World,
     plan,
@@ -22,13 +31,54 @@ from tests.integration.test_followups import report
 from tests.integration.test_run_views import API, base, member, owner
 
 
+@pytest.mark.parametrize("access", ["local", "worker"])
 async def test_the_repository_is_readable_through_the_file_endpoints(
     world: World,  # noqa: F811
     users: Users,
+    app_sessions: async_sessionmaker[AsyncSession],  # noqa: F811
+    system_sessions: async_sessionmaker[AsyncSession],  # noqa: F811
+    access: str,
 ) -> None:
     w = world
-    # The api reads the same workspaces as the worker (local development topology).
-    users.app.state.workspace = w.executor.workspace
+    worker: Worker | None = None
+    if access == "local":
+        # The api reads the same workspaces as the worker (local development topology).
+        users.app.state.workspace = w.executor.workspace
+    else:
+        # The api has no workspace: a worker with the volume answers its requests.
+        users.app.state.workspace = None
+        users.app.state.workspace_reads = WorkerReads(app_sessions, timeout_s=30)
+        worker = Worker(
+            handlers=HANDLERS,
+            system_sessions=system_sessions,
+            context=JobContext(
+                app_sessions=app_sessions, services={"workspace": w.executor.workspace}
+            ),
+            config=WorkerConfig(concurrency=4, lease_s=60, heartbeat_s=10, poll_interval_s=0.05),
+        )
+    pump = asyncio.create_task(worker.run()) if worker else None
+    try:
+        await _read_everything(w, users)
+    finally:
+        if worker and pump:
+            worker.stop()
+            await asyncio.wait_for(pump, timeout=60)
+    if access == "worker":
+        # Every answer was collected, and no request is left behind.
+        assert await owner_sql(w.owner_url, "SELECT count(*) FROM workspace_reads") == [(0,)]
+        jobs = await owner_sql(
+            w.owner_url,
+            "SELECT DISTINCT status FROM jobs WHERE job_type = 'workspace_read'",
+        )
+        assert jobs == [("succeeded",)]
+        # Without a worker the api says so, and withdraws its request.
+        users.app.state.workspace_reads = WorkerReads(app_sessions, timeout_s=0.5)
+        unanswered = await owner(w).get(f"{base(w)}/files", params={"ref": "run:1"})
+        assert unanswered.status_code == 503, unanswered.text
+        assert await owner_sql(w.owner_url, "SELECT count(*) FROM workspace_reads") == [(0,)]
+
+
+async def _read_everything(w: World, users: Users) -> None:
     files = f"{base(w)}/files"
     assert (await owner(w).get(files)).status_code == 404  # no repository yet
 

@@ -108,5 +108,10 @@ def test_the_api_reads_workspaces_only_in_development() -> None:
     assert settings().api_reads_workspaces  # local by default
     assert settings(env=Environment.CI).api_reads_workspaces
     assert not settings(api_workspace_access="none").api_reads_workspaces
+    assert settings(api_workspace_access="none").api_workspace_mode == "none"
+    # Elsewhere the api has no workspace volume: a worker reads for it.
+    staging = settings(env=Environment.STAGING, cookie_secure=True)
+    assert (staging.api_reads_workspaces, staging.api_workspace_mode) == (False, "worker")
+    assert settings(api_workspace_access="worker").api_workspace_mode == "worker"
     with pytest.raises(ValidationError, match="AIFP_API_WORKSPACE_ACCESS=local is not allowed"):
         settings(env=Environment.STAGING, cookie_secure=True, api_workspace_access="local")

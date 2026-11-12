@@ -14,17 +14,19 @@ An unknown ref, or a project with no repository yet, is ``404``.
   the latest one, or nothing when there is none).
 - ``GET /commits``: history of ``ref`` with the agents' trailers.
 
-**Deployment.** These routes exist only where the API can read the workspaces
-(``AIFP_API_WORKSPACE_ACCESS``): local development and CI. The production topology gives the API
-no workspace volume (12 §3); there the routes are absent and clients see that in the OpenAPI
-document. Reads use git plumbing on stored objects only (``aifp.workspace.reader``).
+**Deployment** (``AIFP_API_WORKSPACE_ACCESS``). In local development and CI the API reads the
+workspaces itself. The production topology gives the API no workspace volume (12 §3): there each
+read is handed to a worker and the answer comes back through the database
+(``aifp.workspace.remote``), which adds up to about a second and limits ``/files/raw`` to 8 MiB.
+With ``none`` the routes are absent and clients see that in the OpenAPI document. Both paths
+run the same operations (``aifp.workspace.views``): git plumbing on stored objects only.
 """
 
 from __future__ import annotations
 
 import re
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Query, Request, Response
@@ -40,13 +42,14 @@ from aifp.iam.policy import ProjectPermission
 from aifp.indexing.extract import language_of
 from aifp.projects.service import load_access, require
 from aifp.workspace import patches, reader
-from aifp.workspace.service import WorkspaceError, WorkspaceService
+from aifp.workspace.remote import LocalReads, Reads
+from aifp.workspace.service import WorkspaceService
+from aifp.workspace.views import Op, ReadError
 
 router = APIRouter(tags=["files"])
 
 RefQuery = Annotated[str, Query(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9:_.-]+$")]
 PathQuery = Annotated[str | None, Query(max_length=1024)]
-MAX_PATCH_BYTES = 1024 * 1024
 _VERSION = re.compile(r"^v(\d{1,9})$")
 _RUN = re.compile(r"^run:(\d{1,9})$")
 
@@ -138,63 +141,76 @@ class CommitListOut(BaseModel):
     items: list[CommitOut]
 
 
-class _Repo:
-    """The caller's project repository, once access is checked."""
+def _reads(request: Request) -> Reads:
+    state = request.app.state
+    reads: Reads | None = getattr(state, "workspace_reads", None)
+    if reads is not None:
+        return reads
+    workspace: WorkspaceService | None = getattr(state, "workspace", None)
+    if workspace is None:  # the router is not mounted without either; a guard
+        raise problem(ProblemCode.SERVICE_UNAVAILABLE, 503, "File access is not enabled here")
+    return LocalReads(workspace)
 
-    def __init__(self, workspace: WorkspaceService, org_id: UUID, project_id: UUID) -> None:
-        self.workspace = workspace
+
+class _Repo:
+    """The caller's project repository, once access is checked: every read goes through it."""
+
+    def __init__(self, reads: Reads, org_id: UUID, project_id: UUID) -> None:
+        self.reads = reads
         self.org_id = org_id
         self.project_id = project_id
-        self.dir = workspace.repo_dir(org_id, project_id)
 
-
-def _workspace(request: Request) -> WorkspaceService:
-    workspace: WorkspaceService | None = getattr(request.app.state, "workspace", None)
-    if workspace is None:  # the router is not mounted without it; a guard for misconfiguration
-        raise problem(ProblemCode.SERVICE_UNAVAILABLE, 503, "File access is not enabled here")
-    return workspace
+    async def read(self, op: Op, **params: Any) -> tuple[dict[str, Any], bytes | None]:
+        try:
+            return await self.reads.read(self.org_id, self.project_id, op, params)
+        except ReadError as exc:
+            if exc.code == "not_found":
+                raise not_found() from None
+            if exc.code == "too_large":
+                raise problem(
+                    ProblemCode.PAYLOAD_TOO_LARGE, 413, "The file is too large to serve"
+                ) from None
+            raise problem(
+                ProblemCode.SERVICE_UNAVAILABLE, 503, "The repository could not be read"
+            ) from None
 
 
 async def _open(
-    request: Request, db: DbDep, user_id: UUID, project_id: UUID, ref: str
-) -> tuple[_Repo, str]:
-    """Check access and resolve ``ref`` to a commit of the project's repository."""
-    workspace = _workspace(request)
+    request: Request, db: DbDep, user_id: UUID, project_id: UUID, *refs: str
+) -> tuple[_Repo, list[str]]:
+    """Check access and turn each ``ref`` into a git target (a ref name or a commit id). Whether
+    the target exists is known only where the repository is: the read answers ``404``."""
+    reads = _reads(request)
+    targets: list[str] = []
     async with tenant_transaction(db, user_id=user_id):
         access = await load_access(db, user_id=user_id, project_id=project_id)
         require(access, ProjectPermission.VIEW_CODE)
-        repo = _Repo(workspace, access.project.organization_id, project_id)
-        version = _VERSION.fullmatch(ref)
-        stored: str | None = None
-        if version:
-            stored = await db.scalar(
-                text(
-                    "SELECT commit_sha FROM project_versions "
-                    "WHERE project_id = :p AND version_no = :n"
-                ),
-                {"p": project_id, "n": int(version.group(1))},
-            )
-            if stored is None:
+        repo = _Repo(reads, access.project.organization_id, project_id)
+        for ref in refs:
+            version = _VERSION.fullmatch(ref)
+            run = _RUN.fullmatch(ref)
+            if version:
+                stored: str | None = await db.scalar(
+                    text(
+                        "SELECT commit_sha FROM project_versions "
+                        "WHERE project_id = :p AND version_no = :n"
+                    ),
+                    {"p": project_id, "n": int(version.group(1))},
+                )
+                if stored is None:
+                    raise not_found()
+                targets.append(stored.strip())
+            elif ref == "head":
+                targets.append("refs/heads/main")
+            elif ref == "baseline":
+                targets.append("refs/tags/aif/baseline")
+            elif run:
+                targets.append(f"refs/heads/aif/run/{int(run.group(1))}")
+            elif reader.is_sha(ref):
+                targets.append(ref)
+            else:
                 raise not_found()
-    if not repo.dir.is_dir():
-        raise not_found()
-    run = _RUN.fullmatch(ref)
-    if stored is not None:
-        target = stored.strip()
-    elif ref == "head":
-        target = "refs/heads/main"
-    elif ref == "baseline":
-        target = "refs/tags/aif/baseline"
-    elif run:
-        target = f"refs/heads/aif/run/{int(run.group(1))}"
-    elif reader.is_sha(ref):
-        target = ref
-    else:
-        raise not_found()
-    commit = await workspace.rev_parse(repo.dir, target)
-    if commit is None:
-        raise not_found()
-    return repo, commit
+    return repo, targets
 
 
 def _path(path: str | None) -> str:
@@ -202,6 +218,13 @@ def _path(path: str | None) -> str:
         return reader.clean_path(path)
     except reader.InvalidPathError:
         raise field_error("path", "Not a repository-relative path", "invalid_path") from None
+
+
+def _file_path(path: str) -> str:
+    clean = _path(path)
+    if not clean:
+        raise field_error("path", "A file path is required", "invalid_path")
+    return clean
 
 
 @router.get("/projects/{project_id}/files", response_model=FileTreeOut)
@@ -214,40 +237,24 @@ async def file_tree(
     path: PathQuery = None,
     depth: Annotated[int, Query(ge=1, le=reader.MAX_DEPTH)] = 1,
 ) -> FileTreeOut:
-    repo, commit = await _open(request, db, principal.user_id, project_id, ref)
     clean = _path(path)
-    tree = await repo.workspace.tree(repo.org_id, repo.project_id, commit)
-    found = reader.listing(tree, clean, depth)
-    if not found.found:
-        raise not_found()
+    repo, [target] = await _open(request, db, principal.user_id, project_id, ref)
+    found, _ = await repo.read("tree", target=target, path=clean, depth=depth)
     return FileTreeOut(
         ref=ref,
-        commit_sha=commit,
+        commit_sha=found["commit"],
         path=clean,
         entries=[
             FileEntryOut(
-                path=e.path,
-                type="dir" if e.type == "dir" else "file",
-                size=e.size,
-                language=language_of(e.path) if e.type == "file" else None,
+                path=e["path"],
+                type="dir" if e["type"] == "dir" else "file",
+                size=e["size"],
+                language=language_of(e["path"]) if e["type"] == "file" else None,
             )
-            for e in found.entries
+            for e in found["entries"]
         ],
-        truncated=found.truncated,
+        truncated=found["truncated"],
     )
-
-
-async def _blob(repo: _Repo, commit: str, path: str) -> tuple[str, int, bytes]:
-    tree = await repo.workspace.tree(repo.org_id, repo.project_id, commit)
-    item = reader.find_file(tree, path)
-    if item is None:
-        raise not_found()
-    if item.size > reader.MAX_RAW_BYTES:
-        raise problem(ProblemCode.PAYLOAD_TOO_LARGE, 413, "The file is too large to serve")
-    blobs = await repo.workspace.read_blobs(repo.org_id, repo.project_id, [item.blob])
-    if item.blob not in blobs:
-        raise not_found()
-    return item.blob, item.size, blobs[item.blob]
 
 
 @router.get("/projects/{project_id}/files/content", response_model=FileContentOut)
@@ -260,27 +267,23 @@ async def file_content(
     path: Annotated[str, Query(min_length=1, max_length=1024)],
     ref: RefQuery = "head",
 ) -> FileContentOut:
-    repo, commit = await _open(request, db, principal.user_id, project_id, ref)
-    clean = _path(path)
-    if not clean:
-        raise field_error("path", "A file path is required", "invalid_path")
-    blob, size, data = await _blob(repo, commit, clean)
-    binary = reader.is_binary(data)
-    cut = len(data) > reader.MAX_CONTENT_BYTES
-    content = None
-    if not binary:
-        content = data[: reader.MAX_CONTENT_BYTES].decode("utf-8", "replace")
-    response.headers["ETag"] = f'"{blob}"'
+    clean = _file_path(path)
+    repo, [target] = await _open(request, db, principal.user_id, project_id, ref)
+    found, data = await repo.read(
+        "blob", target=target, path=clean, max_bytes=reader.MAX_CONTENT_BYTES, truncate=True
+    )
+    binary = bool(found["binary"])
+    response.headers["ETag"] = f'"{found["blob"]}"'
     return FileContentOut(
         path=clean,
         ref=ref,
-        commit_sha=commit,
-        blob_sha=blob,
-        size=size,
+        commit_sha=found["commit"],
+        blob_sha=found["blob"],
+        size=found["size"],
         language=language_of(clean),
         binary=binary,
-        content=content,
-        truncated=cut and not binary,
+        content=None if binary else (data or b"").decode("utf-8", "replace"),
+        truncated=found["size"] > reader.MAX_CONTENT_BYTES and not binary,
     )
 
 
@@ -293,13 +296,13 @@ async def file_raw(
     path: Annotated[str, Query(min_length=1, max_length=1024)],
     ref: RefQuery = "head",
 ) -> Response:
-    repo, commit = await _open(request, db, principal.user_id, project_id, ref)
-    clean = _path(path)
-    if not clean:
-        raise field_error("path", "A file path is required", "invalid_path")
-    blob, _, data = await _blob(repo, commit, clean)
+    clean = _file_path(path)
+    repo, [target] = await _open(request, db, principal.user_id, project_id, ref)
+    found, data = await repo.read(
+        "blob", target=target, path=clean, max_bytes=repo.reads.max_raw_bytes
+    )
     return Response(
-        content=data,
+        content=data or b"",
         media_type="application/octet-stream",
         headers={
             # Generated code is untrusted: never rendered on the app's origin (09 SC-36).
@@ -307,7 +310,7 @@ async def file_raw(
             "X-Content-Type-Options": "nosniff",
             "Content-Security-Policy": "sandbox",
             "Cache-Control": "private, no-store",
-            "ETag": f'"{blob}"',
+            "ETag": f'"{found["blob"]}"',
         },
     )
 
@@ -324,24 +327,15 @@ async def file_search(
     path_prefix: PathQuery = None,
     limit: Annotated[int, Query(ge=1, le=reader.MAX_HITS)] = 100,
 ) -> SearchOut:
-    repo, commit = await _open(request, db, principal.user_id, project_id, ref)
     prefix = _path(path_prefix)
-    if mode == "path":
-        tree = await repo.workspace.tree(repo.org_id, repo.project_id, commit)
-        hits, more = reader.search_paths(tree, q, prefix, limit)
-    else:
-        try:
-            hits, more = await reader.search_text(
-                repo.workspace, repo.org_id, repo.project_id, commit, q, prefix, limit
-            )
-        except WorkspaceError:
-            raise problem(ProblemCode.SERVICE_UNAVAILABLE, 503, "The search failed") from None
+    repo, [target] = await _open(request, db, principal.user_id, project_id, ref)
+    found, _ = await repo.read("search", target=target, path=prefix, q=q, mode=mode, limit=limit)
     return SearchOut(
         ref=ref,
-        commit_sha=commit,
+        commit_sha=found["commit"],
         mode=mode,
-        items=[SearchHitOut(path=h.path, line=h.line, preview=h.preview) for h in hits],
-        truncated=more,
+        items=[SearchHitOut(**hit) for hit in found["items"]],
+        truncated=found["truncated"],
     )
 
 
@@ -360,20 +354,15 @@ async def file_diff(
     path: PathQuery = None,
     format: Literal["structured", "unified"] = "structured",
 ) -> FileDiffOut:
-    repo, new = await _open(request, db, principal.user_id, project_id, to)
-    _, old = await _open(request, db, principal.user_id, project_id, from_)
     clean = _path(path)
-    body = await repo.workspace.diff(
-        repo.org_id, repo.project_id, old, new, (clean,) if clean else ()
-    )
-    cut = len(body.encode("utf-8")) > MAX_PATCH_BYTES
-    if cut:
-        body = body.encode("utf-8")[:MAX_PATCH_BYTES].decode("utf-8", "ignore")
-    parsed = patches.parse(body, cut=cut)
+    repo, [new, old] = await _open(request, db, principal.user_id, project_id, to, from_)
+    found, _ = await repo.read("diff", target=new, base_target=old, path=clean)
+    body: str = found["patch"]
+    parsed = patches.parse(body, cut=bool(found["cut"]))
     unified = format == "unified"
     return FileDiffOut(
-        from_=RefOut(ref=from_, commit_sha=old),
-        to=RefOut(ref=to, commit_sha=new),
+        from_=RefOut(ref=from_, commit_sha=found["base_commit"]),
+        to=RefOut(ref=to, commit_sha=found["commit"]),
         format=format,
         stats=DiffStats(
             files_changed=parsed.files_changed,
@@ -397,9 +386,8 @@ async def file_status(
         str | None, Query(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9:_.-]+$")
     ] = None,
 ) -> FileStatusOut:
-    repo, commit = await _open(request, db, principal.user_id, project_id, ref)
+    repo, [target] = await _open(request, db, principal.user_id, project_id, ref)
     base_ref = base
-    base_commit: str | None = None
     if base_ref is None:
         # The checkpoint before the latest one: what the last validated step changed.
         async with tenant_transaction(db, user_id=principal.user_id):
@@ -411,21 +399,17 @@ async def file_status(
                 {"p": project_id},
             )
         base_ref = f"v{previous}" if previous is not None else None
+    base_target: str | None = None
     if base_ref is not None:
-        _, base_commit = await _open(request, db, principal.user_id, project_id, base_ref)
-    found = await reader.changes(
-        repo.workspace, repo.org_id, repo.project_id, base_commit or reader.EMPTY_TREE, commit
-    )
+        _, [base_target] = await _open(request, db, principal.user_id, project_id, base_ref)
+    found, _ = await repo.read("status", target=target, base_target=base_target)
     return FileStatusOut(
         ref=ref,
-        commit_sha=commit,
+        commit_sha=found["commit"],
         base_ref=base_ref,
-        base_commit_sha=base_commit,
-        items=[
-            FileStatusItem(path=c.path, status=c.status)  # type: ignore[arg-type]
-            for c in found[: reader.MAX_STATUS]
-        ],
-        truncated=len(found) > reader.MAX_STATUS,
+        base_commit_sha=found["base_commit"],
+        items=[FileStatusItem(**item) for item in found["items"]],
+        truncated=found["truncated"],
     )
 
 
@@ -445,22 +429,21 @@ async def commits(
     path: PathQuery = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> CommitListOut:
-    repo, commit = await _open(request, db, principal.user_id, project_id, ref)
-    found = await reader.history(
-        repo.workspace, repo.org_id, repo.project_id, commit, path=_path(path), limit=limit
-    )
+    clean = _path(path)
+    repo, [target] = await _open(request, db, principal.user_id, project_id, ref)
+    found, _ = await repo.read("commits", target=target, path=clean, limit=limit)
     return CommitListOut(
         ref=ref,
         items=[
             CommitOut(
-                sha=c.sha,
-                message=c.message,
-                author_kind=_author_kind(c.author_name),
-                author_name=c.author_name,
-                task_id=c.task_id,
-                agent_execution_id=c.agent_execution_id,
-                created_at=datetime.fromisoformat(c.created_at),
+                sha=c["sha"],
+                message=c["message"],
+                author_kind=_author_kind(c["author_name"]),
+                author_name=c["author_name"],
+                task_id=c["task_id"],
+                agent_execution_id=c["agent_execution_id"],
+                created_at=datetime.fromisoformat(c["created_at"]),
             )
-            for c in found
+            for c in found["items"]
         ],
     )
