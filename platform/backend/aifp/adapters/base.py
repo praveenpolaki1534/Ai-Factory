@@ -82,6 +82,10 @@ class TechnologyAdapter(Protocol):
 
     def dev_cmd(self, port: int) -> list[str]: ...
 
+    def prod_cmd(self, port: int) -> list[str]:
+        """How a deployment starts the stack (08 §B2 ``runtime``): no reload, no dev server."""
+        ...
+
     def migration(self, root: Path) -> Migration | None: ...
 
     def database_env(self, url: str) -> dict[str, str]:

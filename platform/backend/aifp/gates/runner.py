@@ -62,7 +62,7 @@ from aifp.adapters import Stack, detect, frontend
 from aifp.adapters.base import SuiteKind, TechnologyAdapter, TestReport, parse_junit
 from aifp.core.db import tenant_transaction
 from aifp.core.ids import uuid7
-from aifp.gates import markers
+from aifp.gates import logscan, markers
 from aifp.requirements import coverage
 from aifp.sandbox.client import ExecResult, SandboxUnavailableError, ServiceHandle
 from aifp.sandbox.service import SandboxRef, SandboxService
@@ -78,6 +78,7 @@ ORDER = (
     "integration_tests",
     "frontend_start",
     "build",
+    "runtime",
 )
 FRONTEND_GATES = frozenset({"frontend_start", "build"})
 NEEDS_COMPILE = frozenset(
@@ -89,6 +90,7 @@ NEEDS_COMPILE = frozenset(
         "integration_tests",
         "frontend_start",
         "build",
+        "runtime",
     }
 )
 # test gate -> the suite it runs (test_runs.suite_kind)
@@ -107,9 +109,13 @@ TIMEOUTS = {
     "integration_tests": 1200,
     "frontend_start": 120,
     "build": 900,
+    "runtime": 300,
 }
 MIGRATION_STEPS = ("upgrade", "downgrade", "reapply")
 START_PROBE_S = 90.0
+# `runtime`: the health path must keep answering after the server came up.
+RUNTIME_PROBES = 3
+RUNTIME_PROBE_GAP_S = 0.5
 
 
 @dataclass
@@ -355,6 +361,8 @@ class GateRunner:
             return await self._start(ref, adapter, scope)
         if gate == "db_migration":
             return await self._migration(ref, adapter, scope)
+        if gate == "runtime":
+            return await self._runtime(ref, adapter, scope)
         return GateOutcome(gate, "not_run", reason=f"the {gate} gate is not implemented yet")
 
     async def _command(
@@ -768,6 +776,94 @@ class GateRunner:
                     "excerpt": output[-2000:],
                 }
             ]
+        return outcome
+
+    async def _runtime(
+        self, ref: SandboxRef, adapter: TechnologyAdapter, scope: str
+    ) -> GateOutcome:
+        """The backend as a deployment runs it (08 §B2 ``runtime``, basic): a new database with
+        the migrations applied, the production start command, a health path that keeps answering
+        200, and no error lines in the server's log. The frontend and ``browser.check`` parts
+        arrive with the preview runtime."""
+        assert self.sandboxes is not None
+        gate = "runtime"
+        port = _free_port()
+        argv = adapter.prod_cmd(port)
+        env, migrated, failed = await self._migrated(ref, adapter, scope, gate)
+        if failed is not None:
+            return failed
+        exec_id = await self.sandboxes.record_start(
+            ref, argv, origin="gate", timeout_s=TIMEOUTS[gate], gate_type=gate, gate_scope=scope
+        )
+        client = self.sandboxes.client
+        handle = await client.start_service(
+            ref.workdir, "backend", argv, port=port, env=env or None, image=adapter.image
+        )
+        started = time.perf_counter()
+        status_code: int | None = None
+        last_error = ""
+        probes_ok = 0
+        try:
+            status_code, last_error = await self._healthy(handle, adapter)
+            while status_code == 200 and probes_ok < RUNTIME_PROBES:
+                await asyncio.sleep(RUNTIME_PROBE_GAP_S)
+                exited = await client.service_exit(handle)
+                if exited is not None:
+                    status_code, last_error = None, f"the server exited with code {exited}"
+                    break
+                status_code = await client.probe(handle, adapter.health_path)
+                if status_code == 200:
+                    probes_ok += 1
+        finally:
+            output = await client.stop_service(handle)
+        duration = round((time.perf_counter() - started) * 1000)
+        await self.sandboxes.record_end(
+            ref,
+            exec_id,
+            ExecResult(
+                status="killed", exit_code=None, stdout="", stderr=output[-8000:],
+                duration_ms=duration,
+            ),
+        )  # fmt: skip
+        errors = logscan.error_lines(output)
+        outcome = GateOutcome(
+            gate,
+            "pass",
+            exec_ids=[*migrated, exec_id],
+            command=argv,
+            duration_ms=duration,
+            metrics={
+                "mode": "production",
+                "probe": adapter.health_path,
+                "status_code": status_code,
+                "probes_ok": probes_ok,
+                "error_lines": len(errors),
+            },
+        )
+        if env:
+            outcome.metrics["database"] = "postgres"
+        if status_code != 200:
+            detail = last_error or f"{adapter.health_path} answered {status_code}"
+            outcome.blockers.append(
+                {
+                    "id": "runtime-health",
+                    "severity": "error",
+                    "summary": f"the backend did not stay healthy in production mode: {detail}",
+                    "excerpt": output[-2000:],
+                }
+            )
+        for index, finding in enumerate(errors, start=1):
+            outcome.blockers.append(
+                {
+                    "id": f"runtime-log-{index}",
+                    "severity": "error",
+                    "summary": f"the server log reports a failure: {finding.text}"[:300],
+                    "rule": finding.rule,
+                    "line": finding.line,
+                }
+            )
+        if outcome.blockers:
+            outcome.status = "fail"
         return outcome
 
     async def _coverage(

@@ -73,6 +73,13 @@ class ReactViteAdapter:
             "--host", "127.0.0.1", "--port", str(port), "--strictPort",
         ]  # fmt: skip
 
+    def prod_cmd(self, port: int) -> list[str]:
+        # Serves the built assets (`npm run build` first).
+        return [
+            "npm", "run", "preview", "--",
+            "--host", "127.0.0.1", "--port", str(port), "--strictPort",
+        ]  # fmt: skip
+
     def migration(self, root: Path) -> Migration | None:
         return None
 

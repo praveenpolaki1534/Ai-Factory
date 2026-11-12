@@ -72,6 +72,12 @@ class FastAPIAdapter:
             "--port", str(port), "--no-access-log",
         ]  # fmt: skip
 
+    def prod_cmd(self, port: int) -> list[str]:
+        return [
+            "python", "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1",
+            "--port", str(port), "--workers", "2", "--no-access-log",
+        ]  # fmt: skip
+
     def migration(self, root: Path) -> Migration | None:
         if not (root / "alembic.ini").is_file():
             return None

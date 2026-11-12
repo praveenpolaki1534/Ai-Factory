@@ -211,3 +211,43 @@ def test_a_gate_that_runs_per_stack_fails_when_one_fails(tmp_path: Path) -> None
     (tmp_path / "a").mkdir()
     (tmp_path / "a" / "x.js").write_text("12345", encoding="utf-8")
     assert _measure(tmp_path) == (1, 5)
+
+
+def test_production_start_commands() -> None:
+    backend = FastAPIAdapter().prod_cmd(8123)
+    assert backend[:4] == ["python", "-m", "uvicorn", "app.main:app"]
+    assert backend[backend.index("--workers") + 1] == "2"
+    assert "--reload" not in backend
+    assert backend[backend.index("--port") + 1] == "8123"
+
+
+def test_log_scan_finds_failures_and_ignores_ordinary_text() -> None:
+    from aifp.gates.logscan import MAX_FINDINGS, error_lines
+
+    log = "\n".join(
+        [
+            "INFO:     Started server process [4242]",
+            "INFO:     Application startup complete.",
+            "ERROR:    payment provider unreachable",
+            "INFO:     checked 12 rows, 0 errors",
+            'INFO:     "GET /errors HTTP/1.1" 200 OK',
+            "Traceback (most recent call last):",
+            '  File "app/main.py", line 3, in <module>',
+            "2026-11-12 10:00:00 CRITICAL - disk full",
+            "[worker] FATAL: out of memory",
+            "ERROR:root:cache warm-up failed",  # Python's default logging format
+            "[ERROR] queue unreachable",
+            "ERROR_BUDGET = 3",  # an identifier, not a level
+        ]
+    )
+    found = [(f.rule, f.line) for f in error_lines(log)]
+    assert found == [
+        ("error_level", 3),
+        ("traceback", 6),
+        ("error_level", 8),
+        ("error_level", 9),
+        ("error_level", 10),
+        ("error_level", 11),
+    ]
+    assert error_lines("INFO: fine\nwarning: slow\n") == []
+    assert len(error_lines("ERROR: x\n" * 50)) == MAX_FINDINGS
