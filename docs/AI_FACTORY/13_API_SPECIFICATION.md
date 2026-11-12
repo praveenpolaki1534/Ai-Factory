@@ -1016,6 +1016,13 @@ GET /api/v1/projects/{project_id}/cost
 
 Export kinds: `source_zip`, `docs_zip`, `test_reports`, `migration_report`, `project_config` (P9), `git_push` (Later; requires a stored push credential and an `external_side_effect` approval). A blocking secret finding → job `failed` with `export_blocked_secrets` and the affected paths.
 
+Implementation notes (P4 slice 21):
+- **Served:** all five routes, for `kind: "source_zip"` (other kinds answer `422`).
+- **`POST /exports`** needs `project:export`. `version_id: null` exports the project's current checkpoint and answers `409 invalid_state_transition` when the project has none; the head is not checkpointed on demand. An identical export that is still queued or running is returned with `200` instead of a second job.
+- **ExportJob** is `{id, kind, status, version_id, version_no, commit_sha, options, size_bytes, sha256, secret_scan, excluded_paths, error, download_expires_at, requested_by, created_at, completed_at}`. `secret_scan` is `{scanner, files_exported, findings_count, blocked, hard_block, findings: [{path, rules}], excluded_count, excluded_paths, checks: {readme, env_example}}`. A blocked job has `error: {code: "export_blocked_secrets", message, paths}`.
+- **Status** reads `expired` once `download_expires_at` has passed; the download then answers `410 gone`.
+- **Download** answers `302` to a signed URL when the object store can sign, else the bytes, as an attachment with `nosniff`; each download writes an `export.download` audit row.
+
 ### 2.24 Reports [P6/P9]
 
 | Method | Path | Role | Description |

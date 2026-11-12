@@ -44,6 +44,7 @@ from aifp.core.sealing import (
 )
 from aifp.core.settings import Settings, get_settings, unknown_env_keys
 from aifp.events.broker import EventBroker, asyncpg_dsn
+from aifp.exports import service as export_service
 from aifp.gates.runner import GateRunner
 from aifp.indexing import jobs as indexing_jobs
 from aifp.jobs.worker import (
@@ -85,6 +86,7 @@ HANDLERS: dict[str, Handler] = {
     **document_ingest.HANDLERS,  # ingest_document (03 §8.1)
     **structured_requirements.HANDLERS,  # extract_structured_requirements (14 §6.1)
     **unify_requirements.HANDLERS,  # unify_requirements (14 §6.1 steps 5, 7, 8)
+    **export_service.HANDLERS,  # export_build (13 §2.23, 09 SC-44)
 }
 # Handlers that unseal credentials: registered only when the worker holds a KEK private key, so
 # a worker without one leaves those jobs queued for a worker that has it.

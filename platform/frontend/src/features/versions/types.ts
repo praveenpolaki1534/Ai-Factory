@@ -16,12 +16,8 @@ export interface VersionCompare {
   truncated: boolean;
 }
 
-export interface ExportJobDetail extends ExportJob {
-  /** Paths only, never secret values (09 SC-33). */
-  secret_scan?: { status?: string; findings_count?: number; paths?: string[] } | null;
-  excluded_paths?: string[] | null;
-  error: { code?: string; message?: string; paths?: string[]; detail?: string } | null;
-}
+/** The served export job: `secret_scan` and `error` hold paths and rule names, never values. */
+export type ExportJobDetail = ExportJob;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -85,9 +81,13 @@ export function parseCommitMessage(message: string): { role: string | null; titl
     : { role: null, title: firstLine };
 }
 
-/** Paths a blocked export reported, from the job error or the secret scan summary. */
+/** Paths a blocked export reported: `error.paths` and `secret_scan.findings[].path`. */
 export function blockedPaths(job: ExportJobDetail): string[] {
-  const fromError = job.error?.paths ?? [];
-  const fromScan = job.secret_scan?.paths ?? [];
-  return [...new Set([...fromError, ...fromScan])];
+  const strings = (value: unknown) =>
+    Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
+  const findings = job.secret_scan?.findings;
+  const fromScan = Array.isArray(findings)
+    ? findings.map((f: unknown) => (isRecord(f) ? f.path : null))
+    : [];
+  return [...new Set([...strings(job.error?.paths), ...strings(fromScan)])];
 }

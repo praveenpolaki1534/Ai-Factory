@@ -98,7 +98,7 @@ Plus: checked in a real browser against the dev server (light, dark, phone width
 
 ## 3. Baseline on 2026-11-12
 
-The repository's backend publishes 125 operations (P3 built, P4 through slice 20). Rows say "Live" when the repository serves every operation the screen needs; the dev server must run a current build.
+The repository's backend publishes 130 operations (P3 built, P4 through slice 21). Rows say "Live" when the repository serves every operation the screen needs; the dev server must run a current build.
 
 Legend: **Live** = works against the current backend · **Gated** = built, waits for the named operations · **Missing** = not built.
 
@@ -126,7 +126,7 @@ Legend: **Live** = works against the current backend · **Gated** = built, waits
 | Approvals inbox and dialogs (FR-UI-10): top-bar inbox, decision inline in the office | top bar, `…/office` | Live | — |
 | Human questions | top bar, `…/office` | Live | — |
 | Requirements, unified spec, traceability (CSV), extract, unify, conflict resolution | `…/requirements` | Live | — |
-| Final delivery, basic (8.8): badge, reasons, features, limitations, deployment, stack, architecture, gates, downloads | `…/delivery` | Live; ZIP and gate table Gated | `…/exports`, `…/gates` (§2.23, §2.20); other export kinds P9 |
+| Final delivery, basic (8.8): badge, reasons, features, limitations, deployment, stack, architecture, gates, downloads | `…/delivery` | Live, including the gate table (slice 19) and the source ZIP (slice 21) | Other export kinds P9; the README needs the file endpoints |
 | Mode B/C reports, migration jobs, equivalence | — | Missing | 13 §2.8, §2.17, §2.24 |
 | Routing policy editor, versions, simulator (8.9) | `/settings/routing` | Live | — |
 | Organization budget (8.9) | `/settings/budget` | Live | — |

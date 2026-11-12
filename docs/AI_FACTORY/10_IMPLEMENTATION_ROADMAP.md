@@ -718,6 +718,16 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - the web UI's agent panel lists a role's attempts and opens each transcript as plain text.
   - **Evidence:** `tests/integration/test_agent_views.py` runs a scripted attempt and reads the monitor, the attempt, its transcript and its calls as a project viewer; the `system` entry holds the playbook role and prefix hash only; another organization's user gets `404`.
   - **Not in this slice:** `GET …/agent-executions/{id}/playbook` (the rendered playbook text is not stored, only its hash).
+- **Status (2026-11-12), slice 21 of P4, "basic export" (E4.8, 13 §2.23, 09 SC-44):**
+  - **Done:**
+    - migration `0016_export_jobs` (`export_jobs`, tenant table with RLS);
+    - `POST /projects/{id}/exports` queues a `source_zip` of a checkpoint; `GET …/exports`, `GET …/exports/{id}`, `GET …/exports/{id}/download` and the `GET …/export` alias;
+    - the `export_build` worker job reads the checkpoint's tree from the workspace, leaves out secret-bearing files, dependency and build outputs, logs and the platform's internal `.ai-factory/` state, scans the rest with the platform's credential rules, and stores a ZIP with a `SECURITY_REPORT.md`, its size and SHA-256;
+    - a finding fails the job with `export_blocked_secrets` and the paths and rule names, never the values;
+    - the download is an attachment, audit-logged, valid for 24 hours (`410` afterwards);
+    - `export.status_changed` events; the web UI's export list and delivery download use the routes.
+  - **Evidence:** `tests/unit/test_export_rules.py` (path rules, scan, plan, report) and `tests/integration/test_exports.py`, which exports a checkpoint that passed its final gates, checks the ZIP's contents against its recorded SHA-256, the options, the expiry and the audit rows.
+  - **Differences from the plan:** an export is always of a checkpoint; `version_id: null` means the project's current checkpoint and answers `409` when there is none (the plan checkpoints the current head first). The scanner is the platform's own rule set; gitleaks, the exact-match check against the organization's credentials and per-finding overrides come with the full pipeline (P9), so every finding blocks for now. The README and `.env.example` checks are recorded in the scan summary and do not block. Migration `0016` holds `export_jobs` only; `preview_sessions` and `project_env_secrets` arrive with their features.
 
 ---
 

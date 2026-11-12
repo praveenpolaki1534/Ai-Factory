@@ -250,16 +250,8 @@ export interface Version {
   created_at: string;
 }
 
-export interface ExportJob {
-  id: string;
-  kind: string;
-  status: string;
-  size_bytes: number | null;
-  sha256: string | null;
-  download_expires_at: string | null;
-  error: { code?: string; message?: string } | null;
-  created_at: string;
-}
+// Served since P4 slice 21: generated from the backend (`exports.py`).
+export type ExportJob = Schemas["ExportOut"];
 
 // ---------------------------------------------------------------- preview, sandboxes, logs (13 §2.18, §2.19)
 

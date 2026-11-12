@@ -106,7 +106,7 @@ function exportTone(status: string): { tone: Tone; label: string } {
 }
 
 function isDownloadable(job: ExportJobDetail): boolean {
-  if (job.status !== "succeeded" && job.status !== "completed") return false;
+  if (job.status !== "succeeded") return false;
   return !job.download_expires_at || Date.parse(job.download_expires_at) > Date.now();
 }
 
@@ -275,7 +275,7 @@ function ExportRow({ projectId, job }: { projectId: string; job: ExportJobDetail
             >
               <Download aria-hidden="true" className="size-4" /> Download ZIP
             </a>
-          ) : job.status === "succeeded" || job.status === "completed" ? (
+          ) : job.status === "expired" ? (
             <span className="text-xs text-muted-foreground">Link expired; create a new export</span>
           ) : null}
         </span>
@@ -308,10 +308,10 @@ function ExportRow({ projectId, job }: { projectId: string; job: ExportJobDetail
         </div>
       ) : job.status === "failed" ? (
         <p className="text-destructive">
-          {job.error?.message ?? job.error?.detail ?? job.error?.code ?? "The export failed."}
+          {typeof job.error?.message === "string" ? job.error.message : "The export failed."}
         </p>
       ) : null}
-      {job.excluded_paths && job.excluded_paths.length > 0 ? (
+      {job.excluded_paths.length > 0 ? (
         <details className="text-xs text-muted-foreground">
           <summary className="cursor-pointer">
             {job.excluded_paths.length} paths left out of the ZIP

@@ -1,0 +1,427 @@
+"""Export jobs: request, read, and the worker job that builds the ZIP (13 §2.23, 09 SC-44).
+
+An export is always of a checkpoint (``project_versions``): a commit the gates validated, with a
+tag. ``version_id: null`` means the project's current checkpoint; exporting an unvalidated head is
+not offered. The worker reads the commit's tree from the workspace, applies ``rules.plan`` and
+either stores a ZIP (with ``SECURITY_REPORT.md``) or fails the job with the paths that hold
+secrets. Nothing outside the commit is read: no environment secrets, credentials or ledger rows
+(05 §4.8).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import tempfile
+import zipfile
+from dataclasses import asdict, dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+from uuid import UUID
+
+import structlog
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from aifp.core.db import tenant_transaction
+from aifp.core.errors import ProblemCode, conflict, field_error, not_found
+from aifp.core.ids import uuid7
+from aifp.core.objectstore import ObjectStore, project_key
+from aifp.events.service import emit
+from aifp.exports import rules
+from aifp.iam import audit
+from aifp.iam.audit import RequestMeta
+from aifp.iam.policy import ProjectPermission
+from aifp.jobs.queue import Job, enqueue
+from aifp.jobs.worker import Handler, JobContext, PermanentJobError
+from aifp.projects.service import ProjectAccess, require
+from aifp.workspace.service import WorkspaceError, WorkspaceService
+
+log = structlog.get_logger(__name__)
+
+EXPORT_JOB = "export_build"
+DOWNLOAD_TTL = timedelta(hours=24)
+MAX_TOTAL_BYTES = 512 * 1024 * 1024
+SUPPORTED_KINDS = frozenset({"source_zip"})
+_COLUMNS = (
+    "e.id, e.kind, e.status, e.version_id, v.version_no, v.commit_sha, e.options, e.object_key, "
+    "e.size_bytes, e.sha256, e.secret_scan, e.error, e.download_expires_at, e.requested_by, "
+    "e.created_at, e.completed_at"
+)
+_FROM = "FROM export_jobs e JOIN project_versions v ON v.id = e.version_id "
+
+
+@dataclass(frozen=True, slots=True)
+class ExportRow:
+    id: UUID
+    kind: str
+    status: str
+    version_id: UUID
+    version_no: int
+    commit_sha: str
+    options: dict[str, Any]
+    object_key: str | None
+    size_bytes: int | None
+    sha256: bytes | None
+    secret_scan: dict[str, Any] | None
+    error: dict[str, Any] | None
+    download_expires_at: datetime | None
+    requested_by: UUID | None
+    created_at: datetime
+    completed_at: datetime | None
+
+
+def _row(row: Any) -> ExportRow:
+    return ExportRow(
+        id=row.id,
+        kind=row.kind,
+        status=row.status,
+        version_id=row.version_id,
+        version_no=row.version_no,
+        commit_sha=row.commit_sha,
+        options=row.options,
+        object_key=row.object_key,
+        size_bytes=row.size_bytes,
+        sha256=bytes(row.sha256) if row.sha256 is not None else None,
+        secret_scan=row.secret_scan,
+        error=row.error,
+        download_expires_at=row.download_expires_at,
+        requested_by=row.requested_by,
+        created_at=row.created_at,
+        completed_at=row.completed_at,
+    )
+
+
+async def _load(session: AsyncSession, project_id: UUID, export_id: UUID) -> ExportRow | None:
+    row = (
+        await session.execute(
+            text(f"SELECT {_COLUMNS} {_FROM}WHERE e.project_id = :p AND e.id = :id"),
+            {"p": project_id, "id": export_id},
+        )
+    ).one_or_none()
+    return _row(row) if row is not None else None
+
+
+async def get_export(session: AsyncSession, access: ProjectAccess, export_id: UUID) -> ExportRow:
+    require(access, ProjectPermission.VIEW)
+    row = await _load(session, access.project.id, export_id)
+    if row is None:
+        raise not_found()
+    return row
+
+
+async def list_exports(
+    session: AsyncSession, access: ProjectAccess, *, kind: str | None, limit: int
+) -> list[ExportRow]:
+    require(access, ProjectPermission.VIEW)
+    rows = await session.execute(
+        text(
+            f"SELECT {_COLUMNS} {_FROM}WHERE e.project_id = :p "
+            "AND (CAST(:kind AS text) IS NULL OR e.kind = :kind) "
+            "ORDER BY e.created_at DESC, e.id DESC LIMIT :n"
+        ),
+        {"p": access.project.id, "kind": kind, "n": limit},
+    )
+    return [_row(r) for r in rows]
+
+
+async def latest_succeeded(session: AsyncSession, access: ProjectAccess) -> ExportRow:
+    require(access, ProjectPermission.VIEW)
+    row = (
+        await session.execute(
+            text(
+                f"SELECT {_COLUMNS} {_FROM}WHERE e.project_id = :p "
+                "AND e.kind = 'source_zip' AND e.status = 'succeeded' "
+                "ORDER BY e.completed_at DESC, e.id DESC LIMIT 1"
+            ),
+            {"p": access.project.id},
+        )
+    ).one_or_none()
+    if row is None:
+        raise not_found()
+    return _row(row)
+
+
+async def create_export(
+    session: AsyncSession,
+    access: ProjectAccess,
+    *,
+    user_id: UUID,
+    kind: str,
+    version_id: UUID | None,
+    options: rules.Options,
+    meta: RequestMeta,
+) -> tuple[ExportRow, bool]:
+    """Queue an export; returns the job and whether it is new (an identical one in progress is
+    returned instead of a second one)."""
+    require(access, ProjectPermission.EXPORT)
+    if kind not in SUPPORTED_KINDS:
+        raise field_error("kind", "Only source_zip exports are available yet", "unsupported")
+    project = access.project
+    if version_id is None:
+        version_id = await session.scalar(
+            text("SELECT current_version_id FROM projects WHERE id = :p"), {"p": project.id}
+        )
+        if version_id is None:
+            raise conflict(
+                "Nothing to export yet: the project has no validated checkpoint",
+                ProblemCode.INVALID_STATE_TRANSITION,
+            )
+    else:
+        known = await session.scalar(
+            text("SELECT 1 FROM project_versions WHERE project_id = :p AND id = :v"),
+            {"p": project.id, "v": version_id},
+        )
+        if known is None:
+            raise field_error("version_id", "Unknown checkpoint", "unknown_version")
+    wanted = json.dumps(asdict(options), sort_keys=True)
+    active = await session.scalar(
+        text(
+            "SELECT id FROM export_jobs WHERE project_id = :p AND version_id = :v AND kind = :k "
+            "AND status IN ('queued', 'running') AND options = CAST(:o AS jsonb) "
+            "ORDER BY created_at DESC LIMIT 1"
+        ),
+        {"p": project.id, "v": version_id, "k": kind, "o": wanted},
+    )
+    if active is not None:
+        existing = await _load(session, project.id, active)
+        assert existing is not None
+        return existing, False
+    export_id = uuid7()
+    await session.execute(
+        text(
+            "INSERT INTO export_jobs (id, organization_id, project_id, version_id, kind, options, "
+            "requested_by) VALUES (:id, :org, :p, :v, :k, CAST(:o AS jsonb), :u)"
+        ),
+        {
+            "id": export_id,
+            "org": project.organization_id,
+            "p": project.id,
+            "v": version_id,
+            "k": kind,
+            "o": wanted,
+            "u": user_id,
+        },
+    )
+    await enqueue(
+        session,
+        job_type=EXPORT_JOB,
+        payload={"export_id": str(export_id), "project_id": str(project.id)},
+        organization_id=project.organization_id,
+        queue="export",
+        dedupe_key=str(export_id),
+        max_attempts=3,
+    )
+    await _changed(session, project.organization_id, project.id, export_id, kind, None, "queued")
+    await audit.record(
+        session,
+        action="export.create",
+        meta=meta,
+        actor_id=user_id,
+        organization_id=project.organization_id,
+        project_id=project.id,
+        target_type="export_job",
+        target_id=export_id,
+        details={"kind": kind, "version_id": str(version_id)},
+    )
+    created = await _load(session, project.id, export_id)
+    assert created is not None
+    return created, True
+
+
+async def record_download(
+    session: AsyncSession,
+    access: ProjectAccess,
+    export: ExportRow,
+    user_id: UUID,
+    meta: RequestMeta,
+) -> None:
+    await audit.record(
+        session,
+        action="export.download",
+        meta=meta,
+        actor_id=user_id,
+        organization_id=access.project.organization_id,
+        project_id=access.project.id,
+        target_type="export_job",
+        target_id=export.id,
+        details={"kind": export.kind, "sha256": export.sha256.hex() if export.sha256 else None},
+    )
+
+
+async def _changed(
+    session: AsyncSession,
+    org_id: UUID,
+    project_id: UUID,
+    export_id: UUID,
+    kind: str,
+    old: str | None,
+    new: str,
+    size_bytes: int | None = None,
+) -> None:
+    await emit(
+        session,
+        organization_id=org_id,
+        project_id=project_id,
+        type="export.status_changed",
+        data={
+            "export_id": str(export_id),
+            "kind": kind,
+            "from": old,
+            "to": new,
+            "size_bytes": size_bytes,
+        },
+    )
+
+
+# --- the worker job -----------------------------------------------------------------------------
+
+
+def _write_zip(target: Path, files: list[tuple[str, bytes]]) -> tuple[int, bytes]:
+    """Write ``files`` in order with fixed timestamps (the same commit gives the same bytes)."""
+    with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
+        for path, content in files:
+            info = zipfile.ZipInfo(path, date_time=(1980, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o644 << 16
+            archive.writestr(info, content)
+    digest = hashlib.sha256()
+    with target.open("rb") as handle:
+        for block in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(block)
+    return target.stat().st_size, digest.digest()
+
+
+def _summary(plan: rules.Plan) -> dict[str, Any]:
+    excluded = sorted(plan.excluded)
+    names = {p.lower() for p in plan.included}
+    return {
+        "scanner": "aifp-credential-rules",
+        "files_exported": len(plan.included),
+        "findings_count": len(plan.findings),
+        "blocked": plan.blocked,
+        "hard_block": False,
+        # Paths and rule names only; never the matched values.
+        "findings": [
+            {"path": f.path, "rules": list(f.rules)} for f in plan.findings[: rules.MAX_REPORTED]
+        ],
+        "excluded_count": len(excluded),
+        "excluded_paths": excluded[: rules.MAX_REPORTED],
+        "checks": {"readme": "readme.md" in names, "env_example": ".env.example" in names},
+    }
+
+
+async def _finish(
+    ctx: JobContext,
+    org_id: UUID,
+    project_id: UUID,
+    export: ExportRow,
+    *,
+    status: str,
+    secret_scan: dict[str, Any] | None,
+    error: dict[str, Any] | None = None,
+    object_key: str | None = None,
+    size_bytes: int | None = None,
+    sha256: bytes | None = None,
+) -> None:
+    expires = datetime.now(UTC) + DOWNLOAD_TTL if status == "succeeded" else None
+    async with (
+        ctx.app_sessions() as session,
+        tenant_transaction(session, user_id=None, org_id=org_id),
+    ):
+        await session.execute(
+            text(
+                "UPDATE export_jobs SET status = :s, secret_scan = CAST(:scan AS jsonb), "
+                "error = CAST(:err AS jsonb), object_key = :key, size_bytes = :size, "
+                "sha256 = :sha, download_expires_at = :exp, completed_at = now() WHERE id = :id"
+            ),
+            {
+                "s": status,
+                "scan": json.dumps(secret_scan) if secret_scan is not None else None,
+                "err": json.dumps(error) if error is not None else None,
+                "key": object_key,
+                "size": size_bytes,
+                "sha": sha256,
+                "exp": expires,
+                "id": export.id,
+            },
+        )
+        await _changed(
+            session, org_id, project_id, export.id, export.kind, "running", status, size_bytes
+        )
+
+
+async def export_build(job: Job, ctx: JobContext) -> None:
+    if job.organization_id is None:
+        msg = "export_build jobs are organization-scoped"
+        raise PermanentJobError(msg)
+    org_id = job.organization_id
+    export_id = UUID(str(job.payload["export_id"]))
+    project_id = UUID(str(job.payload["project_id"]))
+    workspace: WorkspaceService = ctx.services["workspace"]
+    store: ObjectStore = ctx.services["object_store"]
+
+    async with (
+        ctx.app_sessions() as session,
+        tenant_transaction(session, user_id=None, org_id=org_id),
+    ):
+        export = await _load(session, project_id, export_id)
+        if export is None or export.status not in {"queued", "running"}:
+            return  # deleted with its project, or already finished by an earlier delivery
+        if export.status == "queued":
+            await session.execute(
+                text("UPDATE export_jobs SET status = 'running' WHERE id = :id"), {"id": export_id}
+            )
+            await _changed(session, org_id, project_id, export_id, export.kind, "queued", "running")
+    options = rules.Options(**{k: bool(v) for k, v in export.options.items()})
+
+    try:
+        tree = await workspace.tree(org_id, project_id, export.commit_sha)
+    except WorkspaceError as exc:
+        await _finish(
+            ctx, org_id, project_id, export, status="failed", secret_scan=None,
+            error={"code": "workspace_unavailable", "message": "The checkpoint could not be read"},
+        )  # fmt: skip
+        log.warning("export.workspace_unavailable", export_id=str(export_id), error=str(exc))
+        return
+    candidates = [f for f in tree if rules.exclusion(f.path, options) is None]
+    if sum(f.size for f in candidates) > MAX_TOTAL_BYTES:
+        await _finish(
+            ctx, org_id, project_id, export, status="failed", secret_scan=None,
+            error={"code": "payload_too_large", "message": "The checkpoint is too large to export"},
+        )  # fmt: skip
+        return
+    blobs = await workspace.read_blobs(org_id, project_id, [f.blob for f in candidates])
+    contents = {f.path: blobs[f.blob] for f in candidates if f.blob in blobs}
+    plan = rules.plan([f.path for f in tree], contents, options)
+    summary = _summary(plan)
+    if plan.blocked:
+        await _finish(
+            ctx, org_id, project_id, export, status="failed", secret_scan=summary,
+            error={
+                "code": ProblemCode.EXPORT_BLOCKED_SECRETS.value,
+                "message": "The secret scan found credentials in files that would be exported",
+                "paths": [f.path for f in plan.findings[: rules.MAX_REPORTED]],
+            },
+        )  # fmt: skip
+        log.info("export.blocked", export_id=str(export_id), findings=len(plan.findings))
+        return
+
+    report = rules.security_report(plan, commit=export.commit_sha, version_no=export.version_no)
+    files = [(path, contents[path]) for path in plan.included]
+    files.append(("SECURITY_REPORT.md", report.encode("utf-8")))
+    key = project_key(org_id, project_id, "exports", f"{export_id}.zip")
+    with tempfile.TemporaryDirectory(prefix="aifp-export-") as tmp:
+        archive = Path(tmp) / "export.zip"
+        size, digest = await asyncio.to_thread(_write_zip, archive, files)
+        await store.put_file(key, archive, content_type="application/zip")
+    await _finish(
+        ctx, org_id, project_id, export, status="succeeded", secret_scan=summary,
+        object_key=key, size_bytes=size, sha256=digest,
+    )  # fmt: skip
+    log.info("export.done", export_id=str(export_id), size_bytes=size, files=len(files))
+
+
+HANDLERS: dict[str, Handler] = {EXPORT_JOB: export_build}
