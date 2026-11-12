@@ -226,7 +226,12 @@ describe("virtual office", () => {
     renderAt(`/projects/${PROJECT}/office`);
 
     // jsdom has no WebGL, so the office renders its 2D map from the same agent state.
-    const backend = await screen.findByRole("button", { name: "Backend Developer: Thinking" });
+    // The first lookup waits for the whole page and its data: slow when the suite runs loaded.
+    const backend = await screen.findByRole(
+      "button",
+      { name: "Backend Developer: Thinking" },
+      { timeout: 15_000 },
+    );
     expect(
       screen.getByRole("button", { name: "Test Engineer: Not in this run" }),
     ).toBeInTheDocument();

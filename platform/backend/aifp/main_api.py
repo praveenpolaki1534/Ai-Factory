@@ -26,6 +26,7 @@ from aifp.api.v1 import (
     files,
     inbox,
     invitations,
+    logs,
     orgs,
     projects,
     providers,
@@ -178,6 +179,7 @@ def create_app(
         # Before versions.router: /versions/compare is a literal path.
         v1.include_router(versions.compare_router)
     v1.include_router(versions.router)
+    v1.include_router(logs.router)
     v1.include_router(inbox.router)
     v1.include_router(requirements.router)
     v1.include_router(requirements.views_router)

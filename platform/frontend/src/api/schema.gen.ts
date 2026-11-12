@@ -1184,6 +1184,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/execs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Execs */
+        get: operations["list_execs_api_v1_projects__project_id__execs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/execs/{exec_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Exec */
+        get: operations["get_exec_api_v1_projects__project_id__execs__exec_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/execs/{exec_id}/log": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Exec Log */
+        get: operations["get_exec_log_api_v1_projects__project_id__execs__exec_id__log_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/execute": {
         parameters: {
             query?: never;
@@ -1420,6 +1471,23 @@ export interface paths {
         };
         /** Get Gate */
         get: operations["get_gate_api_v1_projects__project_id__gates__gate_result_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/logs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Logs */
+        get: operations["list_logs_api_v1_projects__project_id__logs_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1689,6 +1757,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/runs/{run_id}/execs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Run Execs */
+        get: operations["list_run_execs_api_v1_projects__project_id__runs__run_id__execs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/runs/{run_id}/pause": {
         parameters: {
             query?: never;
@@ -1749,6 +1834,57 @@ export interface paths {
         };
         /** Run Timeline */
         get: operations["run_timeline_api_v1_projects__project_id__runs__run_id__timeline_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/sandboxes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Sandboxes */
+        get: operations["list_sandboxes_api_v1_projects__project_id__sandboxes_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/sandboxes/{sandbox_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Sandbox */
+        get: operations["get_sandbox_api_v1_projects__project_id__sandboxes__sandbox_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/sandboxes/{sandbox_id}/execs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Sandbox Execs */
+        get: operations["list_sandbox_execs_api_v1_projects__project_id__sandboxes__sandbox_id__execs_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1851,6 +1987,23 @@ export interface paths {
         };
         /** Task Diff */
         get: operations["task_diff_api_v1_projects__project_id__tasks__task_id__diff_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/tasks/{task_id}/execs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Task Execs */
+        get: operations["list_task_execs_api_v1_projects__project_id__tasks__task_id__execs_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -3165,6 +3318,138 @@ export interface components {
             /** Zdr Required */
             zdr_required: boolean;
         };
+        /** ExecDetailOut */
+        ExecDetailOut: {
+            /** Agent Execution Id */
+            agent_execution_id: string | null;
+            /** Argv */
+            argv: string[];
+            /** Cwd */
+            cwd: string;
+            /** Duration Ms */
+            duration_ms: number | null;
+            /** Egress Profile */
+            egress_profile: string | null;
+            /** Ended At */
+            ended_at: string | null;
+            /** Env Keys */
+            env_keys: string[];
+            /** Exit Code */
+            exit_code: number | null;
+            /** Gate Result Ids */
+            gate_result_ids: string[];
+            /** Gate Scope */
+            gate_scope: string | null;
+            /** Gate Type */
+            gate_type: string | null;
+            /** Has Full Log */
+            has_full_log: boolean;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Oom Killed */
+            oom_killed: boolean;
+            /**
+             * Origin
+             * @enum {string}
+             */
+            origin: "agent_tool" | "gate" | "orchestrator" | "preview" | "import" | "terminal";
+            /** Output Truncated */
+            output_truncated: boolean;
+            /** Reports */
+            reports: unknown[];
+            /** Run Id */
+            run_id: string | null;
+            /**
+             * Sandbox Id
+             * Format: uuid
+             */
+            sandbox_id: string;
+            /** Signal */
+            signal: string | null;
+            /**
+             * Started At
+             * Format: date-time
+             */
+            started_at: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "running" | "exited" | "timed_out" | "killed" | "lost";
+            /** Stderr Bytes */
+            stderr_bytes: number | null;
+            /** Stdout Bytes */
+            stdout_bytes: number | null;
+            /** Task Id */
+            task_id: string | null;
+            /** Timed Out */
+            timed_out: boolean;
+            /** Timeout S */
+            timeout_s: number;
+        };
+        /** ExecOut */
+        ExecOut: {
+            /** Agent Execution Id */
+            agent_execution_id: string | null;
+            /** Argv */
+            argv: string[];
+            /** Cwd */
+            cwd: string;
+            /** Duration Ms */
+            duration_ms: number | null;
+            /** Ended At */
+            ended_at: string | null;
+            /** Exit Code */
+            exit_code: number | null;
+            /** Gate Scope */
+            gate_scope: string | null;
+            /** Gate Type */
+            gate_type: string | null;
+            /** Has Full Log */
+            has_full_log: boolean;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Oom Killed */
+            oom_killed: boolean;
+            /**
+             * Origin
+             * @enum {string}
+             */
+            origin: "agent_tool" | "gate" | "orchestrator" | "preview" | "import" | "terminal";
+            /** Output Truncated */
+            output_truncated: boolean;
+            /** Run Id */
+            run_id: string | null;
+            /**
+             * Sandbox Id
+             * Format: uuid
+             */
+            sandbox_id: string;
+            /**
+             * Started At
+             * Format: date-time
+             */
+            started_at: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "running" | "exited" | "timed_out" | "killed" | "lost";
+            /** Stderr Bytes */
+            stderr_bytes: number | null;
+            /** Stdout Bytes */
+            stdout_bytes: number | null;
+            /** Task Id */
+            task_id: string | null;
+            /** Timed Out */
+            timed_out: boolean;
+        };
         /** ExecuteIn */
         ExecuteIn: {
             /** Budget Usd */
@@ -3626,6 +3911,58 @@ export interface components {
             /** Target Ref */
             target_ref: string | null;
         };
+        /** LogLineOut */
+        LogLineOut: {
+            /**
+             * Exec Id
+             * Format: uuid
+             */
+            exec_id: string;
+            /** Gate Type */
+            gate_type: string | null;
+            /**
+             * Origin
+             * @enum {string}
+             */
+            origin: "agent_tool" | "gate" | "orchestrator" | "preview" | "import" | "terminal";
+            /** Role */
+            role: string | null;
+            /** Run Id */
+            run_id: string | null;
+            /**
+             * Sandbox Id
+             * Format: uuid
+             */
+            sandbox_id: string;
+            /** Seq */
+            seq: number;
+            /**
+             * Source
+             * @constant
+             */
+            source: "sandbox";
+            /**
+             * Stream
+             * @constant
+             */
+            stream: "combined";
+            /** Task Id */
+            task_id: string | null;
+            /** Text */
+            text: string;
+            /**
+             * Ts
+             * Format: date-time
+             */
+            ts: string;
+        };
+        /** LogPageOut */
+        LogPageOut: {
+            /** Items */
+            items: components["schemas"]["LogLineOut"][];
+            /** Truncated */
+            truncated: boolean;
+        };
         /** LoginIn */
         LoginIn: {
             /** Email */
@@ -4081,6 +4418,13 @@ export interface components {
             /** Next Cursor */
             next_cursor?: string | null;
         };
+        /** Page[ExecOut] */
+        Page_ExecOut_: {
+            /** Items */
+            items: components["schemas"]["ExecOut"][];
+            /** Next Cursor */
+            next_cursor?: string | null;
+        };
         /** Page[GateOut] */
         Page_GateOut_: {
             /** Items */
@@ -4155,6 +4499,13 @@ export interface components {
         Page_RoutingPolicyVersionOut_: {
             /** Items */
             items: components["schemas"]["RoutingPolicyVersionOut"][];
+            /** Next Cursor */
+            next_cursor?: string | null;
+        };
+        /** Page[SandboxOut] */
+        Page_SandboxOut_: {
+            /** Items */
+            items: components["schemas"]["SandboxOut"][];
             /** Next Cursor */
             next_cursor?: string | null;
         };
@@ -5141,6 +5492,62 @@ export interface components {
              * Format: date-time
              */
             updated_at: string;
+        };
+        /** SandboxOut */
+        SandboxOut: {
+            /** Agent Execution Id */
+            agent_execution_id: string | null;
+            /** Cpu Limit */
+            cpu_limit: number;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Disk Mb */
+            disk_mb: number;
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Image */
+            image: string;
+            /** Image Digest */
+            image_digest: string | null;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "task" | "gate" | "preview" | "analysis" | "import";
+            /** Memory Mb */
+            memory_mb: number;
+            /** Network */
+            network: string;
+            /** Pids Limit */
+            pids_limit: number;
+            /** Ports */
+            ports: unknown[];
+            /** Run Id */
+            run_id: string | null;
+            /** Services */
+            services: unknown[];
+            /** Started At */
+            started_at: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "provisioning" | "ready" | "running" | "stopped" | "failed" | "destroyed";
+            /** Stopped At */
+            stopped_at: string | null;
+            /** Task Id */
+            task_id: string | null;
         };
         /** SearchHitOut */
         SearchHitOut: {
@@ -8822,6 +9229,110 @@ export interface operations {
             };
         };
     };
+    list_execs_api_v1_projects__project_id__execs_get: {
+        parameters: {
+            query?: {
+                run_id?: string | null;
+                task_id?: string | null;
+                agent_execution_id?: string | null;
+                gate_type?: string | null;
+                origin?: ("agent_tool" | "gate" | "orchestrator" | "preview" | "import" | "terminal") | null;
+                status?: ("running" | "exited" | "timed_out" | "killed" | "lost") | null;
+                limit?: number;
+                cursor?: string | null;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_ExecOut_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_exec_api_v1_projects__project_id__execs__exec_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                exec_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExecDetailOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_exec_log_api_v1_projects__project_id__execs__exec_id__log_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                exec_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     start_execute_api_v1_projects__project_id__execute_post: {
         parameters: {
             query?: never;
@@ -9325,6 +9836,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GateDetailOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_logs_api_v1_projects__project_id__logs_get: {
+        parameters: {
+            query?: {
+                run_id?: string | null;
+                task_id?: string | null;
+                source?: ("sandbox" | "agent" | "run") | null;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LogPageOut"];
                 };
             };
             /** @description Validation Error */
@@ -9917,6 +10464,41 @@ export interface operations {
             };
         };
     };
+    list_run_execs_api_v1_projects__project_id__runs__run_id__execs_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                cursor?: string | null;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_ExecOut_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     pause_run_api_v1_projects__project_id__runs__run_id__pause_post: {
         parameters: {
             query?: never;
@@ -10041,6 +10623,108 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Page_TimelineEvent_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_sandboxes_api_v1_projects__project_id__sandboxes_get: {
+        parameters: {
+            query?: {
+                status?: ("provisioning" | "ready" | "running" | "stopped" | "failed" | "destroyed") | null;
+                kind?: ("task" | "gate" | "preview" | "analysis" | "import") | null;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_SandboxOut_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_sandbox_api_v1_projects__project_id__sandboxes__sandbox_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                sandbox_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SandboxOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_sandbox_execs_api_v1_projects__project_id__sandboxes__sandbox_id__execs_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                cursor?: string | null;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+                sandbox_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_ExecOut_"];
                 };
             };
             /** @description Validation Error */
@@ -10249,6 +10933,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TaskDiffOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_task_execs_api_v1_projects__project_id__tasks__task_id__execs_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                cursor?: string | null;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_ExecOut_"];
                 };
             };
             /** @description Validation Error */

@@ -9,6 +9,7 @@
  *   `analysis` → "Build & install", except lines of a testing task → "Tests & gates".
  * - Sandbox lines whose sandbox kind is unknown: testing role → "Tests & gates", else "Build & install".
  */
+import type { LogLine } from "@/api/contract";
 import type { LogEntry } from "@/features/execution/model";
 
 export interface LogRow {
@@ -23,35 +24,21 @@ export interface LogRow {
   taskId: string | null;
   role: string | null;
   service: string | null;
+  /** The gate whose command printed the line (`unit_tests`, `compile`, …), when it was a gate. */
+  gateType: string | null;
 }
 
-/** Item shape of `GET /logs` (13 §2.19); extra fields are optional because the API is still landing. */
-export interface LogLineOut {
-  id?: number;
-  source: string;
-  sandbox_id: string | null;
-  exec_id: string | null;
-  stream: string;
-  seq: number;
-  text: string;
-  ts: string;
-  task_id?: string | null;
-  role?: string | null;
-  service_name?: string | null;
-}
-
-export interface LogPage {
-  items: LogLineOut[];
-  next_after_id?: number | null;
-}
+/** Gates that run tests: their output belongs with "Tests & gates". */
+const TEST_GATES = new Set(["unit_tests", "api_tests", "integration_tests"]);
 
 export function fromEntry(entry: LogEntry): LogRow {
-  return { ...entry, service: null };
+  return { ...entry, service: null, gateType: null };
 }
 
-export function fromLine(line: LogLineOut): LogRow {
+/** A line of `GET /logs` (13 §2.19): the stored output of a command, one item per line. */
+export function fromLine(line: LogLine): LogRow {
   return {
-    key: `api:${String(line.id ?? `${line.exec_id ?? ""}:${line.stream}:${String(line.seq)}`)}`,
+    key: `api:${line.exec_id}:${line.stream}:${String(line.seq)}`,
     ts: line.ts,
     source: line.source,
     sandboxId: line.sandbox_id,
@@ -59,9 +46,10 @@ export function fromLine(line: LogLineOut): LogRow {
     stream: line.stream,
     seq: line.seq,
     text: line.text,
-    taskId: line.task_id ?? null,
-    role: line.role ?? null,
-    service: line.service_name ?? null,
+    taskId: line.task_id,
+    role: line.role,
+    service: null,
+    gateType: line.gate_type,
   };
 }
 
@@ -112,7 +100,11 @@ export function tabsOf(row: LogRow, context: TabContext): string[] {
   const kind = row.sandboxId ? context.sandboxKinds.get(row.sandboxId) : undefined;
   if (kind === "preview") {
     tabs.push(row.service ? serviceTabId(row.service) : "preview");
-  } else if (kind === "gate" || row.role === "testing") {
+  } else if (
+    kind === "gate" ||
+    row.role === "testing" ||
+    (row.gateType !== null && TEST_GATES.has(row.gateType))
+  ) {
     tabs.push("tests");
   } else {
     tabs.push("build");

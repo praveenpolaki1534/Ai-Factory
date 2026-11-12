@@ -2,9 +2,8 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 
 import { canTry, useEndpoint } from "@/api/capabilities";
-import type { Paged, Sandbox } from "@/api/contract";
+import type { LogPage, Paged, Sandbox } from "@/api/contract";
 import { projectPath, request, seg } from "@/api/request";
-import type { LogPage } from "@/features/logs/log-rows";
 import type { TerminalTicket } from "@/features/preview/types";
 
 const BACKFILL_LIMIT = 1000;

@@ -230,24 +230,10 @@ export interface PreviewState {
   sessions: PreviewSession[];
 }
 
-export interface Sandbox {
-  id: string;
-  kind: string;
-  status: string;
-  services?: string[];
-  created_at?: string;
-}
-
-export interface LogLine {
-  id?: number;
-  source: string;
-  sandbox_id: string | null;
-  exec_id: string | null;
-  stream: string;
-  seq: number;
-  text: string;
-  ts: string;
-}
+// Served since P4 slice 39: generated from the backend (`logs.py`).
+export type Sandbox = Schemas["SandboxOut"];
+export type LogLine = Schemas["LogLineOut"];
+export type LogPage = Schemas["LogPageOut"];
 
 // ---------------------------------------------------------------- tests and gates (13 §2.20)
 

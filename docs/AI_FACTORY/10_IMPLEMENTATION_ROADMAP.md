@@ -860,6 +860,14 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
   - **Tests:** an integration test builds a project, starts a test run, and checks that it records a test run and nothing else; a suite that cannot run fails the run with its reason. The page test checks the request body.
   - **Limits:** `ref` is only `head`; the run still creates its run branch and worktree (unchanged, at the main branch's commit); a failed suite reads as a failed run with `mandatory_gate_failed`, there is no separate reason for "the tests failed".
   - **Not in this slice:** end-to-end suites, running one stack's unit tests alone, and `GET /tests/{id}/report`.
+- **Status (2026-11-12), slice 39 of P4, "sandboxes, commands and their output, read-only" (13 §2.19):**
+  - **Done:**
+    - `api/v1/logs.py`: nine read operations over `sandbox_environments` and `sandbox_execs`, which the gates and the agents' `exec` tools have written since P3: the sandboxes, one record per command (with the gate results that cite it), a command's output as text, and `GET /logs` for the log view;
+    - output is redacted again when it is served, and needs `project:view_code`;
+    - UI: the Logs page uses the generated types, and a line's gate type puts test output under "Tests & gates".
+  - **Tests:** an integration test reads the sandbox, the commands, a command's output and the log lines of a task's gates, with filters, pages and a stranger's 404s. A frontend test that timed out when the suite ran loaded got a longer wait for its first lookup.
+  - **Limits, from how output is stored:** per command, combined and as a tail of 4,000 characters unless the command was an agent's `exec` (archived in full). Lines have no timestamp of their own and no stdout/stderr split, and a running command shows nothing until it ends.
+  - **Not in this slice:** live `log.lines` events, stopping a sandbox, the terminal, per-line storage and log retention.
 
 ---
 

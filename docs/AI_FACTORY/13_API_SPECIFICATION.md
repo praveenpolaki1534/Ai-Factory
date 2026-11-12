@@ -889,6 +889,14 @@ The gateway exchanges the token at `/__aifp/auth?t=…` (signed, single-use, bou
 | GET | `/projects/{project_id}/runs/{run_id}/execs` · `/projects/{project_id}/tasks/{task_id}/execs` | proj:viewer | Convenience aliases of `/execs?run_id=` / `?task_id=` |
 | GET | `/projects/{project_id}/logs` | proj:viewer | Unified log view: `?run_id=&task_id=&source=sandbox|agent|run&level=&after_id=&limit=` (live from `log.lines` events, older from archives) |
 
+**Implementation notes (P4 slice 39).**
+
+- **Served:** `GET /sandboxes`, `GET /sandboxes/{sandbox_id}`, `GET /sandboxes/{sandbox_id}/execs`, `GET /execs`, `GET /execs/{exec_id}`, `GET /execs/{exec_id}/log`, `GET /runs/{run_id}/execs`, `GET /tasks/{task_id}/execs` and `GET /logs`. Not served: `GET /sandboxes/{sandbox_id}/logs`, `POST …/stop` and the terminal ticket.
+- **Permissions:** records need `project:view`; output (`/execs/{id}/log`, `/logs`) needs `project:view_code`.
+- **`/execs`:** newest first, `{items, next_cursor}`; filters `run_id`, `task_id`, `agent_execution_id`, `gate_type`, `origin`, `status`. The detail adds `env_keys`, `egress_profile`, `signal`, `timeout_s`, `reports` and `gate_result_ids` (the gate results that cite the command as evidence). `has_full_log` says whether the whole output was archived.
+- **`/execs/{exec_id}/log`:** `text/plain`, redacted, without `stream` or `range`: output is stored combined. It is the archived output (up to 1 MiB) when there is one, otherwise the stored tail of 4,000 characters; the header `X-Log-Complete` says whether that is everything. There is no log retention yet, so no `410`.
+- **`/logs`:** `{items, truncated}`, oldest first, from the stored output of the 200 most recent commands, at most `limit` lines (default 1,000, at most 2,000); filters `run_id`, `task_id`, `source`. Each line has `source: "sandbox"`, `stream: "combined"`, `seq` (its position in the command's output), `ts` (the command's start; lines have no time of their own), `exec_id`, `sandbox_id`, `run_id`, `task_id`, `role`, `origin` and `gate_type`. `source=agent` or `run` returns nothing: those messages are in the transcript (§2.12) and the timeline. `after_id` and `level` are not supported, and `log.lines` events are not emitted.
+
 ### 2.20 Tests and quality gates [P3 basic, P4 complete]
 
 | Method | Path | Role | Description |

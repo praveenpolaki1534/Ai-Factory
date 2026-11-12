@@ -98,7 +98,7 @@ Plus: checked in a real browser against the dev server (light, dark, phone width
 
 ## 3. Baseline on 2026-11-12
 
-The repository's backend publishes 143 operations (P3 built, P4 through slice 38: the three version read operations joined in slice 37, `POST …/tests/run` in slice 38). Rows say "Live" when the repository serves every operation the screen needs; the dev server must run a current build.
+The repository's backend publishes 152 operations (P3 built, P4 through slice 39: the three version read operations joined in slice 37, `POST …/tests/run` in slice 38, the nine sandbox, command and log read operations in slice 39). Rows say "Live" when the repository serves every operation the screen needs; the dev server must run a current build.
 
 Legend: **Live** = works against the current backend · **Gated** = built, waits for the named operations · **Missing** = not built.
 
@@ -120,7 +120,7 @@ Legend: **Live** = works against the current backend · **Gated** = built, waits
 | Architecture and modules | `…/architecture` | Live | — |
 | Version control, export ZIP (8.6, part of 8.8) | `…/versions` | Gated | `GET/POST …/versions`, `/versions/compare`, `/versions/{id}/restore`, `/commits`, `/exports` |
 | Live preview (frames, refresh, fullscreen, new tab) | `…/preview` | Gated | `GET …/preview`, `/preview/start|stop|restart`, `/preview/{id}/url` |
-| Terminal and logs | `…/logs` | Live lines from SSE; backfill and terminal Gated | `GET …/logs`, `…/sandboxes`, `POST …/terminal/ticket`, WebSocket §4 |
+| Terminal and logs | `…/logs` | Backfill and sandboxes live since slice 39 (the stored output of ended commands); live lines need `log.lines` events, which the backend does not emit yet; terminal Gated | `POST …/terminal/ticket`, WebSocket §4, `log.lines` events |
 | Testing center | `…/tests` | Live in the repository since P4 slice 19 (test runs, failed results, gates); Run tests live since slice 38 (unit, API, integration) | None |
 | AI cost dashboard (8.7) | `…/usage`, `/analytics` | Live | — |
 | Approvals inbox and dialogs (FR-UI-10): top-bar inbox, decision inline in the office | top bar, `…/office` | Live | — |
