@@ -147,6 +147,9 @@ Rules:
 - `priority` is 0 to 100; higher runs first.
 - Keep the graph small: 3 to 12 tasks, each a single module or concern, with tests for every
   implementation task.
+- Give every implementation task an honest `estimate.complexity` (`s`, `m` or `l`). The
+  platform adds a code review after each one sized `m` or `l`; do not add review tasks for
+  those yourself.
 - `checkpoints` may be empty; the platform adds the final checkpoint and validates it with
   `compile`, `unit_tests` and `backend_start` unless you give it other gates.
 """
@@ -269,7 +272,7 @@ class Planner:
             answer = result.response.text
             await self._artifact(org, run, answer, round_no)
             try:
-                return validate(json.loads(answer)), [], answer
+                return validate(json.loads(answer), reviews=True), [], answer
             except json.JSONDecodeError as exc:
                 problems = [f"the answer is not valid JSON: {exc.msg} at line {exc.lineno}"]
             except PlanRejectedError as exc:

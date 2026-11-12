@@ -743,6 +743,13 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - the reviewer's playbook states the contract.
   - **Evidence:** `tests/unit/test_review_gate.py` (verdict rules, invalid payloads, the change request) and `tests/integration/test_review_gate.py`: a blocking finding fails the gate and opens a fix task for the file's owner; after the fix the second review records `warn` and the task completes; the results are read back through `GET /gates`.
   - **Not in this slice:** the planner adding review tasks by itself for tasks of medium or higher complexity, the `code_review` gate at the final checkpoint (a review of the whole run's diff), the reviewed diff hash and report artifact as evidence references, and the nightly check of the reviewer against seeded defects (11 §Evals).
+- **Status (2026-11-12), slice 24 of P4, "reviews in every plan, and at checkpoints" (E4.6, 08 §B2):**
+  - **Done:**
+    - plan rule **V9**: the planner's graph gets a `review_code` task after each implementation task (`implement_backend`, `implement_frontend`, `implement_db_migration`) it sized `m` or `l`, unless the plan already reviews that task; the review reads what the task owns and carries its requirements. The planner's rules ask for an honest size and say the platform adds the reviews;
+    - the `code_review` gate at a checkpoint: the run's task reviews, each at its latest verdict. It fails while a review still has blocking findings (and lists them with the review task), warns when any review warns, and does not run when nothing was reviewed.
+  - **Evidence:** `tests/unit/test_orchestrator_core.py` (which tasks get a review; a plan that already reviews one is left alone; plain validation adds nothing) and `tests/integration/test_review_gate.py` (the final gate is `not_run`, then `fail` with the open finding, then `pass` after the fix and the second review).
+  - **Cost:** each added review is one more agent attempt per sized task. Tasks without a size are not reviewed.
+  - **Not in this slice:** `code_review` in the default final gates (a plan or checkpoint has to list it), and one review of the whole run's diff by a reviewer at the final checkpoint.
 
 ---
 

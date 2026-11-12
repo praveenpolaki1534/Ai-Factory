@@ -448,3 +448,48 @@ def test_scheduling_invariants_hold_on_random_graphs(
             if s is T.WAITING and tid not in running:
                 status[tid] = T.READY  # the question was answered
     pytest.fail("the run did not finish within 400 ticks")
+
+
+def test_medium_and_large_implementation_tasks_get_a_review() -> None:
+    raw = graph(
+        task("small", estimate={"complexity": "s"}),
+        task("orders", estimate={"complexity": "m"}, requirements=["REQ-0001"], priority=70),
+        task("billing", estimate={"complexity": "l"}),
+        task("unsized"),
+        task(
+            "docs",
+            role="documentation",
+            task_type="generate_docs",
+            owned_paths=["docs/**"],
+            estimate={"complexity": "l"},
+        ),
+    )
+    assert len(validate(raw).tasks) == 5  # opt-in: plain validation adds nothing
+    plan = validate(raw, reviews=True)
+    added = {t.key: t for t in plan.tasks if t.task_type == "review_code"}
+    assert set(added) == {"review-orders", "review-billing"}
+    review = added["review-orders"]
+    assert (review.role, review.depends_on, review.owned_paths) == ("code_review", ("orders",), ())
+    assert review.read_paths == ("app/orders/**",)
+    assert (review.requirements, review.priority, review.gates) == (("REQ-0001",), 70, ())
+    assert {"from": "orders", "to": "review-orders", "kind": "hard"} in plan.snapshot()["edges"]
+    [final] = plan.checkpoints
+    assert {"review-orders", "review-billing"} <= set(final.after)  # the reviews are leaves
+    assert "V9 added review-orders: orders is sized m" in plan.notes
+
+
+def test_a_plan_that_already_reviews_a_task_is_left_alone() -> None:
+    raw = graph(
+        task("orders", estimate={"complexity": "l"}),
+        task(
+            "check-orders",
+            role="code_review",
+            task_type="review_code",
+            owned_paths=[],
+            depends_on=["orders"],
+            gates=[],
+        ),
+    )
+    plan = validate(raw, reviews=True)
+    assert [t.key for t in plan.tasks] == ["orders", "check-orders"]
+    assert not any(n.startswith("V9") for n in plan.notes)

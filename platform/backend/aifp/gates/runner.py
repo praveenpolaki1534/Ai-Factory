@@ -258,6 +258,8 @@ class GateRunner:
                         outcome = await self._coverage(
                             organization_id, project_id, run_id, commit_sha
                         )
+                    elif gate == "code_review":
+                        outcome = await self._reviews(organization_id, project_id, run_id)
                     else:
                         outcome = await self._one(gate, adapter, front, ref, outcomes, scope)
                 except SandboxUnavailableError as exc:  # infrastructure, not a verdict (08 §B3)
@@ -886,6 +888,47 @@ class GateRunner:
             outcome.reason = "the project has no requirements in scope"
         elif result.status in {"fail", "warn"}:
             outcome.blockers = result.blockers
+        return outcome
+
+    async def _reviews(self, org: UUID, project: UUID, run_id: UUID) -> GateOutcome:
+        """``code_review`` at a checkpoint: the run's reviews, each at its latest verdict. It
+        fails while a review still has blocking findings, and does not run when nothing was
+        reviewed. The verdicts were computed from the reviewers' findings (04 §11.5)."""
+        async with (
+            self.sessions() as session,
+            tenant_transaction(session, user_id=None, org_id=org),
+        ):
+            rows = (
+                await session.execute(
+                    text(
+                        "SELECT DISTINCT ON (g.task_id) g.status, g.result, t.task_key "
+                        "FROM quality_gate_results g JOIN execution_tasks t ON t.id = g.task_id "
+                        "WHERE g.project_id = :p AND g.run_id = :r AND g.gate_type = 'code_review' "
+                        "AND g.scope = 'task' ORDER BY g.task_id, g.created_at DESC, g.id DESC"
+                    ),
+                    {"p": project, "r": run_id},
+                )
+            ).all()
+        if not rows:
+            return GateOutcome("code_review", "not_run", reason="no code review ran in this run")
+        statuses = [r.status for r in rows]
+        status: Status = "fail" if "fail" in statuses else "warn" if "warn" in statuses else "pass"
+        outcome = GateOutcome(
+            "code_review",
+            status,
+            metrics={
+                "reviews": len(rows),
+                "failing": statuses.count("fail"),
+                "with_warnings": statuses.count("warn"),
+                "review_tasks": sorted(r.task_key for r in rows),
+            },
+        )
+        for row in rows:
+            if row.status != "fail":
+                continue
+            for blocker in (row.result.get("blockers") or [])[:10]:
+                if isinstance(blocker, dict):
+                    outcome.blockers.append({**blocker, "review_task": row.task_key})
         return outcome
 
     async def record(

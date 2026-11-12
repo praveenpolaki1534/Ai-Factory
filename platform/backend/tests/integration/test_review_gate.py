@@ -70,7 +70,7 @@ async def review_gates(w: World) -> list[tuple[Any, ...]]:
         w.owner_url,
         "SELECT attempt, status, blocking, scope, cardinality(evidence_exec_ids), "
         "jsonb_array_length(result->'blockers') FROM quality_gate_results "
-        "WHERE gate_type = 'code_review' ORDER BY created_at",
+        "WHERE gate_type = 'code_review' AND scope = 'task' ORDER BY created_at",
     )
     return [tuple(r) for r in rows]
 
@@ -141,3 +141,61 @@ async def test_a_review_without_findings_is_not_a_verdict(world: World) -> None:
         {"t": reviewer.id},
     )
     assert execution[0] == "output_invalid"
+
+
+async def final_review(w: World) -> Any:
+    """The ``code_review`` gate as a final checkpoint runs it."""
+    from aifp.gates.runner import GateRunner
+
+    repo = w.executor.workspace.repo_dir(w.org, w.project)
+    head = await w.executor.workspace.rev_parse(repo, "HEAD")
+    assert head is not None
+    [outcome] = await GateRunner(w.sessions, None).run(
+        organization_id=w.org,
+        project_id=w.project,
+        run_id=w.run_id,
+        task_id=None,
+        gates=["code_review"],
+        workdir=repo,
+        commit_sha=head,
+        scope="final",
+    )
+    return outcome
+
+
+async def test_the_final_review_gate_follows_the_latest_task_reviews(world: World) -> None:  # noqa: F811
+    w = world
+    await plan(w, task("api", owned_paths=["app/api/**"]), REVIEW)
+    w.provider.turns = [
+        [("fs.write_new", {"path": "app/api/routes.py", "content": ROUTES})],
+        [report("Routes.", ["app/api/routes.py"])],
+    ]
+    assert await w.execute("api") is Outcome.REPORTED
+    await w.tick()
+    nothing = await final_review(w)
+    assert (nothing.status, nothing.reason) == ("not_run", "no code review ran in this run")
+
+    w.provider.turns = [review("One defect.", [BLOCKING])]
+    assert await w.execute("review") is Outcome.CHANGE_REQUEST
+    open_ = await final_review(w)
+    assert (open_.status, open_.metrics["failing"]) == ("fail", 1)
+    [blocker] = open_.blockers
+    assert (blocker["id"], blocker["review_task"]) == ("rev-1", "review")
+
+    await w.tick()
+    w.provider.turns = [
+        [patch("app/api/routes.py", ROUTES, "ROUTES = []", "ROUTES = ['jobs']")],
+        [report("Added the jobs route.", ["app/api/routes.py"])],
+    ]
+    assert await w.execute("cr-review-1") is Outcome.REPORTED
+    await w.tick()
+    w.provider.turns = [review("Fixed.", [])]
+    assert await w.execute("review") is Outcome.REPORTED
+    closed = await final_review(w)
+    assert (closed.status, closed.blockers, closed.metrics["reviews"]) == ("pass", [], 1)
+    stored = await owner_sql(
+        w.owner_url,
+        "SELECT status FROM quality_gate_results WHERE gate_type = 'code_review' "
+        "AND scope = 'final' ORDER BY created_at",
+    )
+    assert [s[0] for s in stored] == ["not_run", "fail", "pass"]

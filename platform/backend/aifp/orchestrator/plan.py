@@ -91,6 +91,11 @@ TASK_ROLES: dict[str, tuple[str, ...]] = {
 }
 WEIGHTS = {"s": 1, "m": 2, "l": 4}
 MAX_TASKS = 200
+# V9: implementation tasks the planner sized medium or large get a code review (08 §B2).
+REVIEWED_TASK_TYPES = frozenset(
+    {"implement_backend", "implement_frontend", "implement_db_migration"}
+)
+REVIEWED_COMPLEXITY = frozenset({"m", "l"})
 
 
 class _Estimate(BaseModel):
@@ -213,10 +218,57 @@ def critical_paths(tasks: tuple[PlannedTask, ...], edges: list[Edge]) -> dict[st
     return path
 
 
-def validate(raw: object) -> ValidatedPlan:
+def _with_reviews(graph: TaskGraph, notes: list[str]) -> TaskGraph:
+    """V9: a ``review_code`` task after each implementation task the planner sized ``m`` or
+    ``l``, unless the plan already reviews it. The reviewer reads what the task owns; its
+    findings become the ``code_review`` gate (04 §11.5)."""
+    keys = {t.key for t in graph.tasks}
+    reviewed = {dep for t in graph.tasks if t.task_type == "review_code" for dep in t.depends_on}
+    added: list[PlannedTask] = []
+    for task in graph.tasks:
+        size = task.estimate.complexity if task.estimate else None
+        if task.task_type not in REVIEWED_TASK_TYPES or size not in REVIEWED_COMPLEXITY:
+            continue
+        key = f"review-{task.key}"[:80]
+        if task.key in reviewed or key in keys:
+            continue
+        if len(graph.tasks) + len(added) >= MAX_TASKS:
+            notes.append(f"V9 no review for {task.key}: the plan is at its task limit")
+            continue
+        keys.add(key)
+        added.append(
+            PlannedTask(
+                key=key,
+                role="code_review",
+                task_type="review_code",
+                title=f"Review {task.title}"[:160],
+                spec=(
+                    f"Review the changes of task '{task.key}' ({task.title}) against its "
+                    "requirements and the project's architecture. Read the files it owns and "
+                    "report your findings."
+                ),
+                requirements=task.requirements,
+                owned_paths=(),
+                read_paths=task.owned_paths,
+                depends_on=(task.key,),
+                gates=(),
+                priority=task.priority,
+                estimate=_Estimate(complexity="s"),
+            )
+        )
+        notes.append(f"V9 added {key}: {task.key} is sized {size}")
+    if not added:
+        return graph
+    return graph.model_copy(update={"tasks": (*graph.tasks, *added)})
+
+
+def validate(raw: object, *, reviews: bool = False) -> ValidatedPlan:
+    """Validate a planner's task graph. With ``reviews``, add the V9 review tasks first."""
     graph = _schema(raw)
     problems: list[str] = []
     notes: list[str] = []
+    if reviews:
+        graph = _with_reviews(graph, notes)
     keys = [t.key for t in graph.tasks]
     if not keys:
         problems.append("tasks: the plan has no tasks")
