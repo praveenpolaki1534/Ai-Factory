@@ -161,6 +161,14 @@ async def _read_everything(w: World, users: Users) -> None:
     status = (await viewer.get(f"{files}/status", params=run)).json()
     assert (status["base_ref"], status["base_commit_sha"]) == (None, None)  # no checkpoint yet
     assert {"path": "app/api.py", "status": "added"} in status["items"]
+    # ``empty`` compares with nothing, for a project with no earlier checkpoint.
+    whole = (await viewer.get(f"{files}/diff", params={"from": "empty", "to": "run:1"})).json()
+    assert whole["from"]["ref"] == "empty"
+    assert {f["path"]: f["status"] for f in whole["files"]}["app/api.py"] == "added"
+    from_nothing = (await viewer.get(f"{files}/status", params={**run, "base": "empty"})).json()
+    assert from_nothing["base_ref"] == "empty"
+    assert {"path": "app/api.py", "status": "added"} in from_nothing["items"]
+    assert (await viewer.get(files, params={"ref": "empty"})).status_code == 404
     since = (await viewer.get(f"{files}/status", params={**run, "base": first})).json()
     assert since["base_commit_sha"] == first
     assert {"path": "app/api.py", "status": "added"} in since["items"]

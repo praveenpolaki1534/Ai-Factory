@@ -200,11 +200,9 @@ export interface Diff {
   truncated: boolean;
 }
 
-export interface SearchHit {
-  path: string;
-  line?: number;
-  preview?: string;
-}
+export type SearchHit = Schemas["SearchHitOut"];
+export type FileSearch = Schemas["SearchOut"];
+export type FileStatus = Schemas["FileStatusOut"];
 
 export type Commit = Schemas["CommitOut"];
 

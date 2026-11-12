@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { describe, expect, it, vi } from "vitest";
@@ -90,6 +90,55 @@ describe("spec-only workspace pages", () => {
     renderPage("files", <FilesPage />);
     expect(await screen.findByText("README.md")).toBeInTheDocument();
     expect(screen.getByText("backend")).toBeInTheDocument();
+  });
+
+  it("files: without an earlier checkpoint, changes are compared with nothing", async () => {
+    const requests = stubApi({
+      ...catalogRoute([
+        "GET /api/v1/projects/{project_id}/files",
+        "GET /api/v1/projects/{project_id}/files/status",
+        "GET /api/v1/projects/{project_id}/files/diff",
+      ]),
+      [`GET ${BASE}`]: { status: 200, body: PROJECT_BODY },
+      [`GET ${BASE}/runs`]: { status: 200, body: { items: [] } },
+      [`GET ${BASE}/files`]: {
+        status: 200,
+        body: { ref: "head", commit_sha: "4be1", path: "", entries: [], truncated: false },
+      },
+      [`GET ${BASE}/files/status`]: {
+        status: 200,
+        body: {
+          ref: "head",
+          commit_sha: "4be1",
+          base_ref: null,
+          base_commit_sha: null,
+          items: [{ path: "app/main.py", status: "added" }],
+          truncated: false,
+        },
+      },
+      [`GET ${BASE}/files/diff`]: {
+        status: 200,
+        body: {
+          from: { ref: "empty", commit_sha: "4b82" },
+          to: { ref: "head", commit_sha: "4be1" },
+          format: "structured",
+          stats: { files_changed: 1, insertions: 1, deletions: 0 },
+          files: [],
+          patch: null,
+          truncated: false,
+        },
+      },
+    });
+    renderPage("files", <FilesPage />);
+    fireEvent.click(await screen.findByRole("tab", { name: /Changes/ }));
+    expect(
+      await screen.findByText("1 file; no earlier checkpoint to compare with"),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "View all" }));
+    await screen.findByText("No differences between these refs.");
+    const diff = requests.find((r) => r.path === `${BASE}/files/diff`);
+    // `baseline` exists only for imported projects: a built project is compared with nothing.
+    expect(new URLSearchParams(diff?.search).get("from")).toBe("empty");
   });
 });
 

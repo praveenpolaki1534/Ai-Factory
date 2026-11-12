@@ -2,10 +2,9 @@
 import { queryOptions, useQuery } from "@tanstack/react-query";
 
 import type { Operation } from "@/api/capabilities";
-import type { Diff, FileContent, FileTree } from "@/api/contract";
+import type { Diff, FileContent, FileSearch, FileStatus, FileTree } from "@/api/contract";
 import { buildPath, projectPath, request } from "@/api/request";
 import { canRequest, type Served } from "@/features/files/served";
-import { parseFileStatus, parseSearch } from "@/features/files/types";
 
 export const FILE_OPS = {
   tree: "GET /api/v1/projects/{project_id}/files",
@@ -70,16 +69,17 @@ export function useFileSearch(
 ) {
   return useQuery({
     queryKey: fileKeys.search(projectId, ref, q, mode),
-    queryFn: async ({ signal }) =>
-      parseSearch(
-        await request<unknown>("GET", projectPath(projectId, "/files/search"), {
-          query: { q, mode, ref, limit: 200 },
-          signal,
-        }),
-      ),
+    queryFn: ({ signal }) =>
+      request<FileSearch>("GET", projectPath(projectId, "/files/search"), {
+        query: { q, mode, ref, limit: 200 },
+        signal,
+      }),
     enabled: canRequest(served) && q.trim().length >= 2,
   });
 }
+
+/** The ref that stands for "no files at all": only what a diff or status is compared with. */
+export const EMPTY_REF = "empty";
 
 export interface DiffRequest {
   from: string;
@@ -108,13 +108,11 @@ export function useFileDiff(projectId: string, diff: DiffRequest | null, served:
 export function useFileStatus(projectId: string, ref: string, served: Served) {
   return useQuery({
     queryKey: fileKeys.status(projectId, ref),
-    queryFn: async ({ signal }) =>
-      parseFileStatus(
-        await request<unknown>("GET", projectPath(projectId, "/files/status"), {
-          query: { ref },
-          signal,
-        }),
-      ),
+    queryFn: ({ signal }) =>
+      request<FileStatus>("GET", projectPath(projectId, "/files/status"), {
+        query: { ref },
+        signal,
+      }),
     enabled: canRequest(served),
     staleTime: 15_000,
   });

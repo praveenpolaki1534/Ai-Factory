@@ -836,6 +836,13 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
   - **Tests:** with one ordinary slot held by a long job, a second long job queued and a 30-second poll interval, an express job enqueued with a notification finishes within 5 seconds.
   - **This lifts** the first limit of slice 34 (waiting for the poll and for a free slot). The 8 MiB limit of `/files/raw` stays.
   - **Not measured:** the latency of a routed read on a deployed stack.
+- **Status (2026-11-12), slice 36 of P4, "the `empty` ref and the Files page on the served shapes" (13 §2.15, FR-UI-05):**
+  - **Problem found:** for a project built from a prompt with no earlier checkpoint, `/files/status` returns `base_ref: null` (compared with nothing). The Files page labelled that "changed since baseline" and opened its diffs from `baseline`, a tag only imported projects have, so the diff was `404`.
+  - **Done:**
+    - API: the ref `empty` for `from` of `/files/diff` and `base` of `/files/status`, in both deployments;
+    - UI: the Changes panel says "no earlier checkpoint to compare with" and diffs against `empty`; the compare picker offers "nothing (all files)"; search and status use the generated types and the hand parsers are removed.
+  - **Tests:** the file-endpoint integration test covers `empty`; a page test checks the label and that the diff request carries `from=empty`.
+  - **Not verified in a browser:** the running stack on port 8000 predates these endpoints (it needs migrations 0016 to 0018 and a restart).
 
 ---
 

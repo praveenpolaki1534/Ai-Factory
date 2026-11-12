@@ -15,6 +15,7 @@ import { FileTree, MarkDot } from "@/features/files/FileTree";
 import { baseName, languageFor } from "@/features/files/paths";
 import {
   type DiffRequest,
+  EMPTY_REF,
   FILE_OPS,
   rawFileUrl,
   type SearchMode,
@@ -360,15 +361,19 @@ function RefOptions({
   versions,
   current,
   exclude,
+  withEmpty = false,
 }: {
   runs: { run_no: number; kind: string }[];
   versions: { version_no: number; label: string | null }[];
   current: string;
   exclude?: string;
+  /** Offer "nothing" as what to compare with (every file is then an addition). */
+  withEmpty?: boolean;
 }) {
   const options: { value: string; label: string }[] = [
     { value: "head", label: "head (main)" },
     { value: "baseline", label: "baseline" },
+    ...(withEmpty ? [{ value: EMPTY_REF, label: "nothing (all files)" }] : []),
     ...versions.map((v) => ({
       value: `v${String(v.version_no)}`,
       label: `v${String(v.version_no)}${v.label ? ` ${v.label}` : ""}`,
@@ -464,6 +469,7 @@ function FileView({
                   versions={versions.query.data ?? []}
                   current={compareFrom}
                   exclude={gitRef}
+                  withEmpty
                 />
               </select>
               <button
@@ -815,13 +821,21 @@ function ChangesPanel({
       </div>
     );
   }
-  const base = status.data.baseRef ?? "baseline";
+  // Without an earlier checkpoint the API compares with nothing: every file is an addition.
+  const base = status.data.base_ref ?? EMPTY_REF;
   return (
     <div className="ide-scroll min-h-0 flex-1 overflow-y-auto">
       <div className="flex items-center gap-2 px-3 py-2 text-xs text-ide-muted">
-        <span>
-          {status.data.items.length} changed since <span className="font-mono">{base}</span>
-        </span>
+        {status.data.base_ref ? (
+          <span>
+            {status.data.items.length} changed since <span className="font-mono">{base}</span>
+          </span>
+        ) : (
+          <span>
+            {status.data.items.length} {status.data.items.length === 1 ? "file" : "files"}; no
+            earlier checkpoint to compare with
+          </span>
+        )}
         {status.data.items.length > 0 && diffServed !== "missing" ? (
           <button
             type="button"
@@ -864,11 +878,6 @@ function ChangesPanel({
                     <span className="sr-only"> {item.status}</span>
                   </span>
                   <span className="min-w-0 flex-1 truncate">{item.path}</span>
-                  {item.additions !== null ? (
-                    <span className="tabular text-[11px] text-ide-muted">
-                      +{item.additions} −{item.deletions ?? 0}
-                    </span>
-                  ) : null}
                 </button>
               </li>
             );

@@ -78,7 +78,9 @@ async def read(
             ]
             return {"commit": commit, "items": items}, None
         base: str | None = None
-        if params.get("base_target") is not None:
+        if params.get("base_target") == reader.EMPTY_TREE:
+            base = reader.EMPTY_TREE  # compared with nothing: every file is an addition
+        elif params.get("base_target") is not None:
             base = await _commit(workspace, org, project, params["base_target"])
         if op == "diff":
             if base is None:

@@ -2,7 +2,9 @@
 
 **Ref grammar** (``ref``, default ``head``): ``head`` (the project's main branch), ``baseline``,
 ``v<version_no>`` (a checkpoint), ``run:<run_no>`` (a run branch head) or a 40-hex commit SHA.
-An unknown ref, or a project with no repository yet, is ``404``.
+An unknown ref, or a project with no repository yet, is ``404``. ``empty`` (no files at all)
+is accepted only as what a diff or a status is compared with: ``from`` of ``/files/diff`` and
+``base`` of ``/files/status``.
 
 - ``GET /files``: the tree under ``path``, ``depth`` levels deep (≤ 5, ≤ 5,000 entries).
 - ``GET /files/content``: a text file up to 2 MiB (``truncated`` beyond; binary files have
@@ -204,6 +206,9 @@ async def _open(
                 targets.append("refs/heads/main")
             elif ref == "baseline":
                 targets.append("refs/tags/aif/baseline")
+            elif ref == "empty":
+                # Only a base: as the thing to read it is not a commit, and the read is 404.
+                targets.append(reader.EMPTY_TREE)
             elif run:
                 targets.append(f"refs/heads/aif/run/{int(run.group(1))}")
             elif reader.is_sha(ref):

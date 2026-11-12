@@ -323,6 +323,7 @@ Differences between 13 and what the backend emits or serves. The reducer already
 | D13 | Document `injection_scan` | Example `{verdict: "warnings", findings_count}` | `{verdict: "clean" \| "warning" \| "critical", critical_chunks, warning_chunks, redactions, patterns_sha256, scanned_at}`; the current quarantined count (`quarantined_chunks`) is not on the Document resource | Reads both spellings; the list shows the count at scan time and links to the review page for the live state | Update 13's example; add `quarantined_chunks` to Document |
 | D14 | Event catalogue | §3.3 lacks it (only §2.7 notes) | `document.chunk_released` (`document_id`, `chunk_id`, `ordinal`, `quarantined_chunks`) | Handled (timeline, document refresh) | Add to 13 §3.3 |
 | D15 | Run `summary.tasks` | Counts by status | `{total, by_status}` (`tick.py`) | Typed as the backend sends it | Document in 13 §2.9 |
+| D16 | File status and search bodies | Prose only | `FileStatusOut`, `SearchOut` (`api/v1/files.py`) | Generated types; the tolerant parsers in `features/files/types.ts` are removed. A null `base_ref` is shown as "no earlier checkpoint" and diffed against `empty` | None |
 
 ---
 
