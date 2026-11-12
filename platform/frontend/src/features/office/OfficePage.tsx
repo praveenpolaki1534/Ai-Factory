@@ -8,6 +8,7 @@ import { ExecutionControls } from "@/app/shell/ExecutionControls";
 import { WaitingOnBackend } from "@/components/EndpointGate";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { AgentPanel } from "@/features/agents/AgentPanel";
+import { InboxInline } from "@/features/inbox/Inbox";
 import { AgentRoster } from "@/features/agents/AgentRoster";
 import { usePlan } from "@/features/execution/queries";
 import { useExecution } from "@/features/execution/store";
@@ -164,7 +165,12 @@ function OfficeNotice({ projectId }: { projectId: string }) {
       </p>
     );
   }
-  if (run) return null;
+  if (run) {
+    // A run waiting on a person shows the decision right where its robots stand still.
+    return project.data ? (
+      <InboxInline projectId={projectId} myRole={project.data.my_role} />
+    ) : null;
+  }
   return (
     <div>
       <div className="space-y-3 rounded-lg border border-border bg-card/95 p-5 text-sm shadow-lg backdrop-blur">

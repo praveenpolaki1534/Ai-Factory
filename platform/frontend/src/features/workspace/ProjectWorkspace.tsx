@@ -11,7 +11,15 @@ import { NavLink, Outlet, useMatch, useParams } from "react-router";
 
 import { type ProjectView, projectUrl } from "@/app/shell/current-project";
 import { StatusBadge, type Tone } from "@/components/status";
-import { useExecution, type StreamState } from "@/features/execution/store";
+import {
+  activeRun,
+  executionActions,
+  useExecution,
+  useExecutionStore,
+  type StreamState,
+} from "@/features/execution/store";
+import { runStatusTone } from "@/features/projects/project-status";
+import { formatDateTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 const SWITCHER: { view: ProjectView; label: string; icon: LucideIcon }[] = [
@@ -32,6 +40,7 @@ export function ProjectWorkspace() {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <WorkspaceStrip />
+      <ViewingRunBanner />
       <div className="flex min-h-0 flex-1 flex-col">
         <Outlet />
       </div>
@@ -95,6 +104,37 @@ function WorkspaceStrip() {
         ))}
       </nav>
       <ConnectionBadge />
+    </div>
+  );
+}
+
+/** Shown while an earlier run is being looked at instead of the current one. */
+function ViewingRunBanner() {
+  const store = useExecutionStore();
+  const viewRunId = useExecution((s) => s.viewRunId);
+  const run = useExecution((s) => s.run);
+  const current = useExecution(activeRun);
+  if (!store || viewRunId === null || run?.id !== viewRunId) return null;
+  return (
+    <div
+      role="status"
+      className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-warning-fill/40 bg-warning-fill/10 px-3 py-1.5 text-sm md:px-4"
+    >
+      <span>
+        You are looking at run #{run.run_no}, {runStatusTone(run.status).label.toLowerCase()}
+        {run.completed_at ? ` on ${formatDateTime(run.completed_at)}` : ""}. Its events are replayed
+        from history.
+        {current && current.id !== run.id ? ` Run #${String(current.run_no)} is going on now.` : ""}
+      </span>
+      <button
+        type="button"
+        className="font-medium text-accent hover:underline"
+        onClick={() => {
+          executionActions.viewRun(store, null);
+        }}
+      >
+        Back to the current run
+      </button>
     </div>
   );
 }

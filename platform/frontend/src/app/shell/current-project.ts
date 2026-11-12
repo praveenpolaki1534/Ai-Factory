@@ -8,12 +8,14 @@ export const PROJECT_VIEWS = [
   "agents",
   "files",
   "architecture",
+  "requirements",
   "tasks",
   "preview",
   "logs",
   "tests",
   "usage",
   "versions",
+  "delivery",
 ] as const;
 
 export type ProjectView = (typeof PROJECT_VIEWS)[number];

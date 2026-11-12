@@ -171,7 +171,13 @@ function useInvalidateExecution(projectId: string) {
     ]);
 }
 
+/** What to start: the whole build, only the plan, or only the requirements analysis (13 §2.9). */
+export type StartMode = "build" | "plan" | "analyze";
+
 export interface StartOptions {
+  mode?: StartMode;
+  /** Build from this completed plan run instead of planning again. */
+  planRunId?: string | null;
   prompt?: string | null;
   documentIds?: string[] | null;
   maxParallelTasks?: number;
@@ -183,14 +189,29 @@ export interface StartOptions {
 export function useStartRun(projectId: string) {
   const invalidate = useInvalidateExecution(projectId);
   const available = useEndpoint("POST /api/v1/projects/{project_id}/execute");
+  const plan = useEndpoint("POST /api/v1/projects/{project_id}/plan");
+  const analyze = useEndpoint("POST /api/v1/projects/{project_id}/analyze");
   return {
     available,
+    /** Whether the separate plan and analyze starts are served. */
+    stages: { plan: canTry(plan), analyze: canTry(analyze) },
     mutation: useMutation({
-      mutationFn: (options: StartOptions) =>
-        request<Run>("POST", projectPath(projectId, "/execute"), {
+      mutationFn: (options: StartOptions) => {
+        const mode = options.mode ?? "build";
+        if (mode !== "build") {
+          return request<Run>(
+            "POST",
+            projectPath(projectId, mode === "plan" ? "/plan" : "/analyze"),
+            {
+              idempotencyKey: newIdempotencyKey(),
+              body: { prompt: options.prompt ?? null, document_ids: options.documentIds ?? null },
+            },
+          );
+        }
+        return request<Run>("POST", projectPath(projectId, "/execute"), {
           idempotencyKey: newIdempotencyKey(),
           body: {
-            plan_run_id: null,
+            plan_run_id: options.planRunId ?? null,
             prompt: options.prompt ?? null,
             document_ids: options.documentIds ?? null,
             options: {
@@ -199,7 +220,8 @@ export function useStartRun(projectId: string) {
             },
             budget_usd: options.budgetUsd ?? null,
           },
-        }),
+        });
+      },
       onSettled: invalidate,
     }),
   };
@@ -266,4 +288,25 @@ export function useRetryTask(projectId: string) {
 /** Editors and maintainers control runs (13 §2.10); viewers only watch. */
 export function canControlRuns(role: string | null | undefined): boolean {
   return role === "editor" || role === "maintainer";
+}
+
+export interface ReadyPlan {
+  runId: string;
+  runNo: number;
+  tasks: number | null;
+}
+
+/**
+ * The newest completed plan that no later build has used: Start can build from it without
+ * planning again (`plan_run_id`).
+ */
+export function readyPlan(runs: readonly Run[]): ReadyPlan | null {
+  // Newest first, as GET /runs returns them.
+  for (const run of runs) {
+    if (run.kind === "build") return null;
+    if (run.kind === "plan" && run.status === "completed" && run.plan_version > 0) {
+      return { runId: run.id, runNo: run.run_no, tasks: run.summary.tasks?.total ?? null };
+    }
+  }
+  return null;
 }

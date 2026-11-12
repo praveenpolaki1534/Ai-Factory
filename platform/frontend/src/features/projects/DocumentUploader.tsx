@@ -40,7 +40,7 @@ export function DropZone({
       }}
       onDrop={drop}
       className={cn(
-        "flex cursor-pointer flex-col items-center gap-2 rounded-lg border border-dashed border-border px-4 py-8 text-center text-sm transition-colors focus-within:ring-2 focus-within:ring-ring",
+        "relative flex cursor-pointer flex-col items-center gap-2 rounded-lg border border-dashed border-border px-4 py-8 text-center text-sm transition-colors focus-within:ring-2 focus-within:ring-ring",
         over && "border-ring bg-muted",
         disabled && "cursor-not-allowed opacity-50",
       )}

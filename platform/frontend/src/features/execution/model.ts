@@ -194,7 +194,28 @@ export interface ExecutionState {
   lastEventId: string | null;
   /** Set when an event referenced data the client does not have yet; the feed refetches REST. */
   needsRefetch: boolean;
+  /**
+   * Bumped when an event changes data that a REST view shows (requirements, approvals and
+   * questions, documents, architecture). Views refetch when their counter moves.
+   */
+  revisions: Revisions;
 }
+
+export interface Revisions {
+  requirements: number;
+  inbox: number;
+  documents: number;
+  architecture: number;
+  budget: number;
+}
+
+export const NO_REVISIONS: Revisions = {
+  requirements: 0,
+  inbox: 0,
+  documents: 0,
+  architecture: 0,
+  budget: 0,
+};
 
 export const LIMITS = {
   timeline: 2000,

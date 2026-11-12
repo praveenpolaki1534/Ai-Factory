@@ -144,3 +144,71 @@ describe("token and cost analytics", () => {
     expect((await screen.findAllByText("$0.412")).length).toBeGreaterThan(0);
   });
 });
+
+describe("architecture page with the served shapes", () => {
+  it("renders the current document and the module map by module_key", async () => {
+    stubApi({
+      ...catalogRoute([
+        "GET /api/v1/projects/{project_id}/architecture",
+        "GET /api/v1/projects/{project_id}/modules",
+      ]),
+      [`GET ${BASE}`]: { status: 200, body: PROJECT_BODY },
+      [`GET ${BASE}/architecture`]: {
+        status: 200,
+        body: {
+          id: "a1",
+          version: 2,
+          status: "approved",
+          summary: "A modular monolith with a React client.",
+          markdown: "# Architecture\n\n## Components\n\nThe API serves the client.\n",
+          components: [],
+          decisions: [],
+          data_model: {},
+          stack: {},
+          approved_at: "2026-11-12T10:00:00.000Z",
+          created_at: "2026-11-12T09:00:00.000Z",
+        },
+      },
+      [`GET ${BASE}/modules`]: {
+        status: 200,
+        body: {
+          items: [
+            {
+              id: "m1",
+              module_key: "orders",
+              name: "Orders",
+              kind: "backend",
+              owner_role: "architect",
+              paths: ["app/orders/"],
+              depends_on: [],
+              requirements: [],
+              description: null,
+              status: "planned",
+            },
+            {
+              id: "m2",
+              module_key: "billing",
+              name: "Billing",
+              kind: "backend",
+              owner_role: null,
+              paths: [],
+              depends_on: [],
+              requirements: [],
+              description: null,
+              status: "in_progress",
+            },
+          ],
+        },
+      },
+    });
+    renderPage("architecture", <ArchitecturePage />);
+    expect(
+      await screen.findByRole("article", { name: "Architecture version 2" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("A modular monolith with a React client.")).toBeInTheDocument();
+    expect(await screen.findByText("orders")).toBeInTheDocument();
+    expect(screen.getByText("billing")).toBeInTheDocument();
+    expect(screen.getByText("Unassigned")).toBeInTheDocument();
+    expect(screen.getByText("In progress")).toBeInTheDocument();
+  });
+});

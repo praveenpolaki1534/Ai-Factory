@@ -1,6 +1,6 @@
 # 16 — Frontend Parallel Development Plan
 
-> **Status:** Working plan · **Owner:** Frontend lead · **Last updated:** 2026-11-05
+> **Status:** Working plan · **Owner:** Frontend lead · **Last updated:** 2026-11-10
 > How the web UI is built alongside the backend for every phase of [10_IMPLEMENTATION_ROADMAP.md](10_IMPLEMENTATION_ROADMAP.md), without mocks. Screen requirements come from [02 §8](02_PRODUCT_REQUIREMENTS.md#8-ui-requirements); every endpoint and event comes from [13](13_API_SPECIFICATION.md).
 
 ---
@@ -54,6 +54,7 @@ The backend and the frontend are built at the same time, often by separate sessi
 - Pages that need live execution state use `StaticExecutionProvider` with `executionActions.apply(store, envelopes)` and spec-shaped envelopes.
 - jsdom has no WebGL and no `matchMedia`: the office renders its 2D map, and layout tests stub `window.matchMedia`.
 - On a loaded Windows machine run `npx vitest run --maxWorkers=2`.
+- Run Vitest from a working directory with an upper-case drive letter (`C:...`). From `c:...` Vite loads Vitest twice and every file fails with "Vitest failed to find the current suite".
 
 ---
 
@@ -95,7 +96,9 @@ Plus: checked in a real browser against the dev server (light, dark, phone width
 
 ---
 
-## 3. Baseline on 2026-11-05
+## 3. Baseline on 2026-11-12
+
+The repository's backend publishes 119 operations (P3 built, P4 through slice 19). Rows say "Live" when the repository serves every operation the screen needs; the dev server must run a current build.
 
 Legend: **Live** = works against the current backend · **Gated** = built, waits for the named operations · **Missing** = not built.
 
@@ -103,26 +106,32 @@ Legend: **Live** = works against the current backend · **Gated** = built, waits
 |---|---|---|---|
 | Shell: nav rail, top bar, theme, notifications | all | Live | — |
 | Sign in, sign up, reset, verify, invite, members, providers, models, tokens | `/login` … `/settings/*` | Live | — |
-| Overview dashboard (8.1) | `/` | Live counts; rest Gated | `GET /orgs/{org_id}/dashboard`, `GET /orgs/{org_id}/usage` on the dev server |
-| New project workspace, three modes (8.2) | `/projects/new` | Live create + upload; starts Gated | `POST …/execute`, `…/repository`, `…/repository/upload`, `…/modernize`, `…/migrate` |
-| Project overview (documents, budget, usage) | `/projects/:id` | Live | — |
-| Virtual office, timeline, stages, agent inspector (8.3, 8.4) | `…/office` | Gated (repo has the endpoints) | dev server with `runs.py`; `agent.*` and `llm.usage` events; `GET …/agents`, `…/agent-executions` |
-| Run controls Start / Pause / Resume / Stop | top bar | Pause/Resume/Stop in repo; Start Gated | `POST …/execute` |
-| Agent workforce | `…/agents` | Gated | as office |
-| Task manager: stages, table, DAG, retry | `…/tasks` | Gated (repo has the endpoints) | dev server restart |
+| Your account: name, password change, signed-in sessions | `/settings/account` | Live | — |
+| Overview dashboard (8.1) | `/` | Live counts and AI spend; run and quality KPIs Gated | `GET /orgs/{org_id}/dashboard` |
+| New project workspace, three modes (8.2) | `/projects/new` | Build mode Live end to end (create, upload, `POST …/execute`); Modernize/Migrate starts Gated | `…/repository`, `…/repository/upload`, `…/modernize`, `…/migrate` |
+| Project overview: documents with ingestion state and scan flag, budget, usage, people, recent activity | `/projects/:id` | Live | — |
+| Document review: chunks, injection-scan findings, quarantine release, reprocess | `/projects/:id/documents/:documentId` | Live | — |
+| Run selector and run history; budget meter (8.3) | top bar | Live (earlier runs replay their stored timeline) | — |
+| Virtual office, timeline, stages, agent inspector (8.3, 8.4) | `…/office` | Live (runs, tasks, plan, SSE); attempt history Gated | `agent.*` and `llm.usage` events; `GET …/agents`, `…/agent-executions` |
+| Run controls Start / Pause / Resume / Stop; Start offers build, plan only, analyze only, build from a finished plan, and a per-run spending cap | top bar | Live | — |
+| Agent workforce | `…/agents` | Live (derived from tasks and events) | as office |
+| Task manager: stages, table, DAG, retry, diff, artifacts, skip | `…/tasks` | Live | — |
 | File explorer, Monaco, diff, search (8.5) | `…/files` | Gated | `GET …/files`, `/files/content`, `/files/diff`, `/files/search`, `/files/status` |
-| Architecture and modules | `…/architecture` | Gated | `GET …/architecture`, `/architecture/versions`, `/modules` |
+| Architecture and modules | `…/architecture` | Live | — |
 | Version control, export ZIP (8.6, part of 8.8) | `…/versions` | Gated | `GET/POST …/versions`, `/versions/compare`, `/versions/{id}/restore`, `/commits`, `/exports` |
 | Live preview (frames, refresh, fullscreen, new tab) | `…/preview` | Gated | `GET …/preview`, `/preview/start|stop|restart`, `/preview/{id}/url` |
 | Terminal and logs | `…/logs` | Live lines from SSE; backfill and terminal Gated | `GET …/logs`, `…/sandboxes`, `POST …/terminal/ticket`, WebSocket §4 |
-| Testing center | `…/tests` | Gated | `GET …/tests`, `/tests/{id}/results`, `/gates`, `POST …/tests/run` |
-| AI cost dashboard (8.7) | `…/usage`, `/analytics` | Gated on the dev server | `GET …/cost`, `…/usage`, `/orgs/{id}/usage`, `/orgs/{id}/budget` |
-| Approvals inbox and dialogs (FR-UI-10) | — | Missing | 13 §2.13 |
-| Human questions | — | Missing | 13 §2.13 |
-| Requirements, spec, traceability | — | Missing | 13 §2.14 |
-| Final delivery (8.8) | — | Missing (exports only) | 13 §2.23, gate results |
+| Testing center | `…/tests` | Live in the repository since P4 slice 19 (test runs, failed results, gates); Run tests Gated | `POST …/tests/run` |
+| AI cost dashboard (8.7) | `…/usage`, `/analytics` | Live | — |
+| Approvals inbox and dialogs (FR-UI-10): top-bar inbox, decision inline in the office | top bar, `…/office` | Live | — |
+| Human questions | top bar, `…/office` | Live | — |
+| Requirements, unified spec, traceability (CSV), extract, unify, conflict resolution | `…/requirements` | Live | — |
+| Final delivery, basic (8.8): badge, reasons, features, limitations, deployment, stack, architecture, gates, downloads | `…/delivery` | Live; ZIP and gate table Gated | `…/exports`, `…/gates` (§2.23, §2.20); other export kinds P9 |
 | Mode B/C reports, migration jobs, equivalence | — | Missing | 13 §2.8, §2.17, §2.24 |
-| Routing policies, audit log, quotas (8.9) | — | Missing | 13 §2.22, §2.25 |
+| Routing policy editor, versions, simulator (8.9) | `/settings/routing` | Live | — |
+| Organization budget (8.9) | `/settings/budget` | Live | — |
+| Platform routing policy (platform admins) | `/admin/routing` | Live | — |
+| Audit log, quotas (8.9) | — | Missing | 13 §2.25, FR-SEC-12 |
 | Four resizable workspace panels (8.3) | — | Missing (views are separate routes today) | none (frontend only) |
 
 ---
@@ -164,7 +173,7 @@ Each table lists what the UI builds in that phase, the lane, what it consumes, a
 | UI item | Lane | Consumes | State |
 |---|---|---|---|
 | Shell, auth, projects, documents with live SSE, providers, members, tokens (E1.8) | — | 13 §2.1–§2.7, §3 | Done |
-| Playwright e2e suite in CI (open in P1) | F | compose stack in CI | Next: smoke flows sign-up → org → project → 3 uploads with live status |
+| Playwright e2e suite in CI (open in P1) | F | compose stack in CI | Suite written and green locally 2026-11-12 (5 specs: sign-in redirect, sign-up → project → upload → live ingestion → quarantine release, staged start dialog, account, org settings); running it in CI still needs the compose stack |
 
 ### P2 — AI Core · W4–W6 · backend mostly done
 
@@ -173,8 +182,8 @@ Each table lists what the UI builds in that phase, the lane, what it consumes, a
 | Models page with pricing verification | D | §2.22 registry | Done |
 | Project budget card, usage card | D | §2.21 | Done |
 | Project and org cost dashboards (8.7) | D | `GET …/cost`, `…/usage?group_by=`, `/orgs/{id}/usage` | Built; live after dev-server restart |
-| Budget configuration for maintainers: org budget edit | D | `PUT /orgs/{org_id}/budget` (in repo) | Contract-first, now |
-| Routing policy editor with versions and **simulate** | D | `GET/PUT /orgs/{org_id}/routing-policy`, `/versions`, `POST …/simulate` (in repo) | Contract-first, now |
+| Budget configuration for maintainers: org budget edit | D | `PUT /orgs/{org_id}/budget` (in repo) | Done 2026-11-12 (`/settings/budget`) |
+| Routing policy editor with versions and **simulate** | D | `GET/PUT /orgs/{org_id}/routing-policy`, `/versions`, `POST …/simulate` (in repo) | Done 2026-11-12 (`/settings/routing`) |
 | Admin models usage column | D | `/orgs/{id}/usage?group_by=model` | Now |
 
 ### P3 — Agent orchestration + Sandbox MVP · W7–W10 · exit M1
@@ -185,13 +194,13 @@ Backend status: runs, tasks, plan, pause/resume/cancel and task retry are in the
 |---|---|---|---|
 | Execution workspace v0: office, timeline, stages, task manager | A | `GET …/runs`, `/tasks`, `/runs/{id}/plan`, SSE `run.*`, `task.*` | Built; verify on the restarted dev server |
 | Agent monitor table + drill-down: transcript, tool calls, `task.report`, context manifest | A | `GET …/agents`, `/agent-executions`, `/agent-executions/{id}/messages`, `/usage`; `agent.*`, `llm.usage` | Contract-first now; transcript rendering after the first real `messages` page |
-| Approvals inbox, pending badge in the top bar, in-context dialogs (plan, budget overrun) | A | §2.13 approvals; `approval.requested/decided`; `run.plan_ready` | Contract-first, now (FR-UI-10) |
-| Human questions: answer from the office and the task panel | A | `GET …/questions`, `POST …/questions/{id}/answer`; `question.asked/answered` | Contract-first, now |
-| Run selector and run history (header, 8.3) | A | `GET …/runs` | Now |
-| Budget meter in the header (8.3) | A + D | `GET …/budget`, `budget.warning/exhausted` | Now |
-| Task diff and artifacts in the task panel; skip with reason | A + B | `GET …/tasks/{id}/diff`, `/artifacts`, `POST …/skip` | Contract-first; after E3.5 diff ships |
+| Approvals inbox, pending badge in the top bar, in-context dialogs (plan, budget overrun) | A | §2.13 approvals; `approval.requested/decided`; `run.plan_ready` | Done 2026-11-10 |
+| Human questions: answer from the office and the top bar | A | `GET …/questions`, `POST …/questions/{id}/answer`; `question.asked/answered/expired` | Done 2026-11-10 |
+| Run selector and run history (header, 8.3) | A | `GET …/runs`, `GET …/runs/{id}/timeline` | Done 2026-11-12 |
+| Budget meter in the header (8.3) | A + D | `GET …/budget`, `budget.warning/exhausted` | Done 2026-11-12 |
+| Task diff and artifacts in the task panel; skip with reason | A + B | `GET …/tasks/{id}/diff`, `/artifacts`, `POST …/skip` | Done 2026-11-10 |
 | Sandbox execs and logs, build status | C | §2.19 `sandboxes`, `execs`, `/execs/{id}/log`, `logs`; `log.lines`, `sandbox.status_changed` | Built (gated); exec detail view after E3.7 |
-| Gates v0 results with evidence links | C | `GET …/gates`, `/gates/{id}`; `gate.*` | Built (gated); evidence links after E3.8 |
+| Gates v0 results with evidence links | C | `GET …/gates`, `/gates/{id}`; `gate.*` | Live since P4 slice 19 (list); the evidence detail view is next |
 | Start Factory flow end to end | A | `POST …/execute` (or `/analyze` + `/plan`) | Built; live when E3.10 ships |
 
 **M1 demo, UI side** (10 §5): create project and enter the FastAPI prompt → plan and DAG in the task manager → agents commit code (office paths, timeline, files) → `unit_tests` gate evidence in the testing center → kill the worker and watch the office resume from events (AS-07) → compile error, debugger walks to the debug bay (AS-06) → USD 0.50 budget pauses the run and opens the approval dialog (AS-08). Zero fake statuses.
@@ -200,12 +209,12 @@ Backend status: runs, tasks, plan, pause/resume/cancel and task retry are in the
 
 | UI item (E4.10) | Lane | Consumes | Start |
 |---|---|---|---|
-| Full Mode A flow; pre-run cost estimate before Start | E + A | `POST …/analyze`, `/plan`, `/execute`; `run.plan_ready.estimated_cost_usd` | Built (gated); estimate panel contract-first |
-| Requirements list, unified spec, traceability matrix (CSV export) | B | §2.14 `requirements`, `spec`, `traceability` | Contract-first, now |
-| Document ingestion status, injection-scan warnings | B | `document.status_changed`, `document.ingested`; Document `injection_scan` | Now (extend the project page) |
+| Full Mode A flow; pre-run cost estimate before Start | E + A | `POST …/analyze`, `/plan`, `/execute`; `run.plan_ready.estimated_cost_usd` | Staged starts done 2026-11-12 (Start dialog); the estimate waits for the backend (D3) |
+| Requirements list, unified spec, traceability matrix (CSV export) | B | §2.14 `requirements`, `spec`, `traceability`; `requirement.*` events | Done 2026-11-10 |
+| Document ingestion status, injection-scan warnings | B | `document.status_changed`, `document.ingested`, `document.chunk_released`; Document `injection_scan`; `…/chunks`, `…/release`, `…/reprocess` | Done 2026-11-12 (document review page) |
 | File explorer: virtualized 10k-file tree, G/M/baseline indicators, two-ref compare | B | §2.15 | Built (gated); check virtualization with a 10k fixture |
 | Basic preview in the right panel | C | §2.18 | Built (gated) |
-| Delivery screen, basic (8.8): summary, gates table, Download ZIP | B | §2.23 exports, §2.20 gates, `GET …/architecture` | Contract-first, now |
+| Delivery screen, basic (8.8): summary, gates table, Download ZIP | B | §2.23 exports, §2.20 gates, `GET …/architecture` | Done 2026-11-12 (`…/delivery`; ZIP and gate table gated) |
 | Add feature to a generated project | E | `POST …/features` | Contract-first, now |
 | Org dashboard KPIs and org live stream | D | `GET /orgs/{id}/dashboard`, `GET /orgs/{id}/events` (§3.4) | Built (gated); org stream contract-first |
 | E2E suites for TS-A/B/C UI paths | F | replay-provider stack | After the first green backend TS-A |
@@ -286,8 +295,8 @@ These raise the UI beyond the P3/P4 baseline using data the backend already plan
 | 3 | Agent drill-down: transcript, tool calls with redacted args, `task.report`, context manifest per layer | A | Explains *why* an agent did something (8.4) | §2.12 |
 | 4 | Requirements ↔ office link: clicking a requirement highlights the robots and files that implement it | B + A | Traceability you can see | §2.14 traceability rows |
 | 5 | Cost estimate vs actual per run, with the plan's estimate on the Start dialog | D + A | 8.7 and E4.10 | `run.plan_ready`, `GET …/cost` |
-| 6 | Delivery screen as the end of the run: gates, limitations, downloads, badge | B | 8.8, M2/M4 demos | §2.20, §2.23 |
-| 7 | **Proposal:** replay a finished run in the office from its stored events, with a scrubber | A | Review what happened without re-running; real data only | `GET …/runs/{id}/timeline` |
+| 6 | Delivery screen as the end of the run: gates, limitations, downloads, badge | B | 8.8, M2/M4 demos | §2.20, §2.23 · basic version done 2026-11-12 |
+| 7 | **Proposal:** replay a finished run in the office from its stored events, with a scrubber | A | Review what happened without re-running; real data only | `GET …/runs/{id}/timeline` · replay without scrubber done 2026-11-12 (run selector) |
 | 8 | **Proposal:** compare two runs side by side (tasks, cost, gates) | A + D | Tune prompts and routing | `GET …/runs`, `…/usage?run_id=` |
 | 9 | **Proposal:** migration "before and after" view: source and target endpoints with equivalence verdicts | E | Makes M3 tangible | equivalence evidence |
 
@@ -308,6 +317,12 @@ Differences between 13 and what the backend emits or serves. The reducer already
 | D7 | `budget.warning/exhausted` | `scope_id`, `policy`, `approval_id` | `budget_id`, `scope_type`, `pct`, `spent_usd`, `limit_usd` | Reads both | Open |
 | D8 | Usage groups | — | `key` may be `null` or `""` for platform utility calls | Attributed to the orchestrator (04 §4.1) | Document in 13 §2.21 |
 | D9 | Unmounted routes | — | Same `404 not_found` problem as a missing resource | Catalog gating | By design; keep `/api/v1/openapi.json` public |
+| D10 | Event catalogue | Not listed in 13 §3.3 | `run.analysis_ready`, `run.triage_requested`, `run.triaged`, `run.replanned`, `agent.interrupted`, `question.expired`, `requirement.created`, `requirement.updated`, `architecture.recorded` (only in §2.14) | Handled (timeline, refetch, revisions) | Add to 13 §3.3 |
+| D11 | Task `wait_reason` | `approval`, question | `approval`, `human_input`, `budget` | Labels for all three | Document the values in 13 §2.11 |
+| D12 | `GET …/spec`, `GET …/traceability` | Typed rows and lists | Lists typed as plain objects in OpenAPI; traceability response untyped (it can also return CSV) | Parsed field by field (`requirements/queries.ts`) | Add response models for the list items |
+| D13 | Document `injection_scan` | Example `{verdict: "warnings", findings_count}` | `{verdict: "clean" \| "warning" \| "critical", critical_chunks, warning_chunks, redactions, patterns_sha256, scanned_at}`; the current quarantined count (`quarantined_chunks`) is not on the Document resource | Reads both spellings; the list shows the count at scan time and links to the review page for the live state | Update 13's example; add `quarantined_chunks` to Document |
+| D14 | Event catalogue | §3.3 lacks it (only §2.7 notes) | `document.chunk_released` (`document_id`, `chunk_id`, `ordinal`, `quarantined_chunks`) | Handled (timeline, document refresh) | Add to 13 §3.3 |
+| D15 | Run `summary.tasks` | Counts by status | `{total, by_status}` (`tick.py`) | Typed as the backend sends it | Document in 13 §2.9 |
 
 ---
 

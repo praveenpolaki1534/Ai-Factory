@@ -2,7 +2,9 @@ import { defineConfig, devices } from "@playwright/test";
 
 const isCI = Boolean(process.env.CI);
 
-// UI e2e suites start in P4 (11 §17); P0 ships the scaffold and one smoke spec.
+// Suites run against a real stack (API + Vite): set E2E_BASE_URL to the web origin.
+// E2E_CHANNEL=chrome (or msedge) drives an installed browser instead of the downloaded build.
+const channel = process.env.E2E_CHANNEL;
 export default defineConfig({
   testDir: "./e2e",
   fullyParallel: true,
@@ -13,5 +15,7 @@ export default defineConfig({
     baseURL: process.env.E2E_BASE_URL ?? "http://localhost:5173",
     trace: "on-first-retry",
   },
-  projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
+  projects: [
+    { name: "chromium", use: { ...devices["Desktop Chrome"], ...(channel ? { channel } : {}) } },
+  ],
 });

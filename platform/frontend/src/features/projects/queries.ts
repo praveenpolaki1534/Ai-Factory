@@ -128,26 +128,88 @@ export function isRejected(item: UploadItem): item is Schemas["RejectedUpload"] 
   return !("doc_kind" in item);
 }
 
-/** Document status → badge (05 §4.2 `project_documents.status`). */
-export function documentTone(status: string): {
+/**
+ * Document status → badge. Statuses are `project_documents.status` (05 §4.2): uploaded →
+ * validating → extracting → indexing → ingested, or failed / rejected. A stored file that has no
+ * extractor yet (images, legacy Office) stays `uploaded` with `metadata.ingestion.reason`.
+ */
+export function documentTone(
+  status: string,
+  metadata: Record<string, unknown> = {},
+): {
   tone: "ok" | "warn" | "fail" | "busy" | "idle";
   label: string;
 } {
   switch (status) {
-    case "uploaded":
-      return { tone: "idle", label: "Uploaded · waiting for extraction (P4)" };
-    case "processing":
-      return { tone: "busy", label: "Processing" };
-    case "ready":
-      return { tone: "ok", label: "Ready" };
-    case "quarantined":
-      return { tone: "warn", label: "Quarantined" };
+    case "uploaded": {
+      const ingestion = metadata.ingestion;
+      const waiting =
+        typeof ingestion === "object" &&
+        ingestion !== null &&
+        "reason" in ingestion &&
+        ingestion.reason === "needs_extractor";
+      return waiting
+        ? { tone: "idle", label: "Stored · no text extractor for this type yet" }
+        : { tone: "busy", label: "Queued for ingestion" };
+    }
+    case "validating":
+      return { tone: "busy", label: "Validating" };
+    case "extracting":
+      return { tone: "busy", label: "Extracting text" };
+    case "indexing":
+      return { tone: "busy", label: "Indexing" };
+    case "ingested":
+      return { tone: "ok", label: "Ingested" };
     case "failed":
+      return { tone: "fail", label: "Failed" };
     case "rejected":
-      return { tone: "fail", label: status === "failed" ? "Failed" : "Rejected" };
+      return { tone: "fail", label: "Rejected" };
     default:
       return { tone: "idle", label: status };
   }
+}
+
+/** Whether ingestion can be queued again (`POST …/reprocess`; 409 while it runs). */
+export function canReprocess(status: string): boolean {
+  return status === "uploaded" || status === "ingested" || status === "failed";
+}
+
+export interface ScanSummary {
+  verdict: "clean" | "warning" | "critical";
+  criticalChunks: number;
+  warningChunks: number;
+  redactions: number;
+  scannedAt: string | null;
+}
+
+/**
+ * The document's prompt-injection scan (09 SC-38). The backend stores `{verdict, critical_chunks,
+ * warning_chunks, redactions, scanned_at}`; 13's example shows `{verdict: "warnings",
+ * findings_count}`, so both spellings are read (drift D13). Null until the document is scanned.
+ */
+export function scanSummary(scan: Record<string, unknown> | null | undefined): ScanSummary | null {
+  if (!scan) return null;
+  const raw = scan.verdict;
+  const verdict =
+    raw === "critical"
+      ? "critical"
+      : raw === "warning" || raw === "warnings"
+        ? "warning"
+        : raw === "clean"
+          ? "clean"
+          : null;
+  if (!verdict) return null;
+  const count = (key: string) => {
+    const value = scan[key];
+    return typeof value === "number" && Number.isFinite(value) ? value : 0;
+  };
+  return {
+    verdict,
+    criticalChunks: count("critical_chunks"),
+    warningChunks: count("warning_chunks") || (verdict === "warning" ? count("findings_count") : 0),
+    redactions: count("redactions"),
+    scannedAt: typeof scan.scanned_at === "string" ? scan.scanned_at : null,
+  };
 }
 
 const FINISHED: ReadonlySet<ProjectStatus> = new Set(["completed", "failed"]);

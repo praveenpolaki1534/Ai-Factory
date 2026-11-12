@@ -1,9 +1,26 @@
-import { Cpu, KeyRound, KeySquare, type LucideIcon, Users } from "lucide-react";
+import {
+  Cpu,
+  KeyRound,
+  KeySquare,
+  type LucideIcon,
+  Route,
+  ShieldCheck,
+  UserRound,
+  Users,
+  Wallet,
+} from "lucide-react";
 import { Link } from "react-router";
 
 import { ThemeSwitch } from "@/app/shell/TopBar";
+import { useSession } from "@/features/session/org-context";
 
 const SECTIONS: { to: string; title: string; detail: string; icon: LucideIcon }[] = [
+  {
+    to: "/settings/account",
+    title: "Your account",
+    detail: "Your name, password and the sessions signed in as you.",
+    icon: UserRound,
+  },
   {
     to: "/settings/members",
     title: "Members and roles",
@@ -23,6 +40,18 @@ const SECTIONS: { to: string; title: string; detail: string; icon: LucideIcon }[
     icon: Cpu,
   },
   {
+    to: "/settings/routing",
+    title: "Model routing",
+    detail: "Which models agents use for each kind of work, with a simulator.",
+    icon: Route,
+  },
+  {
+    to: "/settings/budget",
+    title: "Organization budget",
+    detail: "The ceiling on AI spend across all projects, and what happens when it is reached.",
+    icon: Wallet,
+  },
+  {
     to: "/settings/tokens",
     title: "Personal API tokens",
     detail: "Create and revoke tokens for scripts and CI.",
@@ -30,7 +59,16 @@ const SECTIONS: { to: string; title: string; detail: string; icon: LucideIcon }[
   },
 ];
 
+const PLATFORM_SECTION = {
+  to: "/admin/routing",
+  title: "Platform routing policy",
+  detail: "The defaults every organization’s routing rules apply on top of. Platform admins only.",
+  icon: ShieldCheck,
+};
+
 export function SettingsPage() {
+  const { me } = useSession();
+  const sections = me.user.is_platform_admin ? [...SECTIONS, PLATFORM_SECTION] : SECTIONS;
   return (
     <div className="mx-auto max-w-3xl space-y-8">
       <div>
@@ -40,7 +78,7 @@ export function SettingsPage() {
         </p>
       </div>
       <ul className="grid gap-3 sm:grid-cols-2">
-        {SECTIONS.map(({ to, title, detail, icon: Icon }) => (
+        {sections.map(({ to, title, detail, icon: Icon }) => (
           <li key={to}>
             <Link
               to={to}

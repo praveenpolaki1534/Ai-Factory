@@ -14,6 +14,8 @@ import {
   type ExecutionState,
   type FileTouch,
   LIMITS,
+  NO_REVISIONS,
+  type Revisions,
   type LogEntry,
   type TimelineEntry,
   type Tone,
@@ -44,6 +46,7 @@ export function emptyState(projectId: string): ExecutionState {
     agents: {},
     lastEventId: null,
     needsRefetch: false,
+    revisions: NO_REVISIONS,
   };
 }
 
@@ -95,6 +98,11 @@ export function hydrate(state: ExecutionState, snapshot: Snapshot): ExecutionSta
     ...(sameRun
       ? {}
       : { executions: {}, executionByTask: {}, executionByRole: {}, gates: {}, files: [] }),
+    // Switching from one loaded run to another (run selector): its history starts fresh. The very
+    // first hydrate keeps events that arrived before it.
+    ...(!sameRun && state.run !== null
+      ? { timeline: [], activity: {}, logs: [], tests: {}, previews: {}, taskChangedAt: {} }
+      : {}),
   };
   return { ...next, agents: deriveAgents(next) };
 }
@@ -286,6 +294,11 @@ function addActivity(draft: Draft, role: string, item: ActivityItem) {
   else draft.activity.set(role, [item]);
 }
 
+function bump(draft: Draft, area: keyof Revisions) {
+  const revisions = draft.state.revisions;
+  draft.state = { ...draft.state, revisions: { ...revisions, [area]: revisions[area] + 1 } };
+}
+
 function updateTask(draft: Draft, id: string, patch: Partial<Task>) {
   const current = draft.state.tasks[id];
   if (!current) return;
@@ -398,6 +411,7 @@ function applyOne(draft: Draft, env: EventEnvelope) {
             "busy",
             "orchestrator",
           );
+        if (to === "architecture_ready") bump(draft, "architecture");
         break;
       }
       case "run.plan_ready": {
@@ -426,6 +440,54 @@ function applyOne(draft: Draft, env: EventEnvelope) {
         };
         addTimeline(draft, env, "Stop requested", "warn", "orchestrator");
         break;
+      case "run.analysis_ready": {
+        const requirements = num(data, "requirements");
+        const conflicts = num(data, "open_conflicts") ?? 0;
+        const ambiguities = num(data, "ambiguities") ?? 0;
+        const attention = conflicts + ambiguities > 0;
+        addTimeline(
+          draft,
+          env,
+          `Analysis ready: ${String(requirements ?? "?")} requirements${attention ? `, ${String(conflicts)} conflicts and ${String(ambiguities)} ambiguities to review` : ""}`,
+          attention ? "warn" : "ok",
+          "requirements_analyst",
+        );
+        bump(draft, "requirements");
+        break;
+      }
+      case "run.triage_requested":
+        addTimeline(
+          draft,
+          env,
+          `Orchestrator is triaging failing work (round ${String(num(data, "round") ?? 1)})`,
+          "warn",
+          "orchestrator",
+        );
+        break;
+      case "run.triaged": {
+        const decision = str(data, "decision");
+        const summary = str(data, "summary");
+        addTimeline(
+          draft,
+          env,
+          `Triage round ${String(num(data, "round") ?? 1)}: ${decision ? humanize(decision).toLowerCase() : "decided"}${summary ? `. ${summary}` : ""}`,
+          decision === "applied" ? "ok" : "idle",
+          "orchestrator",
+        );
+        break;
+      }
+      case "run.replanned": {
+        const count = (key: string) => strings(data, key).length;
+        addTimeline(
+          draft,
+          env,
+          `Plan updated to v${String(num(data, "plan_version") ?? "?")}: ${String(count("added"))} added, ${String(count("modified"))} changed, ${String(count("removed"))} removed`,
+          "busy",
+          "orchestrator",
+        );
+        draft.state = { ...draft.state, needsRefetch: true };
+        break;
+      }
       case "run.completed": {
         const status = str(data, "status") ?? run.status;
         draft.state = {
@@ -849,6 +911,7 @@ function applyOne(draft: Draft, env: EventEnvelope) {
         },
       };
       addTimeline(draft, env, `Approval needed: ${title}`, "warn", "orchestrator");
+      bump(draft, "inbox");
       break;
     }
     case "approval.decided": {
@@ -876,6 +939,7 @@ function applyOne(draft: Draft, env: EventEnvelope) {
         status === "approved" ? "ok" : "warn",
         "orchestrator",
       );
+      bump(draft, "inbox");
       break;
     }
     case "question.asked":
@@ -886,10 +950,42 @@ function applyOne(draft: Draft, env: EventEnvelope) {
         "warn",
         env.task_id ? null : "orchestrator",
       );
+      bump(draft, "inbox");
       break;
     case "question.answered":
       addTimeline(draft, env, "Question answered", "ok", null);
+      bump(draft, "inbox");
       break;
+    case "question.expired":
+      addTimeline(draft, env, "A question expired without an answer", "warn", null);
+      bump(draft, "inbox");
+      break;
+    case "agent.interrupted": {
+      const exec = ensureExecution(draft, env, data);
+      if (!exec) break;
+      const reason = str(data, "reason");
+      const text = `${roleInfo(exec.role).name} was interrupted${reason ? ` (${humanize(reason).toLowerCase()})` : ""}; the attempt continues`;
+      addActivity(draft, exec.role, { id: env.id, ts: env.ts, text, tone: "warn", kind: "agent" });
+      addTimeline(draft, env, text, "warn", exec.role);
+      break;
+    }
+    case "requirement.created":
+    case "requirement.updated":
+      bump(draft, "requirements");
+      break;
+    case "architecture.recorded": {
+      // `architecture_id`, `version`, `modules` (a count); the requirements gain `module_key`.
+      const version = num(data, "version");
+      const modules = num(data, "modules");
+      const parts = [
+        `Architecture${version === null ? "" : ` version ${String(version)}`} recorded`,
+        modules === null ? "" : ` with ${String(modules)} module${modules === 1 ? "" : "s"}`,
+      ];
+      addTimeline(draft, env, parts.join(""), "ok", "architect");
+      bump(draft, "architecture");
+      bump(draft, "requirements");
+      break;
+    }
     case "budget.warning":
     case "budget.exhausted": {
       const level = env.type === "budget.exhausted" ? "exhausted" : "warning";
@@ -914,6 +1010,7 @@ function applyOne(draft: Draft, env: EventEnvelope) {
         level === "exhausted" ? "fail" : "warn",
         null,
       );
+      bump(draft, "budget");
       break;
     }
     case "export.status_changed": {
@@ -932,6 +1029,22 @@ function applyOne(draft: Draft, env: EventEnvelope) {
       addTimeline(draft, env, `Checkpoint v${String(no ?? "?")} created`, "ok", null);
       break;
     }
+    case "document.status_changed": {
+      // `from`, `to`, `error` (problem detail or null).
+      if (str(data, "to") === "failed") {
+        const error = data.error;
+        const code =
+          typeof error === "object" &&
+          error !== null &&
+          "code" in error &&
+          typeof error.code === "string"
+            ? ` (${humanize(error.code).toLowerCase()})`
+            : "";
+        addTimeline(draft, env, `Document ingestion failed${code}`, "fail", null);
+      }
+      bump(draft, "documents");
+      break;
+    }
     case "document.uploaded":
       addTimeline(
         draft,
@@ -940,10 +1053,42 @@ function applyOne(draft: Draft, env: EventEnvelope) {
         "idle",
         null,
       );
+      bump(draft, "documents");
       break;
-    case "document.ingested":
-      addTimeline(draft, env, "Document ingested", "ok", "requirements_analyst");
+    case "document.ingested": {
+      // `chunks`, `token_count`, `page_count`, `injection_verdict` (null for a duplicate).
+      const chunks = num(data, "chunks");
+      const verdict = str(data, "injection_verdict");
+      const size = chunks === null ? "" : `: ${String(chunks)} chunk${chunks === 1 ? "" : "s"}`;
+      const text =
+        verdict === "critical"
+          ? `Document ingested${size}; the injection scan quarantined suspicious text`
+          : verdict === "warning"
+            ? `Document ingested${size}; the injection scan flagged some text`
+            : `Document ingested${size}`;
+      addTimeline(
+        draft,
+        env,
+        text,
+        verdict === "critical" || verdict === "warning" ? "warn" : "ok",
+        null,
+      );
+      bump(draft, "documents");
       break;
+    }
+    case "document.chunk_released": {
+      // `document_id`, `chunk_id`, `ordinal`, `quarantined_chunks` (left in the document).
+      const left = num(data, "quarantined_chunks");
+      const rest =
+        left === null
+          ? ""
+          : left === 0
+            ? "; nothing is quarantined now"
+            : `; ${String(left)} still quarantined`;
+      addTimeline(draft, env, `A quarantined chunk was released to agents${rest}`, "warn", null);
+      bump(draft, "documents");
+      break;
+    }
     case "project.status_changed": {
       const to = str(data, "to");
       if (to)

@@ -1,23 +1,27 @@
-import { useQueryClient } from "@tanstack/react-query";
-import { FileText, Plus, Trash2 } from "lucide-react";
+import { FileText, Plus, ShieldAlert, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { Link, useLocation, useParams } from "react-router";
 
-import { EmptyState, NotYet, ProblemAlert, Skeleton, StatusBadge } from "@/components/status";
+import { projectUrl } from "@/app/shell/current-project";
+import { EmptyState, ProblemAlert, Skeleton, StatusBadge } from "@/components/status";
 import { Button } from "@/components/ui/button";
 import { buttonVariants } from "@/components/ui/button-variants";
 import { Card, Input } from "@/components/ui/field";
 import { BudgetCard } from "@/features/budgets/BudgetCard";
-import { ConnectionIndicator } from "@/features/events/ConnectionIndicator";
-import { useProjectEvents } from "@/features/events/useProjectEvents";
+import { documentUrl } from "@/features/documents/queries";
+import { useRefreshOn } from "@/features/execution/revisions";
+import { useExecution } from "@/features/execution/store";
 import { UsageCard } from "@/features/usage/UsageCard";
 import { DropZone } from "@/features/projects/DocumentUploader";
+import { ProjectMembersCard } from "@/features/projects/ProjectMembersCard";
 import {
+  type DocumentItem,
   documentTone,
   formatBytes,
   isRejected,
   type Project,
   projectKeys,
+  scanSummary,
   type UploadItem,
   useDeleteDocument,
   useDocuments,
@@ -27,9 +31,10 @@ import {
 } from "@/features/projects/queries";
 import { useSession } from "@/features/session/org-context";
 import { canCreateProjects } from "@/features/session/queries";
+import { formatTime } from "@/lib/format";
 
-const LIVE_TYPES = ["document.uploaded"] as const;
 const MAX_FILES = 20;
+const RECENT_EVENTS = 8;
 
 function ProjectStatusBadge({ status }: { status: Project["status"] }) {
   const label = status.replaceAll("_", " ");
@@ -174,15 +179,13 @@ export function ProjectPage() {
 
 function ProjectView({ projectId }: { projectId: string }) {
   const location = useLocation();
-  const client = useQueryClient();
   const project = useProject(projectId);
   const documents = useDocuments(projectId);
   const upload = useUploadDocuments(projectId);
   const remove = useDeleteDocument(projectId);
   const [results, setResults] = useState<UploadItem[]>(() => initialUploads(location.state));
-  const live = useProjectEvents(projectId, LIVE_TYPES, () => {
-    void client.invalidateQueries({ queryKey: projectKeys.documents(projectId) });
-  });
+  // The workspace's single event stream: uploads, ingestion and releases refresh the list.
+  useRefreshOn("documents", projectKeys.documents(projectId));
 
   if (project.isPending) return <Skeleton className="h-48" />;
   if (project.isError)
@@ -202,7 +205,6 @@ function ProjectView({ projectId }: { projectId: string }) {
             <span className="capitalize">{p.my_role}</span>
           </p>
         </div>
-        <ConnectionIndicator state={live.state} />
       </header>
 
       {p.description ? (
@@ -266,13 +268,19 @@ function ProjectView({ projectId }: { projectId: string }) {
         ) : (
           <ul className="divide-y divide-border rounded-md border border-border text-sm">
             {documents.data.items.map((doc) => {
-              const tone = documentTone(doc.status);
+              const tone = documentTone(doc.status, doc.metadata);
               return (
                 <li key={doc.id} className="flex flex-wrap items-center gap-3 px-3 py-2">
                   <FileText aria-hidden="true" className="size-4 text-muted-foreground" />
-                  <span className="min-w-40 flex-1 truncate font-medium">{doc.filename}</span>
+                  <Link
+                    to={documentUrl(projectId, doc.id)}
+                    className="min-w-40 flex-1 truncate font-medium underline-offset-4 hover:underline"
+                  >
+                    {doc.filename}
+                  </Link>
                   <span className="text-muted-foreground">{doc.doc_kind}</span>
                   <span className="text-muted-foreground">{formatBytes(doc.size_bytes)}</span>
+                  <ScanFlag doc={doc} />
                   <StatusBadge tone={tone.tone} label={tone.label} />
                   {canWrite ? (
                     <Button
@@ -295,28 +303,67 @@ function ProjectView({ projectId }: { projectId: string }) {
         {remove.error ? <ProblemAlert error={remove.error} /> : null}
       </Card>
 
-      <Card className="space-y-3">
-        <h2 className="text-lg font-semibold">Live activity</h2>
-        {live.events.length === 0 ? (
-          <p className="text-sm text-muted-foreground">No events yet.</p>
-        ) : (
-          <ol className="space-y-1 text-sm" aria-live="polite">
-            {live.events.map((event) => (
-              <li key={event.id} className="flex gap-3">
-                <time className="w-24 shrink-0 text-muted-foreground" dateTime={event.ts}>
-                  {new Date(event.ts).toLocaleTimeString()}
-                </time>
-                <span className="font-mono">{event.type}</span>
-                <span className="truncate text-muted-foreground">
-                  {typeof event.data.filename === "string" ? event.data.filename : ""}
-                </span>
-              </li>
-            ))}
-          </ol>
-        )}
-        <NotYet phase="P3">Agent runs, tasks and gate results in this feed</NotYet>
-      </Card>
+      <ProjectMembersCard projectId={p.id} canManage={p.my_role === "maintainer"} />
+      <RecentActivity projectId={p.id} />
     </div>
+  );
+}
+
+/** Injection-scan flag on a document row; the document page lists the findings. */
+function ScanFlag({ doc }: { doc: DocumentItem }) {
+  const scan = scanSummary(doc.injection_scan);
+  if (!scan || scan.verdict === "clean") return null;
+  const critical = scan.verdict === "critical";
+  const label = critical
+    ? `${String(scan.criticalChunks)} quarantined at scan`
+    : `${String(scan.warningChunks)} with warnings`;
+  return (
+    <span
+      className={
+        critical
+          ? "inline-flex items-center gap-1 text-xs font-medium text-destructive"
+          : "inline-flex items-center gap-1 text-xs font-medium text-warning"
+      }
+      title="Prompt-injection scan: open the document to review the findings"
+    >
+      <ShieldAlert aria-hidden="true" className="size-3.5" />
+      {label}
+    </span>
+  );
+}
+
+/** The latest entries of the run's timeline, from the workspace's event stream. */
+function RecentActivity({ projectId }: { projectId: string }) {
+  const timeline = useExecution((s) => s.timeline);
+  const recent = timeline.slice(-RECENT_EVENTS).reverse();
+  return (
+    <Card className="space-y-3">
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="text-lg font-semibold">Recent activity</h2>
+        <Link to={projectUrl(projectId, "office")} className="text-sm text-accent hover:underline">
+          Open the office
+        </Link>
+      </div>
+      {recent.length === 0 ? (
+        <p className="text-sm text-muted-foreground">
+          Nothing yet. Uploads, ingestion, runs, tasks and gates appear here as they happen.
+        </p>
+      ) : (
+        <ol className="space-y-1 text-sm" aria-live="polite">
+          {recent.map((entry) => (
+            <li key={entry.id} className="flex gap-3">
+              <time
+                className="tabular shrink-0 whitespace-nowrap text-muted-foreground"
+                dateTime={entry.ts}
+              >
+                {formatTime(entry.ts)}
+              </time>
+              <span className="min-w-0 flex-1 truncate">{entry.text}</span>
+            </li>
+          ))}
+        </ol>
+      )}
+    </Card>
   );
 }
 

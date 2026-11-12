@@ -4,17 +4,21 @@ import { useState } from "react";
 import { WaitingOnBackend } from "@/components/EndpointGate";
 import { toast } from "@/components/toast-store";
 import { Button } from "@/components/ui/button";
-import { Textarea } from "@/components/ui/field";
+import { Input, Textarea } from "@/components/ui/field";
 import { Popover } from "@/components/ui/popover";
 import {
   canControlRuns,
   isTerminalRun,
+  type ReadyPlan,
+  readyPlan,
+  type StartMode,
+  type StartOptions,
   useCancelRun,
   usePauseRun,
   useResumeRun,
   useStartRun,
 } from "@/features/execution/queries";
-import { useExecution } from "@/features/execution/store";
+import { activeRun, useExecution } from "@/features/execution/store";
 import { cn } from "@/lib/utils";
 
 const RESUMABLE = new Set(["paused", "budget_exhausted"]);
@@ -29,8 +33,10 @@ interface Props {
 
 /** Start Factory / Pause / Resume / Stop, each calling the run API (13 §2.9, §2.10). */
 export function ExecutionControls({ projectId, projectName, myRole, compact = false }: Props) {
-  const run = useExecution((s) => s.run);
+  // Controls act on the run that is going on now, even while an older run is being viewed.
+  const run = useExecution(activeRun);
   const hydrated = useExecution((s) => s.hydrated);
+  const runs = useExecution((s) => s.runs);
   const start = useStartRun(projectId);
   const pause = usePauseRun(projectId);
   const resume = useResumeRun(projectId);
@@ -61,18 +67,24 @@ export function ExecutionControls({ projectId, projectName, myRole, compact = fa
         disabledReason={roleReason}
         missing={start.available === "missing"}
         pending={start.mutation.isPending}
-        onStart={(prompt) => {
-          start.mutation.mutate(
-            { prompt: prompt.trim() ? prompt.trim() : null },
-            {
-              onSuccess: (created) => {
-                toast.ok("Factory started", `Run #${String(created.run_no)} is queued.`);
-              },
-              onError: (error) => {
-                toast.error("Could not start the factory", error);
-              },
+        stages={start.stages}
+        plan={readyPlan(runs)}
+        onStart={(options) => {
+          start.mutation.mutate(options, {
+            onSuccess: (created) => {
+              toast.ok(
+                options.mode === "plan"
+                  ? "Planning started"
+                  : options.mode === "analyze"
+                    ? "Analysis started"
+                    : "Factory started",
+                `Run #${String(created.run_no)} is queued.`,
+              );
             },
-          );
+            onError: (error) => {
+              toast.error("Could not start the run", error);
+            },
+          });
         }}
       />
     );
@@ -246,13 +258,17 @@ function ChoiceButton({
   );
 }
 
+type Choice = StartMode | "from_plan";
+
 interface StartProps {
   projectName: string;
   compact: boolean;
   disabledReason: string | null;
   missing: boolean;
   pending: boolean;
-  onStart: (prompt: string) => void;
+  stages: { plan: boolean; analyze: boolean };
+  plan: ReadyPlan | null;
+  onStart: (options: StartOptions) => void;
 }
 
 function StartButton({
@@ -261,9 +277,51 @@ function StartButton({
   disabledReason,
   missing,
   pending,
+  stages,
+  plan,
   onStart,
 }: StartProps) {
   const [prompt, setPrompt] = useState("");
+  const [picked, setPicked] = useState<Choice | null>(null);
+  const [cap, setCap] = useState("");
+  // A finished plan is the obvious next step; the person can still choose otherwise.
+  const choice: Choice = picked ?? (plan ? "from_plan" : "build");
+  const choices: { id: Choice; title: string; detail: string }[] = [
+    ...(plan
+      ? [
+          {
+            id: "from_plan" as const,
+            title: `Build from plan #${String(plan.runNo)}`,
+            detail: `Builds the plan from run #${String(plan.runNo)}${plan.tasks === null ? "" : ` (${String(plan.tasks)} tasks)`} without planning again.`,
+          },
+        ]
+      : []),
+    {
+      id: "build",
+      title: "Build end to end",
+      detail: "Analyze the documents, plan the work and build it.",
+    },
+    ...(stages.plan
+      ? [
+          {
+            id: "plan" as const,
+            title: "Plan only",
+            detail: "Analyze and write the task plan, then stop. Review it under Tasks first.",
+          },
+        ]
+      : []),
+    ...(stages.analyze
+      ? [
+          {
+            id: "analyze" as const,
+            title: "Analyze only",
+            detail: "Extract and unify the requirements from the documents, then stop.",
+          },
+        ]
+      : []),
+  ];
+  const builds = choice === "build" || choice === "from_plan";
+  const capProblem = cap.trim() !== "" && !(Number(cap) > 0);
   return (
     <Popover
       label="Start Factory"
@@ -300,29 +358,83 @@ function StartButton({
             className="space-y-3 p-4 text-sm"
             onSubmit={(event) => {
               event.preventDefault();
+              if (builds && capProblem) return;
               close();
-              onStart(prompt);
+              const text = prompt.trim() ? prompt.trim() : null;
+              onStart(
+                choice === "from_plan"
+                  ? { mode: "build", planRunId: plan?.runId ?? null, budgetUsd: cap.trim() || null }
+                  : choice === "build"
+                    ? { mode: "build", prompt: text, budgetUsd: cap.trim() || null }
+                    : { mode: choice, prompt: text },
+              );
               setPrompt("");
+              setCap("");
+              setPicked(null);
             }}
           >
             <p className="font-medium">Start Factory for {projectName}</p>
+            <fieldset className="space-y-1.5">
+              <legend className="sr-only">What to run</legend>
+              {choices.map((c) => (
+                <label
+                  key={c.id}
+                  className={cn(
+                    "flex cursor-pointer gap-2 rounded-md border px-3 py-2",
+                    choice === c.id ? "border-accent bg-accent-soft" : "border-border",
+                  )}
+                >
+                  <input
+                    type="radio"
+                    name="start-mode"
+                    className="mt-1 accent-[#2563EB]"
+                    checked={choice === c.id}
+                    onChange={() => {
+                      setPicked(c.id);
+                    }}
+                  />
+                  <span>
+                    <span className="block font-medium">{c.title}</span>
+                    <span className="block text-muted-foreground">{c.detail}</span>
+                  </span>
+                </label>
+              ))}
+            </fieldset>
+            {choice === "from_plan" ? null : (
+              <label className="block space-y-1.5">
+                <span className="font-medium">Instructions for this run (optional)</span>
+                <Textarea
+                  value={prompt}
+                  onChange={(e) => {
+                    setPrompt(e.target.value);
+                  }}
+                  className="min-h-20"
+                  maxLength={20000}
+                  placeholder="Saved as a project document, so every requirement traces back to it."
+                />
+              </label>
+            )}
+            {builds ? (
+              <label className="block space-y-1.5">
+                <span className="font-medium">Spending cap for this run in USD (optional)</span>
+                <Input
+                  inputMode="decimal"
+                  placeholder="Project budget applies"
+                  aria-invalid={capProblem}
+                  value={cap}
+                  onChange={(e) => {
+                    setCap(e.target.value);
+                  }}
+                />
+                {capProblem ? (
+                  <span className="block text-destructive">Enter an amount above zero</span>
+                ) : null}
+              </label>
+            ) : null}
             <p className="text-muted-foreground">
-              The agents analyze your documents, plan the work and build it end to end. The run
-              spends this project&apos;s AI budget. Plans pause for your approval when the project
-              is supervised.
+              The run spends this project&apos;s AI budget.
+              {builds ? " Plans pause for your approval when the project is supervised." : ""}
             </p>
-            <label className="block space-y-1.5">
-              <span className="font-medium">Instructions for this run (optional)</span>
-              <Textarea
-                value={prompt}
-                onChange={(e) => {
-                  setPrompt(e.target.value);
-                }}
-                className="min-h-20"
-                maxLength={20000}
-                placeholder="Saved as a project document, so every requirement traces back to it."
-              />
-            </label>
             <div className="flex justify-end gap-2">
               <Button type="button" variant="ghost" size="sm" onClick={close}>
                 Cancel
@@ -332,7 +444,12 @@ function StartButton({
                 size="sm"
                 className="bg-accent text-accent-foreground hover:bg-accent/90"
               >
-                <Rocket aria-hidden="true" className="size-4" /> Start Factory
+                <Rocket aria-hidden="true" className="size-4" />{" "}
+                {choice === "plan"
+                  ? "Start planning"
+                  : choice === "analyze"
+                    ? "Start analysis"
+                    : "Start Factory"}
               </Button>
             </div>
           </form>

@@ -7,6 +7,9 @@
  * generated types. Clients must tolerate unknown enum values (13 §1.1), so every mapping over
  * these unions has a default branch.
  */
+import type { components } from "@/api/schema.gen";
+
+type Schemas = components["schemas"];
 
 // ---------------------------------------------------------------- runs and tasks (runs.py)
 
@@ -68,7 +71,8 @@ export interface Run {
 
 /** `summary` is free-form until the orchestrator fills it (13 §2.0 Run.summary). */
 export interface RunSummary {
-  tasks?: Partial<Record<TaskStatus, number>>;
+  /** Task counts, written by the orchestrator each tick (`tick.py`). */
+  tasks?: { total?: number; by_status?: Partial<Record<TaskStatus, number>> };
   gates?: { pass?: number; fail?: number };
   cost_usd?: string;
   tokens?: number;
@@ -336,40 +340,11 @@ export interface LogLine {
 
 // ---------------------------------------------------------------- tests and gates (13 §2.20)
 
-export interface TestRun {
-  id: string;
-  suite_kind: string;
-  framework: string | null;
-  status: string;
-  exit_code: number | null;
-  tests_total: number | null;
-  tests_failed: number | null;
-  tests_passed?: number | null;
-  tests_skipped?: number | null;
-  coverage_line_pct: number | null;
-  duration_ms?: number | null;
-  run_id: string | null;
-  created_at: string;
-}
-
-export interface TestResult {
-  id: string;
-  name: string;
-  classname?: string | null;
-  status: string;
-  duration_ms: number | null;
-  message: string | null;
-}
-
-export interface GateResult {
-  id: string;
-  gate_type: string;
-  status: string;
-  blocking: boolean;
-  blockers_count: number;
-  summary?: string | null;
-  created_at: string;
-}
+// Served since P4 slice 19: generated from the backend (`quality.py`).
+export type TestRun = Schemas["TestRunOut"];
+export type TestResult = Schemas["TestResultOut"];
+export type GateResult = Schemas["GateOut"];
+export type GateDetail = Schemas["GateDetailOut"];
 
 // ---------------------------------------------------------------- approvals, architecture (13 §2.13, §2.14)
 
@@ -423,6 +398,7 @@ export const EVENT_TYPES = [
   "document.uploaded",
   "document.status_changed",
   "document.ingested",
+  "document.chunk_released",
   "run.created",
   "run.status_changed",
   "run.phase_changed",
@@ -430,6 +406,10 @@ export const EVENT_TYPES = [
   "run.cancel_requested",
   "run.pause_requested",
   "run.completed",
+  "run.analysis_ready",
+  "run.triage_requested",
+  "run.triaged",
+  "run.replanned",
   "task.created",
   "task.status_changed",
   "task.committed",
@@ -439,6 +419,7 @@ export const EVENT_TYPES = [
   "agent.tool_call",
   "agent.message",
   "agent.completed",
+  "agent.interrupted",
   "llm.usage",
   "gate.started",
   "gate.completed",
@@ -452,6 +433,10 @@ export const EVENT_TYPES = [
   "approval.decided",
   "question.asked",
   "question.answered",
+  "question.expired",
+  "requirement.created",
+  "requirement.updated",
+  "architecture.recorded",
   "budget.warning",
   "budget.exhausted",
   "export.status_changed",

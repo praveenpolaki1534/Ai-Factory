@@ -242,6 +242,26 @@ describe("execution reducer", () => {
     expect(next.agents.frontend_dev).toBe(state.agents.frontend_dev);
   });
 
+  it("starts a fresh history when the run selector switches runs", () => {
+    let state = hydrated([task("t1", "backend_dev", "running")]);
+    state = applyEvents(state, [
+      env("task.status_changed", { from: "running", to: "completed" }, "t1"),
+    ]);
+    expect(state.timeline.length).toBeGreaterThan(0);
+    const older: Run = { ...RUN, id: "run-0", run_no: 2, status: "completed" };
+    const switched = hydrate(state, { run: older, tasks: [] });
+    expect(switched.run?.id).toBe("run-0");
+    expect(switched.timeline).toEqual([]);
+    expect(switched.activity).toEqual({});
+    expect(switched.agents.backend_dev).toMatchObject({ taskId: null, placement: "lounge" });
+  });
+
+  it("keeps events that arrived before the first snapshot", () => {
+    const early = applyEvents(emptyState("p1"), [env("run.created", { run_no: 3, kind: "build" })]);
+    expect(early.timeline.length).toBeGreaterThan(0);
+    expect(hydrate(early, { run: RUN, tasks: [] }).timeline).toEqual(early.timeline);
+  });
+
   it("does not let an older REST snapshot roll back a newer event", () => {
     let state = hydrated([task("t1", "backend_dev", "running")]);
     state = applyEvents(state, [
@@ -281,5 +301,117 @@ describe("execution reducer", () => {
       role: "testing",
     });
     expect(state.timeline.map((e) => e.text)).toContain("Api tests failed (1 of 42)");
+  });
+
+  it("handles the orchestrator's triage, re-plan and analysis events", () => {
+    const state = applyEvents(hydrated([task("t1", "backend_dev", "running")]), [
+      env("run.analysis_ready", {
+        run_id: RUN.id,
+        run_no: 3,
+        status: "completed",
+        requirements: 12,
+        open_conflicts: 1,
+        ambiguities: 2,
+      }),
+      env("run.triage_requested", {
+        run_id: RUN.id,
+        run_no: 3,
+        round: 1,
+        cause: "gate_failed",
+        tasks: [],
+      }),
+      env("run.replanned", {
+        run_id: RUN.id,
+        run_no: 3,
+        plan_version: 2,
+        round: 1,
+        added: ["debug.fix"],
+        modified: [],
+        removed: [],
+      }),
+    ]);
+    const texts = state.timeline.map((e) => e.text);
+    expect(texts).toContain(
+      "Analysis ready: 12 requirements, 1 conflicts and 2 ambiguities to review",
+    );
+    expect(texts).toContain("Orchestrator is triaging failing work (round 1)");
+    expect(texts).toContain("Plan updated to v2: 1 added, 0 changed, 0 removed");
+    expect(state.needsRefetch).toBe(true);
+    expect(state.revisions.requirements).toBe(1);
+  });
+
+  it("bumps the inbox and requirement revisions so REST views refetch", () => {
+    const state = applyEvents(
+      hydrated([task("t1", "backend_dev", "waiting", { wait_reason: "human_input" })]),
+      [
+        env("approval.requested", {
+          approval_id: "a1",
+          kind: "plan",
+          title: "Approve the plan",
+          required_role: "editor",
+        }),
+        env(
+          "question.asked",
+          { question_id: "q1", question: "Which provider?", options: [] },
+          "t1",
+        ),
+        env("requirement.created", { requirement_id: "r1", req_key: "REQ-1", kind: "functional" }),
+      ],
+    );
+    expect(state.revisions).toMatchObject({ inbox: 2, requirements: 1 });
+    expect(state.agents.backend_dev?.label).toBe("Waiting for your answer");
+  });
+
+  it("refreshes the architecture and module assignments when a version is recorded", () => {
+    const state = applyEvents(hydrated([]), [
+      env("architecture.recorded", { architecture_id: "a2", version: 2, modules: 5 }),
+    ]);
+    expect(state.revisions).toMatchObject({ architecture: 1, requirements: 1 });
+    expect(state.timeline.at(-1)).toMatchObject({
+      text: "Architecture version 2 recorded with 5 modules",
+      role: "architect",
+    });
+  });
+
+  it("explains ingestion, failures and quarantine releases, and refreshes the documents", () => {
+    const state = applyEvents(hydrated([]), [
+      env("document.ingested", {
+        document_id: "d1",
+        chunks: 12,
+        token_count: 9000,
+        page_count: 4,
+        injection_verdict: "critical",
+      }),
+      env("document.status_changed", {
+        document_id: "d2",
+        from: "extracting",
+        to: "failed",
+        error: { code: "encrypted", detail: "The PDF is password protected" },
+      }),
+      env("document.chunk_released", {
+        document_id: "d1",
+        chunk_id: "c2",
+        ordinal: 2,
+        quarantined_chunks: 0,
+      }),
+    ]);
+    expect(state.revisions.documents).toBe(3);
+    expect(state.timeline.slice(-3).map((t) => [t.text, t.tone])).toEqual([
+      ["Document ingested: 12 chunks; the injection scan quarantined suspicious text", "warn"],
+      ["Document ingestion failed (encrypted)", "fail"],
+      ["A quarantined chunk was released to agents; nothing is quarantined now", "warn"],
+    ]);
+  });
+
+  it("records an interrupted agent in its activity", () => {
+    let state = applyEvents(hydrated([task("t1", "backend_dev", "running")]), [
+      env("agent.started", { agent_execution_id: "e1", role: "backend_dev", attempt_no: 1 }, "t1"),
+    ]);
+    state = applyEvents(state, [
+      env("agent.interrupted", { agent_execution_id: "e1", reason: "worker_lost" }, "t1"),
+    ]);
+    expect(state.activity.backend_dev?.at(-1)?.text).toBe(
+      "Backend Developer was interrupted (worker lost); the attempt continues",
+    );
   });
 });

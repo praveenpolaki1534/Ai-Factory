@@ -12,7 +12,10 @@ import { StatusBadge } from "@/components/status";
 import { toast } from "@/components/toast-store";
 import { Select } from "@/components/ui/field";
 import { Popover } from "@/components/ui/popover";
-import { useExecutionStore, useExecution } from "@/features/execution/store";
+import { executionActions, useExecutionStore, useExecution } from "@/features/execution/store";
+import { humanize } from "@/features/execution/roles";
+import { ProjectBudgetMeter } from "@/features/budgets/ProjectBudgetMeter";
+import { InboxButton } from "@/features/inbox/Inbox";
 import { isTerminalRun } from "@/features/execution/queries";
 import { projectStatusTone, runStatusTone } from "@/features/projects/project-status";
 import {
@@ -23,7 +26,7 @@ import {
 } from "@/features/projects/queries";
 import { useSession } from "@/features/session/org-context";
 import { useLogout } from "@/features/session/queries";
-import { formatCount, shortId } from "@/lib/format";
+import { formatCount, formatDateTime, shortId } from "@/lib/format";
 import { formatUsd } from "@/lib/money";
 import { applyTheme, readTheme, type ThemeChoice } from "@/lib/theme";
 import { cn } from "@/lib/utils";
@@ -56,9 +59,11 @@ export function TopBar({ projectId, onOpenNavigation }: TopBarProps) {
           <>
             <AiModeSelect project={data} />
             <UsageChip projectId={data.id} />
+            <LiveBudgetMeter projectId={data.id} />
             <ExecutionControls projectId={data.id} projectName={data.name} myRole={data.my_role} />
           </>
         ) : null}
+        {data && inProject ? <InboxButton projectId={data.id} myRole={data.my_role} /> : null}
         <NotificationCenter />
         <ThemeSwitch />
         <Link
@@ -173,13 +178,89 @@ function ProjectSwitcher({
 
 function RunChip() {
   const run = useExecution((s) => s.run);
+  const runs = useExecution((s) => s.runs);
+  const viewRunId = useExecution((s) => s.viewRunId);
+  const store = useExecutionStore();
   const [copied, setCopied] = useState(false);
   if (!run)
     return <span className="hidden text-xs text-muted-foreground xl:inline">No runs yet</span>;
   const status = runStatusTone(run.status);
+  const choose = (id: string | null) => {
+    if (store) executionActions.viewRun(store, id);
+  };
   return (
-    <div className="hidden items-center gap-2 rounded-md border border-border px-2 py-1 text-xs xl:flex">
-      <span className="font-medium">Run #{run.run_no}</span>
+    <div className="hidden items-center gap-2 rounded-md border border-border px-1 py-0.5 text-xs xl:flex">
+      <Popover
+        label="Choose a run"
+        align="start"
+        className="w-80"
+        trigger={(props) => (
+          <button
+            {...props}
+            type="button"
+            aria-label={`Run #${String(run.run_no)}. Choose another run`}
+            className="inline-flex items-center gap-1 rounded px-1 py-0.5 font-medium hover:bg-muted"
+          >
+            Run #{run.run_no}
+            <ChevronDown aria-hidden="true" className="size-3.5 text-muted-foreground" />
+          </button>
+        )}
+      >
+        {(close) => (
+          <div className="py-2 text-sm">
+            <button
+              type="button"
+              className={cn(
+                "flex w-full items-center justify-between px-4 py-2 text-left hover:bg-muted",
+                viewRunId === null && "font-medium",
+              )}
+              onClick={() => {
+                choose(null);
+                close();
+              }}
+            >
+              Follow the current run
+              {viewRunId === null ? (
+                <Check aria-hidden="true" className="size-4 text-accent" />
+              ) : null}
+            </button>
+            <ul className="max-h-72 overflow-y-auto border-t border-border">
+              {runs.map((r) => {
+                const tone = runStatusTone(r.status);
+                return (
+                  <li key={r.id}>
+                    <button
+                      type="button"
+                      className={cn(
+                        "flex w-full items-center gap-2 px-4 py-2 text-left hover:bg-muted",
+                        viewRunId === r.id && "bg-accent-soft/60",
+                      )}
+                      onClick={() => {
+                        choose(r.id);
+                        close();
+                      }}
+                    >
+                      <span className="min-w-0 flex-1">
+                        <span className="font-medium">#{r.run_no}</span>{" "}
+                        <span className="text-muted-foreground">
+                          {humanize(r.kind).toLowerCase()}
+                        </span>
+                        <span className="block text-xs text-muted-foreground">
+                          {formatDateTime(r.started_at ?? r.created_at)}
+                        </span>
+                      </span>
+                      <StatusBadge
+                        tone={tone.tone === "busy" ? "ok" : tone.tone}
+                        label={tone.label}
+                      />
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        )}
+      </Popover>
       <button
         type="button"
         title={`Execution ID ${run.id}. Copy`}
@@ -217,7 +298,8 @@ const AI_MODES = [
 /** Project AI mode: how the router picks model tiers for every agent (06). */
 function AiModeSelect({ project }: { project: Project }) {
   const client = useQueryClient();
-  const editable = project.my_role === "editor" || project.my_role === "maintainer";
+  // PATCH /projects/{id} needs a project maintainer (13 §2.5).
+  const editable = project.my_role === "maintainer";
   const update = useMutation({
     mutationFn: (aiMode: Project["ai_mode"]) =>
       call(
@@ -260,6 +342,12 @@ function AiModeSelect({ project }: { project: Project }) {
       </Select>
     </label>
   );
+}
+
+/** The budget meter refreshes faster while a run is spending. */
+function LiveBudgetMeter({ projectId }: { projectId: string }) {
+  const run = useExecution((s) => s.run);
+  return <ProjectBudgetMeter projectId={projectId} live={run !== null && !isTerminalRun(run)} />;
 }
 
 /** Tokens and spend for the project from the usage ledger (`GET /projects/{id}/cost`). */
@@ -377,6 +465,15 @@ function UserMenu() {
             ) : null}
           </div>
           <ul className="py-1">
+            <li>
+              <Link
+                to="/settings/account"
+                onClick={close}
+                className="block px-4 py-2 hover:bg-muted"
+              >
+                Your account
+              </Link>
+            </li>
             <li>
               <Link
                 to="/settings/tokens"

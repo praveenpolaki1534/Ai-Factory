@@ -3,6 +3,7 @@ import {
   Building2,
   ChartColumn,
   ChevronsLeft,
+  ClipboardList,
   ChevronsRight,
   FileCode,
   FlaskConical,
@@ -13,6 +14,7 @@ import {
   type LucideIcon,
   MonitorPlay,
   Network,
+  PackageCheck,
   PackagePlus,
   Settings,
   SquareTerminal,
@@ -37,12 +39,14 @@ const PROJECT_ITEMS: { view: ProjectView; label: string; icon: LucideIcon }[] = 
   { view: "agents", label: "Agent Workforce", icon: Bot },
   { view: "files", label: "Project Files", icon: FileCode },
   { view: "architecture", label: "Architecture", icon: Network },
+  { view: "requirements", label: "Requirements", icon: ClipboardList },
   { view: "tasks", label: "Task Manager", icon: ListChecks },
   { view: "preview", label: "Live Preview", icon: MonitorPlay },
   { view: "logs", label: "Terminal & Logs", icon: SquareTerminal },
   { view: "tests", label: "Testing Center", icon: FlaskConical },
   { view: "usage", label: "Token & Cost Analytics", icon: ChartColumn },
   { view: "versions", label: "Version History", icon: History },
+  { view: "delivery", label: "Delivery", icon: PackageCheck },
 ];
 
 interface SidebarProps {

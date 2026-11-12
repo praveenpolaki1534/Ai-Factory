@@ -1,0 +1,164 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+
+import { InboxList } from "@/features/inbox/Inbox";
+import { stubApi } from "@/test/api-stub";
+import { catalogRoute } from "@/test/catalog";
+
+const PROJECT = "01a1a7f7-1111-7000-8000-000000000001";
+const BASE = `/api/v1/projects/${PROJECT}`;
+const SHA = "a".repeat(64);
+const OPS = [
+  "GET /api/v1/projects/{project_id}/approvals",
+  "POST /api/v1/projects/{project_id}/approvals/{approval_id}/approve",
+  "POST /api/v1/projects/{project_id}/approvals/{approval_id}/reject",
+  "GET /api/v1/projects/{project_id}/questions",
+  "POST /api/v1/projects/{project_id}/questions/{question_id}/answer",
+];
+
+function approval(kind: "plan" | "budget_overrun", extra: Record<string, unknown> = {}) {
+  return {
+    id: `ap-${kind}`,
+    run_id: "run-1",
+    task_id: null,
+    kind,
+    status: "pending",
+    title: kind === "plan" ? "Approve the plan of run 1" : "Project budget reached",
+    details:
+      kind === "plan"
+        ? {
+            plan_version: 1,
+            run_kind: "build",
+            tasks: [{ key: "backend.api", role: "backend_dev", title: "Orders API" }],
+            notes: [],
+          }
+        : {
+            scope: "project",
+            limit_usd: "5.000000",
+            spent_usd: "5.010000",
+            run_spent_usd: "2.400000",
+            tasks: { completed: 3, remaining: 4 },
+            estimate_to_completion_usd: "5.600000",
+            suggested_increase_usd: "4.000000",
+          },
+    payload_sha256: SHA,
+    required_role: kind === "plan" ? "editor" : "maintainer",
+    decided_by: null,
+    decided_at: null,
+    decision_note: null,
+    expires_at: "2026-11-11T10:00:00.000Z",
+    created_at: "2026-11-10T10:00:00.000Z",
+    ...extra,
+  };
+}
+
+const QUESTION = {
+  id: "q-1",
+  run_id: "run-1",
+  task_id: "t-1",
+  task_key: "backend.payments",
+  question: "Which payment provider should checkout use?",
+  options: [
+    { id: "stripe", label: "Stripe" },
+    { id: "paypal", label: "PayPal" },
+  ],
+  default_option: "stripe",
+  impact: "Decides the payments module.",
+  blocking_requirements: ["REQ-012"],
+  status: "open",
+  answer: null,
+  answered_by: null,
+  answered_at: null,
+  expires_at: "2026-11-11T10:00:00.000Z",
+  created_at: "2026-11-10T10:00:00.000Z",
+};
+
+function renderInbox(myRole: string) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <InboxList projectId={PROJECT} myRole={myRole} />
+    </QueryClientProvider>,
+  );
+}
+
+describe("inbox", () => {
+  it("raises an exhausted budget with the amount and the hash of the details the person read", async () => {
+    const requests = stubApi({
+      ...catalogRoute(OPS),
+      [`GET ${BASE}/approvals`]: { status: 200, body: { items: [approval("budget_overrun")] } },
+      [`GET ${BASE}/questions`]: { status: 200, body: { items: [] } },
+      [`POST ${BASE}/approvals/ap-budget_overrun/approve`]: {
+        status: 200,
+        body: approval("budget_overrun", { status: "approved" }),
+      },
+    });
+    renderInbox("maintainer");
+
+    const card = await screen.findByRole("article", { name: "Project budget reached" });
+    expect(within(card).getByText("$5.60")).toBeInTheDocument();
+    const amount = within(card).getByLabelText("Add to the budget (USD)");
+    expect(amount).toHaveValue("4.000000");
+    fireEvent.change(amount, { target: { value: "6" } });
+    fireEvent.click(within(card).getByRole("button", { name: /Raise budget and continue/ }));
+
+    await waitFor(() => {
+      expect(requests.some((r) => r.method === "POST" && r.path.endsWith("/approve"))).toBe(true);
+    });
+    const sent = requests.find((r) => r.method === "POST" && r.path.endsWith("/approve"));
+    expect(JSON.parse(sent?.body ?? "{}")).toEqual({
+      note: null,
+      increase_usd: "6",
+      payload_sha256: SHA,
+    });
+  });
+
+  it("lets editors decide plans but not maintainer-only approvals", async () => {
+    stubApi({
+      ...catalogRoute(OPS),
+      [`GET ${BASE}/approvals`]: {
+        status: 200,
+        body: { items: [approval("plan"), approval("budget_overrun")] },
+      },
+      [`GET ${BASE}/questions`]: { status: 200, body: { items: [] } },
+    });
+    renderInbox("editor");
+    const plan = await screen.findByRole("article", { name: "Approve the plan of run 1" });
+    expect(within(plan).getByText("Orders API")).toBeInTheDocument();
+    expect(within(plan).getByRole("button", { name: /Approve/ })).toBeEnabled();
+    const budget = screen.getByRole("article", { name: "Project budget reached" });
+    expect(
+      within(budget).getByText("Only a project maintainer can decide this."),
+    ).toBeInTheDocument();
+    expect(within(budget).queryByRole("button", { name: /Raise budget/ })).not.toBeInTheDocument();
+  });
+
+  it("answers a question with the chosen option", async () => {
+    const requests = stubApi({
+      ...catalogRoute(OPS),
+      [`GET ${BASE}/approvals`]: { status: 200, body: { items: [] } },
+      [`GET ${BASE}/questions`]: { status: 200, body: { items: [QUESTION] } },
+      [`POST ${BASE}/questions/q-1/answer`]: {
+        status: 200,
+        body: { ...QUESTION, status: "answered" },
+      },
+    });
+    renderInbox("editor");
+    const card = await screen.findByRole("article", { name: QUESTION.question });
+    expect(within(card).getByRole("radio", { name: /Stripe/ })).toBeChecked();
+    fireEvent.click(within(card).getByRole("radio", { name: /PayPal/ }));
+    fireEvent.click(within(card).getByRole("button", { name: /Send answer/ }));
+    await waitFor(() => {
+      expect(requests.some((r) => r.method === "POST" && r.path.endsWith("/answer"))).toBe(true);
+    });
+    const sent = requests.find((r) => r.method === "POST" && r.path.endsWith("/answer"));
+    expect(JSON.parse(sent?.body ?? "{}")).toEqual({ option_id: "paypal", text: null });
+  });
+
+  it("names the endpoints when the backend serves neither approvals nor questions", async () => {
+    stubApi(catalogRoute([]));
+    renderInbox("maintainer");
+    expect(await screen.findByText(/Approvals and questions arrives in P3/)).toBeInTheDocument();
+  });
+});

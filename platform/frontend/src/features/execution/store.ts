@@ -8,8 +8,9 @@
 import { createContext, useContext } from "react";
 import { createStore, type StoreApi, useStore } from "zustand";
 
-import type { EventEnvelope } from "@/api/contract";
+import type { EventEnvelope, Run } from "@/api/contract";
 import type { AgentView, ExecutionState, Usage } from "@/features/execution/model";
+import { isTerminalRun } from "@/features/execution/queries";
 import {
   applyEvents,
   emptyState,
@@ -26,6 +27,17 @@ export interface ExecutionStoreState extends ExecutionState {
   source: "live" | "demo";
   connection: StreamState;
   hydrated: boolean;
+  /** Recent runs, newest first (REST). */
+  runs: Run[];
+  /** A run the person chose to look at; null follows the active run, else the latest one. */
+  viewRunId: string | null;
+}
+
+const NO_RUNS: Run[] = [];
+
+/** The run that is going on now (controls act on it, whatever run is being viewed). */
+export function activeRun(state: Pick<ExecutionStoreState, "runs" | "run">): Run | null {
+  return state.runs.find((r) => !isTerminalRun(r)) ?? (isTerminalRun(state.run) ? null : state.run);
 }
 
 export type ExecutionStore = StoreApi<ExecutionStoreState>;
@@ -39,6 +51,8 @@ export function createExecutionStore(
     source,
     connection: "idle",
     hydrated: false,
+    runs: NO_RUNS,
+    viewRunId: null,
   }));
 }
 
@@ -55,6 +69,12 @@ export const executionActions = {
   setRoleUsage(store: ExecutionStore, usage: Record<string, Usage>) {
     store.setState((s) => ({ ...s, ...setRoleUsage(s, usage) }));
   },
+  setRuns(store: ExecutionStore, runs: Run[]) {
+    store.setState((s) => (s.runs === runs ? s : { ...s, runs }));
+  },
+  viewRun(store: ExecutionStore, runId: string | null) {
+    store.setState((s) => (s.viewRunId === runId ? s : { ...s, viewRunId: runId }));
+  },
   setConnection(store: ExecutionStore, connection: StreamState) {
     store.setState((s) => (s.connection === connection ? s : { ...s, connection }));
   },
@@ -64,6 +84,8 @@ export const executionActions = {
       source: s.source,
       connection: s.connection,
       hydrated: false,
+      runs: s.runs,
+      viewRunId: s.viewRunId,
     }));
   },
 };

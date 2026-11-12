@@ -357,19 +357,16 @@ function FailedResults({ projectId, testRunId }: { projectId: string; testRunId:
         <li key={result.id} className="rounded-md border border-border bg-card p-3">
           <p className="flex flex-wrap items-center gap-2">
             <StatusBadge {...testStatusTone(result.status)} />
-            <span className="font-mono text-xs break-all">
-              {result.classname ? `${result.classname}::` : ""}
-              {result.name}
-            </span>
+            <span className="font-mono text-xs break-all">{result.test_id}</span>
             {result.duration_ms === null ? null : (
               <span className="tabular ml-auto text-xs text-muted-foreground">
                 {formatDuration(result.duration_ms / 1000)}
               </span>
             )}
           </p>
-          {result.message ? (
+          {result.failure_message ? (
             <pre className="ide-scroll mt-2 max-h-48 overflow-auto rounded bg-ide-bg p-2 font-mono text-xs whitespace-pre-wrap text-ide-foreground">
-              {result.message}
+              {result.failure_message}
             </pre>
           ) : null}
         </li>

@@ -2,7 +2,6 @@ import { ListChecks, Network } from "lucide-react";
 import { useState } from "react";
 import { Link, useParams } from "react-router";
 
-import type { Architecture } from "@/api/contract";
 import { ApiProblem } from "@/api/http";
 import { projectUrl } from "@/app/shell/current-project";
 import { WaitingOnBackend } from "@/components/EndpointGate";
@@ -11,6 +10,7 @@ import { Card } from "@/components/ui/field";
 import { Markdown, Outline } from "@/features/architecture/Markdown";
 import {
   ARCH_OPS,
+  type ArchitectureVersion,
   useArchitecture,
   useArchitectureVersions,
   useModules,
@@ -39,9 +39,11 @@ export function ArchitecturePage() {
   const { projectId = "" } = useParams();
   const current = useArchitecture(projectId);
   const versions = useArchitectureVersions(projectId);
-  const [viewing, setViewing] = useState<Architecture | null>(null);
+  // Older versions come as summaries; only the current version carries the full document.
+  const [viewing, setViewing] = useState<ArchitectureVersion | null>(null);
 
   const doc = viewing ?? current.query.data ?? null;
+  const markdown = viewing ? null : (current.query.data?.markdown ?? null);
   const architect = roleInfo("architect");
 
   return (
@@ -113,8 +115,14 @@ export function ArchitecturePage() {
                       </button>
                     ) : null}
                   </div>
-                  {doc.markdown ? (
-                    <Markdown source={doc.markdown} className="max-w-[75ch]" />
+                  {doc.summary ? <p className="max-w-[75ch] text-base">{doc.summary}</p> : null}
+                  {markdown ? (
+                    <Markdown source={markdown} className="max-w-[75ch]" />
+                  ) : viewing ? (
+                    <p className="text-sm text-muted-foreground">
+                      The full document is kept for the current version; earlier versions keep their
+                      summary.
+                    </p>
                   ) : (
                     <p className="text-sm text-muted-foreground">
                       This version has no document text.
@@ -125,12 +133,12 @@ export function ArchitecturePage() {
             </Card>
 
             <aside className="space-y-6 lg:sticky lg:top-0 lg:self-start">
-              {doc?.markdown ? (
+              {markdown ? (
                 <section aria-labelledby="outline-title" className="space-y-2">
                   <h2 id="outline-title" className="text-sm font-medium">
                     On this page
                   </h2>
-                  <Outline source={doc.markdown} />
+                  <Outline source={markdown} />
                 </section>
               ) : null}
               <section aria-labelledby="history-title" className="space-y-2">
@@ -161,12 +169,7 @@ export function ArchitecturePage() {
                         <li key={v.id}>
                           <button
                             type="button"
-                            disabled={v.markdown === null}
-                            title={
-                              v.markdown === null
-                                ? "No inline text for this version"
-                                : `Show version ${String(v.version)}`
-                            }
+                            title={`Show version ${String(v.version)}`}
                             aria-current={selected ? "true" : undefined}
                             onClick={() => {
                               setViewing(v.id === current.query.data?.id ? null : v);
@@ -243,22 +246,28 @@ function ModulesSection({ projectId }: { projectId: string }) {
             </thead>
             <tbody>
               {modules.query.data.map((m) => {
-                const owner = roleInfo(m.owner_role);
+                const owner = m.owner_role ? roleInfo(m.owner_role) : null;
                 return (
-                  <tr key={m.key} className="border-b border-border last:border-0">
+                  <tr key={m.id} className="border-b border-border last:border-0">
                     <td className="py-2 pr-4 align-top">
                       <span className="font-medium">{m.name}</span>
-                      <span className="block font-mono text-xs text-muted-foreground">{m.key}</span>
+                      <span className="block font-mono text-xs text-muted-foreground">
+                        {m.module_key}
+                      </span>
                     </td>
                     <td className="py-2 pr-4 align-top">
-                      <span className="inline-flex items-center gap-2">
-                        <span
-                          aria-hidden="true"
-                          className="size-2.5 rounded-full"
-                          style={{ backgroundColor: owner.accent }}
-                        />
-                        {owner.name}
-                      </span>
+                      {owner ? (
+                        <span className="inline-flex items-center gap-2">
+                          <span
+                            aria-hidden="true"
+                            className="size-2.5 rounded-full"
+                            style={{ backgroundColor: owner.accent }}
+                          />
+                          {owner.name}
+                        </span>
+                      ) : (
+                        <span className="text-muted-foreground">Unassigned</span>
+                      )}
                     </td>
                     <td className="py-2 pr-4 align-top font-mono text-xs">
                       {m.paths.slice(0, 4).join(", ")}

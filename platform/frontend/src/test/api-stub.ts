@@ -3,6 +3,8 @@ import { vi } from "vitest";
 export interface Recorded {
   method: string;
   path: string;
+  /** Query string with its leading "?", or "". */
+  search: string;
   headers: Headers;
   body: string;
 }
@@ -22,6 +24,7 @@ export function stubApi(routes: Record<string, Reply>) {
     const recorded: Recorded = {
       method: request.method,
       path: url.pathname,
+      search: url.search,
       headers: request.headers,
       body: request.method === "GET" ? "" : await request.clone().text(),
     };

@@ -183,7 +183,9 @@ function Layout({ projectId, fullBleed, canCreate, me, children }: LayoutProps) 
         <VerifyBanner me={me} />
         <main
           className={cn(
-            "min-h-0 flex-1",
+            // `relative`: screen-reader-only (absolute) elements stay inside the scroll area instead of
+            // stretching the document.
+            "relative min-h-0 flex-1",
             fullBleed ? "flex flex-col overflow-hidden" : "overflow-y-auto px-4 py-6 md:px-8",
           )}
         >

@@ -71,6 +71,13 @@ export const routes: RouteObject[] = [
             ),
           },
           {
+            path: "requirements",
+            lazy: page(
+              () => import("@/features/requirements/RequirementsPage"),
+              "RequirementsPage",
+            ),
+          },
+          {
             path: "tasks",
             lazy: page(() => import("@/features/tasks/TaskManagerPage"), "TaskManagerPage"),
           },
@@ -94,6 +101,14 @@ export const routes: RouteObject[] = [
             path: "versions",
             lazy: page(() => import("@/features/versions/VersionsPage"), "VersionsPage"),
           },
+          {
+            path: "delivery",
+            lazy: page(() => import("@/features/delivery/DeliveryPage"), "DeliveryPage"),
+          },
+          {
+            path: "documents/:documentId",
+            lazy: page(() => import("@/features/documents/DocumentPage"), "DocumentPage"),
+          },
         ],
       },
       {
@@ -105,6 +120,22 @@ export const routes: RouteObject[] = [
       { path: "settings/models", element: <ModelsPage /> },
       { path: "settings/members", element: <MembersPage /> },
       { path: "settings/tokens", element: <TokensPage /> },
+      {
+        path: "settings/routing",
+        lazy: page(() => import("@/features/routing/RoutingPage"), "RoutingPage"),
+      },
+      {
+        path: "settings/budget",
+        lazy: page(() => import("@/features/budgets/OrgBudgetPage"), "OrgBudgetPage"),
+      },
+      {
+        path: "admin/routing",
+        lazy: page(() => import("@/features/routing/PlatformRoutingPage"), "PlatformRoutingPage"),
+      },
+      {
+        path: "settings/account",
+        lazy: page(() => import("@/features/account/AccountPage"), "AccountPage"),
+      },
       { path: "*", element: <NotFound /> },
     ],
   },

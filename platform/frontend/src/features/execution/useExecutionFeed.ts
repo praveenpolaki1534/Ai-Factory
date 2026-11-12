@@ -3,11 +3,13 @@
  * plus the project's SSE stream (13 §3). Events are buffered and applied in small batches so a
  * backfill of hundreds of events is one state update, not hundreds.
  */
-import { useQueryClient } from "@tanstack/react-query";
-import { useEffect } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useRef } from "react";
+import { useStore } from "zustand";
 
-import { EVENT_TYPES, type EventEnvelope } from "@/api/contract";
-import { useEndpoint } from "@/api/capabilities";
+import { EVENT_TYPES, type EventEnvelope, type Run } from "@/api/contract";
+import { canTry, useEndpoint } from "@/api/capabilities";
+import { api, call } from "@/api/http";
 import {
   executionKeys,
   isTerminalRun,
@@ -48,10 +50,75 @@ function resetReason(data: string): string | null {
   }
 }
 
+/** The viewed run if the person picked one (and it is listed), else the active or latest run. */
+export function chooseRun(runs: Run[], viewRunId: string | null): Run | null {
+  return (viewRunId ? runs.find((r) => r.id === viewRunId) : undefined) ?? pickRun(runs);
+}
+
+const TIMELINE_PAGES = 4; // 4 × 500 events, the client's timeline cap
+
+/** A finished run's stored events (13 §2.10 timeline), replayed into the store when viewed. */
+function useRunTimeline(projectId: string, runId: string | null) {
+  const available = useEndpoint("GET /api/v1/projects/{project_id}/runs/{run_id}/timeline");
+  return useQuery({
+    queryKey: ["project", projectId, "run-timeline", runId],
+    queryFn: async ({ signal }) => {
+      const events: EventEnvelope[] = [];
+      let cursor: string | null = null;
+      for (let page = 0; page < TIMELINE_PAGES; page++) {
+        const result: Awaited<ReturnType<typeof fetchTimelinePage>> = await fetchTimelinePage(
+          projectId,
+          runId ?? "",
+          cursor,
+          signal,
+        );
+        for (const e of result.items) {
+          events.push({
+            id: String(e.id),
+            type: e.type,
+            ts: e.ts,
+            project_id: projectId,
+            run_id: e.run_id,
+            task_id: e.task_id,
+            data: e.data,
+          });
+        }
+        cursor = result.next_cursor ?? null;
+        if (!cursor) break;
+      }
+      return events;
+    },
+    enabled: canTry(available) && runId !== null,
+    staleTime: Infinity,
+  });
+}
+
+function fetchTimelinePage(
+  projectId: string,
+  runId: string,
+  cursor: string | null,
+  signal: AbortSignal,
+) {
+  return call(
+    api.GET("/api/v1/projects/{project_id}/runs/{run_id}/timeline", {
+      params: {
+        path: { project_id: projectId, run_id: runId },
+        query: { limit: 500, ...(cursor ? { cursor } : {}) },
+      },
+      signal,
+    }),
+  );
+}
+
 export function useExecutionFeed(store: ExecutionStore, projectId: string) {
   const client = useQueryClient();
   const runs = useRuns(projectId);
-  const run = pickRun(runs.data?.items ?? []);
+  const viewRunId = useStore(store, (s) => s.viewRunId);
+  const run = chooseRun(runs.data?.items ?? [], viewRunId);
+  // A run picked from history is not followed by the live stream; its stored events are loaded.
+  const pastRunId = viewRunId !== null && run?.id === viewRunId ? viewRunId : null;
+  const timeline = useRunTimeline(projectId, pastRunId);
+  const replayed = useRef<string | null>(null);
   const tasks = useTasks(projectId, run?.id ?? null);
   const usage = useRoleUsage(projectId, run?.id ?? null, !isTerminalRun(run));
   const streamAvailable = useEndpoint("GET /api/v1/projects/{project_id}/events");
@@ -62,11 +129,25 @@ export function useExecutionFeed(store: ExecutionStore, projectId: string) {
   const taskData = tasks.data;
   useEffect(() => {
     if (!runData) return;
-    const current = pickRun(runData.items);
+    executionActions.setRuns(store, runData.items);
+    const current = chooseRun(runData.items, viewRunId);
     if (current && !taskData) return;
     if (current && taskData && taskData.run_id !== current.id) return;
     executionActions.hydrate(store, { run: current, tasks: taskData?.items ?? [] });
-  }, [store, runData, taskData]);
+  }, [store, runData, taskData, viewRunId]);
+
+  // Replay a viewed run's stored events once its snapshot is in the store.
+  const timelineData = timeline.data;
+  useEffect(() => {
+    if (!pastRunId || !timelineData) return;
+    if (replayed.current === pastRunId) return;
+    if (store.getState().run?.id !== pastRunId) return;
+    replayed.current = pastRunId;
+    executionActions.apply(store, timelineData);
+  });
+  useEffect(() => {
+    if (pastRunId === null) replayed.current = null;
+  }, [pastRunId]);
 
   // Runs endpoint not deployed: nothing to hydrate, but the office should not spin forever.
   useEffect(() => {

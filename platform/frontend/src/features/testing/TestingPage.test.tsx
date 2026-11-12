@@ -28,10 +28,21 @@ function run(
     framework: suite === "unit" ? "pytest" : "vitest",
     status,
     exit_code: failed > 0 ? 1 : 0,
+    // The served shape (TestRunOut, quality.py).
+    task_id: null,
+    is_baseline: false,
+    command: ["pytest", "-q"],
+    commit_sha: null,
     tests_total: total,
+    tests_passed: total - failed,
     tests_failed: failed,
+    tests_skipped: 0,
+    tests_errored: 0,
     coverage_line_pct: coverage,
+    duration_ms: 1200,
     run_id: null,
+    started_at: created,
+    completed_at: created,
     created_at: created,
   };
 }

@@ -55,7 +55,7 @@ export function gateStatusTone(status: string): { tone: Tone; label: string } {
 }
 
 function passedOf(run: TestRun): number | null {
-  if (run.tests_passed !== undefined && run.tests_passed !== null) return run.tests_passed;
+  if (run.tests_passed !== null) return run.tests_passed;
   if (run.tests_total === null || run.tests_failed === null) return null;
   return Math.max(0, run.tests_total - run.tests_failed - (run.tests_skipped ?? 0));
 }

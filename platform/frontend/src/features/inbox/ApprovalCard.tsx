@@ -1,0 +1,269 @@
+import { Check, X } from "lucide-react";
+import { useState } from "react";
+
+import { isRecord } from "@/api/client";
+import { ApiProblem } from "@/api/http";
+import { toast } from "@/components/toast-store";
+import { Button } from "@/components/ui/button";
+import { Input, Textarea } from "@/components/ui/field";
+import { RobotAvatar } from "@/features/agents/RobotAvatar";
+import { humanize, roleInfo } from "@/features/execution/roles";
+import { type Approval, canDecide, useApprove, useReject } from "@/features/inbox/queries";
+import { formatRelative } from "@/lib/format";
+import { formatUsd } from "@/lib/money";
+
+const KIND_LABEL: Record<string, string> = {
+  plan: "Plan approval",
+  budget_overrun: "Budget reached",
+  destructive_db_change: "Destructive database change",
+  deployment: "Deployment",
+  external_side_effect: "External side effect",
+  network_egress: "Network access",
+  dependency_major_upgrade: "Major dependency upgrade",
+};
+
+function str(value: unknown): string | null {
+  return typeof value === "string" && value.trim() !== "" ? value : null;
+}
+
+function num(value: unknown, fallback: string): string {
+  return typeof value === "number" && Number.isFinite(value) ? String(value) : fallback;
+}
+
+function records(value: unknown): Record<string, unknown>[] {
+  return Array.isArray(value) ? value.filter(isRecord) : [];
+}
+
+interface Props {
+  projectId: string;
+  approval: Approval;
+  myRole: string | null;
+}
+
+/** One pending approval with what the person is approving, and the decision (13 §2.13). */
+export function ApprovalCard({ projectId, approval, myRole }: Props) {
+  const approve = useApprove(projectId);
+  const reject = useReject(projectId);
+  const details = approval.details;
+  const budget = approval.kind === "budget_overrun";
+  const [note, setNote] = useState("");
+  const [increase, setIncrease] = useState(() => str(details.suggested_increase_usd) ?? "");
+  const allowed = canDecide(myRole, approval.required_role);
+  const busy = approve.mutation.isPending || reject.mutation.isPending;
+  const increaseValid = !budget || (increase.trim() !== "" && Number(increase) >= 0);
+  const fieldError =
+    approve.mutation.error instanceof ApiProblem
+      ? approve.mutation.error.fieldErrors().increase_usd
+      : undefined;
+
+  return (
+    <article
+      aria-label={approval.title}
+      className="space-y-3 rounded-lg border border-warning-fill/50 bg-card p-4 text-sm"
+    >
+      <header className="space-y-1">
+        <p className="text-xs font-medium text-warning">
+          {KIND_LABEL[approval.kind] ?? humanize(approval.kind)}
+        </p>
+        <h3 className="font-semibold">{approval.title}</h3>
+        <p className="text-xs text-muted-foreground">
+          Requested {formatRelative(approval.created_at)}. Needs a project {approval.required_role}.
+          Expires {formatRelative(approval.expires_at)}.
+        </p>
+      </header>
+
+      {approval.kind === "plan" ? <PlanDetails details={details} /> : null}
+      {budget ? <BudgetDetails details={details} /> : null}
+      {approval.kind !== "plan" && !budget ? <GenericDetails details={details} /> : null}
+
+      {allowed ? (
+        <form
+          className="space-y-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            approve.mutation.mutate(
+              {
+                approval,
+                note: note.trim() ? note.trim() : null,
+                increaseUsd: budget ? increase.trim() : null,
+              },
+              {
+                onSuccess: () => {
+                  toast.ok("Approved", "The run continues.");
+                },
+                onError: (error) => {
+                  toast.error("Could not approve", error);
+                },
+              },
+            );
+          }}
+        >
+          {budget ? (
+            <label className="block space-y-1">
+              <span className="font-medium">Add to the budget (USD)</span>
+              <Input
+                inputMode="decimal"
+                value={increase}
+                aria-invalid={Boolean(fieldError)}
+                onChange={(e) => {
+                  setIncrease(e.target.value);
+                }}
+              />
+              {fieldError ? <span className="text-destructive">{fieldError}</span> : null}
+            </label>
+          ) : null}
+          <label className="block space-y-1">
+            <span className="font-medium">Note (optional)</span>
+            <Textarea
+              className="min-h-14"
+              maxLength={2000}
+              value={note}
+              onChange={(e) => {
+                setNote(e.target.value);
+              }}
+            />
+          </label>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="submit"
+              size="sm"
+              disabled={busy || !increaseValid || approve.available === "missing"}
+            >
+              <Check aria-hidden="true" className="size-4" />{" "}
+              {budget ? "Raise budget and continue" : "Approve"}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={busy || reject.available === "missing"}
+              onClick={() => {
+                reject.mutation.mutate(
+                  { approval, note: note.trim() ? note.trim() : null },
+                  {
+                    onSuccess: () => {
+                      toast.ok(
+                        "Rejected",
+                        budget ? "The run stays stopped." : "The run continues without it.",
+                      );
+                    },
+                    onError: (error) => {
+                      toast.error("Could not reject", error);
+                    },
+                  },
+                );
+              }}
+            >
+              <X aria-hidden="true" className="size-4" /> Reject
+            </Button>
+          </div>
+        </form>
+      ) : (
+        <p className="text-muted-foreground">
+          Only a project {approval.required_role}
+          {approval.required_role === "editor" ? " or maintainer" : ""} can decide this.
+        </p>
+      )}
+    </article>
+  );
+}
+
+function PlanDetails({ details }: { details: Record<string, unknown> }) {
+  if (details.replan === true) {
+    const diagnosis = records(details.diagnosis);
+    return (
+      <div className="space-y-2">
+        {str(details.summary) ? <p>{str(details.summary)}</p> : null}
+        {diagnosis.length > 0 ? (
+          <ul className="list-disc space-y-1 pl-5 text-muted-foreground">
+            {diagnosis.slice(0, 6).map((d, i) => (
+              <li key={i}>
+                {str(d.summary) ?? str(d.cause) ?? str(d.task_key) ?? JSON.stringify(d)}
+              </li>
+            ))}
+          </ul>
+        ) : null}
+      </div>
+    );
+  }
+  const tasks = records(details.tasks);
+  const notes = Array.isArray(details.notes)
+    ? details.notes.filter((n): n is string => typeof n === "string")
+    : [];
+  return (
+    <div className="space-y-2">
+      <p>
+        {tasks.length} task{tasks.length === 1 ? "" : "s"} in plan v{num(details.plan_version, "?")}
+        {str(details.run_kind)
+          ? ` for a ${humanize(str(details.run_kind) ?? "").toLowerCase()} run`
+          : ""}
+        .
+      </p>
+      <ul className="max-h-48 space-y-1 overflow-y-auto rounded-md border border-border p-2">
+        {tasks.map((task, i) => {
+          const role = str(task.role) ?? "orchestrator";
+          return (
+            <li key={str(task.key) ?? String(i)} className="flex items-center gap-2">
+              <RobotAvatar role={role} size={20} />
+              <span className="min-w-0 flex-1 truncate" title={str(task.title) ?? undefined}>
+                {str(task.title) ?? str(task.key)}
+              </span>
+              <span className="shrink-0 text-xs text-muted-foreground">{roleInfo(role).name}</span>
+            </li>
+          );
+        })}
+      </ul>
+      {notes.length > 0 ? (
+        <ul className="list-disc space-y-0.5 pl-5 text-muted-foreground">
+          {notes.slice(0, 4).map((n) => (
+            <li key={n}>{n}</li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
+
+function BudgetDetails({ details }: { details: Record<string, unknown> }) {
+  const tasks = isRecord(details.tasks) ? details.tasks : {};
+  const rows: [string, string][] = [
+    [
+      "Budget",
+      `${humanize(str(details.scope) ?? "project")} limit ${formatUsd(str(details.limit_usd))}`,
+    ],
+    ["Spent", formatUsd(str(details.spent_usd))],
+    ["This run", formatUsd(str(details.run_spent_usd))],
+    ["Tasks", `${num(tasks.completed, "0")} done, ${num(tasks.remaining, "0")} remaining`],
+    [
+      "Estimated total",
+      str(details.estimate_to_completion_usd)
+        ? formatUsd(str(details.estimate_to_completion_usd))
+        : "Not enough data yet",
+    ],
+  ];
+  return (
+    <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
+      {rows.map(([label, value]) => (
+        <div key={label} className="contents">
+          <dt className="text-muted-foreground">{label}</dt>
+          <dd className="tabular">{value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+function GenericDetails({ details }: { details: Record<string, unknown> }) {
+  const entries = Object.entries(details).filter(([, v]) => v !== null && typeof v !== "object");
+  if (entries.length === 0) return null;
+  return (
+    <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
+      {entries.slice(0, 8).map(([key, value]) => (
+        <div key={key} className="contents">
+          <dt className="text-muted-foreground">{humanize(key)}</dt>
+          <dd className="break-words">{String(value as string | number | boolean)}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}

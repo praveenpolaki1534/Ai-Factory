@@ -756,6 +756,134 @@ export interface paths {
         patch: operations["update_project_api_v1_projects__project_id__patch"];
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/analyze": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start Analyze
+         * @description Start an ``analyze`` run: the prompt is stored as a document, the selected documents
+         *     (all of them when ``document_ids`` is null) are ingested, their requirements extracted and
+         *     unified. The outcome is the run's ``summary.analysis``.
+         */
+        post: operations["start_analyze_api_v1_projects__project_id__analyze_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/approvals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Approvals */
+        get: operations["list_approvals_api_v1_projects__project_id__approvals_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/approvals/{approval_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Approval */
+        get: operations["get_approval_api_v1_projects__project_id__approvals__approval_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/approvals/{approval_id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Approve */
+        post: operations["approve_api_v1_projects__project_id__approvals__approval_id__approve_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/approvals/{approval_id}/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reject */
+        post: operations["reject_api_v1_projects__project_id__approvals__approval_id__reject_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/architecture": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Architecture
+         * @description The approved architecture (else the latest version) with its Markdown; ``404`` until the
+         *     architect has produced one.
+         */
+        get: operations["get_architecture_api_v1_projects__project_id__architecture_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/architecture/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Architecture Versions */
+        get: operations["list_architecture_versions_api_v1_projects__project_id__architecture_versions_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/budget": {
         parameters: {
             query?: never;
@@ -828,6 +956,43 @@ export interface paths {
         patch: operations["update_document_api_v1_projects__project_id__documents__document_id__patch"];
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/documents/{document_id}/chunks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Chunks
+         * @description Chunks in reading order. ``cursor`` is the last ordinal of the previous page.
+         */
+        get: operations["list_chunks_api_v1_projects__project_id__documents__document_id__chunks_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/documents/{document_id}/chunks/{chunk_id}/release": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Release Chunk */
+        post: operations["release_chunk_api_v1_projects__project_id__documents__document_id__chunks__chunk_id__release_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/documents/{document_id}/download": {
         parameters: {
             query?: never;
@@ -845,6 +1010,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/documents/{document_id}/reprocess": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reprocess Document */
+        post: operations["reprocess_document_api_v1_projects__project_id__documents__document_id__reprocess_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/events": {
         parameters: {
             query?: never;
@@ -854,6 +1036,57 @@ export interface paths {
         };
         /** Project Events */
         get: operations["project_events_api_v1_projects__project_id__events_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/execute": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start Execute */
+        post: operations["start_execute_api_v1_projects__project_id__execute_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/gates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Gates */
+        get: operations["list_gates_api_v1_projects__project_id__gates_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/gates/{gate_result_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Gate */
+        get: operations["get_gate_api_v1_projects__project_id__gates__gate_result_id__get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -895,6 +1128,164 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/modules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Modules
+         * @description The modules of the current architecture, each with its requirement keys.
+         */
+        get: operations["list_modules_api_v1_projects__project_id__modules_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start Plan */
+        post: operations["start_plan_api_v1_projects__project_id__plan_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/questions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Questions */
+        get: operations["list_questions_api_v1_projects__project_id__questions_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/questions/{question_id}/answer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Answer Question */
+        post: operations["answer_question_api_v1_projects__project_id__questions__question_id__answer_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/requirements": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Requirements
+         * @description Ordered by key. ``cursor`` is the last key of the previous page.
+         */
+        get: operations["list_requirements_api_v1_projects__project_id__requirements_get"];
+        put?: never;
+        /** Create Requirement */
+        post: operations["create_requirement_api_v1_projects__project_id__requirements_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/requirements/extract": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Extract Requirements
+         * @description Queue the requirements analyst (a model call per document part) for the project's
+         *     ingested documents, or the given ones. Documents already extracted are skipped unless
+         *     ``force``. Needs ``project:start_run``: it spends the project's budget.
+         */
+        post: operations["extract_requirements_api_v1_projects__project_id__requirements_extract_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/requirements/unify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Unify Requirements
+         * @description Merge duplicate requirements and group contradicting ones (no model call). A conflict
+         *     with a single winner by document precedence is resolved; the others wait for a person.
+         *     Needs ``project:manage_sources``.
+         */
+        post: operations["unify_requirements_api_v1_projects__project_id__requirements_unify_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/requirements/{requirement_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Requirement */
+        get: operations["get_requirement_api_v1_projects__project_id__requirements__requirement_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Update Requirement
+         * @description ``conflict_resolution.keep_id`` must be this requirement: it is confirmed and the others
+         *     of its conflict group are rejected.
+         */
+        patch: operations["update_requirement_api_v1_projects__project_id__requirements__requirement_id__patch"];
         trace?: never;
     };
     "/api/v1/projects/{project_id}/restore": {
@@ -1016,6 +1407,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/runs/{run_id}/timeline": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Run Timeline */
+        get: operations["run_timeline_api_v1_projects__project_id__runs__run_id__timeline_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/spec": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Spec */
+        get: operations["get_spec_api_v1_projects__project_id__spec_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/tasks": {
         parameters: {
             query?: never;
@@ -1050,6 +1475,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/tasks/{task_id}/artifacts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Task Artifacts */
+        get: operations["list_task_artifacts_api_v1_projects__project_id__tasks__task_id__artifacts_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/tasks/{task_id}/artifacts/{artifact_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Task Artifact */
+        get: operations["get_task_artifact_api_v1_projects__project_id__tasks__task_id__artifacts__artifact_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/tasks/{task_id}/diff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Task Diff */
+        get: operations["task_diff_api_v1_projects__project_id__tasks__task_id__diff_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/tasks/{task_id}/retry": {
         parameters: {
             query?: never;
@@ -1061,6 +1537,91 @@ export interface paths {
         put?: never;
         /** Retry Task */
         post: operations["retry_task_api_v1_projects__project_id__tasks__task_id__retry_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/tasks/{task_id}/skip": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Skip Task */
+        post: operations["skip_task_api_v1_projects__project_id__tasks__task_id__skip_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/tests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Test Runs */
+        get: operations["list_test_runs_api_v1_projects__project_id__tests_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/tests/{test_run_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Test Run */
+        get: operations["get_test_run_api_v1_projects__project_id__tests__test_run_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/tests/{test_run_id}/results": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Test Results */
+        get: operations["list_test_results_api_v1_projects__project_id__tests__test_run_id__results_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/traceability": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Traceability */
+        get: operations["get_traceability_api_v1_projects__project_id__traceability_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1122,6 +1683,25 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** AnalyzeIn */
+        AnalyzeIn: {
+            /** Document Ids */
+            document_ids?: string[] | null;
+            /**
+             * Include Repository
+             * @default false
+             */
+            include_repository: boolean;
+            /** Prompt */
+            prompt?: string | null;
+        };
+        /** AnswerIn */
+        AnswerIn: {
+            /** Option Id */
+            option_id?: string | null;
+            /** Text */
+            text?: string | null;
+        };
         /** ApiTokenCreated */
         ApiTokenCreated: {
             /** Created At */
@@ -1176,6 +1756,214 @@ export interface components {
             scopes: components["schemas"]["TokenScope"][];
             /** Token Prefix */
             token_prefix: string;
+        };
+        /** ApprovalListOut */
+        ApprovalListOut: {
+            /** Items */
+            items: components["schemas"]["ApprovalOut"][];
+        };
+        /** ApprovalOut */
+        ApprovalOut: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Decided At */
+            decided_at: string | null;
+            /** Decided By */
+            decided_by: string | null;
+            /** Decision Note */
+            decision_note: string | null;
+            /** Details */
+            details: {
+                [key: string]: unknown;
+            };
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "plan" | "budget_overrun" | "destructive_db_change" | "deployment" | "external_side_effect" | "network_egress" | "dependency_major_upgrade";
+            /** Payload Sha256 */
+            payload_sha256: string;
+            /**
+             * Required Role
+             * @enum {string}
+             */
+            required_role: "editor" | "maintainer";
+            /** Run Id */
+            run_id: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "pending" | "approved" | "rejected" | "expired" | "cancelled";
+            /** Task Id */
+            task_id: string | null;
+            /** Title */
+            title: string;
+        };
+        /** ApproveIn */
+        ApproveIn: {
+            /** Increase Usd */
+            increase_usd?: number | string | null;
+            /** Note */
+            note?: string | null;
+            /** Payload Sha256 */
+            payload_sha256?: string | null;
+        };
+        /** ArchitectureOut */
+        ArchitectureOut: {
+            /** Approved At */
+            approved_at: string | null;
+            /** Components */
+            components: {
+                [key: string]: unknown;
+            }[];
+            /** Created At */
+            created_at: string;
+            /** Data Model */
+            data_model: {
+                [key: string]: unknown;
+            };
+            /** Decisions */
+            decisions: {
+                [key: string]: unknown;
+            }[];
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Markdown */
+            markdown: string;
+            /** Stack */
+            stack: {
+                [key: string]: unknown;
+            };
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "draft" | "approved" | "superseded";
+            /** Summary */
+            summary: string;
+            /** Version */
+            version: number;
+        };
+        /** ArchitectureVersionOut */
+        ArchitectureVersionOut: {
+            /** Approved At */
+            approved_at: string | null;
+            /** Created At */
+            created_at: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "draft" | "approved" | "superseded";
+            /** Summary */
+            summary: string;
+            /** Version */
+            version: number;
+        };
+        /** ArchitectureVersionsOut */
+        ArchitectureVersionsOut: {
+            /** Items */
+            items: components["schemas"]["ArchitectureVersionOut"][];
+        };
+        /** ArtifactContentOut */
+        ArtifactContentOut: {
+            /** Agent Execution Id */
+            agent_execution_id: string | null;
+            /** Content */
+            content: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Media Type */
+            media_type: string;
+            /** Metadata */
+            metadata: {
+                [key: string]: unknown;
+            };
+            /** Name */
+            name: string;
+            /** Revision */
+            revision: number;
+            /** Sha256 */
+            sha256: string;
+            /** Size Bytes */
+            size_bytes: number;
+            /**
+             * Stored
+             * @enum {string}
+             */
+            stored: "inline" | "object";
+            /** Task Id */
+            task_id: string | null;
+            /** Type */
+            type: string;
+        };
+        /** ArtifactOut */
+        ArtifactOut: {
+            /** Agent Execution Id */
+            agent_execution_id: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Media Type */
+            media_type: string;
+            /** Metadata */
+            metadata: {
+                [key: string]: unknown;
+            };
+            /** Name */
+            name: string;
+            /** Revision */
+            revision: number;
+            /** Sha256 */
+            sha256: string;
+            /** Size Bytes */
+            size_bytes: number;
+            /**
+             * Stored
+             * @enum {string}
+             */
+            stored: "inline" | "object";
+            /** Task Id */
+            task_id: string | null;
+            /** Type */
+            type: string;
         };
         /** BudgetOut */
         BudgetOut: {
@@ -1238,6 +2026,59 @@ export interface components {
              * @enum {string}
              */
             status: "ok" | "fail";
+        };
+        /** ChunkOut */
+        ChunkOut: {
+            /** Content */
+            content: string;
+            /** Content Tokens */
+            content_tokens: number;
+            /** Heading Path */
+            heading_path: string[];
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Kind */
+            kind: string;
+            /** Metadata */
+            metadata: {
+                [key: string]: unknown;
+            };
+            /** Ordinal */
+            ordinal: number;
+            /** Page From */
+            page_from: number | null;
+            /** Page To */
+            page_to: number | null;
+            /** Quarantined */
+            quarantined: boolean;
+            /** Redactions Count */
+            redactions_count: number;
+            /** Release Note */
+            release_note: string | null;
+            /** Released At */
+            released_at: string | null;
+            /** Released By */
+            released_by: string | null;
+            /** Scan Findings */
+            scan_findings: {
+                [key: string]: unknown;
+            }[];
+            /**
+             * Scan Verdict
+             * @enum {string}
+             */
+            scan_verdict: "clean" | "warning" | "critical";
+        };
+        /** ConflictResolution */
+        ConflictResolution: {
+            /**
+             * Keep Id
+             * Format: uuid
+             */
+            keep_id: string;
         };
         /**
          * ConnectionStatus
@@ -1382,6 +2223,58 @@ export interface components {
             /** Restorable Until */
             restorable_until: string;
         };
+        /** DiffFile */
+        DiffFile: {
+            /** Additions */
+            additions: number;
+            /** Binary */
+            binary: boolean;
+            /** Deletions */
+            deletions: number;
+            /** Hunks */
+            hunks: components["schemas"]["DiffHunk"][];
+            /** Old Path */
+            old_path: string | null;
+            /** Path */
+            path: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "added" | "deleted" | "renamed" | "modified";
+        };
+        /** DiffHunk */
+        DiffHunk: {
+            /** Lines */
+            lines: components["schemas"]["DiffLine"][];
+            /** New Lines */
+            new_lines: number;
+            /** New Start */
+            new_start: number;
+            /** Old Lines */
+            old_lines: number;
+            /** Old Start */
+            old_start: number;
+        };
+        /** DiffLine */
+        DiffLine: {
+            /**
+             * Op
+             * @enum {string}
+             */
+            op: "+" | "-" | " ";
+            /** Text */
+            text: string;
+        };
+        /** DiffStats */
+        DiffStats: {
+            /** Deletions */
+            deletions: number;
+            /** Files Changed */
+            files_changed: number;
+            /** Insertions */
+            insertions: number;
+        };
         /** DocumentOut */
         DocumentOut: {
             /** Created At */
@@ -1472,6 +2365,45 @@ export interface components {
             /** Zdr Required */
             zdr_required: boolean;
         };
+        /** ExecuteIn */
+        ExecuteIn: {
+            /** Budget Usd */
+            budget_usd?: number | string | null;
+            /** Document Ids */
+            document_ids?: string[] | null;
+            options?: components["schemas"]["ExecuteOptions"] | null;
+            /** Plan Run Id */
+            plan_run_id?: string | null;
+            /** Prompt */
+            prompt?: string | null;
+        };
+        /** ExecuteOptions */
+        ExecuteOptions: {
+            /** Max Parallel Tasks */
+            max_parallel_tasks?: number | null;
+            /**
+             * Skip Plan Approval
+             * @default false
+             */
+            skip_plan_approval: boolean;
+        };
+        /** ExtractIn */
+        ExtractIn: {
+            /** Document Ids */
+            document_ids?: string[] | null;
+            /**
+             * Force
+             * @default false
+             */
+            force: boolean;
+        };
+        /** ExtractOut */
+        ExtractOut: {
+            /** Queued */
+            queued: string[];
+            /** Skipped */
+            skipped: string[];
+        };
         /** FailedRequestsOut */
         FailedRequestsOut: {
             /** Calls */
@@ -1498,6 +2430,116 @@ export interface components {
         ForgotIn: {
             /** Email */
             email: string;
+        };
+        /** GateDetailOut */
+        GateDetailOut: {
+            /** Attempt */
+            attempt: number;
+            /** Blockers Count */
+            blockers_count: number;
+            /** Blocking */
+            blocking: boolean;
+            /** Checkpoint Name */
+            checkpoint_name: string | null;
+            /** Commit Sha */
+            commit_sha: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Evidence Exec Ids */
+            evidence_exec_ids: string[];
+            /** Evidence Exit Code */
+            evidence_exit_code: number | null;
+            /** Gate Type */
+            gate_type: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Is Mandatory */
+            is_mandatory: boolean;
+            /** Log Ref */
+            log_ref: string | null;
+            /** Report Artifact Id */
+            report_artifact_id: string | null;
+            /** Result */
+            result: {
+                [key: string]: unknown;
+            };
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+            /**
+             * Scope
+             * @enum {string}
+             */
+            scope: "task" | "checkpoint" | "final";
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "pass" | "warn" | "fail" | "not_run" | "error";
+            /** Summary */
+            summary: string | null;
+            /** Task Id */
+            task_id: string | null;
+            /** Test Run Id */
+            test_run_id: string | null;
+        };
+        /** GateOut */
+        GateOut: {
+            /** Attempt */
+            attempt: number;
+            /** Blockers Count */
+            blockers_count: number;
+            /** Blocking */
+            blocking: boolean;
+            /** Checkpoint Name */
+            checkpoint_name: string | null;
+            /** Commit Sha */
+            commit_sha: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Evidence Exit Code */
+            evidence_exit_code: number | null;
+            /** Gate Type */
+            gate_type: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Is Mandatory */
+            is_mandatory: boolean;
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+            /**
+             * Scope
+             * @enum {string}
+             */
+            scope: "task" | "checkpoint" | "final";
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "pass" | "warn" | "fail" | "not_run" | "error";
+            /** Summary */
+            summary: string | null;
+            /** Task Id */
+            task_id: string | null;
+            /** Test Run Id */
+            test_run_id: string | null;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -1557,6 +2599,28 @@ export interface components {
         InvitationTokenIn: {
             /** Token */
             token: string;
+        };
+        /** LinkOut */
+        LinkOut: {
+            /** Confidence */
+            confidence: number | null;
+            /** Created At */
+            created_at: string;
+            /** Created By */
+            created_by: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Relation */
+            relation: string;
+            /** Target Id */
+            target_id: string | null;
+            /** Target Kind */
+            target_kind: string;
+            /** Target Ref */
+            target_ref: string | null;
         };
         /** LoginIn */
         LoginIn: {
@@ -1772,6 +2836,40 @@ export interface components {
              */
             scope: "platform" | "organization";
         };
+        /** ModuleOut */
+        ModuleOut: {
+            /** Depends On */
+            depends_on: string[];
+            /** Description */
+            description: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Kind */
+            kind: string;
+            /** Module Key */
+            module_key: string;
+            /** Name */
+            name: string;
+            /** Owner Role */
+            owner_role: string | null;
+            /** Paths */
+            paths: string[];
+            /** Requirements */
+            requirements: string[];
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "planned" | "in_progress" | "implemented" | "verified";
+        };
+        /** ModulesOut */
+        ModulesOut: {
+            /** Items */
+            items: components["schemas"]["ModuleOut"][];
+        };
         /** OrgBudgetIn */
         OrgBudgetIn: {
             /** Limit Usd */
@@ -1875,6 +2973,20 @@ export interface components {
             /** Next Cursor */
             next_cursor?: string | null;
         };
+        /** Page[ArtifactOut] */
+        Page_ArtifactOut_: {
+            /** Items */
+            items: components["schemas"]["ArtifactOut"][];
+            /** Next Cursor */
+            next_cursor?: string | null;
+        };
+        /** Page[ChunkOut] */
+        Page_ChunkOut_: {
+            /** Items */
+            items: components["schemas"]["ChunkOut"][];
+            /** Next Cursor */
+            next_cursor?: string | null;
+        };
         /** Page[CredentialOut] */
         Page_CredentialOut_: {
             /** Items */
@@ -1886,6 +2998,13 @@ export interface components {
         Page_DocumentOut_: {
             /** Items */
             items: components["schemas"]["DocumentOut"][];
+            /** Next Cursor */
+            next_cursor?: string | null;
+        };
+        /** Page[GateOut] */
+        Page_GateOut_: {
+            /** Items */
+            items: components["schemas"]["GateOut"][];
             /** Next Cursor */
             next_cursor?: string | null;
         };
@@ -1938,10 +3057,38 @@ export interface components {
             /** Next Cursor */
             next_cursor?: string | null;
         };
+        /** Page[RequirementOut] */
+        Page_RequirementOut_: {
+            /** Items */
+            items: components["schemas"]["RequirementOut"][];
+            /** Next Cursor */
+            next_cursor?: string | null;
+        };
         /** Page[RoutingPolicyVersionOut] */
         Page_RoutingPolicyVersionOut_: {
             /** Items */
             items: components["schemas"]["RoutingPolicyVersionOut"][];
+            /** Next Cursor */
+            next_cursor?: string | null;
+        };
+        /** Page[TestResultOut] */
+        Page_TestResultOut_: {
+            /** Items */
+            items: components["schemas"]["TestResultOut"][];
+            /** Next Cursor */
+            next_cursor?: string | null;
+        };
+        /** Page[TestRunOut] */
+        Page_TestRunOut_: {
+            /** Items */
+            items: components["schemas"]["TestRunOut"][];
+            /** Next Cursor */
+            next_cursor?: string | null;
+        };
+        /** Page[TimelineEvent] */
+        Page_TimelineEvent_: {
+            /** Items */
+            items: components["schemas"]["TimelineEvent"][];
             /** Next Cursor */
             next_cursor?: string | null;
         };
@@ -1975,6 +3122,13 @@ export interface components {
              * Format: uuid
              */
             to: string;
+        };
+        /** PlanIn */
+        PlanIn: {
+            /** Document Ids */
+            document_ids?: string[] | null;
+            /** Prompt */
+            prompt?: string | null;
         };
         /** PlanOut */
         PlanOut: {
@@ -2313,12 +3467,23 @@ export interface components {
         /**
          * ProjectSettings
          * @description Known ProjectSettings keys (05 §4.2); unknown keys are rejected.
+         *
+         *     Token limits (07 §7.2): ``max_tokens_per_task`` is the token limit of each new task's budget
+         *     (input plus output across its attempts, default 400,000); ``max_tokens_per_agent_role`` caps
+         *     the tokens of each listed role's tasks in one run (no limit by default). The map is replaced
+         *     as a whole; ``{}`` removes every role limit.
          */
         ProjectSettings: {
             /** Budget Enforced */
             budget_enforced?: boolean | null;
             /** Max Llm Calls Per Run */
             max_llm_calls_per_run?: number | null;
+            /** Max Tokens Per Agent Role */
+            max_tokens_per_agent_role?: {
+                [key: string]: number;
+            } | null;
+            /** Max Tokens Per Task */
+            max_tokens_per_task?: number | null;
             /** Require Plan Approval */
             require_plan_approval?: boolean | null;
         };
@@ -2411,6 +3576,77 @@ export interface components {
          * @enum {string}
          */
         ProviderStatus: "active" | "disabled" | "error";
+        /** QuestionAnswer */
+        QuestionAnswer: {
+            /** By Default */
+            by_default: boolean;
+            /** Option Id */
+            option_id: string | null;
+            /** Text */
+            text: string | null;
+        };
+        /** QuestionListOut */
+        QuestionListOut: {
+            /** Items */
+            items: components["schemas"]["QuestionOut"][];
+        };
+        /** QuestionOption */
+        QuestionOption: {
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+        };
+        /** QuestionOut */
+        QuestionOut: {
+            answer: components["schemas"]["QuestionAnswer"] | null;
+            /** Answered At */
+            answered_at: string | null;
+            /** Answered By */
+            answered_by: string | null;
+            /** Blocking Requirements */
+            blocking_requirements: string[];
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Default Option */
+            default_option: string | null;
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Impact */
+            impact: string | null;
+            /** Options */
+            options: components["schemas"]["QuestionOption"][];
+            /** Question */
+            question: string;
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "open" | "answered" | "expired" | "cancelled";
+            /**
+             * Task Id
+             * Format: uuid
+             */
+            task_id: string;
+            /** Task Key */
+            task_key: string | null;
+        };
         /** ReadinessResponse */
         ReadinessResponse: {
             /** Checks */
@@ -2443,6 +3679,11 @@ export interface components {
             organization: components["schemas"]["OrgWithRole"];
             user: components["schemas"]["UserOut"];
         };
+        /** RejectIn */
+        RejectIn: {
+            /** Note */
+            note?: string | null;
+        };
         /**
          * RejectedUpload
          * @description A file of a multi-file upload that was not stored (13 §2.7: the request still succeeds).
@@ -2464,6 +3705,183 @@ export interface components {
              * @constant
              */
             status: "rejected";
+        };
+        /** ReleaseIn */
+        ReleaseIn: {
+            /** Note */
+            note: string;
+        };
+        /** ReprocessOut */
+        ReprocessOut: {
+            /**
+             * Document Id
+             * Format: uuid
+             */
+            document_id: string;
+            /** Status */
+            status: string;
+        };
+        /** RequirementCreate */
+        RequirementCreate: {
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /**
+             * Kind
+             * @default functional
+             * @enum {string}
+             */
+            kind: "functional" | "non_functional" | "constraint" | "user_story" | "acceptance_criterion";
+            /** Parent Id */
+            parent_id?: string | null;
+            /**
+             * Priority
+             * @default should
+             * @enum {string}
+             */
+            priority: "must" | "should" | "could" | "wont";
+            /** Title */
+            title: string;
+        };
+        /** RequirementDetail */
+        RequirementDetail: {
+            /** Ambiguity Notes */
+            ambiguity_notes: string | null;
+            /** Children */
+            children: components["schemas"]["RequirementOut"][];
+            /** Conflict Group Id */
+            conflict_group_id: string | null;
+            /** Created At */
+            created_at: string;
+            /**
+             * Created By
+             * @enum {string}
+             */
+            created_by: "agent" | "user" | "system";
+            /** Description */
+            description: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Impl Evidence */
+            impl_evidence: {
+                [key: string]: unknown;
+            };
+            /**
+             * Impl Status
+             * @enum {string}
+             */
+            impl_status: "implemented" | "partial" | "not_implemented" | "blocked" | "needs_human_input";
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "functional" | "non_functional" | "constraint" | "user_story" | "acceptance_criterion";
+            /** Links */
+            links: components["schemas"]["LinkOut"][];
+            /** Module Key */
+            module_key: string | null;
+            /** Parent Id */
+            parent_id: string | null;
+            /**
+             * Priority
+             * @enum {string}
+             */
+            priority: "must" | "should" | "could" | "wont";
+            /** Req Key */
+            req_key: string;
+            /**
+             * Req Status
+             * @enum {string}
+             */
+            req_status: "draft" | "confirmed" | "conflicting" | "duplicate" | "rejected" | "superseded";
+            /** Source Refs */
+            source_refs: {
+                [key: string]: unknown;
+            }[];
+            /** Title */
+            title: string;
+            /** Updated At */
+            updated_at: string;
+            /** Version */
+            version: number;
+        };
+        /** RequirementOut */
+        RequirementOut: {
+            /** Ambiguity Notes */
+            ambiguity_notes: string | null;
+            /** Conflict Group Id */
+            conflict_group_id: string | null;
+            /** Created At */
+            created_at: string;
+            /**
+             * Created By
+             * @enum {string}
+             */
+            created_by: "agent" | "user" | "system";
+            /** Description */
+            description: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Impl Evidence */
+            impl_evidence: {
+                [key: string]: unknown;
+            };
+            /**
+             * Impl Status
+             * @enum {string}
+             */
+            impl_status: "implemented" | "partial" | "not_implemented" | "blocked" | "needs_human_input";
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "functional" | "non_functional" | "constraint" | "user_story" | "acceptance_criterion";
+            /** Module Key */
+            module_key: string | null;
+            /** Parent Id */
+            parent_id: string | null;
+            /**
+             * Priority
+             * @enum {string}
+             */
+            priority: "must" | "should" | "could" | "wont";
+            /** Req Key */
+            req_key: string;
+            /**
+             * Req Status
+             * @enum {string}
+             */
+            req_status: "draft" | "confirmed" | "conflicting" | "duplicate" | "rejected" | "superseded";
+            /** Source Refs */
+            source_refs: {
+                [key: string]: unknown;
+            }[];
+            /** Title */
+            title: string;
+            /** Updated At */
+            updated_at: string;
+            /** Version */
+            version: number;
+        };
+        /** RequirementPatch */
+        RequirementPatch: {
+            conflict_resolution?: components["schemas"]["ConflictResolution"] | null;
+            /** Description */
+            description?: string | null;
+            /** Priority */
+            priority?: ("must" | "should" | "could" | "wont") | null;
+            /** Req Status */
+            req_status?: ("confirmed" | "rejected") | null;
+            /** Title */
+            title?: string | null;
         };
         /** ResetIn */
         ResetIn: {
@@ -2536,6 +3954,18 @@ export interface components {
             /** Version */
             version: number;
         };
+        /** RunBudgetOut */
+        RunBudgetOut: {
+            /**
+             * Inherits From
+             * @enum {string}
+             */
+            inherits_from: "run" | "project";
+            /** Limit Usd */
+            limit_usd: string | null;
+            /** Spent Usd */
+            spent_usd: string;
+        };
         /** RunListOut */
         RunListOut: {
             /** Items */
@@ -2543,6 +3973,7 @@ export interface components {
         };
         /** RunOut */
         RunOut: {
+            budget: components["schemas"]["RunBudgetOut"];
             /** Cancel Reason */
             cancel_reason: string | null;
             /** Cancel Requested At */
@@ -2565,12 +3996,16 @@ export interface components {
             id: string;
             /** Kind */
             kind: string;
+            /** Llm Calls */
+            llm_calls: number;
             /** Parent Run Id */
             parent_run_id: string | null;
             /** Pause Mode */
             pause_mode: string | null;
             /** Pause Requested At */
             pause_requested_at: string | null;
+            /** Paused Reason */
+            paused_reason: string | null;
             /** Phase */
             phase: string | null;
             /** Plan Version */
@@ -2759,6 +4194,37 @@ export interface components {
              */
             tier: "t1_light" | "t2_balanced" | "t3_reasoning";
         };
+        /** SkipIn */
+        SkipIn: {
+            /**
+             * Force
+             * @default false
+             */
+            force: boolean;
+            /** Reason */
+            reason?: string | null;
+        };
+        /** SpecOut */
+        SpecOut: {
+            /** Ambiguities */
+            ambiguities: {
+                [key: string]: unknown;
+            }[];
+            /** Conflicts */
+            conflicts: {
+                [key: string]: unknown;
+            }[];
+            /** Markdown */
+            markdown: string;
+            /** Requirements Count */
+            requirements_count: number;
+            /** Sources */
+            sources: {
+                [key: string]: unknown;
+            }[];
+            /** Version */
+            version: number;
+        };
         /** TaskDetailOut */
         TaskDetailOut: {
             /** Attempt Count */
@@ -2847,6 +4313,39 @@ export interface components {
             title: string;
             /** Wait Reason */
             wait_reason: string | null;
+        };
+        /** TaskDiffOut */
+        TaskDiffOut: {
+            /** Agent Execution Id */
+            agent_execution_id: string | null;
+            /** Attempt Commit */
+            attempt_commit: string | null;
+            /** Base Commit */
+            base_commit: string | null;
+            /** Files */
+            files: components["schemas"]["DiffFile"][];
+            /**
+             * Format
+             * @enum {string}
+             */
+            format: "structured" | "unified";
+            /** Merged Commit */
+            merged_commit: string | null;
+            /** Patch */
+            patch: string | null;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "landed_attempt" | "none";
+            stats: components["schemas"]["DiffStats"];
+            /**
+             * Task Id
+             * Format: uuid
+             */
+            task_id: string;
+            /** Truncated */
+            truncated: boolean;
         };
         /** TaskListOut */
         TaskListOut: {
@@ -2945,6 +4444,105 @@ export interface components {
          * @enum {string}
          */
         TaskType: "extract_requirements" | "research_stack" | "design_architecture" | "design_database" | "design_ui" | "scaffold" | "implement_backend" | "implement_frontend" | "implement_db_migration" | "integrate" | "generate_tests" | "debug_failure" | "review_code" | "security_review" | "generate_devops" | "generate_docs" | "extract_app_model" | "migrate_module" | "impact_analysis" | "classify_input" | "extract_metadata" | "triage_files" | "summarize_document" | "summarize_module" | "unify_spec" | "generate_task_graph" | "analyze_repository" | "equivalence_triage" | "failure_triage" | "final_validation";
+        /** TestResultOut */
+        TestResultOut: {
+            /** Duration Ms */
+            duration_ms: number | null;
+            /** Failure Message */
+            failure_message: string | null;
+            /** File Path */
+            file_path: string | null;
+            /** Flaky */
+            flaky: boolean;
+            /** Id */
+            id: number;
+            /** Name */
+            name: string;
+            /** Requirement Keys */
+            requirement_keys: string[];
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "passed" | "failed" | "skipped" | "error";
+            /** Test Id */
+            test_id: string;
+        };
+        /** TestRunOut */
+        TestRunOut: {
+            /** Command */
+            command: string[];
+            /** Commit Sha */
+            commit_sha: string | null;
+            /** Completed At */
+            completed_at: string | null;
+            /** Coverage Line Pct */
+            coverage_line_pct: number | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Duration Ms */
+            duration_ms: number | null;
+            /** Exit Code */
+            exit_code: number | null;
+            /** Framework */
+            framework: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Is Baseline */
+            is_baseline: boolean;
+            /** Run Id */
+            run_id: string | null;
+            /** Started At */
+            started_at: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "queued" | "running" | "passed" | "failed" | "error" | "cancelled" | "timed_out";
+            /**
+             * Suite Kind
+             * @enum {string}
+             */
+            suite_kind: "unit" | "api" | "integration" | "e2e" | "regression" | "equivalence" | "frontend";
+            /** Task Id */
+            task_id: string | null;
+            /** Tests Errored */
+            tests_errored: number | null;
+            /** Tests Failed */
+            tests_failed: number | null;
+            /** Tests Passed */
+            tests_passed: number | null;
+            /** Tests Skipped */
+            tests_skipped: number | null;
+            /** Tests Total */
+            tests_total: number | null;
+        };
+        /** TimelineEvent */
+        TimelineEvent: {
+            /** Data */
+            data: {
+                [key: string]: unknown;
+            };
+            /** Id */
+            id: number;
+            /** Run Id */
+            run_id: string | null;
+            /** Task Id */
+            task_id: string | null;
+            /**
+             * Ts
+             * Format: date-time
+             */
+            ts: string;
+            /** Type */
+            type: string;
+        };
         /** TokenCreateIn */
         TokenCreateIn: {
             /**
@@ -2985,6 +4583,17 @@ export interface components {
          * @enum {string}
          */
         TokenScope: "read" | "write" | "admin";
+        /** TraceabilityOut */
+        TraceabilityOut: {
+            /** Rows */
+            rows: {
+                [key: string]: unknown;
+            }[];
+            /** Totals */
+            totals: {
+                [key: string]: number;
+            };
+        };
         /** TrendPointOut */
         TrendPointOut: {
             /** Cost Usd */
@@ -2994,6 +4603,19 @@ export interface components {
              * Format: date
              */
             day: string;
+        };
+        /** UnifyOut */
+        UnifyOut: {
+            /** Borderline */
+            borderline: number;
+            /** Compared */
+            compared: number;
+            /** Conflict Groups */
+            conflict_groups: number;
+            /** Duplicates */
+            duplicates: number;
+            /** Superseded */
+            superseded: number;
         };
         /** UploadResult */
         UploadResult: {
@@ -5033,6 +6655,245 @@ export interface operations {
             };
         };
     };
+    start_analyze_api_v1_projects__project_id__analyze_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AnalyzeIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_approvals_api_v1_projects__project_id__approvals_get: {
+        parameters: {
+            query?: {
+                status?: ("pending" | "approved" | "rejected" | "expired" | "cancelled") | null;
+                kind?: ("plan" | "budget_overrun" | "destructive_db_change" | "deployment" | "external_side_effect" | "network_egress" | "dependency_major_upgrade") | null;
+                run_id?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApprovalListOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_approval_api_v1_projects__project_id__approvals__approval_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                approval_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApprovalOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    approve_api_v1_projects__project_id__approvals__approval_id__approve_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                approval_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApproveIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApprovalOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reject_api_v1_projects__project_id__approvals__approval_id__reject_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                approval_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RejectIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApprovalOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_architecture_api_v1_projects__project_id__architecture_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArchitectureOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_architecture_versions_api_v1_projects__project_id__architecture_versions_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArchitectureVersionsOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_project_budget_api_v1_projects__project_id__budget_get: {
         parameters: {
             query?: never;
@@ -5305,6 +7166,79 @@ export interface operations {
             };
         };
     };
+    list_chunks_api_v1_projects__project_id__documents__document_id__chunks_get: {
+        parameters: {
+            query?: {
+                quarantined?: boolean | null;
+                limit?: number;
+                cursor?: string | null;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+                document_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_ChunkOut_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    release_chunk_api_v1_projects__project_id__documents__document_id__chunks__chunk_id__release_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                document_id: string;
+                chunk_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReleaseIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChunkOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     download_document_api_v1_projects__project_id__documents__document_id__download_get: {
         parameters: {
             query?: never;
@@ -5324,6 +7258,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reprocess_document_api_v1_projects__project_id__documents__document_id__reprocess_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                document_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReprocessOut"];
                 };
             };
             /** @description Validation Error */
@@ -5361,6 +7327,111 @@ export interface operations {
                 };
                 content: {
                     "text/event-stream": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    start_execute_api_v1_projects__project_id__execute_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExecuteIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_gates_api_v1_projects__project_id__gates_get: {
+        parameters: {
+            query?: {
+                run_id?: string | null;
+                history?: boolean;
+                limit?: number;
+                cursor?: string | null;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_GateOut_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_gate_api_v1_projects__project_id__gates__gate_result_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                gate_result_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GateDetailOut"];
                 };
             };
             /** @description Validation Error */
@@ -5459,6 +7530,354 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_modules_api_v1_projects__project_id__modules_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModulesOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    start_plan_api_v1_projects__project_id__plan_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlanIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_questions_api_v1_projects__project_id__questions_get: {
+        parameters: {
+            query?: {
+                status?: ("open" | "answered" | "expired" | "cancelled") | null;
+                run_id?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QuestionListOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    answer_question_api_v1_projects__project_id__questions__question_id__answer_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                question_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AnswerIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QuestionOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_requirements_api_v1_projects__project_id__requirements_get: {
+        parameters: {
+            query?: {
+                kind?: ("functional" | "non_functional" | "constraint" | "user_story" | "acceptance_criterion")[] | null;
+                req_status?: ("draft" | "confirmed" | "conflicting" | "duplicate" | "rejected" | "superseded")[] | null;
+                impl_status?: ("implemented" | "partial" | "not_implemented" | "blocked" | "needs_human_input")[] | null;
+                priority?: ("must" | "should" | "could" | "wont")[] | null;
+                module_key?: string | null;
+                q?: string | null;
+                limit?: number;
+                cursor?: string | null;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_RequirementOut_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_requirement_api_v1_projects__project_id__requirements_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RequirementCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RequirementOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    extract_requirements_api_v1_projects__project_id__requirements_extract_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExtractIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExtractOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    unify_requirements_api_v1_projects__project_id__requirements_unify_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UnifyOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_requirement_api_v1_projects__project_id__requirements__requirement_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                requirement_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RequirementDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_requirement_api_v1_projects__project_id__requirements__requirement_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                requirement_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RequirementPatch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RequirementOut"];
+                };
             };
             /** @description Validation Error */
             422: {
@@ -5705,6 +8124,74 @@ export interface operations {
             };
         };
     };
+    run_timeline_api_v1_projects__project_id__runs__run_id__timeline_get: {
+        parameters: {
+            query?: {
+                task_id?: string | null;
+                type?: string | null;
+                cursor?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_TimelineEvent_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_spec_api_v1_projects__project_id__spec_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpecOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_tasks_api_v1_projects__project_id__tasks_get: {
         parameters: {
             query?: {
@@ -5772,6 +8259,116 @@ export interface operations {
             };
         };
     };
+    list_task_artifacts_api_v1_projects__project_id__tasks__task_id__artifacts_get: {
+        parameters: {
+            query?: {
+                type?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_ArtifactOut_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_task_artifact_api_v1_projects__project_id__tasks__task_id__artifacts__artifact_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                task_id: string;
+                artifact_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArtifactContentOut"];
+                };
+            };
+            /** @description Download of an artifact not stored inline */
+            302: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    task_diff_api_v1_projects__project_id__tasks__task_id__diff_get: {
+        parameters: {
+            query?: {
+                format?: "structured" | "unified";
+                path?: string | null;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskDiffOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     retry_task_api_v1_projects__project_id__tasks__task_id__retry_post: {
         parameters: {
             query?: never;
@@ -5795,6 +8392,181 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TaskDetailOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    skip_task_api_v1_projects__project_id__tasks__task_id__skip_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SkipIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskDetailOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_test_runs_api_v1_projects__project_id__tests_get: {
+        parameters: {
+            query?: {
+                run_id?: string | null;
+                suite_kind?: ("unit" | "api" | "integration" | "e2e" | "regression" | "equivalence" | "frontend") | null;
+                status?: ("queued" | "running" | "passed" | "failed" | "error" | "cancelled" | "timed_out") | null;
+                limit?: number;
+                cursor?: string | null;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_TestRunOut_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_test_run_api_v1_projects__project_id__tests__test_run_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                test_run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestRunOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_test_results_api_v1_projects__project_id__tests__test_run_id__results_get: {
+        parameters: {
+            query?: {
+                status?: ("passed" | "failed" | "skipped" | "error") | null;
+                limit?: number;
+                cursor?: string | null;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+                test_run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_TestResultOut_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_traceability_api_v1_projects__project_id__traceability_get: {
+        parameters: {
+            query?: {
+                format?: "json" | "csv";
+            };
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TraceabilityOut"];
+                    "text/csv": unknown;
                 };
             };
             /** @description Validation Error */

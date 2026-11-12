@@ -109,7 +109,10 @@ function waitLabel(reason: string | null): string {
     case "approval":
       return "Waiting for approval";
     case "question":
+    case "human_input":
       return "Waiting for your answer";
+    case "budget":
+      return "Waiting for budget";
     case "file_lease":
     case "lease":
       return "Waiting for files";

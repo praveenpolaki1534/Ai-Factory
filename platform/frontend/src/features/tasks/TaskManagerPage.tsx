@@ -19,6 +19,11 @@ import { useOfficeUi } from "@/features/office/office-ui";
 import { RunSummary } from "@/features/office/RunSummary";
 import { taskStatusTone } from "@/features/projects/project-status";
 import { useProject } from "@/features/projects/queries";
+import {
+  SkipTaskSection,
+  TaskArtifactsSection,
+  TaskDiffSection,
+} from "@/features/tasks/TaskChanges";
 import { TaskGraph } from "@/features/tasks/TaskGraph";
 import { WorkflowBoard } from "@/features/workflow/WorkflowStages";
 import { formatDuration, formatTime, secondsBetween } from "@/lib/format";
@@ -360,6 +365,15 @@ function TaskDetailPanel({
         {detail.isError ? (
           <ProblemAlert error={detail.error} onRetry={() => void detail.refetch()} />
         ) : null}
+        <TaskDiffSection projectId={projectId} taskId={task.id} status={task.status} />
+        <TaskArtifactsSection projectId={projectId} taskId={task.id} status={task.status} />
+        <SkipTaskSection
+          projectId={projectId}
+          taskId={task.id}
+          status={task.status}
+          mandatory={task.is_mandatory}
+          myRole={project.data?.my_role ?? null}
+        />
         {canRetry ? (
           <form
             className="space-y-2 rounded-md border border-border p-3"
