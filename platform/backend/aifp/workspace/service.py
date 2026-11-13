@@ -21,7 +21,7 @@ import asyncio
 import os
 import re
 import shutil
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID
@@ -201,6 +201,39 @@ class WorkspaceService:
             repo, "commit", "--allow-empty", "--quiet", "-m", "Initial commit", author="workspace"
         )
         return repo
+
+    async def import_baseline(
+        self, org_id: UUID, project_id: UUID, extract: Callable[[Path], int]
+    ) -> tuple[str, int]:
+        """Commit imported sources on ``main`` and tag them ``aif/baseline`` (08 §A15, Mode B/C).
+
+        ``extract`` writes the files into the directory it is given and returns how many it
+        wrote. Only an empty repository takes a baseline: one with a baseline tag, or with
+        anything but the initial commit, is refused. A failed import leaves the repository
+        empty again. Returns the baseline commit and the number of files written."""
+        repo = await self.ensure_repo(org_id, project_id)
+        _, count, _ = await self.git(repo, "rev-list", "--count", "main")
+        tagged = await self.rev_parse(repo, f"refs/tags/{PROTECTED_TAG}")
+        if tagged is not None or count.strip() != "1":
+            msg = "the repository already has content"
+            raise WorkspaceError(msg)
+        try:
+            written = await asyncio.to_thread(extract, repo)
+            await self.git(repo, "add", "--all")
+            code, _, _ = await self.git(repo, "diff", "--cached", "--quiet", check=False)
+            if code == 0:
+                msg = "the archive has no files to import"
+                raise WorkspaceError(msg)
+            await self.git(repo, "commit", "--quiet", "-m", "Import sources", author="workspace")
+        except BaseException:
+            # Back to the initial commit, with nothing left in the working directory.
+            await self.git(repo, "reset", "--hard", "--quiet", "HEAD", check=False)
+            await self.git(repo, "clean", "-fdx", "--quiet", check=False)
+            raise
+        commit = await self.rev_parse(repo, "main")
+        assert commit is not None
+        await self.tag(org_id, project_id, PROTECTED_TAG, commit, "Imported sources")
+        return commit, written
 
     async def ensure_run_branch(self, org_id: UUID, project_id: UUID, run_no: int) -> str:
         """``aif/run/<n>`` from ``main`` if missing, checked out in ``worktrees/_run-<n>``."""

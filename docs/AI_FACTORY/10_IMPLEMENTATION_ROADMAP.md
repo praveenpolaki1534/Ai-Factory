@@ -874,6 +874,15 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - UI: a live line carries its gate type, so test output lands under "Tests & gates" whether it arrived as an event or from the backfill.
   - **Tests:** the log integration test checks the event against the served lines and that the run timeline leaves log events out; a page test checks the tab of a live line.
   - **Limit:** the event is sent when the command ends, not while it runs. Streaming output line by line needs both sandbox backends to relay it (08 §C7), and the container runner cannot be exercised without Docker.
+- **Status (2026-11-13), slice 41 of P4, "sources from a ZIP upload" (13 §2.8, 09 SC-25):**
+  - **Done:**
+    - `POST /repository/upload`, `GET /sources`, `GET /sources/{source_id}` (`api/v1/sources.py`, the new domain `aifp/sources`);
+    - the upload goes through the archive checks uploaded documents already use (entry count, declared size, compression ratio, unsafe paths, links, encryption), is stored and handed to the `source_import` job;
+    - the job unpacks into the empty repository (`WorkspaceService.import_baseline`), commits `Import sources`, tags `aif/baseline`, records the `baseline` version as the project's current one and queues the code index. The archive's `.git/` and `.ai-factory/` are left out; a single top-level folder is unwrapped; the unpacked size is counted, not trusted;
+    - only an empty project takes an import (no source, run or checkpoint), and a failed import leaves the repository empty again.
+  - **Tests:** unit tests for unpacking (unwrapping, left-out directories, unsafe paths, size and entry limits); an integration test from upload to a browsable, versioned, testable project, with the refusals and a stranger's 404s.
+  - **What this enables:** files, versions, exports, test runs and feature runs on imported code. The frontend's creation page already calls the upload and gates on the catalog; its files are being edited in another session and were not touched here.
+  - **Not in this slice:** Git import (needs the `import` sandbox with egress), a secret or licence scan of imported code, repository analysis (`include_repository`), and replacing or re-syncing a source.
 
 ---
 

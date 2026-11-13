@@ -521,6 +521,15 @@ Idempotency-Key: …
 ```
 Import runs **inside an `import` sandbox** with the `git-import` egress profile (08 §C8, 09 SC-30). Limits follow 09 SC-30: shallow clone `--depth 50` by default (full history opt-in, still size-capped), repository ≤ 2,048 MB, clone wall-clock 600 s, submodules and Git LFS off by default. On success, a `baseline` version is created and indexing starts (P5).
 
+**Implementation notes (P4 slice 41).**
+
+- **Served:** `POST /repository/upload`, `GET /sources` and `GET /sources/{source_id}`. `POST /repository` (Git import) is not served: it needs a sandbox with the `git-import` egress profile.
+- **Upload:** one ZIP as the multipart part `file`, at most `AIFP_ARCHIVE_MAX_MB`. It needs `project:manage_sources`. `202` returns the source as `importing` with a `Location` header. `409 conflict` when the project already has a source that is importing or imported, any run, or a checkpoint; `413` beyond the size limit; `422 upload_rejected` for anything that fails the archive checks of §1.10 or is not a ZIP.
+- **Import (worker job `source_import`):** the archive is unpacked into the project's empty repository, committed as `Import sources`, tagged `aif/baseline` and recorded as version 1 of kind `baseline`, which becomes the project's current version. A single top-level folder is unwrapped. The archive's `.git/` and `.ai-factory/` are left out, and files the repository's own `.gitignore` excludes are not committed. The unpacked size is counted while writing. The code index is queued.
+- **Source body:** `id`, `kind`, `provider`, `repo_url`, `requested_ref`, `resolved_commit_sha`, `auth_kind`, `size_bytes`, `file_count`, `status` (`importing`, `imported`, `failed`, `rejected`), `error` (`{message}`), `baseline_version_id`, `imported_at`, `created_by`, `created_at`.
+- **Events:** `project.source_importing`, `project.source_imported` (`files`, `skipped`), `project.source_import_failed`.
+- **Not done on import:** no secret scan and no dependency or licence check of the imported code; the export's secret scan still applies when the code leaves.
+
 ### 2.9 Starting runs: analyze, plan, execute [P3 analyze/plan, P4 execute]
 
 All return `202 Run` and require `Idempotency-Key` from the SPA. Common errors: `409 run_already_active`, `402 budget_exhausted`, `409 approval_required`, `422 validation_failed`, `429 quota_exceeded`.

@@ -98,7 +98,7 @@ Plus: checked in a real browser against the dev server (light, dark, phone width
 
 ## 3. Baseline on 2026-11-12
 
-The repository's backend publishes 152 operations (P3 built, P4 through slice 39: the three version read operations joined in slice 37, `POST …/tests/run` in slice 38, the nine sandbox, command and log read operations in slice 39). Rows say "Live" when the repository serves every operation the screen needs; the dev server must run a current build.
+The repository's backend publishes 155 operations (P3 built, P4 through slice 41: the three version read operations joined in slice 37, `POST …/tests/run` in slice 38, the nine sandbox, command and log read operations in slice 39, the ZIP source upload and the two source read operations in slice 41). Rows say "Live" when the repository serves every operation the screen needs; the dev server must run a current build.
 
 Legend: **Live** = works against the current backend · **Gated** = built, waits for the named operations · **Missing** = not built.
 

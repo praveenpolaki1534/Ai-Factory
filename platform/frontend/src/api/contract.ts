@@ -347,15 +347,8 @@ export type OrgDashboard = Schemas["OrgDashboardOut"];
 
 // ---------------------------------------------------------------- sources and migration (13 §2.8, §2.17)
 
-export interface Source {
-  id: string;
-  kind: string;
-  provider: string | null;
-  repo_url: string | null;
-  requested_ref: string | null;
-  status: string;
-  auth_kind: string | null;
-}
+// Served since P4 slice 41: generated from the backend (`sources.py`).
+export type Source = Schemas["SourceOut"];
 
 /** One supported source → target pair (`GET /migration/support-matrix`, 15 §2). */
 export interface MigrationPair {
