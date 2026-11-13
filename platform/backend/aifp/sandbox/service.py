@@ -19,6 +19,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from aifp.core.db import tenant_transaction
 from aifp.core.ids import uuid7
+from aifp.core.logging import redact_text
+from aifp.events import service as events
 from aifp.sandbox.client import ExecResult, SandboxClient, SandboxUnavailableError
 
 SANDBOX_TTL = timedelta(hours=4)
@@ -155,12 +157,13 @@ class SandboxService:
             self.sessions() as session,
             tenant_transaction(session, user_id=None, org_id=ref.organization_id),
         ):
-            await session.execute(
+            ended = await session.execute(
                 text(
                     "UPDATE sandbox_execs SET status = :status, exit_code = :code, "
                     "timed_out = :timed_out, output_truncated = :cut, stdout_bytes = :out, "
                     "stderr_bytes = :err, output_excerpt = :excerpt, ended_at = now(), "
-                    "duration_ms = :ms WHERE id = :id AND status = 'running'"
+                    "duration_ms = :ms WHERE id = :id AND status = 'running' "
+                    "RETURNING gate_type"
                 ),
                 {
                     "id": exec_id,
@@ -174,6 +177,31 @@ class SandboxService:
                     "ms": result.duration_ms,
                 },
             )
+            # The log view gets the output when the command ends (13 §2.19): the same redacted
+            # lines `GET /logs` serves, so a client that has both shows each line once. Output
+            # is not streamed while the command runs.
+            lines = redact_text(excerpt).splitlines()
+            row = ended.one_or_none()  # None when the command had already been ended
+            if lines and row is not None:
+                await events.emit(
+                    session,
+                    organization_id=ref.organization_id,
+                    project_id=ref.project_id,
+                    run_id=ref.run_id,
+                    task_id=ref.task_id,
+                    type="log.lines",
+                    data={
+                        "source": "sandbox",
+                        "sandbox_id": str(ref.id),
+                        "exec_id": str(exec_id),
+                        "stream": "combined",
+                        "gate_type": row.gate_type,
+                        "first_seq": 0,
+                        "lines": lines,
+                        "status": result.status,
+                        "exit_code": result.exit_code,
+                    },
+                )
 
     async def exec(
         self,

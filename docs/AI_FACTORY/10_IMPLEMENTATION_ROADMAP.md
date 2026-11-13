@@ -868,6 +868,12 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
   - **Tests:** an integration test reads the sandbox, the commands, a command's output and the log lines of a task's gates, with filters, pages and a stranger's 404s. A frontend test that timed out when the suite ran loaded got a longer wait for its first lookup.
   - **Limits, from how output is stored:** per command, combined and as a tail of 4,000 characters unless the command was an agent's `exec` (archived in full). Lines have no timestamp of their own and no stdout/stderr split, and a running command shows nothing until it ends.
   - **Not in this slice:** live `log.lines` events, stopping a sandbox, the terminal, per-line storage and log retention.
+- **Status (2026-11-13), slice 40 of P4, "log events when a command ends" (13 §2.19, 03 §10):**
+  - **Done:**
+    - `SandboxService.record_end` emits one `log.lines` event per ended command with the same redacted lines `GET /logs` serves (`source: sandbox`, `stream: combined`, `first_seq: 0`, `exec_id`, `sandbox_id`, `gate_type`, `status`, `exit_code`), so an open log view fills in without a reload and shows each line once;
+    - UI: a live line carries its gate type, so test output lands under "Tests & gates" whether it arrived as an event or from the backfill.
+  - **Tests:** the log integration test checks the event against the served lines and that the run timeline leaves log events out; a page test checks the tab of a live line.
+  - **Limit:** the event is sent when the command ends, not while it runs. Streaming output line by line needs both sandbox backends to relay it (08 §C7), and the container runner cannot be exercised without Docker.
 
 ---
 

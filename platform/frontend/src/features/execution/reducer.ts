@@ -889,6 +889,7 @@ function applyOne(draft: Draft, env: EventEnvelope) {
         text,
         taskId: env.task_id,
         role: task?.role ?? null,
+        gateType: str(data, "gate_type"),
       }));
       draft.state = { ...draft.state, logs: cap([...draft.state.logs, ...entries], LIMITS.logs) };
       break;

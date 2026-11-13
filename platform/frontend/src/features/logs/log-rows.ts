@@ -32,7 +32,7 @@ export interface LogRow {
 const TEST_GATES = new Set(["unit_tests", "api_tests", "integration_tests"]);
 
 export function fromEntry(entry: LogEntry): LogRow {
-  return { ...entry, service: null, gateType: null };
+  return { ...entry, service: null };
 }
 
 /** A line of `GET /logs` (13 §2.19): the stored output of a command, one item per line. */

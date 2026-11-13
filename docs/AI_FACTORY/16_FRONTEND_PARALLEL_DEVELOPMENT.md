@@ -120,7 +120,7 @@ Legend: **Live** = works against the current backend · **Gated** = built, waits
 | Architecture and modules | `…/architecture` | Live | — |
 | Version control, export ZIP (8.6, part of 8.8) | `…/versions` | Gated | `GET/POST …/versions`, `/versions/compare`, `/versions/{id}/restore`, `/commits`, `/exports` |
 | Live preview (frames, refresh, fullscreen, new tab) | `…/preview` | Gated | `GET …/preview`, `/preview/start|stop|restart`, `/preview/{id}/url` |
-| Terminal and logs | `…/logs` | Backfill and sandboxes live since slice 39 (the stored output of ended commands); live lines need `log.lines` events, which the backend does not emit yet; terminal Gated | `POST …/terminal/ticket`, WebSocket §4, `log.lines` events |
+| Terminal and logs | `…/logs` | Backfill and sandboxes live since slice 39; `log.lines` events since slice 40, one per command when it ends (no line-by-line streaming yet); terminal Gated | `POST …/terminal/ticket`, WebSocket §4 |
 | Testing center | `…/tests` | Live in the repository since P4 slice 19 (test runs, failed results, gates); Run tests live since slice 38 (unit, API, integration) | None |
 | AI cost dashboard (8.7) | `…/usage`, `/analytics` | Live | — |
 | Approvals inbox and dialogs (FR-UI-10): top-bar inbox, decision inline in the office | top bar, `…/office` | Live | — |

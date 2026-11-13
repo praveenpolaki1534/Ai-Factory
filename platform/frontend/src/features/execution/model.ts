@@ -108,6 +108,8 @@ export interface LogEntry {
   text: string;
   taskId: string | null;
   role: string | null;
+  /** The gate whose command printed the line, when it was a gate (13 §2.19). */
+  gateType: string | null;
 }
 
 export interface GateState {

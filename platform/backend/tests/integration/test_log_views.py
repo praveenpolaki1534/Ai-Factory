@@ -110,6 +110,28 @@ async def test_commands_and_their_output_are_readable(
     assert by_task["items"] == []
     assert (await viewer.get(f"{base(w)}/logs", params={"source": "agent"})).json()["items"] == []
 
+    # --- the same lines went out as an event when the command ended, so an open log view
+    # fills in without a reload and shows each line once; the timeline leaves log lines out.
+    [event] = await owner_sql(
+        w.owner_url,
+        "SELECT payload, task_id FROM run_events WHERE type = 'log.lines' "
+        "AND payload ->> 'exec_id' = :e",
+        {"e": tests["id"]},
+    )
+    payload = event[0]
+    assert payload["lines"] == [line["text"] for line in mine]
+    assert (payload["source"], payload["stream"], payload["first_seq"]) == (
+        "sandbox",
+        "combined",
+        0,
+    )
+    assert (payload["sandbox_id"], event[1]) == (tests["sandbox_id"], task.id)
+    assert (payload["gate_type"], payload["exit_code"]) == ("unit_tests", 0)
+    timeline = (
+        await viewer.get(f"{base(w)}/runs/{w.run_id}/timeline", params={"limit": 500})
+    ).json()
+    assert not [e for e in timeline["items"] if e["type"].startswith("log.")]
+
     stranger = await users.register("stranger@logs.test", "Elsewhere")
     for path in (
         "/sandboxes",

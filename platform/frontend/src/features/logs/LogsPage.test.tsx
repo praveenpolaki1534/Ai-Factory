@@ -106,6 +106,39 @@ describe("logs page", () => {
     expect(within(agentLog).queryByText("npm ci")).not.toBeInTheDocument();
   });
 
+  it("files a command's output by its gate when the event arrives at the command's end", async () => {
+    stubApi({ ...catalogRoute([]), [`GET ${BASE}`]: { status: 200, body: PROJECT_BODY } });
+    const store = createExecutionStore(PROJECT);
+    // What the backend emits when a command ends: its combined output, with the gate it ran for.
+    executionActions.apply(store, [
+      logEvent("20", {
+        source: "sandbox",
+        sandbox_id: "sb_task",
+        exec_id: "exec_tests",
+        stream: "combined",
+        gate_type: "unit_tests",
+        first_seq: 0,
+        lines: ["2 passed in 0.41s"],
+      }),
+      logEvent("21", {
+        source: "sandbox",
+        sandbox_id: "sb_task",
+        exec_id: "exec_compile",
+        stream: "combined",
+        gate_type: "compile",
+        first_seq: 0,
+        lines: ["Compiling app"],
+      }),
+    ]);
+    renderLogs(store);
+
+    await screen.findByRole("log", { name: "Log lines" });
+    fireEvent.click(screen.getByRole("tab", { name: /Tests/ }));
+    const tests = screen.getByRole("log", { name: "Log lines" });
+    expect(within(tests).getByText("2 passed in 0.41s")).toBeInTheDocument();
+    expect(within(tests).queryByText("Compiling app")).not.toBeInTheDocument();
+  });
+
   it("opens the preview terminal with a one-time ticket and explains the close reason", async () => {
     const sockets: FakeSocket[] = [];
     class FakeSocket {
