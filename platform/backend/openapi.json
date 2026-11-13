@@ -11129,6 +11129,18 @@
             ],
             "title": "Resolved Commit Sha"
           },
+          "secret_scan": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Secret Scan"
+          },
           "size_bytes": {
             "anyOf": [
               {
@@ -11165,6 +11177,7 @@
           "status",
           "error",
           "baseline_version_id",
+          "secret_scan",
           "imported_at",
           "created_by",
           "created_at"

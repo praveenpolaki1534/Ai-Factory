@@ -528,7 +528,8 @@ Import runs **inside an `import` sandbox** with the `git-import` egress profile 
 - **Import (worker job `source_import`):** the archive is unpacked into the project's empty repository, committed as `Import sources`, tagged `aif/baseline` and recorded as version 1 of kind `baseline`, which becomes the project's current version. A single top-level folder is unwrapped. The archive's `.git/` and `.ai-factory/` are left out, and files the repository's own `.gitignore` excludes are not committed. The unpacked size is counted while writing. The code index is queued.
 - **Source body:** `id`, `kind`, `provider`, `repo_url`, `requested_ref`, `resolved_commit_sha`, `auth_kind`, `size_bytes`, `file_count`, `status` (`importing`, `imported`, `failed`, `rejected`), `error` (`{message}`), `baseline_version_id`, `imported_at`, `created_by`, `created_at`.
 - **Events:** `project.source_importing`, `project.source_imported` (`files`, `skipped`), `project.source_import_failed`.
-- **Not done on import:** no secret scan and no dependency or licence check of the imported code; the export's secret scan still applies when the code leaves.
+- **Secret scan (slice 42):** the baseline is scanned with the export's credential rules. The source's `secret_scan` (also in the baseline version's `stats.secret_scan`) has `scanner`, `files_scanned`, `findings_count`, `findings` (`{path, rules}`, at most 200), `secret_files` (files that are secrets by name, such as `.env`) and `not_scanned_count`: paths and rule names, never values. Findings do not stop the import; `project.source_imported` carries `secret_findings` and `secret_files` counts. An export of the same files is still blocked (§2.23).
+- **Not done on import:** no dependency or licence check of the imported code.
 
 ### 2.9 Starting runs: analyze, plan, execute [P3 analyze/plan, P4 execute]
 

@@ -883,6 +883,12 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
   - **Tests:** unit tests for unpacking (unwrapping, left-out directories, unsafe paths, size and entry limits); an integration test from upload to a browsable, versioned, testable project, with the refusals and a stranger's 404s.
   - **What this enables:** files, versions, exports, test runs and feature runs on imported code. The frontend's creation page already calls the upload and gates on the catalog; its files are being edited in another session and were not touched here.
   - **Not in this slice:** Git import (needs the `import` sandbox with egress), a secret or licence scan of imported code, repository analysis (`include_repository`), and replacing or re-syncing a source.
+- **Status (2026-11-13), slice 42 of P4, "credentials in imported code are reported" (09 T-K2, SC-44 rules):**
+  - **Done:** after the baseline commit the import job scans the imported files with the export's rules (`aifp.exports.rules`) and stores the result with the baseline version (`stats.secret_scan`); `GET /sources` shows it as `secret_scan`, and the `project.source_imported` event carries the counts. Paths and rule names only, never the matched values. A scan that cannot read the repository is logged and the import stands with `secret_scan: null`.
+  - **Policy:** findings do not stop the import, because the code is the tenant's own; an export of the same files is still blocked by the export's scan.
+  - **Tests:** the import integration test plants a key-shaped string and a `.env`, and checks that both are reported by path and that neither value appears anywhere in the response.
+  - **Limits:** files over 2 MiB are not scanned and 256 MiB of text is read per import at most (`not_scanned_count` says how many were left); binary files are skipped.
+  - **Not in this slice:** showing the findings in the UI (the creation page is being edited in another session), redaction of imported secrets before they reach a model's context (09 SC-38), and a licence or dependency check.
 
 ---
 

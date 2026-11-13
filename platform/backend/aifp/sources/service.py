@@ -11,6 +11,11 @@
 
 Only a project with nothing in it takes an import: no earlier source, run or checkpoint.
 
+**Credentials in imported code** (09 T-K2). The baseline is scanned with the export's rules
+(:mod:`aifp.exports.rules`). Findings do not stop the import, since the code is the tenant's
+own, but they are recorded with the baseline version (``stats.secret_scan``) and shown on the
+source: paths and rule names, never values. An export of the same files is still blocked.
+
 What is left out of the archive, counted in ``error``-free ``skipped`` details of the event:
 ``.git/`` (the platform keeps its own history) and ``.ai-factory/`` (the platform writes that
 directory; agents treat it as instructions, so it is never taken from an upload). A single
@@ -24,6 +29,7 @@ egress profile (08 §C8).
 from __future__ import annotations
 
 import asyncio
+import json
 import shutil
 import tempfile
 import zipfile
@@ -45,6 +51,7 @@ from aifp.documents import sniff
 from aifp.documents.service import ReceivedFile
 from aifp.documents.sniff import ArchiveLimits
 from aifp.events.service import emit
+from aifp.exports import rules
 from aifp.iam import audit
 from aifp.iam.audit import RequestMeta
 from aifp.iam.policy import ProjectPermission
@@ -62,8 +69,11 @@ CHUNK = 1024 * 1024
 _COLUMNS = (
     "s.id, s.kind, s.provider, s.repo_url, s.requested_ref, s.resolved_commit_sha, "
     "s.auth_kind, s.size_bytes, s.file_count, s.status, s.error, s.baseline_version_id, "
-    "s.imported_at, s.created_by, s.created_at, s.object_key"
+    "s.imported_at, s.created_by, s.created_at, s.object_key, "
+    "v.stats -> 'secret_scan' AS secret_scan"
 )
+_FROM = "project_sources s LEFT JOIN project_versions v ON v.id = s.baseline_version_id"
+MAX_SCAN_TOTAL = 256 * 1024 * 1024  # bytes of text read for one import's scan
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,6 +94,7 @@ class SourceRow:
     created_by: UUID | None
     created_at: datetime
     object_key: str | None
+    secret_scan: dict[str, Any] | None
 
 
 def _row(row: Any) -> SourceRow:
@@ -96,7 +107,7 @@ def _row(row: Any) -> SourceRow:
 async def list_sources(session: AsyncSession, project_id: UUID) -> list[SourceRow]:
     rows = await session.execute(
         text(
-            f"SELECT {_COLUMNS} FROM project_sources s WHERE s.project_id = :p "  # noqa: S608
+            f"SELECT {_COLUMNS} FROM {_FROM} WHERE s.project_id = :p "  # noqa: S608
             "AND s.deleted_at IS NULL ORDER BY s.created_at DESC, s.id DESC"
         ),
         {"p": project_id},
@@ -108,7 +119,7 @@ async def get_source(session: AsyncSession, project_id: UUID, source_id: UUID) -
     row = (
         await session.execute(
             text(
-                f"SELECT {_COLUMNS} FROM project_sources s WHERE s.project_id = :p "  # noqa: S608
+                f"SELECT {_COLUMNS} FROM {_FROM} WHERE s.project_id = :p "  # noqa: S608
                 "AND s.id = :id AND s.deleted_at IS NULL"
             ),
             {"p": project_id, "id": source_id},
@@ -274,6 +285,42 @@ def extract(archive: Path, target: Path, limits: ArchiveLimits) -> tuple[int, in
     return written, skipped
 
 
+async def scan_baseline(
+    workspace: WorkspaceService, org: UUID, project: UUID, commit: str
+) -> dict[str, Any]:
+    """Look for credentials in the imported files with the export's rules. Paths and rule
+    names only; the matched values are never kept."""
+    tree = await workspace.tree(org, project, commit)
+    options = rules.Options()
+    readable = []
+    total = 0
+    for item in tree:
+        if rules.exclusion(item.path, options) is not None or item.size > rules.MAX_SCANNED_BYTES:
+            continue
+        if total + item.size > MAX_SCAN_TOTAL:
+            continue
+        total += item.size
+        readable.append(item)
+    blobs = await workspace.read_blobs(org, project, [item.blob for item in readable])
+    contents = {item.path: blobs[item.blob] for item in readable if item.blob in blobs}
+    plan = await asyncio.to_thread(rules.plan, [item.path for item in tree], contents, options)
+    secret_files = sorted(p for p, reason in plan.excluded.items() if reason == "secret_file")
+    not_scanned = sorted(
+        p for p, reason in plan.excluded.items() if reason in {"unreadable", "too_large_to_scan"}
+    )
+    return {
+        "scanner": "aifp-credential-rules",
+        "files_scanned": len(contents),
+        "findings_count": len(plan.findings),
+        "findings": [
+            {"path": f.path, "rules": list(f.rules)} for f in plan.findings[: rules.MAX_REPORTED]
+        ],
+        # Files that are secrets by their name (.env, key files): never exported.
+        "secret_files": secret_files[: rules.MAX_REPORTED],
+        "not_scanned_count": len(not_scanned),
+    }
+
+
 async def _fetch(store: ObjectStore, key: str, target: Path) -> None:
     local = store.local_path(key)
     if local is not None:
@@ -356,6 +403,12 @@ async def source_import(job: Job, ctx: JobContext) -> None:
             await _fail(ctx, org, project_id, source_id, "failed", str(exc))
             return
 
+    try:
+        scan = await scan_baseline(workspace, org, project_id, commit)
+    except WorkspaceError as exc:  # the import stands; the scan is reported as not done
+        log.warning("source_import.scan_failed", source_id=str(source_id), error=str(exc))
+        scan = None
+
     async with ctx.app_sessions() as s, tenant_transaction(s, user_id=None, org_id=org):
         number = await s.scalar(
             text(
@@ -369,7 +422,7 @@ async def source_import(job: Job, ctx: JobContext) -> None:
             text(
                 "INSERT INTO project_versions (id, organization_id, project_id, version_no, kind, "
                 "git_ref, commit_sha, label, stats) VALUES (:id, :org, :p, :no, 'baseline', "
-                ":ref, :sha, 'Imported sources', jsonb_build_object('files', CAST(:files AS int)))"
+                ":ref, :sha, 'Imported sources', CAST(:stats AS jsonb))"
             ),
             {
                 "id": version_id,
@@ -378,7 +431,7 @@ async def source_import(job: Job, ctx: JobContext) -> None:
                 "no": int(number or 1),
                 "ref": PROTECTED_TAG,
                 "sha": commit,
-                "files": files,
+                "stats": json.dumps({"files": files, "secret_scan": scan}),
             },
         )
         await s.execute(
@@ -404,6 +457,8 @@ async def source_import(job: Job, ctx: JobContext) -> None:
                 "commit": commit,
                 "files": files,
                 "skipped": skipped,
+                "secret_findings": scan["findings_count"] if scan else None,
+                "secret_files": len(scan["secret_files"]) if scan else None,
             },
         )
         await emit(

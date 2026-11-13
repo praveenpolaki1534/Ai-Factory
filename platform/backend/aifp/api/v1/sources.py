@@ -6,7 +6,8 @@
   checkpoint; ``413`` beyond the archive limit; ``422 upload_rejected`` for anything that is not
   a safe ZIP (09 SC-25).
 - ``GET /sources``, ``GET /sources/{source_id}`` (``project:view``): the import's status, its
-  commit and its baseline version, or why it failed.
+  commit and its baseline version, or why it failed. ``secret_scan`` reports credentials found
+  in the imported files (paths and rule names only); they do not stop the import.
 
 Not served yet: ``POST /repository`` (Git import), which needs a sandbox with the
 ``git-import`` egress profile (08 §C8).
@@ -52,6 +53,8 @@ class SourceOut(BaseModel):
     status: SourceStatus
     error: dict[str, Any] | None
     baseline_version_id: UUID | None
+    # Credentials found in the imported files: paths and rule names, never values.
+    secret_scan: dict[str, Any] | None
     imported_at: datetime | None
     created_by: UUID | None
     created_at: datetime

@@ -5835,6 +5835,10 @@ export interface components {
             requested_ref: string | null;
             /** Resolved Commit Sha */
             resolved_commit_sha: string | null;
+            /** Secret Scan */
+            secret_scan: {
+                [key: string]: unknown;
+            } | null;
             /** Size Bytes */
             size_bytes: number | null;
             /**
