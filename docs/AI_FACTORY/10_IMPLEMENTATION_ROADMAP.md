@@ -889,6 +889,12 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
   - **Tests:** the import integration test plants a key-shaped string and a `.env`, and checks that both are reported by path and that neither value appears anywhere in the response.
   - **Limits:** files over 2 MiB are not scanned and 256 MiB of text is read per import at most (`not_scanned_count` says how many were left); binary files are skipped.
   - **Not in this slice:** showing the findings in the UI (the creation page is being edited in another session), redaction of imported secrets before they reach a model's context (09 SC-38), and a licence or dependency check.
+- **Status (2026-11-13), slice 43 of P4, "issued credentials do not reach the model through read tools" (09 T-K2, 04 §8.2):**
+  - **Gap:** secret files (`.env`, key files) were already unreadable to agents, but a key inside an ordinary file, or printed by a command, reached the model through `fs.read`, `fs.search`, `git.diff`, the `code.*` tools and `exec.run` / `exec.logs`.
+  - **Done:** the tool gateway replaces issued credentials (private keys; AWS, Anthropic, OpenAI, GitHub, Slack, Google and Stripe keys) with `«redacted:<rule>»` in what those tools return and reports `redacted: {count, rules, note}`. A write whose text contains a marker is refused with `redacted_content`.
+  - **Why not every rule:** `credential_assignment`, `url_credentials`, `jwt` and `bearer_token` also match ordinary code and fixtures (`api_key = os.environ["API_KEY"]`, a development database URL). Hiding those would leave the agent unable to read or edit the file; they still apply to documents, logs and the export scan.
+  - **Tests:** a unit test reads, searches and diffs a file with a planted key, patches around the hidden line, and checks both ways of writing a marker are refused.
+  - **Limits:** a hard-coded password or a database URL with a real password in code is still shown to the model.
 
 ---
 

@@ -250,6 +250,41 @@ _PLACEHOLDER = re.compile(
 )
 
 
+REDACTION_MARK = "«redacted:"
+# Credentials with an issuer's recognisable shape. Only these are hidden when an agent reads
+# code (:func:`redact_issued`): the other rules (``credential_assignment``, ``url_credentials``,
+# ``jwt``, ``bearer_token``) also match ordinary code and test fixtures, such as
+# ``api_key = os.environ["API_KEY"]`` or a development database URL, and hiding those would
+# leave the agent unable to read or edit the file.
+_ISSUED_RULES = frozenset(
+    {
+        "private_key",
+        "aws_access_key",
+        "anthropic_key",
+        "openai_key",
+        "github_token",
+        "slack_token",
+        "google_api_key",
+        "stripe_key",
+    }
+)
+
+
+def redact_issued(text: str) -> tuple[str, int, list[str]]:
+    """``text`` without issued credentials (provider keys, tokens, private keys), how many were
+    replaced, and the rules that fired. Narrower than :func:`redact`: see ``_ISSUED_RULES``."""
+    count = 0
+    rules: list[str] = []
+    for rule, pattern in _SECRET_RULES:
+        if rule not in _ISSUED_RULES:
+            continue
+        text, found = pattern.subn(f"{REDACTION_MARK}{rule}»", text)
+        if found:
+            count += found
+            rules.append(rule)
+    return text, count, rules
+
+
 def redact(text: str) -> tuple[str, int, list[str]]:
     """``text`` without credentials, how many were replaced, and the rules that fired."""
     count = 0

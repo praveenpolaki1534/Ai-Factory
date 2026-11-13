@@ -57,7 +57,9 @@ async def commit(w: World, run_no: int, files: dict[str, str | None]) -> str:
         else:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(content, encoding="utf-8", newline="\n")
-    await ws.git(tree, "add", "--all")
+    # --force: the platform's excludes leave node_modules/ out of ordinary commits, and these
+    # tests need a vendored file in the tree, as a repository that committed one would have.
+    await ws.git(tree, "add", "--all", "--force")
     await ws.git(tree, "commit", "--quiet", "-m", "test commit", author="test")
     head = await ws.rev_parse(tree, "HEAD")
     assert head is not None

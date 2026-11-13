@@ -11,8 +11,11 @@
 5. **Limits** (04 §8.5): 200 calls per attempt, ``fs.delete`` ≤ 10, ``human.ask`` ≤ 1.
 6. **Execute:** file work runs in a thread; reads in one turn run concurrently, writes serially
    in call order (:meth:`ToolGateway.call_many`).
-7. **Truncate:** a result over the tool's ``max_result_bytes`` is cut with an explicit marker.
-8. **Audit:** every call, including denials, goes to the attempt's :class:`AuditSink` (the agent
+7. **Hide credentials** (09 T-K2): issued credentials (provider keys, tokens, private keys) in
+   what a read tool returns are replaced by ``«redacted:<rule>»`` and counted in ``redacted``;
+   a write whose text contains such a marker is refused with ``redacted_content``.
+8. **Truncate:** a result over the tool's ``max_result_bytes`` is cut with an explicit marker.
+9. **Audit:** every call, including denials, goes to the attempt's :class:`AuditSink` (the agent
    runtime persists it as ``agent_messages`` and an ``agent.tool_call`` event).
 
 Control tools (``task.report``, ``task.request_change``, ``human.ask``) are validated here and
@@ -33,6 +36,7 @@ from uuid import UUID
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from aifp.security.injection_scan import REDACTION_MARK, redact_issued
 from aifp.tools import code_tools, context_tools, doc_tools, exec_tools
 from aifp.tools.exec_tools import ExecAccess
 from aifp.tools.specs import TOOLS, ToolDef
@@ -51,6 +55,11 @@ from aifp.workspace.service import WorkspaceService, Worktree
 
 MAX_CALLS_PER_ATTEMPT = 200
 CODE_TOOLS = frozenset({"code.search_symbols", "code.get_symbol", "code.related"})
+# Tools whose results carry file or command text: issued credentials are hidden in them.
+REDACTED_READS = (
+    frozenset({"fs.read", "fs.search", "git.diff", "exec.run", "exec.logs"}) | CODE_TOOLS
+)
+_TEXT_KEYS = frozenset({"content", "diff", "text", "output", "excerpt", "docstring", "signature"})
 Control = Literal["report", "request_change", "ask"]
 _CONTROL: dict[str, Control] = {
     "task.report": "report",
@@ -120,6 +129,46 @@ def _error(call: ToolCall, code: str, message: str, **details: Any) -> ToolResul
         is_error=True,
         error_code=code,
     )
+
+
+def _hide_credentials(content: dict[str, Any]) -> dict[str, Any]:
+    """What a read tool returns, without issued credentials (09 T-K2): a key committed to the
+    repository, or printed by a command, does not reach the model. The result says how many
+    values were hidden so the agent does not mistake a marker for the file's text."""
+    count = 0
+    rules: list[str] = []
+
+    def walk(value: Any, key: str | None = None) -> Any:
+        nonlocal count
+        if isinstance(value, dict):
+            return {k: walk(v, k) for k, v in value.items()}
+        if isinstance(value, list):
+            return [walk(v, key) for v in value]
+        if isinstance(value, str) and key in _TEXT_KEYS:
+            clean, found, fired = redact_issued(value)
+            count += found
+            rules.extend(r for r in fired if r not in rules)
+            return clean
+        return value
+
+    clean = walk(content)
+    if count:
+        clean["redacted"] = {
+            "count": count,
+            "rules": rules,
+            "note": "credentials are hidden behind «redacted:…» markers; they are not in the "
+            "file as shown, and a marker cannot be written back",
+        }
+    result: dict[str, Any] = clean
+    return result
+
+
+def _writes_marker(name: str, data: dict[str, Any]) -> bool:
+    if name == "fs.write_new":
+        return REDACTION_MARK in str(data.get("content") or "")
+    if name == "fs.apply_patch":
+        return any(REDACTION_MARK in str(e.get("replace") or "") for e in data.get("edits") or [])
+    return False
 
 
 def _truncate(tool: ToolDef, content: dict[str, Any]) -> dict[str, Any]:
@@ -218,12 +267,21 @@ class ToolGateway:
                     )
         if tool.side_effect == "control":
             return ToolResult(call.id, call.name, data, control=_CONTROL[call.name])
+        if _writes_marker(tool.name, data):
+            return _error(
+                call,
+                "redacted_content",
+                "the text contains a redaction marker: a hidden credential cannot be written "
+                "back; leave that line as it is or change the lines around it",
+            )
         try:
             content = await self._execute(ctx, tool, data)
         except FileOpError as exc:
             return _error(call, exc.code, exc.message, **exc.details)
         except PathPolicyError as exc:
             return _error(call, "path_denied", str(exc))
+        if tool.name in REDACTED_READS:
+            content = _hide_credentials(content)
         return ToolResult(call.id, call.name, _truncate(tool, content))
 
     def _paths(self, tool: ToolDef, data: dict[str, Any]) -> list[str]:

@@ -518,3 +518,73 @@ async def test_installed_dependencies_and_caches_are_never_staged(
     await workspace.git(tree, "add", "--all")
     _, staged, _ = await workspace.git(tree, "diff", "--cached", "--name-only")
     assert staged.split() == ["frontend/src/App.tsx"]
+
+
+async def test_read_tools_hide_issued_credentials_and_markers_cannot_be_written(
+    workspace: WorkspaceService,
+) -> None:
+    """09 T-K2: a key committed to the repository does not reach the model, ordinary code that
+    only looks like a credential stays readable, and a marker never goes back into a file."""
+    gateway = ToolGateway()
+    ctx = await _context(workspace)
+    key = "sk-ant-" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4"  # the shape of a key, not a real one
+    source = (
+        "import os\n"
+        f'API_KEY = "{key}"\n'
+        'FALLBACK = os.environ["API_KEY"]\n'
+        'DATABASE_URL = "postgresql://app:devpw@db:5432/shop"\n'
+        "\n"
+        'def login(password="correct horse"):\n'
+        "    return password\n"
+    )
+    settings = ctx.worktree.path / "app" / "settings.py"
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text(source, encoding="utf-8", newline="\n")
+
+    async def call(name: str, data: Any) -> ToolResult:
+        return await gateway.call(ctx, ToolCall(f"c-{name}", name, data))
+
+    read = await call("fs.read", {"path": "app/settings.py"})
+    shown = read.content["content"]
+    assert key not in shown
+    assert 'API_KEY = "«redacted:anthropic_key»"' in shown
+    # Code that reads or names a credential is not one: the agent must still be able to read it.
+    assert 'FALLBACK = os.environ["API_KEY"]' in shown
+    assert "postgresql://app:devpw@db:5432/shop" in shown
+    assert 'def login(password="correct horse"):' in shown
+    assert read.content["redacted"]["count"] == 1
+    assert read.content["redacted"]["rules"] == ["anthropic_key"]
+    assert read.content["sha256"] == sha256_hex(source.encode())  # the hash of the real file
+
+    found = await call("fs.search", {"query": "API_KEY ="})
+    assert found.content["matches"], "the line is found"
+    assert key not in str(found.content)
+    assert key not in str((await call("git.diff", {})).content)
+    clean = await call("fs.search", {"query": "FALLBACK"})
+    assert "redacted" not in clean.content  # nothing hidden, nothing said
+
+    # The model edits around the hidden value; it cannot write the marker back.
+    patched = await call(
+        "fs.apply_patch",
+        {
+            "path": "app/settings.py",
+            "expected_sha256": read.content["sha256"],
+            "edits": [{"search": "return password", "replace": "return password.strip()"}],
+        },
+    )
+    assert not patched.is_error, patched.content
+    assert f'API_KEY = "{key}"' in settings.read_text(encoding="utf-8")  # untouched
+    marker = 'API_KEY = "«redacted:anthropic_key»"\n'
+    refused = await call("fs.write_new", {"path": "app/other.py", "content": marker})
+    assert refused.error_code == "redacted_content"
+    again = await call("fs.read", {"path": "app/settings.py"})
+    back = await call(
+        "fs.apply_patch",
+        {
+            "path": "app/settings.py",
+            "expected_sha256": again.content["sha256"],
+            "edits": [{"search": "import os", "replace": marker + "import os"}],
+        },
+    )
+    assert back.error_code == "redacted_content"
+    assert not (ctx.worktree.path / "app" / "other.py").exists()
