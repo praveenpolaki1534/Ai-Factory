@@ -886,6 +886,12 @@ The gateway exchanges the token at `/__aifp/auth?t=…` (signed, single-use, bou
 - **Restart:** `{service: "backend" | "frontend"}` or all; `409 preview_not_running` when there is no ready or failed preview, or it has no such service.
 - **Events:** `preview.starting`, `preview.ready`, `preview.error`, `preview.stopped` (`reason`).
 
+**Implementation notes (P4 slice 45).**
+
+- **`POST /preview/{preview_id}/url`** is served when `AIFP_PREVIEW_SIGNING_KEY` is set. `preview_id` is the preview's id or a session's id (`<preview id>--<service>`, for that service's own host). The answer is `{url, expires_in}` with `url = <scheme>://<preview_id>.<preview domain>/__aifp/auth?t=<token>`; the scheme is `http` for a `localhost` preview domain and `https` otherwise. `409 preview_not_running` unless the preview (and the named service) is ready; `404` for an id that is not the project's current preview.
+- **The gateway** exchanges the token at `/__aifp/auth` once for the `aifp_pv` cookie on that host and redirects to `/`. A restart of the preview rotates its token hash, which ends the cookies issued before it.
+- **`GET /internal/preview-routes/{preview_id}`** (outside `/api/v1`, not in the OpenAPI document) is the gateway's route lookup in local development and CI: `{preview_id, status, routes, services, token_hash, expires_at}`, signed with the worker/runner request scheme. Unsigned, wrongly signed or replayed requests are `401`.
+
 ### 2.19 Sandboxes and logs [P3 build/test sandboxes, P7 terminal/preview]
 
 | Method | Path | Role | Description |

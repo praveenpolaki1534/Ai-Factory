@@ -906,6 +906,17 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
   - **Not verified:** the container runner (Docker) path of this slice. The manager uses the same sandbox client the gates use, but a preview has not been started in a container yet.
   - **Not in this slice:** opening the application from a browser (the preview gateway, the signed exchange URL and route registration on the runner), a database for the previewed application, the idle timeout, seeding and the terminal.
   - **Limit:** on the local development backend the server is a process of the worker that started it; another worker process cannot stop it, and it does not survive a worker restart.
+- **Status (2026-11-13), slice 45 of P4, "a preview opens in a browser: signed links and the gateway" (E4.7, 08 §D3-D4, 09 SC-35/SC-36):**
+  - **Done:**
+    - api: `aifp/preview/tokens.py` signs exchange tokens (EdDSA, Ed25519) and `POST /preview/{preview_id}/url` issues a link on the preview's own host;
+    - `preview-gateway` is no longer a stub: it verifies the token (signature, audience, expiry, preview, single use), sets the host-only `aifp_pv` cookie, looks the route up (signed, cached 30 s) and proxies HTTP and WebSocket upgrades. It keeps its cookie from the application, cleans the application's cookies, adds `frame-ancestors` and `X-Robots-Tag`, limits bodies to 25 MiB and shows plain pages for "starting", "stopped" and "did not answer";
+    - route lookup in local development and CI: `GET /internal/preview-routes/{id}` on the api, backed by the SECURITY DEFINER function `aifp_preview_route` (migration `0020`), because there is no sandbox-runner there.
+  - **Tests:**
+    - gateway (vitest, real HTTP servers): the exchange, the cookie's attributes, proxying, header and cookie rules, redirects, used, foreign and forged tokens, a rotated token hash, a stopped preview, the route cache, a service's own host, a dead application, a WebSocket upgrade; one test verifies a token made by the Python signer;
+    - api: the link, its claims and signature, and the signed route lookup (unsigned, wrong key, replay, unknown id);
+    - cross-stack: one integration test starts the real gateway process against the real api and a previewed FastAPI app, opens the link, and reads and writes through the gateway.
+  - **Not verified:** a browser (cookie partitioning inside the workspace's iframe, Safari), TLS, and the container runner path.
+  - **Not in this slice:** the production route source (the sandbox-runner's `/internal/routes` and the worker registering routes there), so previews are openable only on the local development backend; the gateway's activity reports and the idle timeout; the per-preview rate limit; shared sessions across gateway instances; the terminal.
 
 ---
 

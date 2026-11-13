@@ -29,6 +29,7 @@ from aifp.api.v1 import (
     logs,
     orgs,
     preview,
+    preview_access,
     projects,
     providers,
     quality,
@@ -156,6 +157,9 @@ def create_app(
     app.add_middleware(RequestContextMiddleware)
     register_error_handlers(app)
     app.include_router(health.router)
+    if settings.api_serves_preview_routes:
+        # 08 §D3: the gateway asks the api only where there is no sandbox-runner.
+        app.include_router(preview_access.internal_router)
 
     v1 = APIRouter(prefix=API_PREFIX)
     v1.include_router(tokens.router)
@@ -184,6 +188,8 @@ def create_app(
     v1.include_router(logs.router)
     v1.include_router(sources.router)
     v1.include_router(preview.router)
+    if settings.preview_signing_key is not None:  # 09 SC-35: no key, no exchange URLs
+        v1.include_router(preview_access.router)
     v1.include_router(inbox.router)
     v1.include_router(requirements.router)
     v1.include_router(requirements.views_router)

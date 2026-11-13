@@ -7750,6 +7750,24 @@
         "title": "PreviewSessionOut",
         "type": "object"
       },
+      "PreviewUrlOut": {
+        "properties": {
+          "expires_in": {
+            "title": "Expires In",
+            "type": "integer"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "expires_in"
+        ],
+        "title": "PreviewUrlOut",
+        "type": "object"
+      },
       "PriceTierIn": {
         "additionalProperties": false,
         "properties": {
@@ -20178,6 +20196,58 @@
           }
         },
         "summary": "Stop Preview",
+        "tags": [
+          "preview"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/preview/{preview_id}/url": {
+      "post": {
+        "operationId": "preview_url_api_v1_projects__project_id__preview__preview_id__url_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "preview_id",
+            "required": true,
+            "schema": {
+              "title": "Preview Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreviewUrlOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Preview Url",
         "tags": [
           "preview"
         ]

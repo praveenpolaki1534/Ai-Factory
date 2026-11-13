@@ -7,24 +7,40 @@ application through the preview gateway is not part of this."""
 
 from __future__ import annotations
 
+import asyncio
+import base64
 import io
+import json
+import os
+import secrets
+import shutil
+import socket
+import time
 import zipfile
+from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Any
 from uuid import UUID
 
 import httpx
 import pytest
+import uvicorn
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from aifp.core.objectstore import LocalObjectStore
 from aifp.jobs.queue import Job
 from aifp.jobs.worker import JobContext
+from aifp.main_api import create_app
+from aifp.preview import tokens
 from aifp.preview.service import HANDLERS, PreviewManager
 from aifp.sandbox.client import LocalProcessSandbox
+from aifp.sandbox.runner import sign
 from aifp.sandbox.service import SandboxService
 from aifp.sources.service import IMPORT_JOB, source_import
 from aifp.workspace.service import WorkspaceService
-from tests.integration.conftest import OBJECT_ROOT, ApiUser, Users, owner_sql
+from tests.integration.conftest import OBJECT_ROOT, ApiUser, Users, make_settings, owner_sql
 from tests.integration.test_agent_runtime import workspace  # noqa: F401 - fixture
 from tests.integration.test_budget_gateway import app_sessions  # noqa: F401 - fixture
 from tests.integration.test_gates_runtime import APP
@@ -244,3 +260,225 @@ async def test_an_application_that_does_not_start_is_reported(harness: Harness) 
         {"p": UUID(h.project)},
     )
     assert [tuple(r) for r in rows] == [("stopped", "error"), ("error", None)]
+
+
+# --- opening a preview from a browser: the exchange URL and the gateway's route lookup ---------
+
+HMAC_SECRET = "gateway-route-lookup-secret-0123456789abcdef"
+
+
+@pytest.fixture
+async def keyed(
+    db_urls: tuple[str, str],
+    app_sessions: async_sessionmaker[AsyncSession],  # noqa: F811
+    workspace: WorkspaceService,  # noqa: F811
+) -> AsyncIterator[tuple[Harness, str]]:
+    """A harness whose api signs preview tokens and answers the gateway's route lookups."""
+    private, public = tokens.new_pair()
+    app = create_app(
+        make_settings(
+            db_urls[0],
+            preview_signing_key=SecretStr(private),
+            sandbox_runner_hmac_secret=SecretStr(HMAC_SECRET),
+        )
+    )
+    factory = Users(app)
+    try:
+        user = await factory.register("opener@preview.test", "Open Co")
+        created = await user.post("/api/v1/projects", json={"name": "Shop", "mode": "build"})
+        yield Harness(user, created.json()["id"], app_sessions, workspace, db_urls[1]), public
+    finally:
+        await factory.close()
+        await app.state.engine.dispose()
+
+
+def signed(path: str, *, nonce: str | None = None, secret: str = HMAC_SECRET) -> dict[str, str]:
+    timestamp = str(int(time.time()))
+    nonce = nonce or secrets.token_hex(16)
+    return {
+        "X-AIFP-Key-Id": "gateway",
+        "X-AIFP-Timestamp": timestamp,
+        "X-AIFP-Nonce": nonce,
+        "X-AIFP-Signature": sign(secret, timestamp, nonce, "GET", path, b""),
+    }
+
+
+def decode(segment: str) -> bytes:
+    return base64.urlsafe_b64decode(segment + "=" * (-len(segment) % 4))
+
+
+async def test_a_ready_preview_gets_a_signed_url_and_a_route(keyed: tuple[Harness, str]) -> None:
+    h, public = keyed
+    await h.import_zip({"app/__init__.py": "", "app/main.py": APP, "requirements.txt": "fastapi\n"})
+    started = (await h.user.post(f"{h.base}/preview/start")).json()
+    pid = started["preview_id"]
+    not_yet = await h.user.post(f"{h.base}/preview/{pid}/url")
+    assert (not_yet.status_code, not_yet.json()["code"]) == (409, "preview_not_running")
+    assert await h.pump() == ["preview_start"]
+    port = (await h.state())["sessions"][0]["container_port"]
+
+    # --- the exchange URL: on the preview's own host, with a token only the api can sign
+    issued = await h.user.post(f"{h.base}/preview/{pid}/url")
+    assert issued.status_code == 200, issued.text
+    body = issued.json()
+    prefix = f"http://{pid}.preview.localhost:8200/__aifp/auth?t="
+    assert body["url"].startswith(prefix)
+    assert body["expires_in"] == 300
+    header, payload, signature = body["url"].removeprefix(prefix).split(".")
+    assert json.loads(decode(header)) == {"alg": "EdDSA", "typ": "JWT"}
+    Ed25519PublicKey.from_public_bytes(decode(public)).verify(
+        decode(signature), f"{header}.{payload}".encode()
+    )  # raises when the signature is not the api's
+    claims = json.loads(decode(payload))
+    assert (claims["aud"], claims["pid"], claims["prj"]) == ("preview", pid, h.project)
+    assert (claims["sub"], claims["org"]) == (str(h.user.id), str(h.user.org_id))
+    assert claims["exp"] - claims["iat"] == 300
+    other = (await h.user.post(f"{h.base}/preview/{pid}/url")).json()["url"]
+    assert other != body["url"]  # a fresh token each time
+    service = await h.user.post(f"{h.base}/preview/{pid}--backend/url")
+    assert service.json()["url"].startswith(f"http://{pid}--backend.preview.localhost:8200/")
+    absent = await h.user.post(f"{h.base}/preview/{pid}--frontend/url")
+    assert absent.status_code == 409
+    for wrong in ("a" * 26, "not-an-id", pid.upper()):
+        assert (await h.user.post(f"{h.base}/preview/{wrong}/url")).status_code == 404, wrong
+
+    # --- the gateway's lookup: signed, once per nonce, and nothing about the tenant
+    path = f"/internal/preview-routes/{pid}"
+    client = h.user.client
+    assert (await client.get(path)).status_code == 401
+    assert (await client.get(path, headers=signed(path, secret="x" * 40))).status_code == 401
+    headers = signed(path)
+    found = await client.get(path, headers=headers)
+    assert found.status_code == 200, found.text
+    route = found.json()
+    assert route["status"] == "ready"
+    assert route["routes"] == [
+        {
+            "path_prefix": "/",
+            "service": "backend",
+            "upstream_host": "127.0.0.1",
+            "upstream_port": port,
+        }
+    ]
+    assert route["services"] == [{"name": "backend", "host": "127.0.0.1", "port": port}]
+    assert len(route["token_hash"]) == 64
+    assert set(route) == {"preview_id", "status", "routes", "services", "token_hash", "expires_at"}
+    assert (await client.get(path, headers=headers)).status_code == 401  # a replayed request
+    unknown = f"/internal/preview-routes/{'b' * 26}"
+    assert (await client.get(unknown, headers=signed(unknown))).status_code == 404
+
+    # --- a restart rotates the hash (old cookies die); a stop removes the route
+    await h.user.post(f"{h.base}/preview/restart")
+    assert await h.pump() == ["preview_restart"]
+    rotated = (await client.get(path, headers=signed(path))).json()
+    assert rotated["token_hash"] != route["token_hash"]
+    await h.user.post(f"{h.base}/preview/stop")
+    assert await h.pump() == ["preview_stop"]
+    assert (await client.get(path, headers=signed(path))).status_code == 404
+    assert (await h.user.post(f"{h.base}/preview/{pid}/url")).status_code == 409
+
+
+async def test_without_a_signing_key_the_api_offers_no_urls_and_no_routes(harness: Harness) -> None:
+    h = harness
+    assert (await h.user.post(f"{h.base}/preview/{'a' * 26}/url")).status_code == 404
+    path = f"/internal/preview-routes/{'a' * 26}"
+    assert (await h.user.client.get(path, headers=signed(path))).status_code == 404
+
+
+# --- the whole chain: api, gateway process, token, route lookup, application ------------------
+
+GATEWAY_DIR = Path(__file__).resolve().parents[3] / "preview-gateway"
+TSX = GATEWAY_DIR / "node_modules" / "tsx" / "dist" / "cli.mjs"
+
+
+def free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+@pytest.mark.skipif(
+    shutil.which("node") is None or not TSX.is_file(),
+    reason="needs Node and the preview gateway's dependencies (npm ci in platform/preview-gateway)",
+)
+async def test_a_browser_reaches_the_application_through_the_gateway(
+    keyed: tuple[Harness, str],
+) -> None:
+    h, public = keyed
+    await h.import_zip({"app/__init__.py": "", "app/main.py": APP, "requirements.txt": "fastapi\n"})
+    pid = (await h.user.post(f"{h.base}/preview/start")).json()["preview_id"]
+    assert await h.pump() == ["preview_start"]
+
+    # The api on a real port, so the gateway process can ask it for routes.
+    api_port, gateway_port = free_port(), free_port()
+    app = h.user.client._transport.app  # type: ignore[attr-defined]
+    server = uvicorn.Server(
+        uvicorn.Config(app, host="127.0.0.1", port=api_port, log_level="warning", lifespan="off")
+    )
+    serving = asyncio.create_task(server.serve())
+    gateway = await asyncio.create_subprocess_exec(
+        "node",
+        str(TSX),
+        "src/main.ts",
+        cwd=str(GATEWAY_DIR),
+        env={
+            **{k: v for k, v in os.environ.items() if not k.startswith("AIFP_")},
+            "AIFP_ENV": "local",
+            "AIFP_PREVIEW_GATEWAY_PORT": str(gateway_port),
+            "AIFP_PREVIEW_DOMAIN": "preview.localhost:8200",
+            "AIFP_APP_BASE_URL": "http://localhost:5173",
+            "AIFP_SANDBOX_RUNNER_ROUTES_URL": f"http://127.0.0.1:{api_port}/internal/preview-routes",
+            "AIFP_SANDBOX_RUNNER_HMAC_SECRET": HMAC_SECRET,
+            "AIFP_PREVIEW_VERIFY_KEYS": public,
+        },
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+    host = {"Host": f"{pid}.preview.localhost:8200"}
+    try:
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{gateway_port}") as browser:
+            for _ in range(100):  # the gateway and the api come up
+                try:
+                    if (await browser.get("/healthz")).status_code == 200 and server.started:
+                        break
+                except httpx.HTTPError:
+                    pass
+                await asyncio.sleep(0.2)
+            else:
+                pytest.fail("the gateway did not start")
+
+            # Without the link there is nothing to see.
+            assert (await browser.get("/health", headers=host)).status_code == 401
+
+            # The link the workspace gets from the api, opened as a browser would.
+            link = (await h.user.post(f"{h.base}/preview/{pid}/url")).json()["url"]
+            path = link.removeprefix(f"http://{pid}.preview.localhost:8200")
+            exchanged = await browser.get(path, headers=host)
+            assert exchanged.status_code == 302, exchanged.text
+            assert exchanged.headers["location"] == "/"
+            cookie = exchanged.headers["set-cookie"].split(";")[0]
+            assert (await browser.get(path, headers=host)).status_code == 401  # single use
+
+            # The application answers through the gateway.
+            answer = await browser.get("/health", headers={**host, "Cookie": cookie})
+            assert answer.status_code == 200, answer.text
+            assert answer.json() == {"status": "ok"}
+            assert answer.headers["content-security-policy"] == (
+                "frame-ancestors http://localhost:5173"
+            )
+            assert answer.headers["x-robots-tag"] == "noindex, nofollow"
+            made = await browser.post(
+                "/items", headers={**host, "Cookie": cookie}, json={"name": "tea"}
+            )
+            assert made.status_code == 201, made.text
+
+            # Another preview's host is another world.
+            other = {"Host": f"{'b' * 26}.preview.localhost:8200", "Cookie": cookie}
+            assert (await browser.get("/health", headers=other)).status_code == 404
+    finally:
+        gateway.kill()
+        await gateway.wait()
+        server.should_exit = True
+        await serving
+        await h.user.post(f"{h.base}/preview/stop")
+        await h.pump()

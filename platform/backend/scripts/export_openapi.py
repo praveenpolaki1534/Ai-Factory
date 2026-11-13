@@ -25,6 +25,9 @@ def render() -> str:
     settings = Settings(
         database_url=SecretStr("postgresql+asyncpg://openapi:unused@127.0.0.1:1/x"),
         session_secret=SecretStr("openapi-export-only-not-a-real-secret-000"),
+        # Routes that exist only with a key configured belong in the document too. This is 32
+        # zero bytes: it signs nothing, the export only builds the schema.
+        preview_signing_key=SecretStr("A" * 43),
     )
     document = create_app(settings, readiness_checks={}).openapi()
     return json.dumps(document, indent=2, sort_keys=True, ensure_ascii=False) + "\n"

@@ -148,6 +148,18 @@ class Settings(BaseSettings):
     # "<key id>:<secret of 32+ characters>": signs every request to the runner (09 SC-18).
     sandbox_runner_key: SecretStr | None = None
     sandbox_image: str = "python312"  # the runner's image key for gate and task sandboxes
+
+    # --- preview (08 Part D, 09 SC-35) ---
+    # Ed25519 seed (32 bytes, base64) that signs preview exchange tokens. Without it the
+    # exchange-URL endpoint is not served. `python -m aifp.preview.tokens` prints a new pair.
+    preview_signing_key: SecretStr | None = None
+    # The registrable domain previews are served from, with its port in development (ADR-006).
+    preview_domain: str = "preview.localhost:8200"
+    preview_token_ttl_s: int = Field(default=300, ge=30, le=900)
+    # The key the preview gateway signs its route lookups with (the worker/runner request
+    # scheme, 09 SC-18). The api answers those lookups only in local and ci, where there is no
+    # sandbox-runner to ask; elsewhere the gateway asks the runner (12 §4).
+    sandbox_runner_hmac_secret: SecretStr | None = None
     # True when the runner has the allowlisting egress proxy (08 §C8): the install gate runs.
     sandbox_egress: bool = False
 
@@ -206,6 +218,17 @@ class Settings(BaseSettings):
     smtp_username: str | None = None
     smtp_password: SecretStr | None = None
     smtp_security: SmtpSecurity = SmtpSecurity.STARTTLS
+
+    @property
+    def preview_scheme(self) -> str:
+        """``http`` for a development domain on localhost, ``https`` anywhere else."""
+        host = self.preview_domain.rsplit(":", 1)[0] if ":" in self.preview_domain else ""
+        name = host or self.preview_domain
+        return "http" if name == "localhost" or name.endswith(".localhost") else "https"
+
+    @property
+    def api_serves_preview_routes(self) -> bool:
+        return self.is_dev_like and self.sandbox_runner_hmac_secret is not None
 
     @property
     def api_workspace_mode(self) -> Literal["none", "local", "worker"]:

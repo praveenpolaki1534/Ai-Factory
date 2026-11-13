@@ -49,7 +49,7 @@ describe("preview-gateway server", () => {
     expect(response.headers.get("content-type")).toBe("application/problem+json; charset=utf-8");
     expect(await response.json()).toEqual({
       type: "urn:aifp:error:not_implemented",
-      title: "Preview routing is not available yet",
+      title: "Preview routing is not configured",
       status: 501,
       detail: null,
       instance: "/some/app/path",
