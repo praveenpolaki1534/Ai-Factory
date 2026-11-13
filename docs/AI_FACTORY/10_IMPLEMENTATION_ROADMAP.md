@@ -895,6 +895,17 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
   - **Why not every rule:** `credential_assignment`, `url_credentials`, `jwt` and `bearer_token` also match ordinary code and fixtures (`api_key = os.environ["API_KEY"]`, a development database URL). Hiding those would leave the agent unable to read or edit the file; they still apply to documents, logs and the export scan.
   - **Tests:** a unit test reads, searches and diffs a file with a planted key, patches around the hidden line, and checks both ways of writing a marker are refused.
   - **Limits:** a hard-coded password or a database URL with a real password in code is still shown to the model.
+- **Status (2026-11-13), slice 44 of P4, "preview sessions: start, restart, stop" (E4.7, 08 Part D, 13 §2.18):**
+  - **Done:**
+    - migration `0019_preview_sessions` (one active preview per project; `sandbox_id` nullable and a `services` column, both noted against 05);
+    - `aifp/preview/service.py`: the api records a request and queues a job; the worker's `PreviewManager` checks the checkpoint out in a detached worktree (`WorkspaceService.checkout_preview`), opens a `preview` sandbox, installs dependencies where the sandbox has egress, starts the backend and frontend dev servers and probes their health paths;
+    - `GET /preview`, `POST /preview/start`, `/stop`, `/restart`; a maintenance task ends previews after four hours;
+    - each service is a `sandbox_execs` row with origin `preview`, so its output reaches the log view when it stops;
+    - UI: the Preview and Logs pages use the generated types and accept a sandbox that has no id yet.
+  - **Tests:** two integration tests with a real server process on the local sandbox: start, a real HTTP request to the running application, restart (new port, old server gone), stop (server, sandbox and worktree gone), and an application that fails to start reported with the end of its output.
+  - **Not verified:** the container runner (Docker) path of this slice. The manager uses the same sandbox client the gates use, but a preview has not been started in a container yet.
+  - **Not in this slice:** opening the application from a browser (the preview gateway, the signed exchange URL and route registration on the runner), a database for the previewed application, the idle timeout, seeding and the terminal.
+  - **Limit:** on the local development backend the server is a process of the worker that started it; another worker process cannot stop it, and it does not survive a worker restart.
 
 ---
 

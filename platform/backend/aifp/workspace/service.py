@@ -341,6 +341,21 @@ class WorkspaceService:
             await asyncio.to_thread(shutil.rmtree, path, True)
         await self.git(repo, "worktree", "prune", check=False)
 
+    def preview_worktree(self, org_id: UUID, project_id: UUID) -> Path:
+        return self.worktrees_dir(org_id, project_id) / "_preview"
+
+    async def checkout_preview(self, org_id: UUID, project_id: UUID, commit: str) -> Path:
+        """A detached worktree at ``commit`` for the project's preview (08 §D2). A preview runs
+        a commit, not a branch: nothing it writes can reach the history. An earlier preview
+        worktree is replaced."""
+        repo = await self.ensure_repo(org_id, project_id)
+        path = self.preview_worktree(org_id, project_id)
+        if await asyncio.to_thread(path.exists):
+            await self.remove_worktree(org_id, project_id, path)
+        await self.git(repo, "worktree", "prune", check=False)
+        await self.git(repo, "worktree", "add", "--quiet", "--detach", str(path), commit)
+        return path
+
     # --- commits and merges ---------------------------------------------------------------------
 
     async def commit_attempt(

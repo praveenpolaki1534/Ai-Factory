@@ -67,6 +67,7 @@ from aifp.orchestrator import checkpoints as orchestrator_checkpoints
 from aifp.orchestrator import guards as orchestrator_guards
 from aifp.orchestrator import jobs as orchestrator_jobs
 from aifp.orchestrator.service import WAKEUP_CHANNEL
+from aifp.preview import service as preview_service
 from aifp.requirements import structured as structured_requirements
 from aifp.requirements import unify as unify_requirements
 from aifp.sandbox.client import create_sandbox_client
@@ -91,6 +92,7 @@ HANDLERS: dict[str, Handler] = {
     **structured_requirements.HANDLERS,  # extract_structured_requirements (14 §6.1)
     **unify_requirements.HANDLERS,  # unify_requirements (14 §6.1 steps 5, 7, 8)
     **export_service.HANDLERS,  # export_build (13 §2.23, 09 SC-44)
+    **preview_service.HANDLERS,  # preview_start, preview_restart, preview_stop (08 Part D)
     **source_service.HANDLERS,  # source_import (13 §2.8: an uploaded ZIP becomes the baseline)
     **workspace_remote.HANDLERS,  # workspace_read (13 §2.15: the api's file reads)
 }
@@ -158,6 +160,12 @@ APPROVAL_EXPIRY = MaintenanceTask(
     run=orchestrator_approvals.expire,  # 08 §A9: an expired approval counts as a rejection
 )
 BROKERS = ("wakeups", "job_wakeups")
+PREVIEW_EXPIRY = MaintenanceTask(
+    name="preview_expiry",
+    lock_key=0x41494650_0006,
+    interval_s=60.0,
+    run=preview_service.expire,  # 08 §D2: a preview lives at most four hours
+)
 USAGE_ROLLUP = MaintenanceTask(
     name="usage_rollup",
     lock_key=0x41494650_0004,
@@ -208,6 +216,12 @@ def build_worker(
     # Gates and agent exec.* share one service; agents get exec.* only when it is isolated.
     services["sandboxes"] = sandboxes
     services["gates"] = GateRunner(app_sessions, sandboxes)
+    if sandboxes is not None:  # previews run in the same sandbox backend as the gates
+        services["previews"] = preview_service.PreviewManager(
+            sessions=app_sessions,
+            sandboxes=sandboxes,
+            workspace=services["workspace"],  # type: ignore[arg-type]
+        )
     if keyring is not None:
         services["playbooks"] = PlaybookLoader()
         # One gateway per worker process: adapters are cached per credential version and the
@@ -236,7 +250,7 @@ def build_worker(
         handlers=handlers,
         system_sessions=system_sessions,
         context=context,
-        maintenance=(BUDGET_REAPER, USAGE_ROLLUP, APPROVAL_EXPIRY),
+        maintenance=(BUDGET_REAPER, USAGE_ROLLUP, APPROVAL_EXPIRY, PREVIEW_EXPIRY),
         config=WorkerConfig(
             concurrency=settings.worker_concurrency,
             lease_s=settings.job_lease_s,

@@ -80,7 +80,8 @@ function LogsView({ projectId }: { projectId: string }) {
   const context = useMemo<TabContext>(() => {
     const kinds = new Map<string, string>();
     for (const s of sandboxItems ?? []) kinds.set(s.id, s.kind);
-    if (previewSandbox) kinds.set(previewSandbox.id, "preview");
+    // The sandbox has no id until a worker has provisioned it.
+    if (previewSandbox?.id) kinds.set(previewSandbox.id, "preview");
     return { sandboxKinds: kinds };
   }, [sandboxItems, previewSandbox]);
 

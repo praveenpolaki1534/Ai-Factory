@@ -217,18 +217,9 @@ export type ExportJob = Schemas["ExportOut"];
 
 // ---------------------------------------------------------------- preview, sandboxes, logs (13 §2.18, §2.19)
 
-export interface PreviewSession {
-  id: string;
-  service_name: string;
-  status: string;
-  container_port: number;
-  url: string | null;
-}
-
-export interface PreviewState {
-  sandbox: { id: string; status: string; image?: string } | null;
-  sessions: PreviewSession[];
-}
+// Served since P4 slice 44: generated from the backend (`preview.py`).
+export type PreviewSession = Schemas["PreviewSessionOut"];
+export type PreviewState = Schemas["PreviewOut"];
 
 // Served since P4 slice 39: generated from the backend (`logs.py`).
 export type Sandbox = Schemas["SandboxOut"];

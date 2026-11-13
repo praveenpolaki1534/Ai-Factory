@@ -1568,6 +1568,74 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Preview */
+        get: operations["get_preview_api_v1_projects__project_id__preview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/preview/restart": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Restart Preview */
+        post: operations["restart_preview_api_v1_projects__project_id__preview_restart_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/preview/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start Preview */
+        post: operations["start_preview_api_v1_projects__project_id__preview_start_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/preview/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Stop Preview */
+        post: operations["stop_preview_api_v1_projects__project_id__preview_stop_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/questions": {
         parameters: {
             query?: never;
@@ -4690,6 +4758,50 @@ export interface components {
              */
             zdr_required: boolean;
         };
+        /** PreviewOut */
+        PreviewOut: {
+            /** Commit Sha */
+            commit_sha: string | null;
+            /** Created At */
+            created_at: string | null;
+            /** Error */
+            error: string | null;
+            /** Expires At */
+            expires_at: string | null;
+            /** Preview Id */
+            preview_id: string | null;
+            sandbox: components["schemas"]["PreviewSandboxOut"] | null;
+            /** Sessions */
+            sessions: components["schemas"]["PreviewSessionOut"][];
+            /** Status */
+            status: ("starting" | "ready" | "error" | "stopped" | "expired") | null;
+            /** Stop Reason */
+            stop_reason: string | null;
+        };
+        /** PreviewSandboxOut */
+        PreviewSandboxOut: {
+            /** Id */
+            id: string | null;
+            /** Image */
+            image: string | null;
+            /** Status */
+            status: string;
+        };
+        /** PreviewSessionOut */
+        PreviewSessionOut: {
+            /** Container Port */
+            container_port: number;
+            /** Error */
+            error: string | null;
+            /** Id */
+            id: string;
+            /** Service Name */
+            service_name: string;
+            /** Status */
+            status: string;
+            /** Url */
+            url: string | null;
+        };
         /** PriceTierIn */
         PriceTierIn: {
             /** Above Prompt Tokens */
@@ -5396,6 +5508,11 @@ export interface components {
             /** Token */
             token: string;
         };
+        /** RestartIn */
+        RestartIn: {
+            /** Service */
+            service?: ("backend" | "frontend") | null;
+        };
         /** RetryIn */
         RetryIn: {
             /** Note */
@@ -5867,6 +5984,17 @@ export interface components {
             }[];
             /** Version */
             version: number;
+        };
+        /** StartIn */
+        StartIn: {
+            /**
+             * Ref
+             * @default head
+             * @constant
+             */
+            ref: "head";
+            /** Services */
+            services?: null;
         };
         /** TaskDetailOut */
         TaskDetailOut: {
@@ -10144,6 +10272,138 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RunOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_preview_api_v1_projects__project_id__preview_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreviewOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    restart_preview_api_v1_projects__project_id__preview_restart_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["RestartIn"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreviewOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    start_preview_api_v1_projects__project_id__preview_start_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["StartIn"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreviewOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    stop_preview_api_v1_projects__project_id__preview_stop_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreviewOut"];
                 };
             };
             /** @description Validation Error */

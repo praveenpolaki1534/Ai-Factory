@@ -72,7 +72,9 @@ export function TerminalPanel({ projectId, canEdit }: Props) {
     );
   }
   const sandbox = preview.query.data?.sandbox ?? null;
-  if (!sandbox || !isRunning(sandbox.status)) {
+  // A sandbox being provisioned has no id yet: there is nothing to open a shell in.
+  const sandboxId = sandbox?.id ?? null;
+  if (!sandbox || sandboxId === null || !isRunning(sandbox.status)) {
     return (
       <Shell>
         <div className="mx-auto max-w-md space-y-3 py-10 text-center text-sm">
@@ -110,7 +112,7 @@ export function TerminalPanel({ projectId, canEdit }: Props) {
         <TerminalSession
           key={sessionKey}
           projectId={projectId}
-          sandboxId={sandbox.id}
+          sandboxId={sandboxId}
           requestTicket={ticket.mutation.mutateAsync}
           onEnd={onEnd}
         />

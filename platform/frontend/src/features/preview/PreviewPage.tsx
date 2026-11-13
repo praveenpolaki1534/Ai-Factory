@@ -16,7 +16,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { useParams } from "react-router";
 
-import type { PreviewSession } from "@/api/contract";
+import type { PreviewSession, PreviewState } from "@/api/contract";
 import { WaitingOnBackend } from "@/components/EndpointGate";
 import { ProblemAlert, Skeleton, StatusBadge } from "@/components/status";
 import { toast } from "@/components/toast-store";
@@ -120,7 +120,7 @@ function defaultSession(sessions: LiveSession[]): LiveSession | null {
 
 interface WorkspaceProps {
   projectId: string;
-  sandbox: { id: string; status: string; image?: string } | null;
+  sandbox: PreviewState["sandbox"];
   sessions: LiveSession[];
   canEdit: boolean;
 }

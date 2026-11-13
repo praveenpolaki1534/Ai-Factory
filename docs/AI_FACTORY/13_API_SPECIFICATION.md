@@ -878,6 +878,14 @@ POST /api/v1/projects/{project_id}/preview/pv_0192…/url  →  200
 ```
 The gateway exchanges the token at `/__aifp/auth?t=…` (signed, single-use, bound to user + preview) for the `aifp_pv` HttpOnly cookie scoped to that preview host, then redirects to strip the token (ADR-006, 09). Device-frame sizes (desktop/tablet/mobile) are client-side only.
 
+**Implementation notes (P4 slice 44).**
+
+- **Served:** `GET /preview`, `POST /preview/start`, `POST /preview/stop` and `POST /preview/restart`. Not served yet: `POST /preview/{preview_id}/url`, so `url` is `null` and the application cannot be opened from a browser; that needs the gateway and the exchange token.
+- **Body:** `{preview_id, status, commit_sha, stop_reason, error, expires_at, created_at, sandbox, sessions}`. Everything is `null` and `sessions` is empty when no preview was ever started. `sandbox` is `{id, status, image}`; its `id` is `null` and its status `provisioning` until a worker has opened it. A session is `{id, service_name, status, container_port, url, error}` with `id = <preview_id>--<service>`; `error` is why the service did not start, with the end of its output.
+- **Start:** previews the project's current checkpoint (`ref` is only `head`; `services` only `null`). A preview that is starting or ready is returned as it is; a failed one is replaced. `409 invalid_state_transition` without a checkpoint, `409 sandbox_busy` when the organization already runs three previews. Start, stop and restart need `project:control_preview`; reading needs `project:view_preview`.
+- **Restart:** `{service: "backend" | "frontend"}` or all; `409 preview_not_running` when there is no ready or failed preview, or it has no such service.
+- **Events:** `preview.starting`, `preview.ready`, `preview.error`, `preview.stopped` (`reason`).
+
 ### 2.19 Sandboxes and logs [P3 build/test sandboxes, P7 terminal/preview]
 
 | Method | Path | Role | Description |

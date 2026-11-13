@@ -28,6 +28,7 @@ from aifp.api.v1 import (
     invitations,
     logs,
     orgs,
+    preview,
     projects,
     providers,
     quality,
@@ -182,6 +183,7 @@ def create_app(
     v1.include_router(versions.router)
     v1.include_router(logs.router)
     v1.include_router(sources.router)
+    v1.include_router(preview.router)
     v1.include_router(inbox.router)
     v1.include_router(requirements.router)
     v1.include_router(requirements.views_router)

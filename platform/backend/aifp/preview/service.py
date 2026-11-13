@@ -1,0 +1,682 @@
+"""Preview sessions: starting, restarting and stopping a project's application (08 Part D).
+
+**The api** records what is asked and queues a job (:func:`request_start`,
+:func:`request_stop`, :func:`request_restart`); it never touches a workspace or a sandbox.
+
+**The worker** (:class:`PreviewManager`) does the work:
+
+- ``preview_start``: checks out the session's commit in a detached worktree, opens a ``preview``
+  sandbox, installs dependencies where the sandbox has the egress proxy, then starts the stack's
+  dev servers (the backend, then the frontend) and waits for each health path to answer ``200``.
+  The session becomes ``ready`` when every service answered, ``error`` otherwise, with the end
+  of the failing service's output.
+- ``preview_restart``: stops and starts the session's services again in the same sandbox.
+- ``preview_stop``: stops the services, closes the sandbox and removes the worktree.
+
+Each started service is a ``sandbox_execs`` row with origin ``preview``; its output goes to the
+log view when it stops.
+
+Limits (08 §D1): one active preview per project (a second start returns the running one), three
+per organization. A session lives at most four hours; :func:`expire` ends the ones past that.
+
+Not here yet: reaching the application from a browser. The preview gateway, the signed exchange
+URL (09 SC-35) and the route registration on the runner are the next step, so a session's
+``url`` is still ``null``. Also not here: a database for the previewed application, the idle
+timeout (it needs the gateway's activity reports), and seeding.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import hashlib
+import json
+import secrets
+import socket
+import time
+from collections import deque
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Any
+from uuid import UUID
+
+import structlog
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from aifp import adapters
+from aifp.adapters.base import TechnologyAdapter
+from aifp.core.db import tenant_transaction
+from aifp.core.errors import ProblemCode, conflict
+from aifp.core.ids import uuid7
+from aifp.events.service import emit
+from aifp.iam.policy import ProjectPermission
+from aifp.jobs.queue import Job, enqueue
+from aifp.jobs.worker import Handler, JobContext, PermanentJobError
+from aifp.projects.service import ProjectAccess, require
+from aifp.sandbox.client import ExecResult, SandboxUnavailableError, ServiceHandle
+from aifp.sandbox.service import SandboxRef, SandboxService
+from aifp.workspace.service import WorkspaceError, WorkspaceService
+
+log = structlog.get_logger(__name__)
+
+START_JOB = "preview_start"
+STOP_JOB = "preview_stop"
+RESTART_JOB = "preview_restart"
+ACTIVE = ("starting", "ready", "error")
+MAX_PER_ORG = 3
+MAX_LIFETIME = timedelta(hours=4)
+PROBE_TIMEOUT_S = 90.0
+INSTALL_TIMEOUT_S = 1200
+TAIL_CHARS = 4000
+_BASE32 = "abcdefghijklmnopqrstuvwxyz234567"
+_COLUMNS = (
+    "id, public_id, sandbox_id, commit_sha, source_ref, services, routes, status, stop_reason, "
+    "error, expires_at, stopped_at, created_by, created_at"
+)
+
+
+@dataclass(frozen=True, slots=True)
+class PreviewRow:
+    id: UUID
+    public_id: str
+    sandbox_id: UUID | None
+    commit_sha: str
+    source_ref: str
+    services: list[dict[str, Any]]
+    routes: list[dict[str, Any]]
+    status: str
+    stop_reason: str | None
+    error: dict[str, Any] | None
+    expires_at: datetime
+    stopped_at: datetime | None
+    created_by: UUID | None
+    created_at: datetime
+
+
+def _row(row: Any) -> PreviewRow:
+    fields = {name: getattr(row, name) for name in PreviewRow.__slots__}
+    fields["commit_sha"] = str(fields["commit_sha"]).strip()
+    return PreviewRow(**fields)
+
+
+def new_public_id() -> str:
+    """26 characters of random base32: 130 random bits, unrelated to any other id (08 §D3)."""
+    return "".join(secrets.choice(_BASE32) for _ in range(26))
+
+
+async def current(session: AsyncSession, project_id: UUID) -> PreviewRow | None:
+    """The project's active preview, else its most recent one."""
+    row = (
+        await session.execute(
+            text(
+                f"SELECT {_COLUMNS} FROM preview_sessions WHERE project_id = :p "  # noqa: S608
+                "ORDER BY (status IN ('starting','ready','error')) DESC, created_at DESC LIMIT 1"
+            ),
+            {"p": project_id},
+        )
+    ).one_or_none()
+    return _row(row) if row is not None else None
+
+
+async def _load(session: AsyncSession, preview_id: UUID) -> PreviewRow | None:
+    row = (
+        await session.execute(
+            text(f"SELECT {_COLUMNS} FROM preview_sessions WHERE id = :id FOR UPDATE"),  # noqa: S608
+            {"id": preview_id},
+        )
+    ).one_or_none()
+    return _row(row) if row is not None else None
+
+
+async def request_start(
+    session: AsyncSession, access: ProjectAccess, *, user_id: UUID
+) -> tuple[PreviewRow, bool]:
+    """Queue a preview of the project's current checkpoint; returns it and whether it is new
+    (a preview that is already starting or running is returned instead of a second one)."""
+    require(access, ProjectPermission.CONTROL_PREVIEW)
+    project = access.project
+    await session.execute(
+        text("SELECT id FROM projects WHERE id = :p FOR UPDATE"), {"p": project.id}
+    )
+    existing = await current(session, project.id)
+    if existing is not None and existing.status in {"starting", "ready"}:
+        return existing, False
+    if existing is not None and existing.status == "error":
+        # A failed preview is replaced: end it, then start again.
+        await _queue(session, project.organization_id, STOP_JOB, existing.id, reason="error")
+        await session.execute(
+            text(
+                "UPDATE preview_sessions SET status = 'stopped', stop_reason = 'error', "
+                "stopped_at = now(), updated_at = now() WHERE id = :id"
+            ),
+            {"id": existing.id},
+        )
+    commit = await session.scalar(
+        text(
+            "SELECT v.commit_sha FROM projects p JOIN project_versions v "
+            "ON v.id = p.current_version_id WHERE p.id = :p"
+        ),
+        {"p": project.id},
+    )
+    if commit is None:
+        raise conflict(
+            "Nothing to preview yet: the project has no checkpoint",
+            ProblemCode.INVALID_STATE_TRANSITION,
+        )
+    running = await session.scalar(
+        text(
+            "SELECT count(*) FROM preview_sessions WHERE organization_id = :o "
+            "AND status IN ('starting','ready','error')"
+        ),
+        {"o": project.organization_id},
+    )
+    if int(running or 0) >= MAX_PER_ORG:
+        raise conflict(
+            f"The organization already runs {MAX_PER_ORG} previews; stop one first",
+            ProblemCode.SANDBOX_BUSY,
+        )
+    preview_id = uuid7()
+    await session.execute(
+        text(
+            "INSERT INTO preview_sessions (id, organization_id, project_id, public_id, "
+            "commit_sha, source_ref, token_hash, expires_at, created_by) VALUES (:id, :org, :p, "
+            ":public, :sha, 'checkpoint', :hash, now() + make_interval(secs => :ttl), :u)"
+        ),
+        {
+            "id": preview_id,
+            "org": project.organization_id,
+            "p": project.id,
+            "public": new_public_id(),
+            "sha": str(commit).strip(),
+            "hash": hashlib.sha256(secrets.token_bytes(32)).digest(),
+            "ttl": MAX_LIFETIME.total_seconds(),
+            "u": user_id,
+        },
+    )
+    await _queue(session, project.organization_id, START_JOB, preview_id)
+    await _event(session, project.organization_id, project.id, preview_id, "preview.starting")
+    created = await _load(session, preview_id)
+    assert created is not None
+    return created, True
+
+
+async def request_stop(
+    session: AsyncSession, access: ProjectAccess, *, reason: str = "user"
+) -> PreviewRow | None:
+    """Mark the active preview stopped and queue the cleanup; None when nothing is active."""
+    require(access, ProjectPermission.CONTROL_PREVIEW)
+    project = access.project
+    existing = await current(session, project.id)
+    if existing is None or existing.status not in ACTIVE:
+        return existing
+    await session.execute(
+        text(
+            "UPDATE preview_sessions SET status = 'stopped', stop_reason = :reason, "
+            "stopped_at = now(), updated_at = now() WHERE id = :id"
+        ),
+        {"id": existing.id, "reason": reason},
+    )
+    await _queue(session, project.organization_id, STOP_JOB, existing.id, reason=reason)
+    await _event(
+        session, project.organization_id, project.id, existing.id, "preview.stopped", reason=reason
+    )
+    return await current(session, project.id)
+
+
+async def request_restart(
+    session: AsyncSession, access: ProjectAccess, *, service: str | None
+) -> PreviewRow:
+    require(access, ProjectPermission.CONTROL_PREVIEW)
+    project = access.project
+    existing = await current(session, project.id)
+    if existing is None or existing.status not in {"ready", "error"}:
+        raise conflict("There is no running preview to restart", ProblemCode.PREVIEW_NOT_RUNNING)
+    names = {str(s.get("name")) for s in existing.services}
+    if service is not None and service not in names:
+        raise conflict(f"The preview has no service {service!r}", ProblemCode.PREVIEW_NOT_RUNNING)
+    services = [
+        {**s, "status": "starting", "error": None}
+        if service is None or s.get("name") == service
+        else s
+        for s in existing.services
+    ]
+    await session.execute(
+        text(
+            "UPDATE preview_sessions SET status = 'starting', error = NULL, "
+            "services = CAST(:services AS jsonb), token_hash = :hash, updated_at = now() "
+            "WHERE id = :id"
+        ),
+        {
+            "id": existing.id,
+            "services": json.dumps(services),
+            # A restart invalidates the cookies bound to the old hash (09 SC-35).
+            "hash": hashlib.sha256(secrets.token_bytes(32)).digest(),
+        },
+    )
+    await _queue(session, project.organization_id, RESTART_JOB, existing.id, service=service or "")
+    await _event(session, project.organization_id, project.id, existing.id, "preview.starting")
+    restarted = await _load(session, existing.id)
+    assert restarted is not None
+    return restarted
+
+
+async def _queue(
+    session: AsyncSession, org: UUID, job: str, preview_id: UUID, **extra: str
+) -> None:
+    await enqueue(
+        session,
+        job_type=job,
+        payload={"preview_id": str(preview_id), **extra},
+        organization_id=org,
+        queue="sandbox",
+        priority=70,
+        max_attempts=1,  # starting twice would start the servers twice
+    )
+
+
+async def _event(
+    session: AsyncSession, org: UUID, project: UUID, preview_id: UUID, type_: str, **data: Any
+) -> None:
+    await emit(
+        session,
+        organization_id=org,
+        project_id=project,
+        type=type_,
+        data={"preview_id": str(preview_id), **data},
+    )
+
+
+async def expire(session: AsyncSession) -> int:
+    """End the previews past their lifetime (a system-session maintenance task, 08 §D2)."""
+    rows = (
+        await session.execute(
+            text(
+                "UPDATE preview_sessions SET status = 'expired', stop_reason = 'max_lifetime', "
+                "stopped_at = now(), updated_at = now() WHERE status IN ('starting','ready',"
+                "'error') AND expires_at <= now() RETURNING id, organization_id, project_id"
+            )
+        )
+    ).all()
+    for row in rows:
+        await _queue(session, row.organization_id, STOP_JOB, row.id, reason="max_lifetime")
+        await _event(
+            session, row.organization_id, row.project_id, row.id, "preview.stopped",
+            reason="max_lifetime",
+        )  # fmt: skip
+    return len(rows)
+
+
+# --- the worker --------------------------------------------------------------------------------
+
+
+def _free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+@dataclass(slots=True)
+class _Running:
+    """A started service this process holds: its handle, its exec record and its output."""
+
+    handle: ServiceHandle
+    exec_id: UUID
+    tail: deque[str] = field(default_factory=lambda: deque(maxlen=200))
+    drain: asyncio.Task[None] | None = None
+
+
+@dataclass
+class PreviewManager:
+    """Starts and stops preview services. One per worker process: it remembers the services it
+    started, so the same worker can stop the ones that have no runner reference (the local
+    development backend's processes)."""
+
+    sessions: async_sessionmaker[AsyncSession]
+    sandboxes: SandboxService
+    workspace: WorkspaceService
+    probe_timeout_s: float = PROBE_TIMEOUT_S
+    _running: dict[UUID, dict[str, _Running]] = field(default_factory=dict)
+
+    # --- jobs ---------------------------------------------------------------------------------
+
+    async def start(self, org: UUID, preview_id: UUID) -> None:
+        async with self.sessions() as s, tenant_transaction(s, user_id=None, org_id=org):
+            preview = await _load(s, preview_id)
+            if preview is None or preview.status != "starting":
+                return
+            project = await s.scalar(
+                text("SELECT project_id FROM preview_sessions WHERE id = :id"), {"id": preview_id}
+            )
+        assert isinstance(project, UUID)
+        try:
+            workdir = await self.workspace.checkout_preview(org, project, preview.commit_sha)
+        except WorkspaceError as exc:
+            log.warning("preview.checkout_failed", preview_id=str(preview_id), error=str(exc))
+            await self._finish(
+                org, project, preview_id, [], None, "The code could not be checked out"
+            )
+            return
+        backend = await asyncio.to_thread(adapters.detect, workdir)
+        front = await asyncio.to_thread(adapters.frontend, workdir)
+        stacks: list[tuple[str, TechnologyAdapter, str]] = []
+        if backend is not None:
+            stacks.append(("backend", backend, "."))
+        if front is not None:
+            stacks.append(("frontend", front.adapter, front.root))
+        if not stacks:
+            await self._finish(
+                org, project, preview_id, [], None, "The project has no application to start"
+            )
+            return
+        ref = await self.sandboxes.open(
+            organization_id=org, project_id=project, workdir=workdir, kind="preview"
+        )
+        services: list[dict[str, Any]] = []
+        failure: str | None = None
+        try:
+            for name, adapter, root in stacks:
+                problem = await self._install(ref, adapter, root)
+                state = (
+                    {"name": name, "root": root, "port": 0, "status": "error", "error": problem}
+                    if problem is not None
+                    else await self._start_service(preview_id, ref, name, adapter, root)
+                )
+                services.append(state)
+                if state["status"] != "ready":
+                    failure = f"The {name} did not start"
+        except SandboxUnavailableError as exc:
+            log.warning("preview.sandbox_unavailable", preview_id=str(preview_id), error=str(exc))
+            failure = "The sandbox is not available"
+        await self._finish(org, project, preview_id, services, ref, failure)
+
+    async def restart(self, org: UUID, preview_id: UUID, service: str | None) -> None:
+        async with self.sessions() as s, tenant_transaction(s, user_id=None, org_id=org):
+            preview = await _load(s, preview_id)
+            if preview is None or preview.status != "starting" or preview.sandbox_id is None:
+                return
+            project = await s.scalar(
+                text("SELECT project_id FROM preview_sessions WHERE id = :id"), {"id": preview_id}
+            )
+        assert isinstance(project, UUID)
+        workdir = self.workspace.preview_worktree(org, project)
+        ref = SandboxRef(preview.sandbox_id, org, project, None, None, workdir)
+        backend = await asyncio.to_thread(adapters.detect, workdir)
+        front = await asyncio.to_thread(adapters.frontend, workdir)
+        found: dict[str, tuple[TechnologyAdapter, str]] = {}
+        if backend is not None:
+            found["backend"] = (backend, ".")
+        if front is not None:
+            found["frontend"] = (front.adapter, front.root)
+        services: list[dict[str, Any]] = []
+        failure: str | None = None
+        for state in preview.services:
+            name = str(state.get("name"))
+            if (service is not None and name != service) or name not in found:
+                services.append(state)
+            else:
+                await self._stop_service(preview_id, ref, state)
+                adapter, root = found[name]
+                state = await self._start_service(preview_id, ref, name, adapter, root)
+                services.append(state)
+            if services[-1].get("status") != "ready":
+                failure = f"The {name} did not start"
+        await self._finish(org, project, preview_id, services, ref, failure)
+
+    async def stop(self, org: UUID, preview_id: UUID) -> None:
+        async with self.sessions() as s, tenant_transaction(s, user_id=None, org_id=org):
+            row = (
+                await s.execute(
+                    text(
+                        "SELECT project_id, sandbox_id, services, status FROM preview_sessions "
+                        "WHERE id = :id"
+                    ),
+                    {"id": preview_id},
+                )
+            ).one_or_none()
+        if row is None or row.status not in {"stopped", "expired"}:
+            return  # restarted meanwhile, or gone with its project
+        workdir = self.workspace.preview_worktree(org, row.project_id)
+        if row.sandbox_id is not None:
+            ref = SandboxRef(row.sandbox_id, org, row.project_id, None, None, workdir)
+            for state in row.services:
+                await self._stop_service(preview_id, ref, state)
+            await self.sandboxes.close(ref)
+        self._running.pop(preview_id, None)
+        # A newer preview of the project owns the worktree now: leave it alone.
+        async with self.sessions() as s, tenant_transaction(s, user_id=None, org_id=org):
+            newer = await s.scalar(
+                text(
+                    "SELECT 1 FROM preview_sessions WHERE project_id = :p "
+                    "AND status IN ('starting','ready','error')"
+                ),
+                {"p": row.project_id},
+            )
+            await s.execute(
+                text(
+                    "UPDATE preview_sessions SET services = CAST(:services AS jsonb), "
+                    "routes = '[]', updated_at = now() WHERE id = :id"
+                ),
+                {
+                    "id": preview_id,
+                    "services": json.dumps(
+                        [{**s_, "status": "stopped", "ref": None} for s_ in row.services]
+                    ),
+                },
+            )
+        if newer is None:
+            with contextlib.suppress(WorkspaceError):
+                await self.workspace.remove_worktree(org, row.project_id, workdir)
+
+    # --- services -----------------------------------------------------------------------------
+
+    async def _install(self, ref: SandboxRef, adapter: TechnologyAdapter, root: str) -> str | None:
+        """Install the stack's dependencies where the sandbox can reach a registry; returns
+        the end of the output when the install failed. Without the egress proxy (the local
+        development backend) nothing is installed: the stack must run as it is."""
+        if not self.sandboxes.client.egress:
+            return None
+        directory = ref.workdir if root == "." else ref.workdir / root
+        argv = await asyncio.to_thread(adapter.install_cmd, directory)
+        if argv is None:
+            return None
+        _, result = await self.sandboxes.exec(
+            ref,
+            argv,
+            origin="preview",
+            timeout_s=INSTALL_TIMEOUT_S,
+            cwd=root,
+            egress=adapter.egress_profile,
+            image=adapter.image,
+        )
+        if result.status == "exited" and result.exit_code == 0:
+            return None
+        return result.output_tail[-TAIL_CHARS:] or f"the install {result.status}"
+
+    async def _start_service(
+        self, preview_id: UUID, ref: SandboxRef, name: str, adapter: TechnologyAdapter, root: str
+    ) -> dict[str, Any]:
+        client = self.sandboxes.client
+        port = _free_port()
+        argv = adapter.dev_cmd(port)
+        exec_id = await self.sandboxes.record_start(
+            ref, argv, origin="preview", timeout_s=int(MAX_LIFETIME.total_seconds()), cwd=root
+        )
+        handle = await client.start_service(
+            ref.workdir,
+            name,
+            argv,
+            port=port,
+            env=adapter.service_env(port, "dev") or None,
+            cwd=root,
+            image=adapter.image,
+        )
+        running = _Running(handle, exec_id)
+        process = handle.process
+        if process is not None and process.stderr is not None:
+            # A local process writes to a pipe: read it, or a long-running server blocks on it.
+            running.drain = asyncio.create_task(_drain(process.stderr, running.tail))
+        self._running.setdefault(preview_id, {})[name] = running
+        state: dict[str, Any] = {
+            "name": name,
+            "root": root,
+            "port": port,
+            "ref": handle.ref,
+            "exec_id": str(exec_id),
+            "health_path": adapter.health_path,
+            "status": "starting",
+            "error": None,
+        }
+        deadline = time.monotonic() + self.probe_timeout_s
+        last = "the service did not answer"
+        while time.monotonic() < deadline:
+            exit_code = await client.service_exit(handle)
+            if exit_code is not None:
+                last = f"the service exited with code {exit_code}"
+                break
+            code = await client.probe(handle, adapter.health_path)
+            if code == 200:
+                state["status"] = "ready"
+                return state
+            if code is not None:
+                last = f"{adapter.health_path} answered {code}"
+            await asyncio.sleep(0.5)
+        output = await self._stop_service(preview_id, ref, state)
+        state.update(status="error", ref=None, error=f"{last}\n{output[-TAIL_CHARS:]}".strip())
+        return state
+
+    async def _stop_service(self, preview_id: UUID, ref: SandboxRef, state: dict[str, Any]) -> str:
+        """Stop one service and close its exec record; returns the end of its output."""
+        name = str(state.get("name"))
+        running = self._running.get(preview_id, {}).pop(name, None)
+        handle = running.handle if running is not None else None
+        if handle is None and state.get("ref"):
+            handle = ServiceHandle(
+                name=name, port=int(state.get("port") or 0), ref=str(state["ref"])
+            )
+        if handle is None:
+            return ""  # a local process of another worker process: nothing this one can stop
+        output = ""
+        with contextlib.suppress(SandboxUnavailableError):
+            output = await self.sandboxes.client.stop_service(handle)
+        if running is not None:
+            if running.drain is not None:
+                running.drain.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await running.drain
+            output = ("".join(running.tail) + output)[-8000:]
+        exec_id = state.get("exec_id")
+        if exec_id:
+            await self.sandboxes.record_end(
+                ref,
+                UUID(str(exec_id)),
+                ExecResult(
+                    status="killed", exit_code=None, stdout="", stderr=output, duration_ms=0
+                ),
+            )
+        return output
+
+    async def _finish(
+        self,
+        org: UUID,
+        project: UUID,
+        preview_id: UUID,
+        services: list[dict[str, Any]],
+        ref: SandboxRef | None,
+        failure: str | None,
+    ) -> None:
+        ready = [s for s in services if s.get("status") == "ready"]
+        # Requests go to the frontend when there is one (its dev server proxies the api, 08
+        # §D3), else to the backend.
+        target = next((s for s in ready if s["name"] == "frontend"), ready[0] if ready else None)
+        host = "127.0.0.1" if target is not None and not target.get("ref") else None
+        routes = (
+            [
+                {
+                    "path_prefix": "/",
+                    "service": target["name"],
+                    "upstream_host": host,
+                    "upstream_port": target["port"],
+                }
+            ]
+            if target is not None
+            else []
+        )
+        status = "error" if failure is not None else "ready"
+        async with self.sessions() as s, tenant_transaction(s, user_id=None, org_id=org):
+            changed = await s.execute(
+                text(
+                    "UPDATE preview_sessions SET status = :status, sandbox_id = :sandbox, "
+                    "services = CAST(:services AS jsonb), routes = CAST(:routes AS jsonb), "
+                    "error = CAST(:error AS jsonb), updated_at = now() "
+                    "WHERE id = :id AND status = 'starting' RETURNING id"
+                ),
+                {
+                    "id": preview_id,
+                    "status": status,
+                    "sandbox": ref.id if ref is not None else None,
+                    "services": json.dumps(services),
+                    "routes": json.dumps(routes),
+                    "error": json.dumps({"message": failure}) if failure is not None else None,
+                },
+            )
+            kept = changed.one_or_none() is not None
+            if kept:
+                await _event(
+                    s,
+                    org,
+                    project,
+                    preview_id,
+                    "preview.ready" if status == "ready" else "preview.error",
+                    services=[{"name": x["name"], "status": x["status"]} for x in services],
+                    **({"message": failure} if failure is not None else {}),
+                )
+        if not kept and ref is not None:
+            # Stopped while it was starting: what was started must not stay behind.
+            for state in services:
+                await self._stop_service(preview_id, ref, state)
+            await self.sandboxes.close(ref)
+            self._running.pop(preview_id, None)
+
+
+async def _drain(stream: asyncio.StreamReader, tail: deque[str]) -> None:
+    while line := await stream.readline():
+        tail.append(line.decode("utf-8", "replace"))
+
+
+def _manager(ctx: JobContext) -> PreviewManager:
+    manager = ctx.services.get("previews")
+    if not isinstance(manager, PreviewManager):
+        msg = "this worker has no sandbox for previews"
+        raise PermanentJobError(msg)
+    return manager
+
+
+def _ids(job: Job) -> tuple[UUID, UUID]:
+    if job.organization_id is None:
+        msg = f"{job.job_type} jobs are organization-scoped"
+        raise PermanentJobError(msg)
+    return job.organization_id, UUID(str(job.payload["preview_id"]))
+
+
+async def preview_start(job: Job, ctx: JobContext) -> None:
+    org, preview_id = _ids(job)
+    await _manager(ctx).start(org, preview_id)
+
+
+async def preview_restart(job: Job, ctx: JobContext) -> None:
+    org, preview_id = _ids(job)
+    service = str(job.payload.get("service") or "") or None
+    await _manager(ctx).restart(org, preview_id, service)
+
+
+async def preview_stop(job: Job, ctx: JobContext) -> None:
+    org, preview_id = _ids(job)
+    await _manager(ctx).stop(org, preview_id)
+
+
+HANDLERS: dict[str, Handler] = {
+    START_JOB: preview_start,
+    RESTART_JOB: preview_restart,
+    STOP_JOB: preview_stop,
+}
