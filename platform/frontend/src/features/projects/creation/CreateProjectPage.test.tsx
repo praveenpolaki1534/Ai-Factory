@@ -98,9 +98,14 @@ describe("project creation workspace", () => {
     await waitFor(() => {
       expect(router.state.location.pathname).toBe(`/projects/${PROJECT}/office`);
     });
-    expect(
-      requests.some((r) => r.method === "POST" && r.path === `/api/v1/projects/${PROJECT}/execute`),
-    ).toBe(true);
+    const start = requests.find(
+      (r) => r.method === "POST" && r.path === `/api/v1/projects/${PROJECT}/execute`,
+    );
+    // A new project has no plan: the description is what the run starts from.
+    expect(JSON.parse(start?.body ?? "{}")).toMatchObject({
+      prompt: "An online shop.",
+      document_ids: null,
+    });
   });
 
   it("offers modernize and migrate with real inputs, validating the repository URL", async () => {

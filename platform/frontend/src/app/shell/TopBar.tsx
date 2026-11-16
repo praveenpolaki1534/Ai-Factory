@@ -123,11 +123,12 @@ function ProjectSwitcher({
       <Popover
         label="Switch project"
         align="start"
+        rootClassName="min-w-0"
         trigger={(props) => (
           <button
             {...props}
             type="button"
-            className="flex min-w-0 items-center gap-1.5 rounded-md px-2 py-1.5 text-sm font-semibold hover:bg-muted"
+            className="flex max-w-full min-w-0 items-center gap-1.5 rounded-md px-2 py-1.5 text-sm font-semibold hover:bg-muted"
           >
             <span className="truncate">{project?.name ?? "Loading project…"}</span>
             <ChevronDown aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
@@ -168,7 +169,9 @@ function ProjectSwitcher({
         )}
       </Popover>
       {status ? (
-        <span className="hidden lg:inline-flex">
+        // From 1800 px only, never squeezed: below that the name needs the room, and the run
+        // chip's status (from 1440 px) says much the same.
+        <span className="hidden shrink-0 min-[1800px]:inline-flex">
           <StatusBadge tone={status.tone} label={status.label} />
         </span>
       ) : null}
@@ -183,13 +186,17 @@ function RunChip() {
   const store = useExecutionStore();
   const [copied, setCopied] = useState(false);
   if (!run)
-    return <span className="hidden text-xs text-muted-foreground xl:inline">No runs yet</span>;
+    return (
+      <span className="hidden text-xs text-muted-foreground min-[1440px]:inline">No runs yet</span>
+    );
   const status = runStatusTone(run.status);
   const choose = (id: string | null) => {
     if (store) executionActions.viewRun(store, id);
   };
   return (
-    <div className="hidden items-center gap-2 rounded-md border border-border px-1 py-0.5 text-xs xl:flex">
+    // From 1440 px, where the project name still has room; it keeps its size on one line and the
+    // name is what gives way (it truncates).
+    <div className="hidden shrink-0 items-center gap-2 rounded-md border border-border px-1 py-0.5 text-xs whitespace-nowrap min-[1440px]:flex">
       <Popover
         label="Choose a run"
         align="start"
@@ -265,7 +272,8 @@ function RunChip() {
         type="button"
         title={`Execution ID ${run.id}. Copy`}
         aria-label={`Copy execution ID ${run.id}`}
-        className="inline-flex items-center gap-1 font-mono text-muted-foreground hover:text-foreground"
+        // From 1800 px only: below that the bar has no room for it next to the controls.
+        className="hidden items-center gap-1 font-mono text-muted-foreground hover:text-foreground min-[1800px]:inline-flex"
         onClick={() => {
           void navigator.clipboard.writeText(run.id).then(() => {
             setCopied(true);
@@ -321,10 +329,10 @@ function AiModeSelect({ project }: { project: Project }) {
   });
   return (
     <label
-      className="hidden items-center gap-1.5 text-xs lg:flex"
+      className="hidden items-center gap-1.5 text-xs xl:flex"
       title="Which model tiers agents use (economy, balanced or quality)"
     >
-      <span className="text-muted-foreground">Models</span>
+      <span className="hidden text-muted-foreground min-[1800px]:inline">Models</span>
       <Select
         aria-label="AI mode"
         className="h-8 w-auto py-0 text-xs"
@@ -374,7 +382,7 @@ function UsageChip({ projectId }: { projectId: string }) {
   return (
     <Link
       to={projectUrl(projectId, "usage")}
-      className="tabular hidden items-center gap-3 rounded-md px-2 py-1 text-xs hover:bg-muted md:flex"
+      className="tabular hidden items-center gap-3 rounded-md px-2 py-1 text-xs hover:bg-muted xl:flex"
       title="Token usage and estimated AI cost for this project"
     >
       <span>

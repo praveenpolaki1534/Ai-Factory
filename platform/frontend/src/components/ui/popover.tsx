@@ -12,11 +12,21 @@ interface PopoverProps {
   children: (close: () => void) => ReactNode;
   align?: "start" | "end";
   className?: string;
+  /** Classes for the wrapper around the trigger, e.g. `min-w-0` so a truncating trigger can
+   * shrink inside a flex row. */
+  rootClassName?: string;
   label: string;
 }
 
 /** A disclosure panel that closes on Escape and outside clicks, returning focus to the trigger. */
-export function Popover({ trigger, children, align = "end", className, label }: PopoverProps) {
+export function Popover({
+  trigger,
+  children,
+  align = "end",
+  className,
+  rootClassName,
+  label,
+}: PopoverProps) {
   const [open, setOpen] = useState(false);
   const id = useId();
   const root = useRef<HTMLDivElement>(null);
@@ -41,7 +51,7 @@ export function Popover({ trigger, children, align = "end", className, label }: 
   }, [open]);
 
   return (
-    <div ref={root} className="relative">
+    <div ref={root} className={cn("relative", rootClassName)}>
       {trigger({
         "aria-expanded": open,
         "aria-controls": id,

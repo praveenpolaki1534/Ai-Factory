@@ -70,13 +70,21 @@ export function startMigrate(projectId: string, body: MigrateBody): Promise<Run>
   });
 }
 
-export function startExecute(projectId: string): Promise<Run> {
+/**
+ * A new project has no plan yet, so the run needs a prompt or documents to analyze: the
+ * description is the prompt and the uploads just accepted are the documents.
+ */
+export function startExecute(
+  projectId: string,
+  prompt: string,
+  documentIds: string[],
+): Promise<Run> {
   return request<Run>("POST", projectPath(projectId, "/execute"), {
     idempotencyKey: newIdempotencyKey(),
     body: {
       plan_run_id: null,
-      prompt: null,
-      document_ids: null,
+      prompt: prompt.trim() || null,
+      document_ids: documentIds.length > 0 ? documentIds : null,
       options: { skip_plan_approval: false, max_parallel_tasks: 4 },
       budget_usd: null,
     },

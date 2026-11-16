@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
@@ -254,6 +254,11 @@ describe("virtual office", () => {
         ["GET /api/v1/projects/{project_id}/runs", "POST /api/v1/projects/{project_id}/execute"],
       ),
       [`POST ${BASE}/execute`]: { status: 202, body: { ...RUN_BODY, status: "queued" } },
+      // A build with no plan and no instructions starts from the project's documents.
+      [`GET ${BASE}/documents`]: {
+        status: 200,
+        body: { items: [{ id: "d1" }], next_cursor: null },
+      },
     });
     renderAt(`/projects/${PROJECT}/office`);
 
@@ -263,6 +268,10 @@ describe("virtual office", () => {
     const notice = screen.getByText("The agents are waiting for their first run").closest("div");
     fireEvent.click(within(notice as HTMLElement).getByRole("button", { name: "Start Factory" }));
     const dialog = await screen.findByRole("dialog", { name: "Start Factory" });
+    await waitFor(() => {
+      expect(requests.some((r) => r.path === `${BASE}/documents`)).toBe(true);
+    });
+    await screen.findByRole("dialog", { name: "Start Factory" });
     fireEvent.click(within(dialog).getByRole("button", { name: "Start Factory" }));
 
     await screen.findByText("Factory started");

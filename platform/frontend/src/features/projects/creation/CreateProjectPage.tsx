@@ -98,9 +98,19 @@ const DEFAULT_STACK: StackChoice = {
   database: "postgresql",
 };
 
+/**
+ * Tokens one task may use across its attempts. Retries may use 30% of it, and one retry needs
+ * 100k-200k tokens (every turn sends the context again), so the API's default of 400k leaves no
+ * room for a second attempt: the task blocks with `retry_budget_exhausted`.
+ */
+const TASK_TOKEN_LIMIT = 1_500_000;
+
 function problemText(error: unknown): string {
-  if (error instanceof ApiProblem)
-    return error.problem?.detail ?? error.problem?.title ?? error.message;
+  if (error instanceof ApiProblem) {
+    // A field error says what is wrong; the title alone is only "Request validation failed".
+    const field = Object.values(error.fieldErrors())[0];
+    return field ?? error.problem?.detail ?? error.problem?.title ?? error.message;
+  }
   return error instanceof Error ? error.message : "The request did not complete.";
 }
 
@@ -230,7 +240,10 @@ export function CreateProjectPage() {
         visibility,
         ai_mode: aiMode,
         autonomy,
-        settings: { require_plan_approval: autonomy === "supervised" },
+        settings: {
+          require_plan_approval: autonomy === "supervised",
+          max_tokens_per_task: TASK_TOKEN_LIMIT,
+        },
         ...(budget ? { budget_usd: budget } : {}),
         ...(mode === "build" ? { tech_stack: stackToApi(stack, recommend) } : {}),
         ...(mode === "migrate"
@@ -253,11 +266,13 @@ export function CreateProjectPage() {
     update("create", { status: "done", detail: created.name });
 
     let ok = true;
+    const documentIds: string[] = [];
     if (files.length > 0) {
       update("documents", { status: "running" });
       try {
         const items = await uploadDocuments(created.id, files);
-        const rejected = items.filter((i) => !("doc_kind" in i)).length;
+        for (const item of items) if ("doc_kind" in item) documentIds.push(item.id);
+        const rejected = items.length - documentIds.length;
         update("documents", {
           status: rejected > 0 ? "failed" : "done",
           detail:
@@ -314,7 +329,7 @@ export function CreateProjectPage() {
       try {
         const run =
           mode === "build"
-            ? await startExecute(created.id)
+            ? await startExecute(created.id, description ?? "", documentIds)
             : mode === "modernize"
               ? await startModernize(created.id, [...operations], [])
               : await startMigrate(created.id, {

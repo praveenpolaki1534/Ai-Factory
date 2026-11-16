@@ -62,6 +62,8 @@ export interface Run {
   cancel_requested_at: string | null;
   pause_requested_at: string | null;
   pause_mode: string | null;
+  /** Why a paused run stopped: `user`, `budget`, `call_limit`, `role_token_limit`, `provider_quota`. */
+  paused_reason?: string | null;
   summary: RunSummary;
   started_at: string | null;
   completed_at: string | null;

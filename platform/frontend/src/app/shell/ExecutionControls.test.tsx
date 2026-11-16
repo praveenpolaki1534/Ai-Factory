@@ -46,9 +46,18 @@ function run(id: string, run_no: number, kind: Run["kind"], status: Run["status"
 
 const PLAN = run("r-plan", 2, "plan", "completed");
 
-function renderControls(runs: Run[], ops: string[] = OPS, projectStatus = "created") {
+function renderControls(
+  runs: Run[],
+  ops: string[] = OPS,
+  projectStatus = "created",
+  documents: string[] = [],
+) {
   const requests = stubApi({
     ...catalogRoute(ops),
+    [`GET ${BASE}/documents`]: {
+      status: 200,
+      body: { items: documents.map((id) => ({ id })), next_cursor: null },
+    },
     [`GET ${BASE}`]: {
       status: 200,
       body: { id: PROJECT, name: "Shopfront", status: projectStatus },
@@ -131,6 +140,24 @@ describe("start factory", () => {
     });
   });
 
+  it("starts a build without instructions from the project's documents", async () => {
+    const requests = renderControls([run("r1", 1, "build", "failed")], OPS, "created", [
+      "d1",
+      "d2",
+    ]);
+    const dialog = await openDialog();
+    await waitFor(() => {
+      expect(requests.some((r) => r.path === `${BASE}/documents`)).toBe(true);
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: /Start Factory/ }));
+    await waitFor(() => {
+      expect(requests.some((r) => r.path === `${BASE}/execute`)).toBe(true);
+    });
+    expect(
+      JSON.parse(requests.find((r) => r.path === `${BASE}/execute`)?.body ?? "{}"),
+    ).toMatchObject({ plan_run_id: null, prompt: null, document_ids: ["d1", "d2"] });
+  });
+
   it("offers only the starts the backend serves", async () => {
     renderControls([], ["POST /api/v1/projects/{project_id}/execute"]);
     const dialog = await openDialog();
@@ -178,5 +205,42 @@ describe("start factory", () => {
     const dialog = await openDialog();
     expect(await within(dialog).findByRole("radio", { name: /Build end to end/ })).toBeChecked();
     expect(within(dialog).queryByRole("radio", { name: /Add a feature/ })).not.toBeInTheDocument();
+  });
+});
+
+describe("a paused run", () => {
+  it("says when the AI provider account has no usage left", () => {
+    const paused: Run = {
+      ...run("r6", 6, "feature", "paused"),
+      paused_reason: "provider_quota",
+      summary: {
+        paused_limit: {
+          reason: "provider_quota",
+          message: "You have reached your specified API usage limits.",
+        },
+      },
+    };
+    renderControls([paused]);
+    const note = screen.getByRole("status");
+    expect(note).toHaveTextContent("AI provider usage limit reached");
+    expect(note).toHaveAttribute(
+      "title",
+      expect.stringContaining(
+        "The provider said: You have reached your specified API usage limits.",
+      ),
+    );
+    expect(screen.getByRole("button", { name: "Resume" })).toHaveAttribute(
+      "title",
+      expect.stringContaining("Raise its spend limit or add credits"),
+    );
+  });
+
+  it("shows nothing extra when a person paused it", () => {
+    renderControls([{ ...run("r6", 6, "build", "paused"), paused_reason: "user" }]);
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Resume" })).toHaveAttribute(
+      "title",
+      "Resume the run",
+    );
   });
 });

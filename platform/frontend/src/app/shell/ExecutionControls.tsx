@@ -1,4 +1,4 @@
-import { Loader2, Pause, Play, Rocket, Square } from "lucide-react";
+import { AlertTriangle, Loader2, Pause, Play, Rocket, Square } from "lucide-react";
 import { useState } from "react";
 
 import { WaitingOnBackend } from "@/components/EndpointGate";
@@ -18,8 +18,9 @@ import {
   useResumeRun,
   useStartRun,
 } from "@/features/execution/queries";
+import { pauseNote } from "@/features/execution/pause-note";
 import { activeRun, useExecution } from "@/features/execution/store";
-import { useProject } from "@/features/projects/queries";
+import { useDocuments, useProject } from "@/features/projects/queries";
 import { cn } from "@/lib/utils";
 
 const RESUMABLE = new Set(["paused", "budget_exhausted"]);
@@ -40,6 +41,7 @@ export function ExecutionControls({ projectId, projectName, myRole, compact = fa
   const runs = useExecution((s) => s.runs);
   // A completed project has a validated checkpoint a feature can be added to.
   const built = useProject(projectId).data?.status === "completed";
+  const documentIds = (useDocuments(projectId).data?.items ?? []).map((d) => d.id);
   const start = useStartRun(projectId);
   const pause = usePauseRun(projectId);
   const resume = useResumeRun(projectId);
@@ -73,7 +75,20 @@ export function ExecutionControls({ projectId, projectName, myRole, compact = fa
         stages={start.stages}
         built={built}
         plan={readyPlan(runs)}
-        onStart={(options) => {
+        onStart={(chosen) => {
+          let options = chosen;
+          // A build with no plan and no instructions starts from the project's documents; the
+          // API refuses a start that names none of the three.
+          if (options.mode === "build" && !options.planRunId && !options.prompt) {
+            if (documentIds.length === 0) {
+              toast.error(
+                "Could not start the run",
+                new Error("Add instructions or upload a document first: there is no plan yet."),
+              );
+              return;
+            }
+            options = { ...options, documentIds };
+          }
           start.mutation.mutate(options, {
             onSuccess: (created) => {
               toast.ok(
@@ -98,9 +113,20 @@ export function ExecutionControls({ projectId, projectName, myRole, compact = fa
 
   const pauseRequested = Boolean(run.pause_requested_at) && run.status === "running";
   const cancelRequested = Boolean(run.cancel_requested_at);
+  const note = pauseNote(run);
 
   return (
     <div className="flex items-center gap-1.5" role="group" aria-label="Run controls">
+      {note ? (
+        <span
+          role="status"
+          title={note.detail}
+          className="inline-flex max-w-64 items-center gap-1 truncate rounded-md bg-warning-fill/10 px-2 py-1 text-xs font-medium text-warning"
+        >
+          <AlertTriangle aria-hidden="true" className="size-3.5 shrink-0" />
+          {compact ? <span className="sr-only">{note.detail}</span> : note.short}
+        </span>
+      ) : null}
       {RESUMABLE.has(run.status) ? (
         <Button
           size="sm"
@@ -109,7 +135,7 @@ export function ExecutionControls({ projectId, projectName, myRole, compact = fa
             roleReason ??
             (resume.available === "missing"
               ? "Resume is not served by the API yet"
-              : "Resume the run")
+              : (note?.detail ?? "Resume the run"))
           }
           onClick={() => {
             resume.mutation.mutate(run.id, {
