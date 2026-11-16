@@ -138,6 +138,8 @@ RULES = """Return the task graph as JSON matching the schema.
 Scope of this platform phase: a Python FastAPI backend, with a React frontend when one is asked
 for. Put the backend in `app/` and its pytest tests in `tests/`. Start with a `scaffold` task (role
 `integrator`) that owns `app/main.py`, `app/__init__.py`, `pyproject.toml` and `requirements.txt`.
+Its description says that `app/main.py` serves `GET /health` with 200: the `backend_start` gate
+probes that route, and a scaffold without it fails the gate.
 
 Dependencies: no later task can edit `requirements.txt`, so the scaffold task lists every runtime
 and test dependency the whole plan needs, including the database driver (`psycopg[binary]` for

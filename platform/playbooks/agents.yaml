@@ -97,7 +97,8 @@ agents:
     escalation: {tier: t3_reasoning, effort: high}
     tools: ["@read", "@write", "@exec", http.request, db.query, "@control"]
   integrator:
-    version: 1
+    # v2: a backend scaffold serves GET /health (the backend_start gate probes it).
+    version: 2
     name: Integrator
     kind: writer
     tier: t2_balanced

@@ -18,7 +18,7 @@ import {
   useResumeRun,
   useStartRun,
 } from "@/features/execution/queries";
-import { pauseNote } from "@/features/execution/pause-note";
+import { pauseNote, waitingNote } from "@/features/execution/pause-note";
 import { activeRun, useExecution } from "@/features/execution/store";
 import { useDocuments, useProject } from "@/features/projects/queries";
 import { cn } from "@/lib/utils";
@@ -113,7 +113,7 @@ export function ExecutionControls({ projectId, projectName, myRole, compact = fa
 
   const pauseRequested = Boolean(run.pause_requested_at) && run.status === "running";
   const cancelRequested = Boolean(run.cancel_requested_at);
-  const note = pauseNote(run);
+  const note = pauseNote(run) ?? waitingNote(run);
 
   return (
     <div className="flex items-center gap-1.5" role="group" aria-label="Run controls">
