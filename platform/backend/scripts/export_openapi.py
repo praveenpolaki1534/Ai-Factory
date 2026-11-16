@@ -28,6 +28,9 @@ def render() -> str:
         # Routes that exist only with a key configured belong in the document too. This is 32
         # zero bytes: it signs nothing, the export only builds the schema.
         preview_signing_key=SecretStr("A" * 43),
+        # The terminal ticket is served where a sandbox-runner is configured; nothing is called.
+        sandbox_runner_url="http://sandbox-runner.invalid",
+        sandbox_runner_key=SecretStr("export:" + "0" * 32),
     )
     document = create_app(settings, readiness_checks={}).openapi()
     return json.dumps(document, indent=2, sort_keys=True, ensure_ascii=False) + "\n"

@@ -1269,6 +1269,16 @@ Close codes: `1000` normal, `4401` unauthenticated/ticket invalid, `4403` forbid
 - The full transcript (input and output, timestamps) is stored in the object store. `terminal.open` / `terminal.close` audit entries reference it. A visible banner in the terminal states that sessions are recorded.
 
 ---
+### 4.4 Implementation notes (P4 slices 47-48)
+
+- **Served where a sandbox-runner is configured** (`AIFP_SANDBOX_RUNNER_URL` and `AIFP_SANDBOX_RUNNER_KEY` on the api): the ticket and the WebSocket. Elsewhere both are absent.
+- **Ticket:** `project:terminal`, browser session only (API tokens are refused). `404` for a sandbox that is not the project's, `409 preview_not_running` unless the sandbox is the project's ready preview sandbox on the container runner. The local development sandbox backend has no shell to offer.
+- **Connect:** a wrong `Origin` refuses the handshake (`403`); a missing session, or a ticket that is used, expired, forged or for another user, session or sandbox closes `4401`; no permission closes `4403`; no ready preview closes `4409`; a runner that already has two shells in the sandbox closes `4429`; a shell that does not start closes `4500`.
+- **The shell** runs in the sandbox where the preview's backend runs (else the frontend's), starts at 120 by 32 and follows `resize`. The api reaches it through the runner's signed `/v1/sandboxes/{id}/tty` requests (long-polled), not a second WebSocket.
+- **Limits enforced:** 4 KiB per input frame and 64 KiB per second (`4413`), 15 minutes without input and 60 minutes in all (`4408`, after an `err` frame). Output the runner no longer keeps is replaced by `[output truncated]`.
+- **Record:** a `sandbox_execs` row (`origin: terminal`, `tty: true`); the transcript as JSON lines (`{t, d: in|out, data}`, redacted, at most 5 MiB) in the object store under `…/terminal/<exec id>.jsonl`, referenced by the row's `log_ref`; `terminal.open` and `terminal.close` audit entries.
+- **Not done:** output coalescing and the 1 MiB/s output cap, the check that no running task owns the sandbox (a preview sandbox never has one), and tickets shared between api instances (a ticket is redeemed on the instance that issued it).
+
 
 ## 5. Webhooks [Later]
 

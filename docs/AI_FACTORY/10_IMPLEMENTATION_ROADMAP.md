@@ -934,6 +934,14 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
   - **Tests:** three tests with a fake shell (open, type, replay, resize, exit, limits, a destroyed sandbox, an engine without interactive commands).
   - **Verified on real Docker (a one-off run):** a shell in a sandbox container showed its prompt, ran a command, reported the asked window size, took a resize and returned its exit code.
   - **Not in this slice:** the api half (the ticket, the WebSocket, the limits, the recorded transcript), so the Terminal page is still gated.
+- **Status (2026-11-16), slice 48 of P4, "the terminal, api half" (13 §4, 09):**
+  - **Done:**
+    - `POST …/sandboxes/{id}/terminal/ticket`: a 30-second, single-use ticket signed for the user, the browser session and the sandbox;
+    - the WebSocket `…/sandboxes/{id}/terminal`: origin, session, ticket and permission checks, then a relay between the browser's frames and the runner's shell (`aifp/sandbox/tty.py`), with the input limits and the idle and session timeouts;
+    - every session is recorded: a `sandbox_execs` row, the redacted transcript in the object store, and `terminal.open` / `terminal.close` audit entries.
+  - **Tests:** two integration tests over a real WebSocket on a real port: a session relayed, resized, ended, recorded and audited; and the refusals (reused, forged and foreign tickets, another origin, a viewer, a stranger, oversized input, a full runner, no preview). The shell in these tests is a stand-in; the runner's real shell was checked on Docker in slice 47.
+  - **Not verified:** the two halves together against a real runner, and the Terminal page in a browser.
+  - **Not in this slice:** output coalescing and the output rate cap, tickets shared between api instances, a terminal on the local development sandbox backend.
 
 ---
 

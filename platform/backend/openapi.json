@@ -12621,6 +12621,24 @@
         "title": "TestRunOut",
         "type": "object"
       },
+      "TicketOut": {
+        "properties": {
+          "expires_in": {
+            "title": "Expires In",
+            "type": "integer"
+          },
+          "ticket": {
+            "title": "Ticket",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ticket",
+          "expires_in"
+        ],
+        "title": "TicketOut",
+        "type": "object"
+      },
       "TimelineEvent": {
         "properties": {
           "data": {
@@ -21802,6 +21820,59 @@
         "summary": "List Sandbox Execs",
         "tags": [
           "logs"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/sandboxes/{sandbox_id}/terminal/ticket": {
+      "post": {
+        "operationId": "terminal_ticket_api_v1_projects__project_id__sandboxes__sandbox_id__terminal_ticket_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "sandbox_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Sandbox Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TicketOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Terminal Ticket",
+        "tags": [
+          "terminal"
         ]
       }
     },

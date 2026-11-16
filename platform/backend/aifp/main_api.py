@@ -38,6 +38,7 @@ from aifp.api.v1 import (
     run_views,
     runs,
     sources,
+    terminal,
     tokens,
     usage,
     versions,
@@ -57,6 +58,7 @@ from aifp.core.sealing import Sealer, SealingError, sealer_from_settings
 from aifp.core.settings import Settings, get_settings, unknown_env_keys
 from aifp.events.broker import EventBroker, asyncpg_dsn
 from aifp.llm.service import EndpointPolicy
+from aifp.sandbox.tty import RunnerTty
 from aifp.workspace.remote import WorkerReads
 from aifp.workspace.service import WorkspaceService
 
@@ -138,6 +140,9 @@ def create_app(
     app.state.workspace_reads = (
         WorkerReads(app.state.sessionmaker) if settings.api_workspace_mode == "worker" else None
     )
+    app.state.terminal_tickets = terminal.Tickets()
+    # 13 §4: the shell runs on the sandbox-runner; without one there is no terminal.
+    app.state.terminal_backend = _terminal_backend(settings)
     app.state.event_broker = broker
     app.state.sse_streams = {}
     app.state.auth_limiter = TokenBucketLimiter(settings.rate_limit_login_per_min, per_seconds=60)
@@ -188,6 +193,8 @@ def create_app(
     v1.include_router(logs.router)
     v1.include_router(sources.router)
     v1.include_router(preview.router)
+    if app.state.terminal_backend is not None:
+        v1.include_router(terminal.router)
     if settings.preview_signing_key is not None:  # 09 SC-35: no key, no exchange URLs
         v1.include_router(preview_access.router)
     v1.include_router(inbox.router)
@@ -195,6 +202,13 @@ def create_app(
     v1.include_router(requirements.views_router)
     app.include_router(v1)
     return app
+
+
+def _terminal_backend(settings: Settings) -> RunnerTty | None:
+    if not settings.sandbox_runner_url or settings.sandbox_runner_key is None:
+        return None
+    key_id, _, secret = settings.sandbox_runner_key.get_secret_value().partition(":")
+    return RunnerTty(settings.sandbox_runner_url, key_id=key_id, secret=secret)
 
 
 def _sealer(settings: Settings) -> Sealer | None:
