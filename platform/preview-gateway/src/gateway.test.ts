@@ -9,7 +9,7 @@ import net, { type AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { RouteSource } from "./routes.js";
-import { COOKIE, createServer } from "./server.js";
+import { COOKIE, createServer, landingPath } from "./server.js";
 
 const PREVIEW = "abcdefghijklmnopqrstuvwxyz";
 const SECRET = "route-lookup-secret-0123456789abcdef";
@@ -208,6 +208,25 @@ describe("preview gateway", () => {
 
     const redirect = await ask("/redirect", { cookie });
     expect(redirect.headers.get("location")).toBe("/landed"); // not the service's own address
+  });
+
+  it("lands on the path the link names, never off the preview's host", async () => {
+    const docs = await ask(`/__aifp/auth?t=${token()}&next=%2Fdocs`);
+    expect(docs.status).toBe(302);
+    expect(docs.headers.get("location")).toBe("/docs");
+    expect(landingPath("/items?page=2")).toBe("/items?page=2");
+    for (const away of [
+      null,
+      "",
+      "docs",
+      "//evil.example/x",
+      "/\\evil.example",
+      "https://evil.example/",
+      "/a\nSet-Cookie: x=1",
+      `/${"a".repeat(600)}`,
+    ]) {
+      expect(landingPath(away)).toBe("/");
+    }
   });
 
   it("refuses a used, foreign or forged token", async () => {

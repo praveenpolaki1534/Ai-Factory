@@ -14,9 +14,12 @@ For each target of the chain, in order:
 4. ``InvalidRequest``, ``ContextTooLarge``, ``Refused`` and ``BudgetDenied`` raise at once: no
    retry, no fallback (a bug, a context to shrink, or a policy outcome).
 5. Retryable errors wait per :class:`RetryPolicy` and try again. When retries run out, or for
-   ``AuthError``/``NotFound``, move to the next target (``fallback:<error code>``).
+   ``AuthError``/``NotFound``/``QuotaExhausted``, move to the next target
+   (``fallback:<error code>``).
 
-When every target failed or was skipped, :class:`AllRoutesFailed` lists why.
+When every target failed or was skipped, :class:`AllRoutesFailed` lists why; when every target
+refused because its account has no usage left, the last :class:`QuotaExhausted` is raised so the
+caller pauses instead of retrying.
 """
 
 from __future__ import annotations
@@ -40,6 +43,7 @@ from aifp.llm.types import (
     LLMRequest,
     LLMResponse,
     ProviderUnavailable,
+    QuotaExhausted,
     Refused,
     StopReason,
     Usage,
@@ -104,6 +108,7 @@ class ResilientCaller:
     async def call(self, request: LLMRequest, chain: Sequence[Target]) -> CallResult:
         attempts: list[Attempt] = []
         failures: list[str] = []
+        quota: list[QuotaExhausted] = []  # one per target whose account has no usage left
         reason = "primary"
 
         async def record(target: Target, status: AttemptStatus, **fields: object) -> None:
@@ -183,11 +188,15 @@ class ResilientCaller:
                 delay = self._policy.delay_s(error, retry_no, self._rng)
                 if delay is None or not self._breaker.allow(*key):
                     failures.append(f"{target.model_config_id}: {error.code}")
+                    if isinstance(error, QuotaExhausted):
+                        quota.append(error)
                     reason = f"fallback:{error.code}"
                     break
                 await self._sleep(delay)
                 reason = f"retry:{retry_no}"
 
+        if quota and len(quota) == len(failures):
+            raise quota[-1]
         raise AllRoutesFailed(
             "Every model in the fallback chain failed or was unavailable",
             errors=tuple(failures),

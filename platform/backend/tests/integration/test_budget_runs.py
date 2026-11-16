@@ -228,3 +228,13 @@ async def test_task_and_retry_budgets_block_only_their_task(world: World) -> Non
     assert (b.status, b.blocked_reason) == ("blocked", "retry_budget_exhausted")
     assert (await run_row(w))[0] == "running"  # the run itself still has budget
     assert await count(w, "SELECT count(*) FROM approvals") == 0
+
+    # A person's retry may use the task's whole limit (its limit itself is unchanged).
+    retried = await owner(w).post(f"{base(w)}/tasks/{b.id}/retry", json={})
+    assert retried.status_code == 202, retried.text
+    lifted = (
+        "SELECT count(*) FROM budgets WHERE scope_type = 'task' AND scope_id = :t "
+        "AND max_retry_budget_pct = 100 AND limit_tokens = 400000"
+    )
+    assert await count(w, lifted, t=b.id) == 1
+    assert await w.execute("beta") is not Outcome.BUDGET_DENIED

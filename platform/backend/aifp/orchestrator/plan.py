@@ -28,6 +28,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from aifp.orchestrator.globs import any_intersect
+from aifp.workspace.paths import is_protected
 
 EdgeKind = Literal["hard", "order", "on_failure"]
 
@@ -262,6 +263,189 @@ def _with_reviews(graph: TaskGraph, notes: list[str]) -> TaskGraph:
     return graph.model_copy(update={"tasks": (*graph.tasks, *added)})
 
 
+ANALYSIS_TYPES = frozenset({"extract_requirements", "design_architecture", "design_database"})
+IMPLEMENTATION_TYPES = frozenset(
+    {"scaffold", "implement_backend", "implement_frontend", "implement_db_migration", "design_ui"}
+)
+
+
+def _stage_task(
+    key: str,
+    role: str,
+    task_type: str,
+    title: str,
+    spec: str,
+    *,
+    owned: tuple[str, ...] = (),
+    read: tuple[str, ...] = (),
+    depends_on: tuple[str, ...] = (),
+    gates: tuple[str, ...] = (),
+    priority: int = 50,
+) -> PlannedTask:
+    return PlannedTask(
+        key=key,
+        role=role,
+        task_type=task_type,
+        title=title,
+        spec=spec,
+        owned_paths=owned,
+        read_paths=read,
+        depends_on=depends_on,
+        gates=gates,
+        priority=priority,
+        estimate=_Estimate(complexity="s"),
+    )
+
+
+def _with_stages(graph: TaskGraph, notes: list[str]) -> TaskGraph:
+    """V11: a build plan covers every delivery stage. The stages a planner tends to leave out
+    are added where the plan has no task of that kind: requirements analysis, architecture and
+    database design before any code; API integration, a security review, the deployment files
+    and the documentation after it. A stage the plan already has is left as the planner wrote
+    it. Testing comes from the planner's own test tasks, code review from V9, debugging from a
+    failed checkpoint (08 §B5)."""
+    tasks = list(graph.tasks)
+    keys = {t.key for t in tasks}
+    have = {t.task_type for t in tasks}
+
+    def add(task: PlannedTask) -> str | None:
+        if task.task_type in have or task.key in keys or len(tasks) >= MAX_TASKS:
+            return None
+        tasks.append(task)
+        keys.add(task.key)
+        have.add(task.task_type)
+        notes.append(f"V11 added {task.key}: the plan had no {task.task_type} task")
+        return task.key
+
+    def of_type(*types: str) -> tuple[str, ...]:
+        return tuple(t.key for t in tasks if t.task_type in types)
+
+    # --- before the code: what is wanted, how it is built, what it stores
+    planned_roots = [t.key for t in tasks if not t.depends_on and t.task_type not in ANALYSIS_TYPES]
+    add(
+        _stage_task(
+            "requirements-analysis",
+            "requirements_analyst",
+            "extract_requirements",
+            "Requirements analysis",
+            "Write docs/requirements.md from the request and the project's documents: the "
+            "functional requirements with ids (FR-1, FR-2, ...) and acceptance criteria, the "
+            "non-functional requirements, what is out of scope, and open questions. Invent "
+            "nothing the request does not support; list assumptions as assumptions.",
+            owned=("docs/requirements.md",),
+            priority=100,
+        )
+    )
+    requirements = of_type("extract_requirements")
+    add(
+        _stage_task(
+            "architecture-design",
+            "architect",
+            "design_architecture",
+            "Architecture design",
+            "Write docs/architecture/overview.md: the components and their responsibilities, "
+            "the API surface (routes, request and response shapes), how data flows, the "
+            "authentication approach, and the decisions taken with their reasons. It must "
+            "match the requirements and the technology the project chose.",
+            owned=("docs/architecture/overview.md",),
+            read=("docs/requirements.md",),
+            depends_on=requirements,
+            priority=99,
+        )
+    )
+    architecture = of_type("design_architecture")
+    add(
+        _stage_task(
+            "database-design",
+            "database",
+            "design_database",
+            "Database design",
+            "Write docs/database/schema.md: the entities with their fields and types, the "
+            "relations, keys, indexes and constraints, and how the schema is migrated. When "
+            "the application stores nothing, say so and why.",
+            owned=("docs/database/schema.md",),
+            read=("docs/requirements.md", "docs/architecture/overview.md"),
+            depends_on=architecture,
+            priority=98,
+        )
+    )
+    design = (*architecture, *of_type("design_database"))
+    # Development starts once the design exists: the plan's first tasks wait for it.
+    started = set(planned_roots)
+    tasks = [
+        t.model_copy(update={"depends_on": tuple(dict.fromkeys([*t.depends_on, *design]))})
+        if t.key in started and t.key not in design
+        else t
+        for t in tasks
+    ]
+
+    # --- after the code: wired together, reviewed for security, deployable, documented
+    built = of_type(*IMPLEMENTATION_TYPES)
+    add(
+        _stage_task(
+            "api-integration",
+            "integrator",
+            "integrate",
+            "API integration",
+            "Wire the application together: every router is mounted in app/main.py, each "
+            "planned endpoint answers, configuration and startup work end to end, and the "
+            "frontend's API client (when there is one) matches the backend's routes. Fix what "
+            "does not fit.",
+            owned=("app/main.py",),
+            depends_on=built,
+            gates=("compile",),  # the final checkpoint starts the application
+            priority=40,
+        )
+    )
+    integrated = (*built, *of_type("integrate"))
+    add(
+        _stage_task(
+            "security-review",
+            "security",
+            "security_review",
+            "Security review",
+            "Review the application for security problems: authentication and authorisation "
+            "on every route, input validation, how passwords and tokens are handled, secrets "
+            "in code or configuration, error messages that leak detail, and risky "
+            "dependencies. Report each finding with its file, its severity and how to fix it.",
+            depends_on=integrated,
+            priority=35,
+        )
+    )
+    add(
+        _stage_task(
+            "deployment-setup",
+            "devops",
+            "generate_devops",
+            "Deployment preparation",
+            "Write the Dockerfile, a docker-compose.yml that runs the application with its "
+            "database, and .env.example listing every setting the application reads, without "
+            "real secrets.",
+            owned=("Dockerfile", "docker-compose.yml", ".env.example"),
+            depends_on=integrated,
+            priority=30,
+        )
+    )
+    add(
+        _stage_task(
+            "project-docs",
+            "documentation",
+            "generate_docs",
+            "Project documentation",
+            "Write README.md: what the application does, how to set it up and run it locally "
+            "and with Docker, its configuration, and how to use its API with examples.",
+            owned=("README.md",),
+            depends_on=integrated,
+            priority=25,
+        )
+    )
+    if len(tasks) == len(graph.tasks) and all(
+        a is b for a, b in zip(tasks, graph.tasks, strict=True)
+    ):
+        return graph
+    return graph.model_copy(update={"tasks": tuple(tasks)})
+
+
 def _impact_problems(tasks: tuple[PlannedTask, ...], edges: list[Edge]) -> list[str]:
     """V10: a feature plan studies the existing code before it changes it. It has an
     ``impact_analysis`` task, and every implementation task comes after one."""
@@ -293,12 +477,25 @@ def _impact_problems(tasks: tuple[PlannedTask, ...], edges: list[Edge]) -> list[
     ]
 
 
-def validate(raw: object, *, reviews: bool = False, feature: bool = False) -> ValidatedPlan:
-    """Validate a planner's task graph. With ``reviews``, add the V9 review tasks first; with
-    ``feature``, apply V10 (impact analysis first)."""
+def _bare(glob: str) -> str:
+    """An owned-path glob without surrounding blanks or leading ``./``."""
+    glob = glob.strip()
+    while glob.startswith("./"):
+        glob = glob[2:]
+    return glob
+
+
+def validate(
+    raw: object, *, reviews: bool = False, feature: bool = False, stages: bool = False
+) -> ValidatedPlan:
+    """Validate a planner's task graph. With ``stages``, add the delivery stages the plan lacks
+    (V11); with ``reviews``, add the V9 review tasks; with ``feature``, apply V10 (impact
+    analysis first)."""
     graph = _schema(raw)
     problems: list[str] = []
     notes: list[str] = []
+    if stages:
+        graph = _with_stages(graph, notes)
     if reviews:
         graph = _with_reviews(graph, notes)
     keys = [t.key for t in graph.tasks]
@@ -312,6 +509,13 @@ def validate(raw: object, *, reviews: bool = False, feature: bool = False) -> Va
             allowed = ", ".join(TASK_ROLES[task.task_type])
             problems.append(
                 f"V1 {task.key}: role {task.role} cannot do {task.task_type} ({allowed})"
+            )
+        # A task that owns a path agents may never write could not finish (04 §8.3).
+        protected = [p for p in task.owned_paths if is_protected(_bare(p))]
+        if protected:
+            problems.append(
+                f"V1 {task.key}: owned paths {', '.join(protected)} are protected; agents never "
+                "write .ai-factory/, .git/, .env files or keys"
             )
     known = set(keys)
     edges: list[Edge] = []

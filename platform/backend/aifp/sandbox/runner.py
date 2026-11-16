@@ -7,7 +7,9 @@ no capabilities and a read-only root, so agents get ``exec.*`` on it.
 - One sandbox per work directory and image, created on first use (``POST /v1/sandboxes``,
   idempotent on
   the id) and destroyed by :meth:`release`. The runner mounts the same workspace volume the
-  worker writes to; the client sends the directory relative to ``AIFP_WORKSPACE_ROOT``.
+  worker writes to; the client sends the directory relative to ``AIFP_WORKSPACE_ROOT``. Where
+  the sandbox can install (egress), a Node image's sandbox keeps each Node project's
+  ``node_modules`` in its own memory (``dependency_dirs``), not on the workspace mount.
 - A command is started, then polled with long waits until it ends; past its timeout plus a
   margin it is killed. Output arrives capped at 1 MiB per stream.
 - Services (the ``backend_start`` gate) start detached; health probes run inside the sandbox.
@@ -27,12 +29,14 @@ import hmac
 import json
 import secrets
 import time
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 from uuid import UUID
 
 import httpx
 
+from aifp.adapters import FRONTEND_DIRS
 from aifp.core.ids import uuid7
 from aifp.sandbox.client import (
     ExecResult,
@@ -44,6 +48,10 @@ from aifp.sandbox.client import (
 WAIT_S = 25
 KILL_MARGIN_S = 60
 SANDBOX_TTL_S = 2 * 3600
+
+
+class UnknownSandboxError(RuntimeError):
+    """The runner does not know the sandbox (404): it was restarted or reaped the container."""
 
 
 def sign(secret: str, timestamp: str, nonce: str, method: str, path: str, body: bytes) -> str:
@@ -105,9 +113,8 @@ class RunnerSandbox:
             raise SandboxUnavailableError(f"sandbox-runner answered {response.status_code}")
         if response.status_code >= 400:
             detail = response.text[:300]
-            raise RuntimeError(
-                f"sandbox-runner refused {method} {path}: {response.status_code} {detail}"
-            )
+            error = UnknownSandboxError if response.status_code == 404 else RuntimeError
+            raise error(f"sandbox-runner refused {method} {path}: {response.status_code} {detail}")
         result: dict[str, Any] = response.json()
         return result
 
@@ -118,6 +125,45 @@ class RunnerSandbox:
             msg = f"{workdir} is outside the workspace root"
             raise RuntimeError(msg) from exc
 
+    def _dependency_dirs(self, workdir: Path, image: str) -> list[str]:
+        """The ``node_modules`` of each Node project in the work directory, kept in the sandbox's
+        memory (the runner's ``dependency_dirs``). Node reads packages file by file, which on a
+        bind mount through a VM (Docker Desktop) made a test run 30 times slower. Only where the
+        sandbox installs (egress): an empty directory would hide what is already installed.
+
+        The mount points are created here, on the workspace: Docker Desktop could not create one
+        inside a directory that had just been removed and checked out again (the preview's
+        worktree), and the sandbox failed to start."""
+        if not self.egress or not image.startswith("node"):
+            return []
+        dirs: list[str] = []
+        for directory in FRONTEND_DIRS:
+            root = workdir / directory
+            if (root / "package.json").is_file():
+                (root / "node_modules").mkdir(exist_ok=True)
+                dirs.append("node_modules" if directory == "." else f"{directory}/node_modules")
+        return dirs
+
+    async def _in_sandbox(
+        self, workdir: Path, image: str | None, call: Callable[[UUID], Awaitable[dict[str, Any]]]
+    ) -> tuple[UUID, dict[str, Any]]:
+        """Run the first request against the work directory's sandbox. When the runner no
+        longer knows that sandbox (it was restarted, or its reaper removed the container), the
+        sandbox is forgotten and created again, once. Without this every later command for the
+        directory failed with "no such sandbox" until the worker restarted."""
+        for attempt in (1, 2):
+            sandbox_id = await self._sandbox(workdir, image)
+            try:
+                return sandbox_id, await call(sandbox_id)
+            except UnknownSandboxError:
+                if attempt == 2:
+                    raise
+                async with self._lock:
+                    key = (workdir, image or self.image)
+                    if self._sandboxes.get(key) == sandbox_id:
+                        del self._sandboxes[key]
+        raise AssertionError("unreachable")
+
     async def _sandbox(self, workdir: Path, image: str | None = None) -> UUID:
         image = image or self.image
         async with self._lock:
@@ -127,19 +173,19 @@ class RunnerSandbox:
             relative = self._relative(workdir)
             parts = relative.split("/")
             sandbox_id = uuid7()
-            await self._call(
-                "POST",
-                "/v1/sandboxes",
-                {
-                    "sandbox_id": str(sandbox_id),
-                    "org_id": parts[0],
-                    "project_id": parts[1],
-                    "kind": "gate",
-                    "image": image,
-                    "workspace_path": relative,
-                    "ttl_s": SANDBOX_TTL_S,
-                },
-            )
+            body: dict[str, Any] = {
+                "sandbox_id": str(sandbox_id),
+                "org_id": parts[0],
+                "project_id": parts[1],
+                "kind": "gate",
+                "image": image,
+                "workspace_path": relative,
+                "ttl_s": SANDBOX_TTL_S,
+            }
+            dirs = await asyncio.to_thread(self._dependency_dirs, workdir, image)
+            if dirs:
+                body["dependency_dirs"] = dirs
+            await self._call("POST", "/v1/sandboxes", body)
             self._sandboxes[(workdir, image)] = sandbox_id
             return sandbox_id
 
@@ -156,9 +202,7 @@ class RunnerSandbox:
         egress: str | None = None,
         image: str | None = None,
     ) -> ExecResult:
-        sandbox_id = await self._sandbox(workdir, image)
         exec_id = uuid7()
-        base = f"/v1/sandboxes/{sandbox_id}/exec"
         started = time.perf_counter()
         body: dict[str, Any] = {
             "exec_id": str(exec_id),
@@ -169,7 +213,10 @@ class RunnerSandbox:
         }
         if egress is not None and self.egress:
             body["egress_profile"] = egress
-        await self._call("POST", base, body)
+        sandbox_id, _ = await self._in_sandbox(
+            workdir, image, lambda sid: self._call("POST", f"/v1/sandboxes/{sid}/exec", body)
+        )
+        base = f"/v1/sandboxes/{sandbox_id}/exec"
         state: dict[str, Any] = {"status": "running"}
         while state["status"] == "running":
             if time.perf_counter() - started > timeout_s + KILL_MARGIN_S:
@@ -199,19 +246,17 @@ class RunnerSandbox:
         cwd: str = ".",
         image: str | None = None,
     ) -> ServiceHandle:
-        sandbox_id = await self._sandbox(workdir, image)
         service_id = uuid7()
-        await self._call(
-            "POST",
-            f"/v1/sandboxes/{sandbox_id}/services",
-            {
-                "service_id": str(service_id),
-                "name": name,
-                "argv": argv,
-                "cwd": cwd or ".",
-                "env": env or {},
-                "port": port,
-            },
+        body = {
+            "service_id": str(service_id),
+            "name": name,
+            "argv": argv,
+            "cwd": cwd or ".",
+            "env": env or {},
+            "port": port,
+        }
+        sandbox_id, _ = await self._in_sandbox(
+            workdir, image, lambda sid: self._call("POST", f"/v1/sandboxes/{sid}/services", body)
         )
         return ServiceHandle(
             name=name, port=port, ref=f"/v1/sandboxes/{sandbox_id}/services/{service_id}"
@@ -233,9 +278,9 @@ class RunnerSandbox:
         return str((await self._call("DELETE", handle.ref)).get("log_tail") or "")
 
     async def database(self, workdir: Path) -> str | None:
-        sandbox_id = await self._sandbox(workdir)
-        answer = await self._call(
-            "POST", f"/v1/sandboxes/{sandbox_id}/databases", {"database_id": str(uuid7())}
+        request = {"database_id": str(uuid7())}
+        _, answer = await self._in_sandbox(
+            workdir, None, lambda sid: self._call("POST", f"/v1/sandboxes/{sid}/databases", request)
         )
         return str(answer["url"])
 

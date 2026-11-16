@@ -27,6 +27,9 @@ class FastAPIAdapter:
     kind = "backend"
     image = "python312"
     health_path = "/health"
+    # The interactive API docs: what a preview with no frontend opens on (an optional attribute;
+    # adapters without docs leave it out).
+    docs_path = "/docs"
     # Executables agents may run through exec.* on an isolated sandbox (09 SC-39).
     exec_commands = frozenset({"python", "python3", "pytest", "alembic", "ruff", "mypy"})
     build_dir = "dist"

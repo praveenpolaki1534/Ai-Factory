@@ -16,15 +16,16 @@ out of the tool list on the local development backend, so the model never sees t
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from uuid import UUID
 
 from sqlalchemy import text
 
-from aifp.adapters import detect, exec_commands
+from aifp.adapters import ADAPTERS, Stack, detect, exec_commands, frontend
 from aifp.core.db import tenant_transaction
 from aifp.core.objectstore import ObjectStore, project_key
 from aifp.sandbox.client import ExecResult, SandboxUnavailableError
@@ -34,6 +35,9 @@ from aifp.workspace.files import FileOpError
 
 HEAD_BYTES = 4 * 1024
 TAIL_BYTES = 12 * 1024
+INSTALL_TIMEOUT_S = 1200
+# The files a stack's dependencies are installed from: a change to one means a new install.
+MANIFESTS = ("requirements.txt", "pyproject.toml", "package.json", "package-lock.json")
 
 
 @dataclass
@@ -51,6 +55,8 @@ class ExecAccess:
     ref: SandboxRef | None = None
     database: str | None = None  # the attempt's database URL, asked for once
     database_asked: bool = False
+    # stack root -> digest of the manifests its dependencies were last installed from
+    installed: dict[str, str] = field(default_factory=dict)
 
     async def sandbox(self) -> SandboxRef:
         if self.ref is None:
@@ -77,10 +83,72 @@ class ExecAccess:
             self.database_asked = True
         return adapter.database_env(self.database) if self.database is not None else {}
 
+    def stacks(self) -> list[Stack]:
+        backend = detect(self.workdir)
+        front = frontend(self.workdir)
+        return ([Stack(backend)] if backend is not None else []) + ([front] if front else [])
+
+    def image(self, command: str) -> str | None:
+        """The sandbox image that has ``command``: the image of the stack that allows it (a
+        Node tool is not in the Python image). None = the backend's default image."""
+        adapters = [s.adapter for s in self.stacks()] or list(ADAPTERS)
+        return next((a.image for a in adapters if command in a.exec_commands), None)
+
+    async def ensure_dependencies(self, ref: SandboxRef) -> list[dict[str, Any]]:
+        """Install each stack's dependencies before a command, once per manifest content.
+
+        An attempt's sandbox starts without the project's dependencies (they live in the
+        container, not in the worktree), so the first ``pytest`` or ``npm test`` would fail on a
+        missing module. Installs need the egress proxy; without it nothing is done. Returns the
+        installs that failed, for the command's result."""
+        if not self.sandboxes.client.egress:
+            return []
+        failed: list[dict[str, Any]] = []
+        for stack in self.stacks():
+            root = stack.path(self.workdir)
+            command = stack.adapter.install_cmd(root)
+            if command is None:
+                continue
+            digest = await asyncio.to_thread(_manifest_digest, root)
+            if self.installed.get(stack.root) == digest:
+                continue
+            _, result = await self.sandboxes.exec(
+                ref,
+                command,
+                origin="agent_tool",
+                timeout_s=INSTALL_TIMEOUT_S,
+                cwd=stack.root,
+                agent_execution_id=self.agent_execution_id,
+                egress=stack.adapter.egress_profile,
+                image=stack.adapter.image,
+            )
+            self.installed[stack.root] = digest  # a failed install is not repeated unchanged
+            if result.status != "exited" or result.exit_code != 0:
+                failed.append(
+                    {
+                        "command": command,
+                        "cwd": stack.root,
+                        "status": result.status,
+                        "exit_code": result.exit_code,
+                        "output": result.output_tail,
+                    }
+                )
+        return failed
+
     async def close(self) -> None:
         if self.ref is not None:
             ref, self.ref = self.ref, None
             await self.sandboxes.close(ref)
+
+
+def _manifest_digest(root: Path) -> str:
+    digest = hashlib.sha256()
+    for name in MANIFESTS:
+        path = root / name
+        if path.is_file():
+            digest.update(name.encode())
+            digest.update(path.read_bytes())
+    return digest.hexdigest()
 
 
 def combined(result: ExecResult) -> bytes:
@@ -132,6 +200,7 @@ async def run(access: ExecAccess, data: dict[str, Any]) -> dict[str, Any]:
         raise FileOpError("command_denied", str(exc)) from exc
     try:
         ref = await access.sandbox()
+        install_failures = await access.ensure_dependencies(ref)
         exec_id, result = await access.sandboxes.exec(
             ref,
             argv,
@@ -140,12 +209,14 @@ async def run(access: ExecAccess, data: dict[str, Any]) -> dict[str, Any]:
             cwd=cwd,
             agent_execution_id=access.agent_execution_id,
             env=await access.environment() or None,
+            image=access.image(argv[0]) if argv else None,
         )
     except SandboxUnavailableError as exc:
         raise FileOpError("unavailable", f"the sandbox is unavailable, try again: {exc}") from exc
     output = combined(result)
     archived = await _archive(access, ref, exec_id, output)
     return {
+        **({"dependency_install_failed": install_failures} if install_failures else {}),
         "exec_ref": str(exec_id),
         "status": result.status,
         "exit_code": result.exit_code,

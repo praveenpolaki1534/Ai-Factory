@@ -29,13 +29,18 @@ agents:
             context.get_spec, context.get_architecture, context.get_decisions, doc.read_chunk,
             task.report, human.ask]
   requirements_analyst:
-    version: 1
+    # v2: the planner gives this role its requirements document to write; with read tools only
+    # the task could never produce it and blocked the run.
+    # v3: the planner names the document either way, `docs/requirements/**` or
+    # `docs/requirements.md`; v2 allowed only the directory and refused the single file.
+    version: 3
     name: Requirements Analyst
     kind: analyst
     tier: t2_balanced
     effort: medium
     escalation: {tier: t3_reasoning, effort: high}
-    tools: ["@read", "@control"]
+    tools: ["@read", fs.write_new, fs.apply_patch, "@control"]
+    write_scope: ["docs/requirements/**", "docs/requirements*.md"]
   research:
     version: 1
     name: Research
@@ -62,7 +67,9 @@ agents:
     escalation: {tier: t3_reasoning, effort: high}
     tools: ["@read", "@write", "@exec", db.query, "@control"]
   uiux:
-    version: 1
+    # v2: the playbook asks for a full design system (tokens, shell, component set,
+    # illustrations, icons); generated applications looked plain and dated.
+    version: 2
     name: UI/UX Designer
     kind: writer
     tier: t2_balanced
@@ -70,7 +77,11 @@ agents:
     escalation: {tier: t3_reasoning, effort: medium}
     tools: ["@read", "@write", exec.run, exec.logs, browser.check, "@control"]
   frontend_dev:
-    version: 1
+    # v2: the playbook names the project's API client and the React/Vite gates' expectations.
+    # v3: an empty VITE_API_URL means the app's own origin; a hard-coded fallback address broke
+    # previews, where the backend is served at /api on the frontend's origin.
+    # v4: how the screens must look and feel (shell components, icons, dashboards, states).
+    version: 4
     name: Frontend Developer
     kind: writer
     tier: t2_balanced

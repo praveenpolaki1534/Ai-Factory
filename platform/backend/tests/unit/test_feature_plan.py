@@ -41,9 +41,43 @@ def test_the_feature_brief_lists_the_codebase_and_the_constraints() -> None:
     assert "and more files" in cut
 
 
-def plan(final_gates: list[str] | None = None) -> Any:
+def test_the_build_brief_carries_the_chosen_stack_and_the_deliverable_rules() -> None:
+    project = {
+        **PROJECT,
+        "description": "A task board for small teams.",
+        "tech_stack": {
+            "frontend": {"framework": "react", "language": "typescript"},
+            "backend": {"framework": "fastapi", "language": "python"},
+            "database": {"engine": "postgresql"},
+            "recommended": True,
+        },
+    }
+    text = brief(project, {"prompt": "Build it."}, [])
+    assert (
+        "Technology chosen by the user: frontend react (typescript); backend fastapi (python); "
+        "database postgresql"
+    ) in text
+    assert "A task board for small teams." in text
+    assert "psycopg[binary]" in text
+    assert "generate_devops" in text
+    assert "generate_docs" in text
+    assert "implement_db_migration" in text
+
+    assert "frontend-scaffold" in text
+    assert "frontend-integrate" in text
+    assert "VITE_API_URL" in text
+
+    bare = brief(PROJECT, {"prompt": "Build it."}, [])
+    assert "Technology chosen" not in bare
+    assert "Project description" not in bare
+    odd = brief({**PROJECT, "tech_stack": {"backend": "fastapi", "database": {}}}, {}, [])
+    assert "Technology chosen" not in odd
+
+
+def plan(final_gates: list[str] | None = None, *, role: str = "documentation") -> Any:
+    task_type = {"documentation": "generate_docs", "frontend_dev": "implement_frontend"}[role]
     task = {
-        "key": "docs", "role": "documentation", "task_type": "generate_docs", "title": "Docs",
+        "key": "docs", "role": role, "task_type": task_type, "title": "Docs",
         "spec": "Docs.", "requirements": [], "owned_paths": ["docs/**"], "depends_on": [],
         "gates": [], "priority": 50,
     }  # fmt: skip
@@ -72,3 +106,128 @@ def test_a_feature_run_always_validates_with_its_regression_suites() -> None:
     )  # fmt: skip
     assert with_final_gates(plan(["compile"]), build).checkpoints[0].gates == ("compile",)
     assert with_final_gates(plan(["compile"])).checkpoints[0].gates == ("compile",)
+
+
+def test_a_plan_with_screens_validates_the_frontend_at_the_end() -> None:
+    build = ExecutionRun(kind="build", params={})
+    [final] = with_final_gates(plan(role="frontend_dev"), build).checkpoints
+    assert final.gates == ("compile", "unit_tests", "backend_start", "build", "frontend_start")
+    # The planner's own choice still wins.
+    [chosen] = with_final_gates(plan(["compile"], role="frontend_dev"), build).checkpoints
+    assert chosen.gates == ("compile",)
+
+
+# --- V11: a build plan covers every delivery stage ---------------------------------------------
+
+
+def _task(key: str, role: str, task_type: str, **extra: object) -> dict[str, object]:
+    return {
+        "key": key,
+        "role": role,
+        "task_type": task_type,
+        "title": key,
+        "spec": "x",
+        "requirements": [],
+        "owned_paths": [f"app/{key}.py"],
+        "depends_on": [],
+        "gates": [],
+        "priority": 50,
+        "estimate": {"complexity": "s"},
+        **extra,
+    }
+
+
+def test_a_build_plan_gets_the_delivery_stages_it_lacks() -> None:
+    raw = {
+        "schema_version": 1,
+        "tasks": [
+            _task("scaffold", "integrator", "scaffold"),
+            _task("items", "backend_dev", "implement_backend", depends_on=["scaffold"]),
+            _task("tests", "testing", "generate_tests", depends_on=["items"]),
+        ],
+        "checkpoints": [],
+    }
+    plain = validate(raw)
+    assert {t.key for t in plain.tasks} == {"scaffold", "items", "tests"}  # only when asked
+
+    plan = validate(raw, stages=True)
+    by_key = {t.key: t for t in plan.tasks}
+    added = {
+        "requirements-analysis": ("requirements_analyst", "extract_requirements"),
+        "architecture-design": ("architect", "design_architecture"),
+        "database-design": ("database", "design_database"),
+        "api-integration": ("integrator", "integrate"),
+        "security-review": ("security", "security_review"),
+        "deployment-setup": ("devops", "generate_devops"),
+        "project-docs": ("documentation", "generate_docs"),
+    }
+    assert set(by_key) == {"scaffold", "items", "tests", *added}
+    for key, (role, task_type) in added.items():
+        assert (by_key[key].role, by_key[key].task_type) == (role, task_type), key
+
+    # Analysis first, in order; the plan's first task waits for the design.
+    assert by_key["requirements-analysis"].depends_on == ()
+    assert by_key["architecture-design"].depends_on == ("requirements-analysis",)
+    assert by_key["database-design"].depends_on == ("architecture-design",)
+    assert set(by_key["scaffold"].depends_on) == {"architecture-design", "database-design"}
+    assert by_key["items"].depends_on == ("scaffold",)  # untouched: it already waits
+    # The rest comes after the code.
+    assert set(by_key["api-integration"].depends_on) == {"scaffold", "items"}
+    for late in ("security-review", "deployment-setup", "project-docs"):
+        assert {"scaffold", "items", "api-integration"} <= set(by_key[late].depends_on), late
+    # Each writes only where its role may (playbooks/agents.yaml write scopes).
+    assert by_key["requirements-analysis"].owned_paths == ("docs/requirements.md",)
+    assert by_key["architecture-design"].owned_paths == ("docs/architecture/overview.md",)
+    assert by_key["security-review"].owned_paths == ()  # it reports, it does not write
+    assert by_key["deployment-setup"].owned_paths == (
+        "Dockerfile",
+        "docker-compose.yml",
+        ".env.example",
+    )
+    assert sum(1 for note in plan.notes if note.startswith("V11 added")) == 7
+
+
+def test_stages_the_planner_wrote_are_kept_as_they_are() -> None:
+    raw = {
+        "schema_version": 1,
+        "tasks": [
+            _task(
+                "reqs",
+                "requirements_analyst",
+                "extract_requirements",
+                owned_paths=["docs/requirements/spec.md"],
+            ),
+            _task(
+                "arch",
+                "architect",
+                "design_architecture",
+                owned_paths=["docs/architecture/design.md"],
+                depends_on=["reqs"],
+            ),
+            _task("scaffold", "integrator", "scaffold", depends_on=["arch"]),
+            _task(
+                "readme",
+                "documentation",
+                "generate_docs",
+                owned_paths=["README.md"],
+                depends_on=["scaffold"],
+            ),
+        ],
+        "checkpoints": [],
+    }
+    plan = validate(raw, stages=True)
+    by_key = {t.key: t for t in plan.tasks}
+    assert {"reqs", "arch", "readme"} <= set(by_key)
+    assert not {"requirements-analysis", "architecture-design", "project-docs"} & set(by_key)
+    assert by_key["arch"].depends_on == ("reqs",)
+    # What was missing is added around the planner's own stages.
+    assert by_key["database-design"].depends_on == ("arch",)
+    assert {"api-integration", "security-review", "deployment-setup"} <= set(by_key)
+    assert by_key["scaffold"].depends_on == ("arch",)  # not a first task: left alone
+
+
+def test_a_feature_plan_does_not_get_the_build_stages() -> None:
+    from aifp.agents.planner import STAGED_KINDS
+
+    assert frozenset({"build", "plan"}) == STAGED_KINDS
+    assert "feature" not in STAGED_KINDS

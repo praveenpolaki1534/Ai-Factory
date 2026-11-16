@@ -250,6 +250,34 @@ _PLACEHOLDER = re.compile(
 )
 
 
+_DOTTED_NAME = re.compile(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+$")
+
+
+def _is_expression(match: re.Match[str]) -> bool:
+    """Whether an unquoted assignment value is code, not a literal: a call or a subscript
+    (``password_hash=hash_password(…)``, ``api_key = os.environ[…]``) or an attribute
+    (``secret=settings.jwt_secret``). Such a line names a credential; it does not contain one."""
+    value = match.group(2)
+    if value[:1] in {'"', "'"}:
+        return False
+    following = match.string[match.end() : match.end() + 1]
+    return following in {"(", "["} or _DOTTED_NAME.match(value) is not None
+
+
+def credential_lines(text: str) -> list[tuple[int, str]]:
+    """``(line, rule)`` for every credential :func:`redact` would replace, in file order, so a
+    finding can say where to look. Never the value."""
+    found: list[tuple[int, str]] = []
+    for rule, pattern in _SECRET_RULES:
+        found += [(match.start(), rule) for match in pattern.finditer(text)]
+    found += [
+        (match.start(), "credential_assignment")
+        for match in _ASSIGNMENT.finditer(text)
+        if not _PLACEHOLDER.match(match.group(2)) and not _is_expression(match)
+    ]
+    return sorted({(text.count("\n", 0, position) + 1, rule) for position, rule in found})
+
+
 REDACTION_MARK = "«redacted:"
 # Credentials with an issuer's recognisable shape. Only these are hidden when an agent reads
 # code (:func:`redact_issued`): the other rules (``credential_assignment``, ``url_credentials``,
@@ -306,7 +334,7 @@ def redact(text: str) -> tuple[str, int, list[str]]:
 
     def assignment(match: re.Match[str]) -> str:
         value = match.group(2)
-        if "«redacted:" in value or _PLACEHOLDER.match(value):
+        if "«redacted:" in value or _PLACEHOLDER.match(value) or _is_expression(match):
             return match.group(0)
         note("credential_assignment")
         return f"{match.group(1)}«redacted:credential_assignment»"

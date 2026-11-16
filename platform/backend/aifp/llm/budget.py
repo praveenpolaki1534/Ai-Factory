@@ -48,7 +48,11 @@ from aifp.llm.types import BudgetDenied
 from aifp.projects.service import load_access, require
 
 DEFAULT_PROJECT_LIMIT_USD = Decimal(25)
-DEFAULT_TASK_LIMIT_TOKENS = 400_000
+# Tokens one task may use across its attempts; retries get ``max_retry_budget_pct`` (30%) of it.
+# Every turn sends the context again, so one attempt uses 90k-130k tokens and a retry about the
+# same: with the earlier 400k (a 120k retry share) no task could finish a second attempt, and
+# real runs blocked on ``retry_budget_exhausted``. 1.5M leaves room for three retries.
+DEFAULT_TASK_LIMIT_TOKENS = 1_500_000
 RESERVATION_TTL = timedelta(minutes=15)
 BATCH_RESERVATION_TTL = timedelta(hours=24)
 WARN_LEVELS = (80, 90, 100)

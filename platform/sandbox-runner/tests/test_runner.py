@@ -205,7 +205,7 @@ def test_container_arguments_are_hardened() -> None:
     ):
         assert flag in args, flag
     assert args[args.index("--user") + 1] == "10001:10001"
-    assert args[args.index("--tmpfs") + 1] == "/tmp:rw,nosuid,nodev,size=1g"
+    assert args[args.index("--tmpfs") + 1] == "/tmp:rw,exec,nosuid,nodev,size=1g"
     mount = args[args.index("--mount") + 1]
     assert mount == f"type=bind,src=/srv/workspaces/{ORG}/{PROJECT}/worktrees/_run-1,dst=/workspace"
     assert "--privileged" not in args
@@ -232,6 +232,28 @@ def test_container_arguments_are_hardened() -> None:
         container_args(CreateSandbox.model_validate(spec(image="evil")), settings(), expires_at=1)
 
 
+def test_dependency_directories_live_in_the_sandbox_memory() -> None:
+    node = CreateSandbox.model_validate(
+        spec(image="node22", dependency_dirs=["frontend/node_modules", "./node_modules"])
+    )
+    args = container_args(node, settings(), expires_at=1)
+    tmpfs = [args[i + 1] for i, a in enumerate(args) if a == "--tmpfs"]
+    assert tmpfs == [
+        "/tmp:rw,exec,nosuid,nodev,size=1g",
+        "/workspace/frontend/node_modules:rw,exec,nosuid,nodev,uid=10001,gid=10001,mode=0755,"
+        "size=2048m",
+        "/workspace/node_modules:rw,exec,nosuid,nodev,uid=10001,gid=10001,mode=0755,size=2048m",
+    ]
+    # After the workspace mount, so they cover it.
+    assert args.index("--mount") < args.index(tmpfs[1])
+    # A read-only workspace cannot take the mount points.
+    readonly = CreateSandbox.model_validate(spec(mount_mode="ro", dependency_dirs=["node_modules"]))
+    assert sum(a == "--tmpfs" for a in container_args(readonly, settings(), expires_at=1)) == 1
+    for bad in (["src"], ["../node_modules"], ["/node_modules"], ["a/b/.env"]):
+        with pytest.raises(ValidationError):
+            CreateSandbox.model_validate(spec(dependency_dirs=bad))
+
+
 def test_paths_and_env_are_validated() -> None:
     for bad in ("../other", "/etc", "a/../../b", "a\\b", "", "a/$(x)"):
         with pytest.raises(ValidationError):
@@ -245,14 +267,39 @@ def test_paths_and_env_are_validated() -> None:
         "APP_MODE": "test",
         "AWS_SECRET_ACCESS_KEY": "x",
         "bad key": "y",
+        "VITE_API_URL": "http://p.preview.localhost:8201",  # a preview frontend's backend
+        "VITE_SECRET": "z",
     }
     assert filter_env(env, settings()) == (
-        {"APP_MODE": "test", "PYTHONPATH": "/workspace"},
-        ["AWS_SECRET_ACCESS_KEY", "bad key"],
+        {
+            "APP_MODE": "test",
+            "PYTHONPATH": "/workspace",
+            "VITE_API_URL": "http://p.preview.localhost:8201",
+        },
+        ["AWS_SECRET_ACCESS_KEY", "VITE_SECRET", "bad key"],
     )
 
 
 # --- the API ------------------------------------------------------------------------------------
+
+
+async def test_a_sandbox_starts_without_dependency_dirs_its_mount_refuses() -> None:
+    class RefusesTmpfs(FakeEngine):
+        async def run(self, args: list[str]) -> None:
+            if any(a.startswith("/workspace/frontend/node_modules:") for a in args):
+                raise EngineError("docker run failed", "error mounting tmpfs: no such file")
+            await super().run(args)
+
+    engine = RefusesTmpfs()
+    runner = Runner(engine)
+    body = spec(image="node22", dependency_dirs=["frontend/node_modules"])
+    created = await runner.call("POST", "/v1/sandboxes", body)
+    assert created.status_code == 201, created.text
+    assert created.json()["status"] == "ready"
+    [args] = engine.created.values()
+    assert sum(a == "--tmpfs" for a in args) == 1  # only /tmp: started without the mount
+    # Idempotent on the id with the original request.
+    assert (await runner.call("POST", "/v1/sandboxes", body)).status_code == 200
 
 
 async def test_sandbox_exec_and_service_lifecycle() -> None:

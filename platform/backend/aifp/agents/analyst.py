@@ -51,6 +51,7 @@ from aifp.llm.types import (
     LLMRequest,
     NoRouteAvailable,
     OutputSchema,
+    QuotaExhausted,
     Refused,
 )
 from aifp.requirements import service, unify
@@ -71,6 +72,7 @@ FINAL_ERRORS: tuple[type[LLMError], ...] = (
     NoRouteAvailable,
     BudgetDenied,
     AuthError,
+    QuotaExhausted,
     Refused,
     InvalidRequest,
 )

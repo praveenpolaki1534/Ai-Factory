@@ -37,6 +37,9 @@ DEFAULT_ENV_KEYS = (
     "PYTHONPATH",
     "PYTHONUNBUFFERED",
     "TZ",
+    # A preview's frontend learns its backend's address here: the preview's own origin, where
+    # the gateway serves the backend at /api. A public URL, never a secret.
+    "VITE_API_URL",
 )
 
 
@@ -64,6 +67,8 @@ class Settings(BaseSettings):
     sandbox_max_per_host: int = 12
     sandbox_max_ttl_s: int = 4 * 3600
     sandbox_max_execs: int = 4  # concurrent execs per sandbox (08 §C6)
+    # The size cap of each dependency directory a sandbox keeps in memory (`dependency_dirs`).
+    dependency_tmpfs_mb: int = 2048
     sandbox_apparmor: str | None = None  # e.g. "docker-default" on Ubuntu hosts with runc
     # Egress (08 §C8, 09 SC-32): the internal network the allowlisting proxy listens on, and the
     # proxy URLs sandboxes get for one exec. Without a network, execs cannot ask for egress.

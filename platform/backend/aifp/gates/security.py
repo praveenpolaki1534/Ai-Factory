@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from aifp.exports import rules
+from aifp.security.injection_scan import credential_lines
 
 MAX_FILES = 5000
 MAX_BLOCKERS = 50
@@ -61,13 +62,17 @@ def scan_files(files: Mapping[str, bytes]) -> list[dict[str, Any]]:
         if verdict == "secret_file":
             hits = ("registry_credentials",)
         if hits:
+            # Where each rule fired, so the fix does not have to guess (the value is never shown).
+            lines = credential_lines(files[path].decode("utf-8", "replace"))[:20]
+            where = ", ".join(f"line {line}: {rule}" for line, rule in lines)
             blockers.append(
                 {
                     "id": f"secret-{len(blockers) + 1}",
                     "severity": "error",
                     "source": "secret_scan",
                     "file": path,
-                    "summary": f"{path} contains a credential ({', '.join(hits)})",
+                    "line": lines[0][0] if lines else None,
+                    "summary": f"{path} contains a credential ({where or ', '.join(hits)})",
                     "rules": list(hits),
                 }
             )

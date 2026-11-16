@@ -11,6 +11,7 @@ from typing import Any
 
 from aifp.agents.runtime import Outcome
 from aifp.core.db import tenant_transaction
+from aifp.llm.types import LLMRequest, QuotaExhausted
 from aifp.orchestrator import service
 from aifp.orchestrator.plan import validate
 from aifp.orchestrator.tasktime import ATTEMPT_WALL_CLOCK_S
@@ -117,6 +118,40 @@ async def test_the_run_pauses_at_its_call_limit_until_the_limit_is_raised(world:
     assert (await w.task("api")).status == "completed"
     run = (await owner(w).get(f"{base(w)}/runs/{w.run_id}")).json()
     assert (run["status"], run["llm_calls"]) == ("completed", 4)
+
+
+async def test_a_provider_account_with_no_usage_left_pauses_the_run(world: World) -> None:  # noqa: F811
+    w = world
+    await plan(w, task("api", owned_paths=["app/api.py"]))
+
+    def spent(_request: LLMRequest) -> Any:
+        msg = "You have reached your specified API usage limits. You will regain access soon."
+        raise QuotaExhausted(msg, http_status=400)
+
+    w.provider.turns = [spent] * 4  # every model of the fallback chain is on the spent account
+    assert await w.execute("api") is Outcome.PROVIDER_QUOTA
+    status, error_class, message = await execution(w)
+    assert (status, error_class) == ("cancelled", "cancelled")
+    assert "usage limits" in message
+    api = await w.task("api")
+    assert (api.status, api.attempt_count) == ("ready", 0)  # given back, not counted
+    run = (await owner(w).get(f"{base(w)}/runs/{w.run_id}")).json()
+    assert (run["status"], run["paused_reason"]) == ("paused", "provider_quota")
+    assert "usage limits" in run["summary"]["paused_limit"]["message"]
+
+    await w.tick()
+    assert (await w.task("api")).status == "ready"  # a paused run dispatches nothing
+    # Once the account's owner raised the limit, a resume carries on.
+    resumed = await owner(w).post(f"{base(w)}/runs/{w.run_id}/resume")
+    assert resumed.status_code == 202, resumed.text
+    await w.tick()
+    w.provider.turns = [
+        [("fs.write_new", {"path": "app/api.py", "content": API})],
+        [report("The API module.", ["app/api.py"])],
+    ]
+    assert await w.execute("api") is Outcome.REPORTED
+    await w.tick()
+    assert (await w.task("api")).status == "completed"
 
 
 # --- the task's total time across attempts (08 §A9) -------------------------------------------

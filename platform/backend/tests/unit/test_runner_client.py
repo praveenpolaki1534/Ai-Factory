@@ -170,6 +170,36 @@ async def test_exec_services_and_release(tmp_path: Path) -> None:
     await sandbox.aclose()
 
 
+async def test_node_sandboxes_keep_their_packages_in_memory(tmp_path: Path) -> None:
+    runner = FakeRunner()
+    sandbox = client(runner, tmp_path)
+    workdir = tmp_path / ORG / PROJECT / "worktrees" / "_run-1"
+    (workdir / "frontend").mkdir(parents=True)
+    (workdir / "package.json").write_text("{}", encoding="utf-8")
+    (workdir / "frontend" / "package.json").write_text("{}", encoding="utf-8")
+    (workdir / "web").mkdir()  # no package.json: not a Node project
+
+    def opened() -> list[dict[str, Any]]:
+        return [c[2] for c in runner.calls if c[:2] == ("POST", "/v1/sandboxes")]
+
+    # Without egress nothing is installed, so what is in the workspace must stay visible.
+    await sandbox.exec(workdir, ["npm", "test"], image="node22")
+    assert "dependency_dirs" not in opened()[-1]
+    assert not (workdir / "frontend" / "node_modules").exists()
+    await sandbox.release(workdir)
+
+    sandbox.egress = True
+    await sandbox.exec(workdir, ["npm", "test"], image="node22")
+    assert opened()[-1]["dependency_dirs"] == ["node_modules", "frontend/node_modules"]
+    # The mount points exist before the sandbox starts (Docker Desktop could not create them).
+    assert (workdir / "node_modules").is_dir()
+    assert (workdir / "frontend" / "node_modules").is_dir()
+    assert not (workdir / "web" / "node_modules").exists()
+    await sandbox.exec(workdir, ["pytest"])  # the Python image installs elsewhere
+    assert "dependency_dirs" not in opened()[-1]
+    await sandbox.aclose()
+
+
 async def test_unavailable_runner_and_bad_paths(tmp_path: Path) -> None:
     runner = FakeRunner()
     sandbox = client(runner, tmp_path)
@@ -216,3 +246,43 @@ def test_runner_settings() -> None:
     made = create_sandbox_client("runner", settings)
     assert isinstance(made, RunnerSandbox)
     assert (made.key_id, made.secret, made.image) == ("worker", SECRET, "python312")
+
+
+async def test_a_sandbox_the_runner_lost_is_created_again(tmp_path: Path) -> None:
+    """After a runner restart its sandboxes are gone; the worker still knows their ids. The
+    first request that hits "no such sandbox" makes a new sandbox and goes through, once."""
+    runner = FakeRunner()
+    sandbox = client(runner, tmp_path)
+    work = tmp_path / ORG / PROJECT / "worktrees" / "_preview-x"
+    work.mkdir(parents=True)
+    first = await sandbox.start_service(work, "backend", ["serve"], port=8000)
+    assert first.ref is not None
+    lost = first.ref.split("/")[3]
+
+    forgotten = {lost}
+    original = runner.__call__
+
+    def restarted(request: httpx.Request) -> httpx.Response:
+        if any(f"/v1/sandboxes/{sid}/" in request.url.path for sid in forgotten):
+            runner.calls.append((request.method, request.url.path, None))
+            return httpx.Response(404, json={"code": "not_found", "detail": "no such sandbox"})
+        return original(request)
+
+    sandbox._http._transport = httpx.MockTransport(restarted)
+    again = await sandbox.start_service(work, "backend", ["serve"], port=8000)
+    assert again.ref is not None
+    fresh = again.ref.split("/")[3]
+    assert fresh != lost  # a new sandbox, made after the 404
+    created = [c for c in runner.calls if c[:2] == ("POST", "/v1/sandboxes")]
+    assert len(created) == 2
+    # The new sandbox is remembered: the next command goes straight to it.
+    url = await sandbox.database(work)
+    assert url is not None
+    assert url.startswith("postgresql://")
+    assert len([c for c in runner.calls if c[:2] == ("POST", "/v1/sandboxes")]) == 2
+
+    # Lost again later: the same recovery, one more new sandbox, and the command runs.
+    forgotten.add(fresh)
+    result = await sandbox.exec(work, ["true"])
+    assert result.status == "exited"
+    assert len([c for c in runner.calls if c[:2] == ("POST", "/v1/sandboxes")]) == 3

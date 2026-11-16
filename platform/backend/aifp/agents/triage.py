@@ -47,6 +47,7 @@ from aifp.llm.types import (
     LLMRequest,
     Message,
     OutputSchema,
+    QuotaExhausted,
     Role,
 )
 from aifp.orchestrator import approvals, budgets, guards, replan
@@ -383,6 +384,18 @@ async def run_triage(job: Job, ctx: JobContext) -> None:
             )
             if run is not None and replan.give_back(run, round_no):
                 await guards.pause(session, run)
+        return
+    except QuotaExhausted as exc:
+        # The provider account has no usage left: the round is given back and the run pauses.
+        async with (
+            ctx.app_sessions() as session,
+            tenant_transaction(session, user_id=None, org_id=org),
+        ):
+            run = await session.scalar(
+                select(ExecutionRun).where(ExecutionRun.id == run_id).with_for_update()
+            )
+            if run is not None and replan.give_back(run, round_no):
+                await guards.pause_for_quota(session, run, exc.message)
         return
     except LLMError as exc:
         transient = exc.retryable or (isinstance(exc, AllRoutesFailed) and not exc.unbuildable)

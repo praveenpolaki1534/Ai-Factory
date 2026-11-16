@@ -19,6 +19,7 @@ from aifp.llm.types import (
     InvalidRequest,
     LLMRequest,
     Message,
+    QuotaExhausted,
     Refused,
 )
 
@@ -173,6 +174,31 @@ async def test_auth_error_falls_back_and_opens_the_whole_provider() -> None:
     assert result.target.model_config_id == "b"
     assert len(rejecting.requests) == 1  # never retried
     assert h.breaker.allow("anthropic", "any-other-model") is False
+
+
+async def test_an_account_with_no_usage_left_falls_back_then_says_so() -> None:
+    class Spent(ScriptedProvider):
+        async def call(self, req: LLMRequest) -> Any:
+            self.requests.append(req)
+            msg = "You have reached your specified API usage limits"
+            raise QuotaExhausted(msg, http_status=400)
+
+    h = Harness()
+    spent = Spent([], provider_key_value="anthropic")
+    other = answers(key="openai_compat")
+    # Another provider's model still serves the call.
+    result = await h.caller.call(REQUEST, [target(spent), target(other, "b")])
+    assert result.target.model_config_id == "b"
+    assert len(spent.requests) == 1  # never retried
+    assert h.breaker.allow("anthropic", "sonnet-id")  # the provider answered: no breaker
+
+    # When every model is on a spent account, the caller learns it is the account, not a fault.
+    with pytest.raises(QuotaExhausted, match="usage limits"):
+        await h.caller.call(REQUEST, [target(spent), target(spent, "haiku")])
+    # A transient failure among them keeps it a retryable routing failure.
+    down = FaultInjectionProvider(answers(), always="provider_down")
+    with pytest.raises(AllRoutesFailed):
+        await h.caller.call(REQUEST, [target(spent), target(down, "b")])
 
 
 async def test_all_routes_failing_is_a_structured_error() -> None:

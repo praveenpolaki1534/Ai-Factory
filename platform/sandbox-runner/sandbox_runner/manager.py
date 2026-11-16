@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import secrets
 import time
 from dataclasses import dataclass, field
@@ -51,6 +52,7 @@ from sandbox_runner.spec import (
     sandbox_network,
 )
 
+log = logging.getLogger("sandbox_runner")
 STATE_DIR = "/tmp/.aifp"  # noqa: S108 - inside the sandbox's tmpfs
 KILL_GRACE_S = 10
 ExecStatus = Literal["running", "exited", "timed_out", "killed", "lost"]
@@ -166,7 +168,21 @@ class SandboxManager:
         try:
             if spec.network == "project":
                 await self.engine.ensure_network(network_name(spec.project_id))
-            await self.engine.run(args)
+            try:
+                await self.engine.run(args)
+            except EngineError as exc:
+                if not spec.dependency_dirs:
+                    raise
+                # The workspace mount could not take the in-memory dependency directories (Docker
+                # Desktop failed to create a mount point in a re-created worktree): start without
+                # them. Installs are slower there, but the sandbox works.
+                log.warning("sandbox %s: no dependency dirs (%s)", spec.sandbox_id, exc)
+                with contextlib.suppress(EngineError):
+                    await self.engine.remove(sandbox.name)
+                plain = spec.model_copy(update={"dependency_dirs": []})
+                await self.engine.run(
+                    container_args(plain, self.settings, expires_at=int(sandbox.expires_at))
+                )
         except EngineError:
             sandbox.status = "failed"
             with contextlib.suppress(EngineError):

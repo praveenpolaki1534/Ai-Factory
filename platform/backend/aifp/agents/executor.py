@@ -852,7 +852,7 @@ class TaskExecutor:
             await self._request_change(org, ctx, result)
         elif result.outcome is Outcome.BUDGET_DENIED and result.denied is not None:
             await self._budget_denied(org, ctx, result.denied)
-        elif result.outcome in {Outcome.CALL_LIMIT, Outcome.ROLE_LIMIT}:
+        elif result.outcome in {Outcome.CALL_LIMIT, Outcome.ROLE_LIMIT, Outcome.PROVIDER_QUOTA}:
             await self._run_limit(org, ctx, result)
         elif result.outcome in {Outcome.INFRA, Outcome.BUDGET_DENIED}:
             await self._outcome(
@@ -1026,8 +1026,9 @@ class TaskExecutor:
             )
 
     async def _run_limit(self, org: UUID, ctx: AttemptContext, result: AttemptResult) -> None:
-        """The run reached its model-call limit (07 §7.7) or the role its tokens (07 §7.2): the
-        run pauses and the attempt is given back; one transaction, run row first."""
+        """The run reached its model-call limit (07 §7.7), the role its tokens (07 §7.2), or the
+        provider account its usage: the run pauses and the attempt is given back; one
+        transaction, run row first."""
         message = result.error_message or result.outcome.value
         async with (
             self.sessions() as session,
@@ -1044,7 +1045,14 @@ class TaskExecutor:
             if task.status != "running":
                 log.info("executor.outcome_skipped", task_id=str(task.id), status=task.status)
                 return
-            await guards.on_attempt_limited(session, run, task, message, refusal=result.limited)
+            await guards.on_attempt_limited(
+                session,
+                run,
+                task,
+                message,
+                refusal=result.limited,
+                quota=result.outcome is Outcome.PROVIDER_QUOTA,
+            )
 
     async def _ask(self, org: UUID, ctx: AttemptContext, result: AttemptResult) -> None:
         """The task waits for a person (04 §9.4); the question and the wait commit together."""
@@ -1391,6 +1399,7 @@ class TaskExecutor:
             Outcome.BUDGET_DENIED: "budget_denied",
             Outcome.CALL_LIMIT: "cancelled",
             Outcome.ROLE_LIMIT: "cancelled",
+            Outcome.PROVIDER_QUOTA: "cancelled",
             Outcome.CONTEXT_FULL: "interrupted",
             Outcome.CANCELLED: "cancelled",
         }[result.outcome]

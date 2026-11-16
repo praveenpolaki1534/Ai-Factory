@@ -341,15 +341,20 @@ class WorkspaceService:
             await asyncio.to_thread(shutil.rmtree, path, True)
         await self.git(repo, "worktree", "prune", check=False)
 
-    def preview_worktree(self, org_id: UUID, project_id: UUID) -> Path:
-        return self.worktrees_dir(org_id, project_id) / "_preview"
+    def preview_worktree(self, org_id: UUID, project_id: UUID, preview: str) -> Path:
+        """One directory per preview session (``preview`` is its public id). A stopping preview
+        and the next one never share a directory, so the old one's cleanup (its sandboxes, its
+        files) cannot reach the new one."""
+        return self.worktrees_dir(org_id, project_id) / f"_preview-{preview}"
 
-    async def checkout_preview(self, org_id: UUID, project_id: UUID, commit: str) -> Path:
-        """A detached worktree at ``commit`` for the project's preview (08 §D2). A preview runs
-        a commit, not a branch: nothing it writes can reach the history. An earlier preview
-        worktree is replaced."""
+    async def checkout_preview(
+        self, org_id: UUID, project_id: UUID, commit: str, preview: str
+    ) -> Path:
+        """A detached worktree at ``commit`` for a preview (08 §D2). A preview runs a commit,
+        not a branch: nothing it writes can reach the history. Checking the same preview out
+        again replaces its directory."""
         repo = await self.ensure_repo(org_id, project_id)
-        path = self.preview_worktree(org_id, project_id)
+        path = self.preview_worktree(org_id, project_id, preview)
         if await asyncio.to_thread(path.exists):
             await self.remove_worktree(org_id, project_id, path)
         await self.git(repo, "worktree", "prune", check=False)

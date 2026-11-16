@@ -16,7 +16,8 @@
      twice → ``output_truncated``; a refusal after fallbacks → ``provider_refusal``;
    - a budget denial → ``budget_denied``, with the refusal kept for the orchestrator (07 §7.6);
      the run's model-call limit → ``call_limit`` (07 §7.7, not counted); the role's tokens for the
-     run → ``role_token_limit`` (07 §7.2, not counted); other provider failures → ``infra`` (not
+     run → ``role_token_limit`` (07 §7.2, not counted); a provider account with no usage left →
+     ``provider_quota`` (the run pauses, not counted); other provider failures → ``infra`` (not
      counted);
    - the loop guards (:mod:`aifp.agents.guards`, 07 §7.7): a third identical call on an unchanged
      workspace → ``repetition``; eight turns without progress → ``no_progress``; the same failing
@@ -67,6 +68,7 @@ from aifp.llm.types import (
     LLMError,
     LLMRequest,
     Message,
+    QuotaExhausted,
     Refused,
     Role,
     RoleTokenLimitReached,
@@ -119,6 +121,7 @@ class Outcome(StrEnum):
     BUDGET_DENIED = "budget_denied"
     CALL_LIMIT = "call_limit"  # the run's model-call limit (07 §7.7)
     ROLE_LIMIT = "role_token_limit"  # the role's tokens for the run (07 §7.2)
+    PROVIDER_QUOTA = "provider_quota"  # the provider account has no usage left: the run pauses
     CONTEXT_FULL = "context_full"  # the history outgrew the budget: continue from a checkpoint
     CANCELLED = "cancelled"
 
@@ -502,6 +505,8 @@ class AgentRuntime:
             except RoleTokenLimitReached as exc:  # the same, at the role's tokens
                 result.limited = exc
                 return finish(Outcome.ROLE_LIMIT, "cancelled", f"role_token_limit: {exc.message}")
+            except QuotaExhausted as exc:  # stored as a cancellation: the run pauses
+                return finish(Outcome.PROVIDER_QUOTA, "cancelled", exc.message)
             except Refused as exc:
                 return finish(Outcome.FAILED, "provider_refusal", exc.message)
             except ContextTooLarge as exc:  # an estimate was wrong (07 §5.6): shrink once

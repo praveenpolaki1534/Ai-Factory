@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sandbox_runner.settings import SandboxRuntime, Settings
 
 SANDBOX_USER = "10001:10001"
+DEPENDENCY_DIR_NAMES = frozenset({"node_modules"})
 _REL_PART = re.compile(r"^[A-Za-z0-9._-]+$")
 _ENV_KEY = re.compile(r"^[A-Z_][A-Z0-9_]{0,63}$")
 _SERVICE_NAME = re.compile(r"^[a-z][a-z0-9-]{0,30}$")
@@ -61,11 +62,24 @@ class CreateSandbox(_Model):
     limits: Limits = Field(default_factory=Limits)
     network: Literal["none", "project"] = "none"
     ttl_s: int = Field(default=3600, ge=60, le=86_400)
+    # Workspace directories of installed packages (only `node_modules`) that live in the
+    # sandbox's memory instead of the workspace mount. Packages are read file by file, and on a
+    # bind mount through a VM (Docker Desktop) that is an order of magnitude slower. What is in
+    # them is gone with the sandbox; the caller installs into them first.
+    dependency_dirs: list[str] = Field(default_factory=list, max_length=8)
 
     @field_validator("workspace_path")
     @classmethod
     def _workspace(cls, value: str) -> str:
         return relative_path(value, allow_dot=False)
+
+    @field_validator("dependency_dirs")
+    @classmethod
+    def _dependency_dirs(cls, value: list[str]) -> list[str]:
+        dirs = [relative_path(v, allow_dot=False) for v in value]
+        if any(d.rsplit("/", 1)[-1] not in DEPENDENCY_DIR_NAMES for d in dirs):
+            raise ValueError("dependency directories are named node_modules")
+        return list(dict.fromkeys(dirs))
 
 
 EgressProfile = Literal["npm", "pypi", "composer", "nuget", "maven", "git-import"]
@@ -244,9 +258,21 @@ def container_args(spec: CreateSandbox, settings: Settings, *, expires_at: int) 
         SANDBOX_USER,
         "--read-only",
         "--tmpfs",
-        "/tmp:rw,nosuid,nodev,size=1g",  # noqa: S108 - the sandbox's own tmpfs
+        # `exec`: Docker mounts a tmpfs noexec by default, and installed packages live under
+        # HOME here; a compiled module (pydantic_core, bcrypt) cannot be loaded from a noexec mount.
+        "/tmp:rw,exec,nosuid,nodev,size=1g",  # noqa: S108 - the sandbox's own tmpfs
         "--mount",
         _mount(spec, settings),
+    ]
+    if spec.mount_mode == "rw":  # a read-only workspace cannot take the mount points
+        uid, gid = SANDBOX_USER.split(":")
+        for directory in spec.dependency_dirs:
+            args += [
+                "--tmpfs",
+                f"/workspace/{directory}:rw,exec,nosuid,nodev,uid={uid},gid={gid},mode=0755,"
+                f"size={settings.dependency_tmpfs_mb}m",
+            ]
+    args += [
         "--env",
         "HOME=/tmp/home",
         "--env",

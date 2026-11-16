@@ -36,6 +36,18 @@ MODELS = ("claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fa
 PROMPT = "Create a FastAPI service with /health and an in-memory /items CRUD, with tests."
 
 
+# The delivery stages a build plan gets when the planner leaves them out (V11), in order.
+STAGE_KEYS = [
+    "requirements-analysis",
+    "architecture-design",
+    "database-design",
+    "api-integration",
+    "security-review",
+    "deployment-setup",
+    "project-docs",
+]
+
+
 def graph(*, cycle: bool = False) -> dict[str, Any]:
     tasks = [
         {"key": "scaffold", "role": "integrator", "task_type": "scaffold", "title": "Scaffold",
@@ -171,10 +183,12 @@ async def test_plan_run_then_execute_builds_from_the_plan(world: World) -> None:
     await w.plan_job(run_id)
     planned = await w.run(run_id)
     assert planned.plan_version == 1
+    # The planner's tasks, then the delivery stages it left out (V11).
     assert [t["key"] for t in (planned.plan or {})["tasks"]] == [
         "scaffold",
         "items-api",
         "items-tests",
+        *STAGE_KEYS,
     ]
     # The planner saw the orchestrator playbook, the request and the structured-output schema.
     request = w.provider.requests[0]
@@ -192,10 +206,10 @@ async def test_plan_run_then_execute_builds_from_the_plan(world: World) -> None:
     assert final["gates"] == ["compile", "unit_tests", "backend_start"]  # inherited (08 §B8)
     await w.tick(build_id)
     tasks = (await w.user.get(f"{w.base}/tasks", params={"run_id": str(build_id)})).json()["items"]
+    # Requirements come first; the scaffold waits for the architecture and database design.
     assert {t["key"]: t["status"] for t in tasks} == {
-        "scaffold": "running",
-        "items-api": "pending",
-        "items-tests": "pending",
+        "requirements-analysis": "running",
+        **dict.fromkeys(["scaffold", "items-api", "items-tests", *STAGE_KEYS[1:]], "pending"),
     }
 
 
@@ -218,7 +232,7 @@ async def test_rejected_graph_is_repaired_with_validator_feedback(world: World) 
     assert [r[0] for r in revisions] == [1, 2]
     await w.tick(run_id)
     tasks = (await w.user.get(f"{w.base}/tasks", params={"status": "running"})).json()["items"]
-    assert [t["key"] for t in tasks] == ["scaffold"]
+    assert [t["key"] for t in tasks] == ["requirements-analysis"]
 
 
 async def test_three_rejections_fail_the_run(world: World) -> None:
@@ -350,7 +364,22 @@ async def test_execute_options_and_a_run_budget(world: World) -> None:
     assert await w.owner_sql("SELECT count(*) FROM approvals") == [(0,)]
     await w.tick(run_id)
     tasks = (await w.user.get(f"{w.base}/tasks", params={"run_id": str(run_id)})).json()["items"]
-    assert sorted(t["status"] for t in tasks) == ["ready", "running"]  # one at a time
+    running = [t["key"] for t in tasks if t["status"] == "running"]
+    assert running == ["requirements-analysis"]  # the design comes before the two modules
+    # Once the design is done, the two independent modules are ready, and the run's limit
+    # (max_parallel_tasks = 1) starts only one of them.
+    await owner_sql(
+        w.owner_url,
+        # A completed writing task has a merged commit (any id does here).
+        "UPDATE execution_tasks SET status = 'completed', merged_commit = repeat('a', 40) "
+        "WHERE run_id = :r AND task_key IN "
+        "('requirements-analysis', 'architecture-design', 'database-design')",
+        {"r": run_id},
+    )
+    await w.tick(run_id)
+    tasks = (await w.user.get(f"{w.base}/tasks", params={"run_id": str(run_id)})).json()["items"]
+    modules = sorted(t["status"] for t in tasks if t["key"] in {"orders", "products"})
+    assert modules == ["ready", "running"]  # one at a time
     spent = (await w.user.get(f"{w.base}/runs")).json()["items"][0]["budget"]
     assert (spent["limit_usd"], spent["inherits_from"]) == ("2.000000", "run")
     assert float(spent["spent_usd"]) > 0  # the planner's call was settled against it

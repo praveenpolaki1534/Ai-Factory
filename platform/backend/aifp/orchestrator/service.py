@@ -537,6 +537,10 @@ async def retry_task(
     """Manual retry (13 §2.11): reopen a failed/blocked task with one extra attempt, and time for
     at least one attempt (45 minutes) beyond what it used when its total is short (08 §A9).
 
+    The 07 §7.5 retry share (30% of the task's tokens) bounds automatic retries; a person who
+    retries chose to spend more, so the task's retries may then use its whole limit. The task's
+    limit and the project budget still bound it, so a task out of tokens stays blocked.
+
     Dependents blocked because of it (transitively) go back to ``pending`` so the next tick
     re-evaluates them. The run must not be terminal.
     """
@@ -556,6 +560,13 @@ async def retry_task(
             raise conflict("This task has no attempts left", ProblemCode.INVALID_STATE_TRANSITION)
         task.max_attempts = task.attempt_count + 1
     await tasktime.grant(session, task, tasktime.ATTEMPT_WALL_CLOCK_S)
+    await session.execute(
+        text(
+            "UPDATE budgets SET max_retry_budget_pct = 100 "
+            "WHERE scope_type = 'task' AND scope_id = :task"
+        ),
+        {"task": task.id},
+    )
     old = task.status
     task.status = T.READY.value
     task.blocked_reason = None

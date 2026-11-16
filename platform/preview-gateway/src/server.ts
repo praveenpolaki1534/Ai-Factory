@@ -3,8 +3,9 @@
  *
  * A preview is reached on its own host, `<preview id>[--<service>].<preview domain>`:
  *
- * 1. `GET /__aifp/auth?t=<token>` exchanges a signed, single-use token for the `aifp_pv` cookie
- *    on that host and redirects to `/`, so the token leaves the URL.
+ * 1. `GET /__aifp/auth?t=<token>[&next=<path>]` exchanges a signed, single-use token for the
+ *    `aifp_pv` cookie on that host and redirects to `/` (or to `next`, a path on the same host,
+ *    e.g. a backend's API docs), so the token leaves the URL.
  * 2. Every other request needs that cookie. The gateway looks the preview's route up, sends the
  *    request to the service behind it, and passes the answer back.
  *
@@ -144,6 +145,22 @@ function targetOf(hostHeader: string | undefined, domain: string): Target | null
       : null;
   const match = name === null ? null : HOST_LABEL.exec(name);
   return match?.[1] ? { previewId: match[1], service: match[2] ?? null } : null;
+}
+
+/**
+ * Where the exchange redirects: `next` when it is a plain path on this host (`/docs`, `/a?b=c`),
+ * else `/`. A scheme, `//host`, a backslash or a control character could leave the preview's
+ * host, so they are refused.
+ */
+export function landingPath(next: string | null): string {
+  if (next === null || next.length > 512 || !next.startsWith("/") || next.startsWith("//")) {
+    return "/";
+  }
+  for (const char of next) {
+    const code = char.charCodeAt(0);
+    if (char === "\\" || code < 0x20 || code === 0x7f) return "/";
+  }
+  return next;
 }
 
 function cookieOf(header: string | undefined, name: string): string | null {
@@ -310,7 +327,7 @@ class Gateway {
       `${COOKIE}=${id}; Path=/; Max-Age=${String(SESSION_TTL_S)}; HttpOnly; Secure; ` +
       "SameSite=None; Partitioned";
     res.writeHead(302, {
-      Location: "/",
+      Location: landingPath(url.searchParams.get("next")),
       "Set-Cookie": cookie,
       "Cache-Control": "no-store",
       "Referrer-Policy": "no-referrer",

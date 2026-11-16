@@ -238,6 +238,20 @@ def _merged(gate: str, parts: list[GateOutcome]) -> GateOutcome:
     )
 
 
+_JS_TEST_SUFFIXES = (".test.ts", ".test.tsx", ".test.js", ".test.jsx", ".spec.ts", ".spec.tsx")
+
+
+def _has_js_tests(root: Path) -> bool:
+    """Whether a frontend has any Vitest test file, outside installed and built files."""
+    for directory, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in {"node_modules", "dist", ".git"}]
+        if any(name.endswith(_JS_TEST_SUFFIXES) for name in files):
+            return True
+        if directory.count(os.sep) - str(root).count(os.sep) > 8:
+            dirs[:] = []
+    return False
+
+
 def _tail_blocker(gate: str, output: str) -> dict[str, Any]:
     lines = [line for line in output.strip().splitlines() if line.strip()]
     return {
@@ -278,6 +292,20 @@ class GateRunner:
         outcomes: list[GateOutcome] = []
         adapter = await asyncio.to_thread(detect, workdir)
         front = await asyncio.to_thread(frontend, workdir)
+        # Every gate run gets a new sandbox, and what an earlier one installed is gone with it.
+        # A gate that imports or starts the project needs its dependencies first, whether or
+        # not the plan listed `install` for this task (a Node `compile` needs node_modules too).
+        needs_install = set(NEEDS_COMPILE)
+        adapters = [adapter, front.adapter if front is not None else None]
+        if any(a is not None and a.image.startswith("node") for a in adapters):
+            needs_install.add("compile")
+        if (
+            "install" not in wanted
+            and needs_install.intersection(wanted)
+            and self.sandboxes is not None
+            and self.sandboxes.client.egress
+        ):
+            wanted.insert(0, "install")
         ref: SandboxRef | None = None
         if self.sandboxes is not None and (adapter is not None or front is not None):
             ref = await self.sandboxes.open(
@@ -391,9 +419,18 @@ class GateRunner:
                 return await self._tests(ref, front.adapter, scope, gate, {}, stack=front)
             return GateOutcome(gate, "not_run", reason="the project has no backend")
         if gate == "unit_tests":
-            return await self._tests(
-                ref, adapter, scope, "unit_tests", await self._database_env(ref, adapter)
-            )
+            parts = [
+                await self._tests(
+                    ref, adapter, scope, "unit_tests", await self._database_env(ref, adapter)
+                )
+            ]
+            # A full-stack project's frontend tests are unit tests too; a frontend without test
+            # files is not a failure of this gate (vitest exits non-zero when it finds none).
+            if front is not None and await asyncio.to_thread(
+                _has_js_tests, front.path(ref.workdir)
+            ):
+                parts.append(await self._tests(ref, front.adapter, scope, gate, {}, stack=front))
+            return _merged(gate, parts)
         if gate == "api_tests":
             return await self._api_tests(ref, adapter, scope)
         if gate == "integration_tests":

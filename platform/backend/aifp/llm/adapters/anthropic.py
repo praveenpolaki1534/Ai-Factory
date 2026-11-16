@@ -27,7 +27,7 @@ retries (06 §3.3). SDK exceptions map to the :mod:`aifp.llm.types` errors most-
 from __future__ import annotations
 
 import time
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, NoReturn
 
 import anthropic
@@ -56,6 +56,7 @@ from aifp.llm.types import (
     NotFound,
     Overloaded,
     ProviderUnavailable,
+    QuotaExhausted,
     RateLimited,
     Role,
     StopReason,
@@ -73,6 +74,9 @@ STREAM_ABOVE_MAX_TOKENS = 16_000
 DEFAULT_TIMEOUT_S = 600.0
 REQUIRED_TOOL_INSTRUCTION = "Respond by calling one of the provided tools."
 _MAX_DETAIL = 300
+# How the API words an account with no usage left ("You have reached your specified API usage
+# limits ...", "Your credit balance is too low to access the Anthropic API ...").
+_QUOTA_MARKERS = ("usage limit", "credit balance")
 _EFFORTS = ("low", "medium", "high", "xhigh", "max")
 _SERVED_TYPES = {"message", "fallback_message"}
 
@@ -185,6 +189,10 @@ def map_error(exc: anthropic.AnthropicError, *, model: str) -> LLMError:
         # invalid_request_error, and 06 §4.1 routes it to ContextTooLarge (07 §5.6 shrinks once).
         if "prompt is too long" in detail.lower():
             return ContextTooLarge(detail, **context)
+        # The account's spend limit or credit balance is reported the same way; it is not a bad
+        # request, and no retry helps until the account's owner acts.
+        if any(marker in detail.lower() for marker in _QUOTA_MARKERS):
+            return QuotaExhausted(detail, **context)
         return InvalidRequest(detail, **context)
     if isinstance(exc, anthropic.UnprocessableEntityError):
         return InvalidRequest(detail, **context)
@@ -380,12 +388,22 @@ class AnthropicProvider:
         if req.tools:
             if not caps.tools:
                 invalid.fail("tools are not supported")
+            strict = _strict_tools(req.tools) if caps.strict_tools else frozenset()
             params["tools"] = [
                 {
                     "name": to_safe[tool.name],
                     "description": tool.description,
-                    "input_schema": tool.input_schema,
-                    **({"strict": True} if tool.strict and caps.strict_tools else {}),
+                    # Strict schemas reject limits such as minimum/maximum/maxLength (400).
+                    # The SDK moves them into the description; the ToolGateway still
+                    # validates the input against the full schema.
+                    **(
+                        {
+                            "input_schema": anthropic.transform_schema(tool.input_schema),
+                            "strict": True,
+                        }
+                        if tool.name in strict
+                        else {"input_schema": tool.input_schema}
+                    ),
                 }
                 for tool in sorted(req.tools, key=lambda t: t.name)
             ]
@@ -480,6 +498,59 @@ class _Validator:
 
     def fail(self, reason: str) -> NoReturn:
         raise InvalidRequest(f"{self._model}: {reason}", provider=ANTHROPIC, model=self._model)
+
+
+# Per-request caps of strict tool use: the API answers 400 above them ("too many optional
+# parameters", limit 24, was seen on a role with 38). Tools that do not fit are sent without
+# ``strict``; the ToolGateway validates every call against the full schema either way.
+_MAX_STRICT_TOOLS = 20
+_MAX_STRICT_OPTIONAL = 24
+_MAX_STRICT_UNIONS = 16
+
+
+def _schema_cost(node: Any) -> tuple[int, int]:
+    """(optional properties, union-typed properties) in a JSON schema, nested objects included."""
+    optional = unions = 0
+    if isinstance(node, dict):
+        properties = node.get("properties")
+        if isinstance(properties, dict):
+            required = set(node.get("required") or ())
+            for name, prop in properties.items():
+                optional += name not in required
+                unions += isinstance(prop, dict) and (
+                    "anyOf" in prop or isinstance(prop.get("type"), list)
+                )
+        children: Any = node.values()
+    elif isinstance(node, list):
+        children = node
+    else:
+        return 0, 0
+    for child in children:
+        more_optional, more_unions = _schema_cost(child)
+        optional += more_optional
+        unions += more_unions
+    return optional, unions
+
+
+def _strict_tools(tools: Sequence[Any]) -> frozenset[str]:
+    """Names of the tools sent with ``strict``: cheapest schemas first (then by name, so the
+    choice is stable for prompt caching), while the request stays under the API's caps."""
+    chosen: set[str] = set()
+    optional = unions = 0
+    costed = sorted(
+        ((*_schema_cost(t.input_schema), t.name) for t in tools if t.strict),
+        key=lambda c: (c[0], c[2]),
+    )
+    for tool_optional, tool_unions, name in costed:
+        if (
+            len(chosen) < _MAX_STRICT_TOOLS
+            and optional + tool_optional <= _MAX_STRICT_OPTIONAL
+            and unions + tool_unions <= _MAX_STRICT_UNIONS
+        ):
+            chosen.add(name)
+            optional += tool_optional
+            unions += tool_unions
+    return frozenset(chosen)
 
 
 def _tool_names(req: LLMRequest, invalid: _Validator) -> tuple[dict[str, str], dict[str, str]]:

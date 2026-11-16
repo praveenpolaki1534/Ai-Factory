@@ -28,6 +28,7 @@ from aifp.llm.types import (
     OutputSchema,
     Overloaded,
     ProviderUnavailable,
+    QuotaExhausted,
     RateLimited,
     Role,
     StopReason,
@@ -375,6 +376,19 @@ def api_error(status: int, kind: str, message_text: str = "nope") -> dict[str, A
         (404, "not_found_error", "no such model", NotFound),
         (400, "invalid_request_error", "prompt is too long: 1200000 tokens", ContextTooLarge),
         (400, "invalid_request_error", "tool_choice any is not supported", InvalidRequest),
+        (
+            400,
+            "invalid_request_error",
+            "You have reached your specified API usage limits. You will regain access on "
+            "2026-12-01 at 00:00 UTC.",
+            QuotaExhausted,
+        ),
+        (
+            400,
+            "invalid_request_error",
+            "Your credit balance is too low to access the Anthropic API.",
+            QuotaExhausted,
+        ),
         (413, "request_too_large", "too big", ContextTooLarge),
     ],
 )

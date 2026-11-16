@@ -176,9 +176,10 @@ async def test_retry_budget_and_innermost_policy(
     task_row = (await rows(app_sessions, org, chain))[2]
     assert (task_row.scope_type, task_row.limit_tokens, task_row.policy) == (
         "task",
-        400_000,
+        budget.DEFAULT_TASK_LIMIT_TOKENS,
         "stop",
     )
+    assert budget.DEFAULT_TASK_LIMIT_TOKENS == 1_500_000  # the retry share below is 450k
 
     async def reserve(tokens: int, *, is_retry: bool, usd: str = "0.01") -> budget.Reservation:
         async with app_sessions() as s, tenant_transaction(s, user_id=None, org_id=org):
@@ -191,13 +192,13 @@ async def test_retry_budget_and_innermost_policy(
         await budget.settle(
             s, first, actual_usd=D("0.01"), actual_tokens=100_000, usage_source="provider"
         )
-    retry = await reserve(100_000, is_retry=True)  # 100k <= 30% of 400k
+    retry = await reserve(400_000, is_retry=True)  # 400k <= 30% of 1.5M
     async with app_sessions() as s, tenant_transaction(s, user_id=None, org_id=org):
         await budget.settle(
-            s, retry, actual_usd=D("0.01"), actual_tokens=100_000, usage_source="provider"
+            s, retry, actual_usd=D("0.01"), actual_tokens=400_000, usage_source="provider"
         )
     with pytest.raises(BudgetDenied) as denied:
-        await reserve(30_000, is_retry=True)  # 130k > 120k retry budget
+        await reserve(60_000, is_retry=True)  # 460k > 450k retry budget
     assert (denied.value.scope, denied.value.policy) == ("retry", "stop")
     await reserve(30_000, is_retry=False)  # a first attempt is still fine
 

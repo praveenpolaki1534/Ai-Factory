@@ -359,7 +359,9 @@ class PreviewManager:
             )
         assert isinstance(project, UUID)
         try:
-            workdir = await self.workspace.checkout_preview(org, project, preview.commit_sha)
+            workdir = await self.workspace.checkout_preview(
+                org, project, preview.commit_sha, preview.public_id
+            )
         except WorkspaceError as exc:
             log.warning("preview.checkout_failed", preview_id=str(preview_id), error=str(exc))
             await self._finish(
@@ -413,7 +415,7 @@ class PreviewManager:
                 text("SELECT project_id FROM preview_sessions WHERE id = :id"), {"id": preview_id}
             )
         assert isinstance(project, UUID)
-        workdir = self.workspace.preview_worktree(org, project)
+        workdir = self.workspace.preview_worktree(org, project, preview.public_id)
         ref = SandboxRef(preview.sandbox_id, org, project, None, None, workdir)
         backend = await asyncio.to_thread(adapters.detect, workdir)
         front = await asyncio.to_thread(adapters.frontend, workdir)
@@ -467,7 +469,7 @@ class PreviewManager:
             ).one_or_none()
         if row is None or row.status not in {"stopped", "expired"}:
             return  # restarted meanwhile, or gone with its project
-        workdir = self.workspace.preview_worktree(org, row.project_id)
+        workdir = self.workspace.preview_worktree(org, row.project_id, row.public_id)
         if row.sandbox_id is not None:
             ref = SandboxRef(row.sandbox_id, org, row.project_id, None, None, workdir)
             with contextlib.suppress(SandboxUnavailableError, RuntimeError):
@@ -477,15 +479,7 @@ class PreviewManager:
             await self.sandboxes.close(ref)
         self._running.pop(preview_id, None)
         self._databases.pop(preview_id, None)
-        # A newer preview of the project owns the worktree now: leave it alone.
         async with self.sessions() as s, tenant_transaction(s, user_id=None, org_id=org):
-            newer = await s.scalar(
-                text(
-                    "SELECT 1 FROM preview_sessions WHERE project_id = :p "
-                    "AND status IN ('starting','ready','error')"
-                ),
-                {"p": row.project_id},
-            )
             await s.execute(
                 text(
                     "UPDATE preview_sessions SET services = CAST(:services AS jsonb), "
@@ -498,7 +492,9 @@ class PreviewManager:
                     ),
                 },
             )
-        if newer is None:
+        # The directory is this preview's alone. While its start is still running (no sandbox
+        # recorded yet), the start's own ending removes it instead.
+        if row.sandbox_id is not None:
             with contextlib.suppress(WorkspaceError):
                 await self.workspace.remove_worktree(org, row.project_id, workdir)
 
@@ -620,6 +616,8 @@ class PreviewManager:
             "exec_id": str(exec_id),
             "image": adapter.image,
             "health_path": adapter.health_path,
+            # Where a browser lands when this backend is all there is to show (FastAPI: /docs).
+            "docs_path": getattr(adapter, "docs_path", None),
             "status": "starting",
             "error": None,
         }
@@ -757,6 +755,9 @@ class PreviewManager:
                 await self._stop_service(preview_id, ref, state)
             await self.sandboxes.close(ref)
             self._running.pop(preview_id, None)
+            self._databases.pop(preview_id, None)
+            with contextlib.suppress(WorkspaceError):
+                await self.workspace.remove_worktree(org, project, ref.workdir)
 
 
 async def _drain(stream: asyncio.StreamReader, tail: deque[str]) -> None:

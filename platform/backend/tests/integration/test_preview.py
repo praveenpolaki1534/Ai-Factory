@@ -181,7 +181,7 @@ async def test_a_preview_starts_answers_restarts_and_stops(harness: Harness, use
     port = backend["container_port"]
     assert await answers(port) == 200  # the application really runs
     assert ready["sandbox"]["status"] == "ready"
-    tree = h.ws.preview_worktree(h.user.org_id, UUID(h.project))
+    tree = h.ws.preview_worktree(h.user.org_id, UUID(h.project), body["preview_id"])
     assert (tree / "app" / "main.py").read_text(encoding="utf-8") == APP
     [sandbox] = (await h.user.get(f"{h.base}/sandboxes", params={"kind": "preview"})).json()[
         "items"
@@ -304,6 +304,11 @@ def signed(path: str, *, nonce: str | None = None, secret: str = HMAC_SECRET) ->
     }
 
 
+def cookie_of(response: httpx.Response) -> str:
+    """The ``name=value`` of the cookie a gateway exchange set."""
+    return response.headers["set-cookie"].split(";")[0]
+
+
 def decode(segment: str) -> bytes:
     return base64.urlsafe_b64decode(segment + "=" * (-len(segment) % 4))
 
@@ -325,7 +330,10 @@ async def test_a_ready_preview_gets_a_signed_url_and_a_route(keyed: tuple[Harnes
     prefix = f"http://{pid}.preview.localhost:8200/__aifp/auth?t="
     assert body["url"].startswith(prefix)
     assert body["expires_in"] == 300
-    header, payload, signature = body["url"].removeprefix(prefix).split(".")
+    # A FastAPI backend with no frontend opens on its API docs, not on a 404 at `/`.
+    token, _, landing = body["url"].removeprefix(prefix).partition("&")
+    assert landing == "next=/docs"
+    header, payload, signature = token.split(".")
     assert json.loads(decode(header)) == {"alg": "EdDSA", "typ": "JWT"}
     Ed25519PublicKey.from_public_bytes(decode(public)).verify(
         decode(signature), f"{header}.{payload}".encode()
@@ -456,8 +464,12 @@ async def test_a_browser_reaches_the_application_through_the_gateway(
             path = link.removeprefix(f"http://{pid}.preview.localhost:8200")
             exchanged = await browser.get(path, headers=host)
             assert exchanged.status_code == 302, exchanged.text
-            assert exchanged.headers["location"] == "/"
-            cookie = exchanged.headers["set-cookie"].split(";")[0]
+            # A FastAPI backend with no frontend: the browser lands on its API docs.
+            assert exchanged.headers["location"] == "/docs"
+            docs = await browser.get("/docs", headers={**host, "Cookie": cookie_of(exchanged)})
+            assert docs.status_code == 200
+            assert "swagger" in docs.text.lower()
+            cookie = cookie_of(exchanged)
             assert (await browser.get(path, headers=host)).status_code == 401  # single use
 
             # The application answers through the gateway.
@@ -522,7 +534,7 @@ async def test_a_preview_gets_a_migrated_database(harness: Harness) -> None:
         assert (await client.get("/health")).json() == {"items": 0}  # the table exists
         assert (await client.post("/items")).status_code == 201
         assert (await client.get("/health")).json() == {"items": 1}
-    tree = h.ws.preview_worktree(h.user.org_id, UUID(h.project))
+    tree = h.ws.preview_worktree(h.user.org_id, UUID(h.project), str(ready["preview_id"]))
     assert (tree / ".aifp-preview.sqlite3").is_file()
     [sandbox] = (await h.user.get(f"{h.base}/sandboxes", params={"kind": "preview"})).json()[
         "items"

@@ -221,6 +221,14 @@ class AuthError(LLMError):
     code = "auth_error"
 
 
+class QuotaExhausted(LLMError):
+    """The provider account has no usage left: its spend limit was reached or its credit balance
+    ran out. Retrying cannot help until the account's owner raises the limit or adds credits, so
+    the run pauses (:mod:`aifp.orchestrator.guards`) instead of retrying."""
+
+    code = "provider_quota"
+
+
 class NotFound(LLMError):
     code = "model_not_found"
 

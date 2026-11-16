@@ -4,7 +4,9 @@
   exchange URL on the preview's own host,
   ``<scheme>://<preview id>[--<service>].<preview domain>/__aifp/auth?t=<token>``. The token is
   an Ed25519-signed JWS that lives ``AIFP_PREVIEW_TOKEN_TTL_S`` seconds; the preview gateway
-  exchanges it once for a cookie on that host and redirects to ``/``. ``409
+  exchanges it once for a cookie on that host and redirects to ``/``, or to ``next`` when the URL
+  names one: a preview with no frontend opens on its backend's API docs (FastAPI ``/docs``)
+  instead of a ``404`` at ``/``. ``409
   preview_not_running`` unless the preview is ready. Served when ``AIFP_PREVIEW_SIGNING_KEY`` is
   set.
 - ``GET /internal/preview-routes/{preview_id}`` (not under ``/api/v1``): where the gateway sends
@@ -22,6 +24,7 @@ import re
 import time
 from datetime import datetime
 from typing import Any
+from urllib.parse import quote
 from uuid import UUID
 
 from fastapi import APIRouter, Request
@@ -73,11 +76,39 @@ async def preview_url(
         user_id=principal.user_id,
         ttl_s=settings.preview_token_ttl_s,
     )
-    host = f"{preview_id}.{settings.preview_domain}"
+    # A frontend with a backend opens on the preview's own host, where `/api` goes to the backend
+    # and the rest to the frontend. On `<id>--frontend` everything goes to the frontend, and the
+    # application's API calls (to the preview's origin, VITE_API_URL) would be cross-site calls
+    # without the gateway's cookie: "the API could not be reached".
+    label = _host_label(public_id, wanted, names)
+    host = f"{label}.{settings.preview_domain}"
+    landing = _landing(preview.services, wanted)
+    after = "" if landing == "/" else f"&next={quote(landing, safe='/')}"
     return PreviewUrlOut(
-        url=f"{settings.preview_scheme}://{host}/__aifp/auth?t={token}",
+        url=f"{settings.preview_scheme}://{host}/__aifp/auth?t={token}{after}",
         expires_in=settings.preview_token_ttl_s,
     )
+
+
+def _host_label(public_id: str, wanted: str | None, ready: set[str]) -> str:
+    """The host label a link opens on: the preview's own for a frontend that has a backend (see
+    :func:`preview_url`), else the one that was asked for."""
+    if wanted is None or (wanted == "frontend" and "backend" in ready):
+        return public_id
+    return f"{public_id}--{wanted}"
+
+
+def _landing(services: list[dict[str, Any]], wanted: str | None) -> str:
+    """Where the browser lands after the exchange: ``/``, except for a backend with nothing in
+    front of it (no ready frontend, or the backend's own host), which opens on its API docs when
+    its adapter has them; FastAPI answers ``/`` with ``404``."""
+    ready = {str(s.get("name")): s for s in services if s.get("status") == "ready"}
+    if wanted == "frontend" or (wanted is None and "frontend" in ready):
+        return "/"
+    docs = (ready.get("backend") or {}).get("docs_path")
+    if isinstance(docs, str) and docs.startswith("/") and not docs.startswith("//"):
+        return docs
+    return "/"
 
 
 def _authentic(request: Request, secret: str, now: float) -> bool:

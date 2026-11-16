@@ -183,6 +183,11 @@ def test_dependent_overlaps_need_no_extra_edge() -> None:
     [
         (graph(task("aa", role="uiux")), "V1 aa: role uiux cannot do implement_backend"),
         (graph(task("aa"), task("aa")), "V1 duplicate task keys: aa"),
+        (
+            graph(task("aa", owned_paths=["app/**", "./.ai-factory/plans/6-impact.md"])),
+            "V1 aa: owned paths ./.ai-factory/plans/6-impact.md are protected",
+        ),
+        (graph(task("aa", owned_paths=[".env"])), "V1 aa: owned paths .env are protected"),
         (graph(task("aa", depends_on=["ghost"])), "V2 aa: unknown dependency ghost"),
         (graph(task("aa", depends_on=["bb"]), task("bb", depends_on=["aa"])), "cycle"),
         (graph(task("aa", depends_on=["final_validation"])), "not available yet"),

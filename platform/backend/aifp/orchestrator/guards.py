@@ -29,6 +29,13 @@ of each agent role (07 §7.2).
   run when one of them is ready.
 - **Resuming** needs the role's limit raised to at least what the refused call needed, recorded
   in ``summary.paused_limit`` (:func:`require_role_tokens_left`).
+
+**The provider account's usage** (``provider_quota``): the provider refused a call because the
+account's spend limit was reached or its credits ran out
+(:class:`~aifp.llm.types.QuotaExhausted`). No retry helps until the account's owner acts, so the
+run is ``paused`` with ``paused_reason = provider_quota`` and the provider's message in
+``summary.paused_limit``; the refused attempt is given back. Resuming needs no check: a call that is
+still refused pauses the run again.
 """
 
 from __future__ import annotations
@@ -56,6 +63,7 @@ R = RunStatus
 DEFAULT_MAX_CALLS = 3000
 CALL_LIMIT = "call_limit"
 ROLE_TOKEN_LIMIT = "role_token_limit"  # noqa: S105 - a pause reason, not a secret
+PROVIDER_QUOTA = "provider_quota"
 PAUSED_LIMIT = "paused_limit"  # the run summary key that says which limit paused the run
 _LIMIT = (
     "COALESCE(CASE WHEN jsonb_typeof(p.settings->'max_llm_calls_per_run') = 'number' "
@@ -244,6 +252,13 @@ async def pause_for_role(
     await pause(session, run, now=now, reason=ROLE_TOKEN_LIMIT, details=details)
 
 
+async def pause_for_quota(
+    session: AsyncSession, run: ExecutionRun, message: str, *, now: datetime | None = None
+) -> None:
+    """The provider account has no usage left: pause with the provider's message."""
+    await pause(session, run, now=now, reason=PROVIDER_QUOTA, details={"message": message[:500]})
+
+
 async def on_attempt_limited(
     session: AsyncSession,
     run: ExecutionRun,
@@ -251,23 +266,27 @@ async def on_attempt_limited(
     message: str,
     *,
     refusal: RoleTokenLimitReached | None = None,
+    quota: bool = False,
     now: datetime | None = None,
 ) -> None:
-    """The attempt's call was refused at a run limit: pause the run, give the attempt back."""
-    if refusal is None:
+    """The attempt's call was refused at a run limit, or by a provider account with no usage
+    left: pause the run, give the attempt back."""
+    if quota:
+        await pause_for_quota(session, run, message, now=now)
+        reason = PROVIDER_QUOTA
+    elif refusal is None:
         await pause(session, run, now=now)
+        reason = CALL_LIMIT
     else:
         await pause_for_role(
             session, run, refusal.role, limit=refusal.limit, needed=refusal.needed, now=now
         )
+        reason = ROLE_TOKEN_LIMIT
     await record_outcome(
         session,
         task,
         AttemptOutcome(
-            "requeued",
-            error_class=CALL_LIMIT if refusal is None else ROLE_TOKEN_LIMIT,
-            error={"message": message[:1000]},
-            counted=False,
+            "requeued", error_class=reason, error={"message": message[:1000]}, counted=False
         ),
         now=now,
     )
