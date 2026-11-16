@@ -200,7 +200,15 @@ export function deriveStages(
   }
 
   return STAGES.map((def) => {
-    const list = grouped.get(def.id) ?? [];
+    const all = grouped.get(def.id) ?? [];
+    // A run completes only when its final checkpoint passes. A task still blocked or failed
+    // then was replaced by other tasks during the run (a re-plan splits a task that ran out of
+    // attempts): it is not a failure of the stage.
+    const replaced =
+      run?.status === "completed"
+        ? all.filter((t) => t.status === "failed" || t.status === "blocked")
+        : [];
+    const list = replaced.length > 0 ? all.filter((t) => !replaced.includes(t)) : all;
     const countable = list.filter((t) => t.status !== "skipped" && t.status !== "cancelled");
     const completed = countable.filter((t) => t.status === "completed").length;
     const failed = countable.filter((t) => t.status === "failed" || t.status === "blocked").length;
@@ -213,6 +221,12 @@ export function deriveStages(
     if (def.id === "delivery" && run?.status === "completed" && status !== "failed") {
       status = "completed";
       if (list.length === 0) note = "Run completed";
+    }
+    if (replaced.length > 0) {
+      note =
+        replaced.length === 1
+          ? "1 task was replaced during the run"
+          : `${String(replaced.length)} tasks were replaced during the run`;
     }
     const taskIds = new Set(list.map((t) => t.id));
     const committed = files

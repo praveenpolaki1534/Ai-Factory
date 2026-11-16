@@ -79,4 +79,23 @@ describe("workflow stages", () => {
       note: "Run completed",
     });
   });
+
+  it("does not call a stage failed for a task that was replaced in a completed run", () => {
+    const tasks = [
+      task("fe-tests", "testing", "generate_tests", "blocked"),
+      task("fe-tests-a", "testing", "generate_tests", "completed"),
+      task("fe-tests-b", "testing", "generate_tests", "completed"),
+    ];
+    const testing = (status: string) =>
+      deriveStages(tasks, [], [], { status } as never).find((s) => s.def.id === "testing");
+
+    expect(testing("running")).toMatchObject({ status: "failed", total: 3, failed: 1 });
+    expect(testing("completed")).toMatchObject({
+      status: "completed",
+      total: 2,
+      completed: 2,
+      failed: 0,
+      note: "1 task was replaced during the run",
+    });
+  });
 });

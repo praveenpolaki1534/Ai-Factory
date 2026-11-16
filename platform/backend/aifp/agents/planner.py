@@ -182,7 +182,8 @@ It is React with TypeScript and Vite in `frontend/`, with its own `package.json`
   plan a dashboard or home screen that summarises the data;
 - a `frontend-integrate` task (role `integrator`, task_type `integrate`, gates `compile`, `build`,
   `frontend_start`) after the screens, which owns `frontend/src/App.tsx` again and wires the
-  routes, the auth guard and the navigation;
+  routes, the auth guard and the navigation. Every entry the navigation shows has a screen task
+  of its own (a "My tasks" entry needs a "My tasks" screen task);
 - frontend tests with Vitest and Testing Library, role `testing`, task_type `generate_tests`,
   gate `unit_tests`: one test task per two or three screens, each owning the test files of its
   screens (such as `frontend/src/pages/Login*.test.tsx`), never one task for the whole frontend

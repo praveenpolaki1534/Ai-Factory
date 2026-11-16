@@ -31,6 +31,10 @@ friendly and easy to use. A bare table or a plain form on a white page is a fail
   side panel when the form is short. Confirm before deleting.
 - Sign-in and sign-up: a split layout, the form on one side and a brand panel with the gradient,
   the logo, an illustration and three selling points on the other.
+- Every navigation item opens a real page with its own content. Never route a menu entry to a
+  redirect or a placeholder: if the page is not in your task, leave the entry out.
+- Text built from data is a whole sentence with every name in it ("Priya added Sam to Website
+  redesign"), never a fragment that ends where a name should be.
 - Responsive from 320 px wide; keyboard access and visible focus everywhere.
 - Images and illustrations are inline SVG or the shell's components: no external URLs.
 

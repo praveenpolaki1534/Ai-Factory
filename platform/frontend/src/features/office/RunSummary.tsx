@@ -10,9 +10,16 @@ export function RunSummary() {
   const run = useExecution((s) => s.run);
   const tasks = useExecution((s) => s.tasks);
   const list = Object.values(tasks);
-  const countable = list.filter((t) => t.status !== "skipped" && t.status !== "cancelled");
+  const stopped = list.filter((t) => t.status === "failed" || t.status === "blocked");
+  // A run completes only when its final checkpoint passes: a task still blocked or failed then
+  // was replaced by other tasks during the run, so it is neither open work nor a failure.
+  const finished = run?.status === "completed";
+  const replaced = finished ? stopped.length : 0;
+  const failed = finished ? 0 : stopped.length;
+  const countable = list.filter(
+    (t) => t.status !== "skipped" && t.status !== "cancelled" && !(finished && stopped.includes(t)),
+  );
   const done = countable.filter((t) => t.status === "completed").length;
-  const failed = countable.filter((t) => t.status === "failed" || t.status === "blocked").length;
   const pct = countable.length > 0 ? Math.round((done / countable.length) * 100) : 0;
   if (!run) {
     return (
@@ -59,13 +66,19 @@ export function RunSummary() {
       <dl className="grid grid-cols-3 gap-2">
         <div>
           <dt className="text-xs text-muted-foreground">Phase</dt>
-          <dd className="font-medium">{run.phase ? humanize(run.phase) : "–"}</dd>
+          <dd className="font-medium">
+            {/* The phase is the last one the run was in; a completed run is past it. */}
+            {finished ? "Completed" : run.phase ? humanize(run.phase) : "–"}
+          </dd>
         </div>
         <div>
           <dt className="text-xs text-muted-foreground">Tasks</dt>
           <dd className="tabular font-medium">
             {done}/{countable.length}
             {failed > 0 ? <span className="text-destructive"> ({failed} failed)</span> : null}
+            {replaced > 0 ? (
+              <span className="text-muted-foreground"> ({replaced} replaced)</span>
+            ) : null}
           </dd>
         </div>
         <div>

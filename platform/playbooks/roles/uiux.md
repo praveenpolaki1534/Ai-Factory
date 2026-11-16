@@ -28,7 +28,9 @@ white page.
 - The layout shell in `frontend/src/components/`: a sidebar with the product's logo (an inline
   SVG mark you draw, plus the name), navigation items with an icon each and a clear active
   state, a top bar with the page title, search or actions and the user's avatar menu; the
-  sidebar collapses to a drawer on small screens.
+  sidebar collapses to a drawer on small screens. The sidebar is as tall as the viewport and
+  stays in place while the page scrolls (`position: sticky; top: 0; height: 100dvh`): on a
+  long page it must never end before the page does.
 - Shared components, each typed and exported from `frontend/src/components/index.ts`: `Button`
   (primary, secondary, ghost, danger; sizes; a leading icon; a loading state), `Card`,
   `StatCard` (icon in a tinted circle, value, label, trend), `Badge` (one colour per status),

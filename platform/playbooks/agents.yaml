@@ -69,7 +69,8 @@ agents:
   uiux:
     # v2: the playbook asks for a full design system (tokens, shell, component set,
     # illustrations, icons); generated applications looked plain and dated.
-    version: 2
+    # v3: the sidebar is viewport-tall and sticky; it stopped short on long pages.
+    version: 3
     name: UI/UX Designer
     kind: writer
     tier: t2_balanced
@@ -81,7 +82,8 @@ agents:
     # v3: an empty VITE_API_URL means the app's own origin; a hard-coded fallback address broke
     # previews, where the backend is served at /api on the frontend's origin.
     # v4: how the screens must look and feel (shell components, icons, dashboards, states).
-    version: 4
+    # v5: every navigation item opens a real page; text built from data is a whole sentence.
+    version: 5
     name: Frontend Developer
     kind: writer
     tier: t2_balanced
@@ -98,7 +100,8 @@ agents:
     tools: ["@read", "@write", "@exec", http.request, db.query, "@control"]
   integrator:
     # v2: a backend scaffold serves GET /health (the backend_start gate probes it).
-    version: 2
+    # v3: frontend routes: no route that only redirects to fill a menu entry.
+    version: 3
     name: Integrator
     kind: writer
     tier: t2_balanced
