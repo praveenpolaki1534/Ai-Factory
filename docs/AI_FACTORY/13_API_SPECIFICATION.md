@@ -885,6 +885,7 @@ The gateway exchanges the token at `/__aifp/auth?t=…` (signed, single-use, bou
 - **Start:** previews the project's current checkpoint (`ref` is only `head`; `services` only `null`). A preview that is starting or ready is returned as it is; a failed one is replaced. `409 invalid_state_transition` without a checkpoint, `409 sandbox_busy` when the organization already runs three previews. Start, stop and restart need `project:control_preview`; reading needs `project:view_preview`.
 - **Restart:** `{service: "backend" | "frontend"}` or all; `409 preview_not_running` when there is no ready or failed preview, or it has no such service.
 - **Events:** `preview.starting`, `preview.ready`, `preview.error`, `preview.stopped` (`reason`).
+- **Database (slice 49):** a backend with migrations gets a database with them applied before it starts; a failed migration is the service's `error` (`the database migrations failed` and the end of the output), with `container_port: 0` because the server was not started.
 
 **Implementation notes (P4 slice 45).**
 

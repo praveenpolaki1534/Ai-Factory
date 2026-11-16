@@ -19,10 +19,9 @@ log view when it stops.
 Limits (08 §D1): one active preview per project (a second start returns the running one), three
 per organization. A session lives at most four hours; :func:`expire` ends the ones past that.
 
-Not here yet: reaching the application from a browser. The preview gateway, the signed exchange
-URL (09 SC-35) and the route registration on the runner are the next step, so a session's
-``url`` is still ``null``. Also not here: a database for the previewed application, the idle
-timeout (it needs the gateway's activity reports), and seeding.
+Reaching the application from a browser is the preview gateway's job; the signed exchange URL
+(09 SC-35) is issued by :mod:`aifp.api.v1.preview_access`, so a session's ``url`` stays
+``null``. Not here: the idle timeout (it needs the gateway's activity reports) and seeding.
 """
 
 from __future__ import annotations
@@ -68,6 +67,8 @@ MAX_PER_ORG = 3
 MAX_LIFETIME = timedelta(hours=4)
 PROBE_TIMEOUT_S = 90.0
 INSTALL_TIMEOUT_S = 1200
+MIGRATION_TIMEOUT_S = 600
+SQLITE_FILE = ".aifp-preview.sqlite3"  # in the preview worktree; never committed (.aifp-*)
 TAIL_CHARS = 4000
 _BASE32 = "abcdefghijklmnopqrstuvwxyz234567"
 _COLUMNS = (
@@ -337,6 +338,9 @@ class PreviewManager:
     workspace: WorkspaceService
     probe_timeout_s: float = PROBE_TIMEOUT_S
     _running: dict[UUID, dict[str, _Running]] = field(default_factory=dict)
+    # Each preview's database environment, so a restart keeps its data. It holds the sandbox
+    # database's password, so it stays in memory and is never written to the session row.
+    _databases: dict[UUID, dict[str, str]] = field(default_factory=dict)
 
     # --- jobs ---------------------------------------------------------------------------------
 
@@ -377,10 +381,13 @@ class PreviewManager:
         try:
             for name, adapter, root in stacks:
                 problem = await self._install(ref, adapter, root)
+                database: dict[str, str] = {}
+                if problem is None and name == "backend":
+                    database, problem = await self._database(preview_id, ref, adapter, root)
                 state = (
                     {"name": name, "root": root, "port": 0, "status": "error", "error": problem}
                     if problem is not None
-                    else await self._start_service(preview_id, ref, name, adapter, root)
+                    else await self._start_service(preview_id, ref, name, adapter, root, database)
                 )
                 services.append(state)
                 if state["status"] != "ready":
@@ -417,7 +424,16 @@ class PreviewManager:
             else:
                 await self._stop_service(preview_id, ref, state)
                 adapter, root = found[name]
-                state = await self._start_service(preview_id, ref, name, adapter, root)
+                database, problem = (
+                    await self._database(preview_id, ref, adapter, root)
+                    if name == "backend"
+                    else ({}, None)
+                )
+                state = (
+                    {"name": name, "root": root, "port": 0, "status": "error", "error": problem}
+                    if problem is not None
+                    else await self._start_service(preview_id, ref, name, adapter, root, database)
+                )
                 services.append(state)
             if services[-1].get("status") != "ready":
                 failure = f"The {name} did not start"
@@ -445,6 +461,7 @@ class PreviewManager:
                 await self._stop_service(preview_id, ref, state)
             await self.sandboxes.close(ref)
         self._running.pop(preview_id, None)
+        self._databases.pop(preview_id, None)
         # A newer preview of the project owns the worktree now: leave it alone.
         async with self.sessions() as s, tenant_transaction(s, user_id=None, org_id=org):
             newer = await s.scalar(
@@ -495,8 +512,50 @@ class PreviewManager:
             return None
         return result.output_tail[-TAIL_CHARS:] or f"the install {result.status}"
 
+    async def _database(
+        self, preview_id: UUID, ref: SandboxRef, adapter: TechnologyAdapter, root: str
+    ) -> tuple[dict[str, str], str | None]:
+        """The backend's database for this preview, with the project's migrations applied
+        (08 §D2): its environment, and the end of the migration's output when it failed.
+
+        Where the sandbox has a database service (the container runner), the preview gets its
+        own empty PostgreSQL database. Elsewhere a project with migrations gets a SQLite file in
+        the preview worktree, when its migration tool can use one. A project without migrations
+        on a backend without a database service gets nothing. The same database is kept across
+        restarts of the preview by this worker; it goes with the sandbox and the worktree."""
+        env = self._databases.get(preview_id)
+        if env is None:
+            server = await self.sandboxes.client.database(ref.workdir)
+            env = adapter.database_env(server) if server is not None else {}
+        directory = ref.workdir if root == "." else ref.workdir / root
+        plan = await asyncio.to_thread(adapter.migration, directory)
+        if plan is not None and not env and plan.sqlite:
+            env = {plan.env_key: f"sqlite:///./{SQLITE_FILE}"}
+        self._databases[preview_id] = env
+        if plan is None or not env:
+            return env, None
+        _, result = await self.sandboxes.exec(
+            ref,
+            plan.up,
+            origin="preview",
+            timeout_s=MIGRATION_TIMEOUT_S,
+            env=env,
+            cwd=root,
+            image=adapter.image,
+        )
+        if result.status == "exited" and result.exit_code == 0:
+            return env, None
+        tail = result.output_tail[-TAIL_CHARS:] or f"the migrations {result.status}"
+        return env, f"the database migrations failed\n{tail}"
+
     async def _start_service(
-        self, preview_id: UUID, ref: SandboxRef, name: str, adapter: TechnologyAdapter, root: str
+        self,
+        preview_id: UUID,
+        ref: SandboxRef,
+        name: str,
+        adapter: TechnologyAdapter,
+        root: str,
+        database: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         client = self.sandboxes.client
         port = _free_port()
@@ -505,8 +564,11 @@ class PreviewManager:
         bind = "0.0.0.0" if client.isolated else "127.0.0.1"  # noqa: S104 - inside the sandbox
         argv = [bind if arg == "127.0.0.1" else arg for arg in adapter.dev_cmd(port)]
         env = {
-            key: (bind if key == "HOST" else value)
-            for key, value in adapter.service_env(port, "dev").items()
+            **(database or {}),
+            **{
+                key: (bind if key == "HOST" else value)
+                for key, value in adapter.service_env(port, "dev").items()
+            },
         }
         exec_id = await self.sandboxes.record_start(
             ref, argv, origin="preview", timeout_s=int(MAX_LIFETIME.total_seconds()), cwd=root

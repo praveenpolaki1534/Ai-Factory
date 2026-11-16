@@ -942,6 +942,11 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
   - **Tests:** two integration tests over a real WebSocket on a real port: a session relayed, resized, ended, recorded and audited; and the refusals (reused, forged and foreign tickets, another origin, a viewer, a stranger, oversized input, a full runner, no preview). The shell in these tests is a stand-in; the runner's real shell was checked on Docker in slice 47.
   - **Not verified:** the two halves together against a real runner, and the Terminal page in a browser.
   - **Not in this slice:** output coalescing and the output rate cap, tickets shared between api instances, a terminal on the local development sandbox backend.
+- **Status (2026-11-16), slice 49 of P4, "a database for the previewed application" (08 §D2):**
+  - **Done:** before the backend starts, the preview manager gives it a database and applies the project's migrations (`Migration.up`, recorded as a `sandbox_execs` row with origin `preview`). On the container runner that is the sandbox's own empty PostgreSQL database; on a backend without a database service it is a SQLite file in the preview worktree, when the migration tool can use one. A restart by the same worker keeps the database; a stop removes it with the sandbox and the worktree. A migration that fails makes the backend `error` with the end of its output, and the server is not started.
+  - **Tests:** two integration tests on the local sandbox: an application reads and writes its migrated table and keeps the row across a restart; a failing migration is reported.
+  - **Not verified:** the PostgreSQL path on the container runner (it needs the project's database driver installed in the sandbox, which the install step does where the runner has egress).
+  - **Limits:** the database environment is kept in the worker's memory (it holds the sandbox database's password), so a restart handled by another worker, or after a worker restart, gets a new empty database. No seed data.
 
 ---
 

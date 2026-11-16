@@ -43,6 +43,7 @@ from aifp.workspace.service import WorkspaceService
 from tests.integration.conftest import OBJECT_ROOT, ApiUser, Users, make_settings, owner_sql
 from tests.integration.test_agent_runtime import workspace  # noqa: F401 - fixture
 from tests.integration.test_budget_gateway import app_sessions  # noqa: F401 - fixture
+from tests.integration.test_db_migration_gate import APP_SQLITE, ENV, INI, ITEMS, MAKO
 from tests.integration.test_gates_runtime import APP
 
 BROKEN = "raise RuntimeError('the application cannot start: missing SETTING')\n"
@@ -482,3 +483,89 @@ async def test_a_browser_reaches_the_application_through_the_gateway(
         await serving
         await h.user.post(f"{h.base}/preview/stop")
         await h.pump()
+
+
+# --- a database for the previewed application --------------------------------------------------
+
+
+async def test_a_preview_gets_a_migrated_database(harness: Harness) -> None:
+    """A project with migrations: they are applied before the server starts, the application
+    reads its table, and a restart keeps the data. On the local sandbox the database is a
+    SQLite file in the preview worktree; the container runner gives a PostgreSQL database."""
+    h = harness
+    app = APP_SQLITE.replace(
+        '@app.get("/health")',
+        '@app.post("/items", status_code=201)\n'
+        "def add() -> dict[str, bool]:\n"
+        "    with engine.begin() as connection:\n"
+        '        connection.execute(text("INSERT INTO items DEFAULT VALUES"))\n'
+        '    return {"ok": True}\n\n\n'
+        '@app.get("/health")',
+    )
+    await h.import_zip(
+        {
+            "app/__init__.py": "",
+            "app/main.py": app,
+            "requirements.txt": "fastapi\nsqlalchemy\nalembic\n",
+            "alembic.ini": INI,
+            "migrations/env.py": ENV,
+            "migrations/script.py.mako": MAKO,
+            "migrations/versions/0001_items.py": ITEMS,
+        }
+    )
+    assert (await h.user.post(f"{h.base}/preview/start")).status_code == 202
+    assert await h.pump() == ["preview_start"]
+    ready = await h.state()
+    assert (ready["status"], ready["error"]) == ("ready", None), ready["sessions"]
+    port = ready["sessions"][0]["container_port"]
+    async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", timeout=5) as client:
+        assert (await client.get("/health")).json() == {"items": 0}  # the table exists
+        assert (await client.post("/items")).status_code == 201
+        assert (await client.get("/health")).json() == {"items": 1}
+    tree = h.ws.preview_worktree(h.user.org_id, UUID(h.project))
+    assert (tree / ".aifp-preview.sqlite3").is_file()
+    [sandbox] = (await h.user.get(f"{h.base}/sandboxes", params={"kind": "preview"})).json()[
+        "items"
+    ]
+    execs = (await h.user.get(f"{h.base}/sandboxes/{sandbox['id']}/execs")).json()["items"]
+    commands = [(e["argv"][-2:], e["status"]) for e in reversed(execs)]
+    assert commands[0] == (["upgrade", "head"], "exited")  # migrated first, then started
+    assert commands[1][1] == "running"
+
+    # A restart applies the migrations again (nothing to do) and keeps the data.
+    await h.user.post(f"{h.base}/preview/restart")
+    assert await h.pump() == ["preview_restart"]
+    port = (await h.state())["sessions"][0]["container_port"]
+    async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", timeout=5) as client:
+        assert (await client.get("/health")).json() == {"items": 1}
+    await h.user.post(f"{h.base}/preview/stop")
+    await h.pump()
+    assert not tree.exists()  # the database goes with the preview
+
+
+async def test_a_migration_that_fails_stops_the_preview_with_its_output(harness: Harness) -> None:
+    h = harness
+    broken = ITEMS.replace(
+        'op.create_table("items", sa.Column("id", sa.Integer, primary_key=True))',
+        'raise RuntimeError("cannot create items: disk quota")',
+    )
+    await h.import_zip(
+        {
+            "app/__init__.py": "",
+            "app/main.py": APP_SQLITE,
+            "requirements.txt": "fastapi\n",
+            "alembic.ini": INI,
+            "migrations/env.py": ENV,
+            "migrations/script.py.mako": MAKO,
+            "migrations/versions/0001_items.py": broken,
+        }
+    )
+    await h.user.post(f"{h.base}/preview/start")
+    assert await h.pump() == ["preview_start"]
+    failed = await h.state()
+    assert failed["status"] == "error"
+    [backend] = failed["sessions"]
+    assert backend["status"] == "error"
+    assert backend["error"].startswith("the database migrations failed")
+    assert "disk quota" in backend["error"]
+    assert backend["container_port"] == 0  # the server was never started
