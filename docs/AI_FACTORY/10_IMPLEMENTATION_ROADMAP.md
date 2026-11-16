@@ -928,6 +928,12 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
   - **Verified on real Docker (a one-off run, not an automated test):** a service in a sandbox container answered through the gateway container; the sandbox could not reach the internet; withdrawing the route detached the gateway. The runner's logic is covered by three tests with the fake engine, the gateway by its 24 tests, the worker's local path by the preview integration tests.
   - **Not verified:** a full preview started from the UI on the runner with the real worker; a real browser; a frontend dev server (Vite) behind the gateway.
   - **Not in this slice:** a database for the previewed application, the frontend reaching the backend other than through `/api`, activity reports and the idle timeout, routes surviving a runner restart, and the terminal.
+- **Status (2026-11-16), slice 47 of P4, "the terminal, runner half" (08 §C2, 13 §4):**
+  - **Done:** `sandbox_runner/tty.py`: a shell inside the sandbox container, with its pseudo-terminal made in the container (`script`), so the runner needs none. Signed requests open it, type into it, resize it, read its output and close it; output has positions, so a reader that asks again gets the same characters, and one that fell more than 1 MiB behind is told how much it missed. Two shells per sandbox at most; destroying the sandbox ends them.
+  - **Why not a WebSocket to the runner:** the runner has no WebSocket library, and long-polled signed requests are how the worker already follows a command there.
+  - **Tests:** three tests with a fake shell (open, type, replay, resize, exit, limits, a destroyed sandbox, an engine without interactive commands).
+  - **Verified on real Docker (a one-off run):** a shell in a sandbox container showed its prompt, ran a command, reported the asked window size, took a resize and returned its exit code.
+  - **Not in this slice:** the api half (the ticket, the WebSocket, the limits, the recorded transcript), so the Terminal page is still gated.
 
 ---
 

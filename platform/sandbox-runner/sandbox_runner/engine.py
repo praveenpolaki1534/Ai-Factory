@@ -83,6 +83,32 @@ async def _read(stream: asyncio.StreamReader | None) -> tuple[bytes, int]:
     return b"".join(kept), total
 
 
+class AttachedProcess:
+    """The ``docker exec`` behind an interactive command."""
+
+    def __init__(self, process: asyncio.subprocess.Process) -> None:
+        self.process = process
+
+    async def write(self, data: bytes) -> None:
+        if self.process.stdin is None or self.process.returncode is not None:
+            raise EngineError("the command has ended")
+        self.process.stdin.write(data)
+        with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+            await self.process.stdin.drain()
+
+    async def read(self, size: int) -> bytes:
+        return await self.process.stdout.read(size) if self.process.stdout is not None else b""
+
+    async def wait(self) -> int:
+        return await self.process.wait()
+
+    async def kill(self) -> None:
+        if self.process.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                self.process.kill()
+            await self.process.wait()
+
+
 class DockerCli:
     def __init__(self, binary: str = "docker") -> None:
         self.binary = binary
@@ -120,6 +146,25 @@ class DockerCli:
             err_total,
             out_total > MAX_STREAM_BYTES or err_total > MAX_STREAM_BYTES,
         )
+
+    async def attach(
+        self, name: str, argv: list[str], *, workdir: str, env: dict[str, str]
+    ) -> AttachedProcess:
+        """An interactive command in the container: its input and output stay open (the
+        terminal, :mod:`sandbox_runner.tty`)."""
+        args = ["exec", "--interactive", "--workdir", workdir]
+        for key, value in env.items():
+            args += ["--env", f"{key}={value}"]
+        process = await asyncio.create_subprocess_exec(
+            self.binary,
+            *args,
+            name,
+            *argv,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+        )
+        return AttachedProcess(process)
 
     async def _control(self, args: list[str]) -> str:
         done = await self._run(args)

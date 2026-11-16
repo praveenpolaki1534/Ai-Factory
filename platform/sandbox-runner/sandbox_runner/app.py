@@ -32,7 +32,7 @@ from uuid import UUID
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi import Path as PathParam
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from sandbox_runner import __version__
 from sandbox_runner.auth import AuthError, Verifier
@@ -56,6 +56,8 @@ from sandbox_runner.spec import (
     ServiceRequest,
     network_name,
 )
+from sandbox_runner.tty import MAX_WAIT_S as TTY_MAX_WAIT_S
+from sandbox_runner.tty import TtyManager, TtyState
 
 log = logging.getLogger("sandbox_runner")
 MAX_WAIT_S = 30
@@ -153,6 +155,10 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
     app.state.manager = manager
     app.state.verifier = Verifier(settings.keys())
     routes = PreviewRoutes(manager, settings.preview_gateway_container)
+    # Terminals need an engine that can keep a command's input open (the Docker CLI can).
+    attach_engine = manager.engine if hasattr(manager.engine, "attach") else None
+    ttys = TtyManager(manager, attach_engine) if attach_engine is not None else None  # type: ignore[arg-type]
+    app.state.ttys = ttys
     app.state.preview_routes = routes
     gateway_secret = settings.sandbox_runner_hmac_secret
     # The gateway has its own key: it can look routes up and nothing else.
@@ -219,6 +225,8 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
     @app.delete("/v1/sandboxes/{sandbox_id}")
     async def destroy(sandbox_id: UUID, _: Signed) -> dict[str, Any]:
         await routes.forget_sandbox(sandbox_id)
+        if ttys is not None:
+            await ttys.forget_sandbox(sandbox_id)
         await manager.destroy(sandbox_id)
         return {"sandbox_id": str(sandbox_id), "status": "destroyed"}
 
@@ -278,6 +286,46 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
     async def stop_service(sandbox_id: UUID, service_id: UUID, _: Signed) -> dict[str, Any]:
         return _service_json(*await manager.stop_service(sandbox_id, service_id))
 
+    def terminals() -> TtyManager:
+        if ttys is None:
+            raise HTTPException(status_code=501, detail="this engine has no terminals")
+        return ttys
+
+    @app.post("/v1/sandboxes/{sandbox_id}/tty", status_code=201)
+    async def open_tty(sandbox_id: UUID, body: TtyRequest, _: Signed) -> dict[str, Any]:
+        state = await terminals().open(sandbox_id, body.tty_id, body.cols, body.rows)
+        return _tty_json(state, "", state.end, 0)
+
+    @app.post("/v1/sandboxes/{sandbox_id}/tty/{tty_id}/input")
+    async def tty_input(
+        sandbox_id: UUID, tty_id: UUID, body: TtyInput, _: Signed
+    ) -> dict[str, Any]:
+        await terminals().write(sandbox_id, tty_id, body.data)
+        return {"accepted": True}
+
+    @app.post("/v1/sandboxes/{sandbox_id}/tty/{tty_id}/resize")
+    async def tty_resize(
+        sandbox_id: UUID, tty_id: UUID, body: TtySize, _: Signed
+    ) -> dict[str, Any]:
+        await terminals().resize(sandbox_id, tty_id, body.cols, body.rows)
+        return {"resized": True}
+
+    @app.get("/v1/sandboxes/{sandbox_id}/tty/{tty_id}")
+    async def tty_output(
+        sandbox_id: UUID,
+        tty_id: UUID,
+        _: Signed,
+        after: Annotated[int, Query(ge=0)] = 0,
+        wait_s: Annotated[float, Query(ge=0, le=TTY_MAX_WAIT_S)] = 0,
+    ) -> dict[str, Any]:
+        text, end, missed, state = await terminals().read(sandbox_id, tty_id, after, wait_s)
+        return _tty_json(state, text, end, missed)
+
+    @app.delete("/v1/sandboxes/{sandbox_id}/tty/{tty_id}")
+    async def close_tty(sandbox_id: UUID, tty_id: UUID, _: Signed) -> dict[str, Any]:
+        state = await terminals().close(sandbox_id, tty_id)
+        return _tty_json(state, "", state.end, 0)
+
     @app.put("/v1/preview-routes/{preview_id}")
     async def register_route(
         preview_id: PreviewId, body: PreviewRouteRequest, _: Signed
@@ -303,6 +351,30 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
         return found
 
     return app
+
+
+class TtySize(BaseModel):
+    cols: int = Field(default=120, ge=20, le=400)
+    rows: int = Field(default=32, ge=5, le=200)
+
+
+class TtyRequest(TtySize):
+    tty_id: UUID
+
+
+class TtyInput(BaseModel):
+    data: str = Field(min_length=1, max_length=4096)
+
+
+def _tty_json(state: TtyState, text: str, end: int, missed: int) -> dict[str, Any]:
+    return {
+        "tty_id": str(state.tty_id),
+        "data": text,
+        "next": end,
+        "missed": missed,
+        "closed": state.closed,
+        "exit_code": state.exit_code,
+    }
 
 
 def _problem(status: int, code: str, detail: str, **extra: Any) -> Response:
