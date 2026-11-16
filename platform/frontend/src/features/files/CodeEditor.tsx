@@ -49,11 +49,15 @@ export default function CodeEditor({ modelKey, path, content, language, line }: 
     editor.current = instance;
     decorations.current = instance.createDecorationsCollection();
     const ownedModels = models.current;
+    const ownedViewStates = viewStates.current;
     return () => {
       instance.dispose();
       for (const model of ownedModels.values()) model.dispose();
       ownedModels.clear();
+      ownedViewStates.clear();
       editor.current = null;
+      // The next editor (React mounts twice in development) starts with no file attached.
+      currentKey.current = null;
     };
   }, []);
 
@@ -71,8 +75,12 @@ export default function CodeEditor({ modelKey, path, content, language, line }: 
       if (model.getValue() !== content) model.setValue(content);
       if (model.getLanguageId() !== language) monaco.editor.setModelLanguage(model, language);
     }
-    if (currentKey.current !== modelKey) {
-      if (currentKey.current) viewStates.current.set(currentKey.current, instance.saveViewState());
+    // Attach when the file changed, and also when this editor is not showing its model (a new
+    // editor instance): the key alone does not say what the editor displays.
+    if (currentKey.current !== modelKey || instance.getModel() !== model) {
+      if (currentKey.current && currentKey.current !== modelKey) {
+        viewStates.current.set(currentKey.current, instance.saveViewState());
+      }
       instance.setModel(model);
       const state = viewStates.current.get(modelKey);
       if (state) instance.restoreViewState(state);

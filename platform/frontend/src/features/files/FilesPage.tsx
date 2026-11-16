@@ -138,6 +138,7 @@ export function FilesPage() {
           tone="ide"
           label="File panels"
           idPrefix="files-side"
+          fit
           value={panel}
           onChange={setPanel}
           className="px-1"

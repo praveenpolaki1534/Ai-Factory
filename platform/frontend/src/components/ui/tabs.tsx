@@ -18,6 +18,8 @@ interface TabsProps<T extends string> {
   tone?: "default" | "ide";
   /** Id prefix for `aria-controls`; panels use `tabPanelId(prefix, id)`. */
   idPrefix?: string;
+  /** Share the strip's width between the tabs (a narrow side panel) instead of scrolling. */
+  fit?: boolean;
 }
 
 /** WAI-ARIA tabs with arrow-key navigation (automatic activation). */
@@ -29,6 +31,7 @@ export function Tabs<T extends string>({
   className,
   tone = "default",
   idPrefix,
+  fit = false,
 }: TabsProps<T>) {
   const generated = useId();
   const prefix = idPrefix ?? generated;
@@ -61,7 +64,9 @@ export function Tabs<T extends string>({
       aria-label={label}
       onKeyDown={onKeyDown}
       className={cn(
-        "flex gap-1 overflow-x-auto overflow-y-hidden",
+        // A strip wider than its place still scrolls (touch, keyboard focus), without a scrollbar.
+        "flex overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
+        fit ? "gap-0" : "gap-1",
         tone === "ide" ? "border-b border-ide-border" : "border-b border-border",
         className,
       )}
@@ -84,7 +89,8 @@ export function Tabs<T extends string>({
               onChange(item.id);
             }}
             className={cn(
-              "-mb-px inline-flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2 text-sm whitespace-nowrap transition-colors",
+              "-mb-px inline-flex items-center gap-1.5 border-b-2 py-2 text-sm whitespace-nowrap transition-colors",
+              fit ? "min-w-0 flex-1 justify-center px-1" : "shrink-0 px-3",
               tone === "ide"
                 ? selected
                   ? "border-ide-accent text-ide-foreground"
