@@ -55,6 +55,7 @@ from sandbox_runner.spec import (
 log = logging.getLogger("sandbox_runner")
 STATE_DIR = "/tmp/.aifp"  # noqa: S108 - inside the sandbox's tmpfs
 KILL_GRACE_S = 10
+IDLE_EVICT_S = 20 * 60  # at capacity, a sandbox unused this long gives way to a new one
 ExecStatus = Literal["running", "exited", "timed_out", "killed", "lost"]
 # Runs the command as a session and group leader under `timeout`, recording its pid.
 _EXEC = (
@@ -134,10 +135,18 @@ class Sandbox:
     # Internal networks the sandbox was moved onto (its own, for a database sidecar or a
     # preview route). While there is one, it is not on ``none``.
     networks: set[str] = field(default_factory=set)
+    used_at: float = field(default_factory=time.time)  # the last request that named it
 
     @property
     def name(self) -> str:
         return container_name(self.spec.sandbox_id)
+
+    @property
+    def busy(self) -> bool:
+        """A command is running in it or a service of it has not been stopped."""
+        return any(e.status == "running" for e in self.execs.values()) or any(
+            not s.stopped for s in self.services.values()
+        )
 
 
 class SandboxManager:
@@ -157,8 +166,9 @@ class SandboxManager:
                 if existing.spec != spec:
                     raise Conflict("this sandbox_id exists with a different specification")
                 return existing, False
-            live = sum(1 for s in self.sandboxes.values() if s.status in {"provisioning", "ready"})
-            if live >= self.settings.sandbox_max_per_host:
+            if self._live() >= self.settings.sandbox_max_per_host:
+                await self._make_room()
+            if self._live() >= self.settings.sandbox_max_per_host:
                 raise Capacity("the sandbox host is at capacity")
             now = time.time()
             ttl = min(spec.ttl_s, self.settings.sandbox_max_ttl_s)
@@ -191,10 +201,46 @@ class SandboxManager:
         sandbox.status = "ready"
         return sandbox, True
 
+    def _live(self) -> int:
+        return sum(1 for s in self.sandboxes.values() if s.status in {"provisioning", "ready"})
+
+    async def _make_room(self) -> None:
+        """At capacity: stop counting what is no longer in use, before refusing a new sandbox.
+
+        A worker that restarts forgets its sandboxes and opens new ones; the old ones stayed
+        counted until their TTL (two hours), and after a few restarts every new sandbox was
+        refused with "at capacity". First the sandboxes whose container is gone (removed by
+        hand, or lost with the engine) are dropped. Then, while still full, the sandboxes
+        nobody has used for ``IDLE_EVICT_S`` are destroyed, longest idle first; one with a
+        running command or a service (a preview) is never taken. A worker that still wanted
+        an evicted sandbox gets ``404`` and creates it again."""
+        with contextlib.suppress(EngineError):
+            running = {c.name for c in await self.engine.containers() if c.running}
+            for sandbox_id, sandbox in list(self.sandboxes.items()):
+                if sandbox.status == "ready" and sandbox.name not in running:
+                    log.warning("sandbox %s: its container is gone", sandbox_id)
+                    with contextlib.suppress(EngineError):
+                        await self.destroy(sandbox_id)
+        now = time.time()
+        idle = sorted(
+            (
+                (s.used_at, sandbox_id)
+                for sandbox_id, s in self.sandboxes.items()
+                if s.status == "ready" and not s.busy and now - s.used_at >= IDLE_EVICT_S
+            ),
+        )
+        for _, sandbox_id in idle:
+            if self._live() < self.settings.sandbox_max_per_host:
+                break
+            log.warning("sandbox %s: idle, destroyed to make room", sandbox_id)
+            with contextlib.suppress(EngineError):
+                await self.destroy(sandbox_id)
+
     def get(self, sandbox_id: UUID) -> Sandbox:
         sandbox = self.sandboxes.get(sandbox_id)
         if sandbox is None or sandbox.status == "destroyed":
             raise NotFound("no such sandbox")
+        sandbox.used_at = time.time()
         return sandbox
 
     async def destroy(self, sandbox_id: UUID) -> None:

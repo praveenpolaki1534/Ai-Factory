@@ -545,3 +545,42 @@ async def test_database_sidecar_is_started_once_and_removed_with_the_sandbox() -
     assert engine.removed_networks == [network]
     missing = await client.call("POST", base, {"database_id": first_id})
     assert missing.status_code == 404
+
+
+async def test_at_capacity_unused_sandboxes_give_way() -> None:
+    from sandbox_runner.manager import IDLE_EVICT_S
+
+    engine = FakeEngine()
+    manager = SandboxManager(engine, settings(sandbox_max_per_host=3))
+    gone, idle, busy = (CreateSandbox.model_validate(spec()) for _ in range(3))
+    for request in (gone, idle, busy):
+        await manager.create(request)
+    long_ago = time.time() - IDLE_EVICT_S - 1
+
+    # All three are in recent use: a fourth is refused.
+    with pytest.raises(Exception, match="at capacity"):
+        await manager.create(CreateSandbox.model_validate(spec()))
+
+    # A sandbox whose container was removed behind the runner's back stops counting.
+    await engine.remove(f"aifp-sbx-{gone.sandbox_id}")
+    first = CreateSandbox.model_validate(spec())
+    await manager.create(first)
+    assert manager.sandboxes[gone.sandbox_id].status == "destroyed"
+
+    # Full again. The one nobody has used for a long time goes; the one with a command
+    # running stays however long ago it was last asked about.
+    engine.gate = asyncio.Event()
+    manager.start_exec(busy.sandbox_id, ExecRequest(exec_id=uuid4(), argv=["block"]))
+    await asyncio.sleep(0)
+    for request in (idle, busy):
+        manager.sandboxes[request.sandbox_id].used_at = long_ago
+    second = CreateSandbox.model_validate(spec())
+    await manager.create(second)
+    assert manager.sandboxes[idle.sandbox_id].status == "destroyed"
+    assert manager.sandboxes[busy.sandbox_id].status == "ready"
+    assert f"aifp-sbx-{idle.sandbox_id}" not in engine.created
+
+    # Nothing left to give way: refused.
+    with pytest.raises(Exception, match="at capacity"):
+        await manager.create(CreateSandbox.model_validate(spec()))
+    engine.gate.set()
