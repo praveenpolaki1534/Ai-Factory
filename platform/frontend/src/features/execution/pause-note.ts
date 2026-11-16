@@ -41,7 +41,7 @@ export function pauseNote(run: Run): PauseNote | null {
  * the Inbox). Without this the run looks busy while everything behind that task stands still. */
 export function waitingNote(run: Run): PauseNote | null {
   if (run.status !== "running") return null;
-  const waiting = run.summary.tasks?.by_status?.waiting ?? 0;
+  const waiting = run.summary.tasks?.waiting_for_person ?? 0;
   if (waiting <= 0) return null;
   const tasks = waiting === 1 ? "A task is" : `${String(waiting)} tasks are`;
   return {

@@ -37,7 +37,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
-from typing import cast
+from typing import Any, cast
 from uuid import UUID
 
 from sqlalchemy import func, select, text
@@ -495,7 +495,15 @@ async def tick(
     counts: dict[str, int] = {}
     for task in tasks:
         counts[task.status] = counts.get(task.status, 0) + 1
-    run.summary = {**(run.summary or {}), "tasks": {"total": len(tasks), "by_status": counts}}
+    # Tasks that wait for a person (a question or an approval), not for another task's fix: the
+    # run controls show them, or a run stalled on a question looks like one that is working.
+    for_person = sum(
+        1 for t in tasks if t.status == "waiting" and t.wait_reason in {"human_input", "approval"}
+    )
+    summary: dict[str, Any] = {"total": len(tasks), "by_status": counts}
+    if for_person:
+        summary["waiting_for_person"] = for_person
+    run.summary = {**(run.summary or {}), "tasks": summary}
 
     gated = await checkpoints.advance(session, run, tasks, decision.outcome)
     if gated == "failed":

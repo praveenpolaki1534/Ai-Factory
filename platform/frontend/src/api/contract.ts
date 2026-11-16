@@ -74,7 +74,12 @@ export interface Run {
 /** `summary` is free-form until the orchestrator fills it (13 §2.0 Run.summary). */
 export interface RunSummary {
   /** Task counts, written by the orchestrator each tick (`tick.py`). */
-  tasks?: { total?: number; by_status?: Partial<Record<TaskStatus, number>> };
+  tasks?: {
+    total?: number;
+    by_status?: Partial<Record<TaskStatus, number>>;
+    /** Waiting tasks that need a person: a question or an approval in the Inbox. */
+    waiting_for_person?: number;
+  };
   gates?: { pass?: number; fail?: number };
   cost_usd?: string;
   tokens?: number;

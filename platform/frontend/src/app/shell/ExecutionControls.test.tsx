@@ -249,7 +249,9 @@ describe("a running run", () => {
   it("says when a task waits for a person", () => {
     const waiting: Run = {
       ...run("r1", 1, "build", "running"),
-      summary: { tasks: { total: 33, by_status: { pending: 32, waiting: 1 } } },
+      summary: {
+        tasks: { total: 33, by_status: { pending: 32, waiting: 1 }, waiting_for_person: 1 },
+      },
     };
     renderControls([waiting]);
     const note = screen.getByRole("status");
@@ -260,7 +262,8 @@ describe("a running run", () => {
   it("shows no note while its tasks are only working", () => {
     const busy: Run = {
       ...run("r1", 1, "build", "running"),
-      summary: { tasks: { total: 3, by_status: { running: 2, pending: 1 } } },
+      // A review waiting for another task's fix is not waiting for a person.
+      summary: { tasks: { total: 3, by_status: { running: 2, waiting: 1 } } },
     };
     renderControls([busy]);
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
