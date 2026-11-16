@@ -917,6 +917,17 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - cross-stack: one integration test starts the real gateway process against the real api and a previewed FastAPI app, opens the link, and reads and writes through the gateway.
   - **Not verified:** a browser (cookie partitioning inside the workspace's iframe, Safari), TLS, and the container runner path.
   - **Not in this slice:** the production route source (the sandbox-runner's `/internal/routes` and the worker registering routes there), so previews are openable only on the local development backend; the gateway's activity reports and the idle timeout; the per-preview rate limit; shared sessions across gateway instances; the terminal.
+- **Status (2026-11-16), slice 46 of P4, "previews on the container runner" (E4.7, 08 §D3, 12 §4):**
+  - **Found on a running stack:** with the container runner a preview started, but nothing could open it: the api had no signing key, and the gateway had no way to a service inside a sandbox container.
+  - **Done:**
+    - runner: `sandbox_runner/preview.py`. `PUT /v1/preview-routes/{id}` (worker key) puts each service's sandbox on its own internal network and attaches the gateway's container to it; `DELETE` detaches; destroying a sandbox ends its routes. `GET /internal/routes/{id}` answers the gateway, signed with the gateway's own key, which opens nothing else;
+    - worker: `SandboxClient.publish_preview` / `withdraw_preview`; the preview manager binds services to every interface inside a container (they stay on localhost on the host backend) and publishes the route when the services answer;
+    - routes: with a frontend, `/api` goes to the backend and the rest to the frontend, because the two run in different sandboxes and cannot reach each other;
+    - gateway: the application is addressed as `localhost:<port>`, since dev servers refuse host names they do not know;
+    - `deploy/scripts/dev_gateway.py` runs the gateway as a container beside a native stack, from the Node sandbox image that is already built.
+  - **Verified on real Docker (a one-off run, not an automated test):** a service in a sandbox container answered through the gateway container; the sandbox could not reach the internet; withdrawing the route detached the gateway. The runner's logic is covered by three tests with the fake engine, the gateway by its 24 tests, the worker's local path by the preview integration tests.
+  - **Not verified:** a full preview started from the UI on the runner with the real worker; a real browser; a frontend dev server (Vite) behind the gateway.
+  - **Not in this slice:** a database for the previewed application, the frontend reaching the backend other than through `/api`, activity reports and the idle timeout, routes surviving a runner restart, and the terminal.
 
 ---
 

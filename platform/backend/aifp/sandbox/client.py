@@ -30,7 +30,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from aifp.workspace.paths import resolve
 
@@ -124,6 +124,18 @@ class SandboxClient(Protocol):
 
     async def release(self, workdir: Path) -> None:
         """Free what the backend holds for this work directory (its container)."""
+        ...
+
+    async def publish_preview(self, workdir: Path, preview_id: str, route: dict[str, Any]) -> bool:
+        """Tell the backend where a preview's services listen, so the preview gateway can reach
+        them (08 §D3). The route has status, token_hash, expires_at, services (name, port,
+        image) and routes (path_prefix, service). Returns False when the backend keeps no
+        routes: the local development backend runs services
+        on the host, and the api answers the gateway itself."""
+        ...
+
+    async def withdraw_preview(self, workdir: Path, preview_id: str) -> None:
+        """Forget a published preview."""
         ...
 
 
@@ -282,6 +294,12 @@ class LocalProcessSandbox:
         return None  # the development backend has no database service
 
     async def release(self, workdir: Path) -> None:
+        return None
+
+    async def publish_preview(self, workdir: Path, preview_id: str, route: dict[str, Any]) -> bool:
+        return False
+
+    async def withdraw_preview(self, workdir: Path, preview_id: str) -> None:
         return None
 
 

@@ -129,6 +129,9 @@ class Sandbox:
     egress_users: int = 0  # running execs that asked for egress
     database: DatabaseState | None = None
     database_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    # Internal networks the sandbox was moved onto (its own, for a database sidecar or a
+    # preview route). While there is one, it is not on ``none``.
+    networks: set[str] = field(default_factory=set)
 
     @property
     def name(self) -> str:
@@ -189,9 +192,9 @@ class SandboxManager:
             with contextlib.suppress(EngineError):
                 await self.engine.remove(sandbox.database.container)
         await self.engine.remove(container_name(sandbox_id))
-        if sandbox is not None and sandbox.database is not None:
+        for network in sorted(sandbox.networks) if sandbox is not None else []:
             with contextlib.suppress(EngineError):
-                await self.engine.remove_network(sandbox.database.network)
+                await self.engine.remove_network(network)
         if sandbox is not None:
             for state in sandbox.execs.values():
                 if state.task is not None:
@@ -285,7 +288,7 @@ class SandboxManager:
             if sandbox.egress_users > 1:
                 return
             try:
-                if sandbox.spec.network == "none" and sandbox.database is None:
+                if sandbox.spec.network == "none" and not sandbox.networks:
                     await self.engine.network_disconnect("none", sandbox.name)
                 await self.engine.network_connect(network, sandbox.name)
             except EngineError:
@@ -302,7 +305,7 @@ class SandboxManager:
                 return
             with contextlib.suppress(EngineError):
                 await self.engine.network_disconnect(network, sandbox.name)
-            if sandbox.spec.network == "none" and sandbox.database is None:
+            if sandbox.spec.network == "none" and not sandbox.networks:
                 with contextlib.suppress(EngineError):
                     await self.engine.network_connect("none", sandbox.name)
 
@@ -449,9 +452,11 @@ class SandboxManager:
             await self.engine.ensure_network(state.network)
             await self.engine.run(args)
             async with self._lock:  # network changes are serialised with egress
-                if sandbox.spec.network == "none" and sandbox.egress_users == 0:
-                    await self.engine.network_disconnect("none", sandbox.name)
-                await self.engine.network_connect(state.network, sandbox.name)
+                if state.network not in sandbox.networks:  # a preview may have done it
+                    if sandbox.spec.network == "none" and sandbox.egress_users == 0:
+                        await self.engine.network_disconnect("none", sandbox.name)
+                    await self.engine.network_connect(state.network, sandbox.name)
+                    sandbox.networks.add(state.network)
                 sandbox.database = state
             ready = ["pg_isready", "-h", "127.0.0.1", "-U", POSTGRES_USER, "-d", POSTGRES_USER]
             for _ in range(self.settings.database_ready_s):

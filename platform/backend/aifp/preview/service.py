@@ -428,8 +428,8 @@ class PreviewManager:
             row = (
                 await s.execute(
                     text(
-                        "SELECT project_id, sandbox_id, services, status FROM preview_sessions "
-                        "WHERE id = :id"
+                        "SELECT project_id, sandbox_id, services, status, public_id "
+                        "FROM preview_sessions WHERE id = :id"
                     ),
                     {"id": preview_id},
                 )
@@ -439,6 +439,8 @@ class PreviewManager:
         workdir = self.workspace.preview_worktree(org, row.project_id)
         if row.sandbox_id is not None:
             ref = SandboxRef(row.sandbox_id, org, row.project_id, None, None, workdir)
+            with contextlib.suppress(SandboxUnavailableError, RuntimeError):
+                await self.sandboxes.client.withdraw_preview(workdir, row.public_id)
             for state in row.services:
                 await self._stop_service(preview_id, ref, state)
             await self.sandboxes.close(ref)
@@ -498,7 +500,14 @@ class PreviewManager:
     ) -> dict[str, Any]:
         client = self.sandboxes.client
         port = _free_port()
-        argv = adapter.dev_cmd(port)
+        # In a container the gateway reaches the service from another container on the
+        # sandbox's network, so it listens on every interface there; on the host it stays local.
+        bind = "0.0.0.0" if client.isolated else "127.0.0.1"  # noqa: S104 - inside the sandbox
+        argv = [bind if arg == "127.0.0.1" else arg for arg in adapter.dev_cmd(port)]
+        env = {
+            key: (bind if key == "HOST" else value)
+            for key, value in adapter.service_env(port, "dev").items()
+        }
         exec_id = await self.sandboxes.record_start(
             ref, argv, origin="preview", timeout_s=int(MAX_LIFETIME.total_seconds()), cwd=root
         )
@@ -507,7 +516,7 @@ class PreviewManager:
             name,
             argv,
             port=port,
-            env=adapter.service_env(port, "dev") or None,
+            env=env or None,
             cwd=root,
             image=adapter.image,
         )
@@ -523,6 +532,7 @@ class PreviewManager:
             "port": port,
             "ref": handle.ref,
             "exec_id": str(exec_id),
+            "image": adapter.image,
             "health_path": adapter.health_path,
             "status": "starting",
             "error": None,
@@ -585,23 +595,24 @@ class PreviewManager:
         ref: SandboxRef | None,
         failure: str | None,
     ) -> None:
-        ready = [s for s in services if s.get("status") == "ready"]
-        # Requests go to the frontend when there is one (its dev server proxies the api, 08
-        # §D3), else to the backend.
-        target = next((s for s in ready if s["name"] == "frontend"), ready[0] if ready else None)
-        host = "127.0.0.1" if target is not None and not target.get("ref") else None
-        routes = (
-            [
-                {
-                    "path_prefix": "/",
-                    "service": target["name"],
-                    "upstream_host": host,
-                    "upstream_port": target["port"],
-                }
-            ]
-            if target is not None
-            else []
+        ready = {str(s["name"]): s for s in services if s.get("status") == "ready"}
+        # Requests go to the frontend when there is one, with `/api` going straight to the
+        # backend (the two run in different sandboxes and cannot reach each other); without a
+        # frontend everything goes to the backend.
+        wanted = (
+            [("/api", "backend"), ("/", "frontend")] if "frontend" in ready else [("/", "backend")]
         )
+        routes = [
+            {
+                "path_prefix": prefix,
+                "service": name,
+                # On the host the service is at this address; in a container the runner knows.
+                "upstream_host": None if ready[name].get("ref") else "127.0.0.1",
+                "upstream_port": ready[name]["port"],
+            }
+            for prefix, name in wanted
+            if name in ready
+        ]
         status = "error" if failure is not None else "ready"
         async with self.sessions() as s, tenant_transaction(s, user_id=None, org_id=org):
             changed = await s.execute(
@@ -609,7 +620,8 @@ class PreviewManager:
                     "UPDATE preview_sessions SET status = :status, sandbox_id = :sandbox, "
                     "services = CAST(:services AS jsonb), routes = CAST(:routes AS jsonb), "
                     "error = CAST(:error AS jsonb), updated_at = now() "
-                    "WHERE id = :id AND status = 'starting' RETURNING id"
+                    "WHERE id = :id AND status = 'starting' "
+                    "RETURNING public_id, token_hash, expires_at"
                 ),
                 {
                     "id": preview_id,
@@ -620,7 +632,8 @@ class PreviewManager:
                     "error": json.dumps({"message": failure}) if failure is not None else None,
                 },
             )
-            kept = changed.one_or_none() is not None
+            saved = changed.one_or_none()
+            kept = saved is not None
             if kept:
                 await _event(
                     s,
@@ -630,6 +643,27 @@ class PreviewManager:
                     "preview.ready" if status == "ready" else "preview.error",
                     services=[{"name": x["name"], "status": x["status"]} for x in services],
                     **({"message": failure} if failure is not None else {}),
+                )
+        if saved is not None and ref is not None and ready:
+            # Where the sandbox backend keeps routes (the container runner), tell it: the
+            # gateway asks it, not the api.
+            with contextlib.suppress(SandboxUnavailableError):
+                await self.sandboxes.client.publish_preview(
+                    ref.workdir,
+                    saved.public_id,
+                    {
+                        "status": status,
+                        "token_hash": bytes(saved.token_hash).hex(),
+                        "expires_at": saved.expires_at.isoformat(),
+                        "services": [
+                            {"name": name, "port": s["port"], "image": s.get("image")}
+                            for name, s in ready.items()
+                        ],
+                        "routes": [
+                            {"path_prefix": r["path_prefix"], "service": r["service"]}
+                            for r in routes
+                        ],
+                    },
                 )
         if not kept and ref is not None:
             # Stopped while it was starting: what was started must not stay behind.

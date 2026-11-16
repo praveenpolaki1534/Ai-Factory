@@ -330,7 +330,9 @@ class Gateway {
     }
     const cookies = withoutGatewayCookie(req.headers.cookie);
     if (cookies !== null) headers.cookie = cookies;
-    headers.host = `${upstream.host}:${String(upstream.port)}`;
+    // The application is told it is reached as localhost: dev servers (Vite, Next.js) refuse
+    // host names they do not know, and the upstream may be a container name.
+    headers.host = `localhost:${String(upstream.port)}`;
     headers["x-forwarded-host"] = req.headers.host ?? "";
     headers["x-forwarded-proto"] = "encrypted" in req.socket ? "https" : "http";
     headers["x-forwarded-for"] = req.socket.remoteAddress ?? "";
@@ -378,8 +380,10 @@ class Gateway {
       if (cookies.length > 0) headers["set-cookie"] = cookies;
       // A redirect to the service's own address is a redirect within the preview.
       const location = answer.headers.location;
-      const own = `http://${upstream.host}:${String(upstream.port)}`;
-      if (typeof location === "string" && location.startsWith(own)) {
+      const own = [upstream.host, "localhost", "127.0.0.1"]
+        .map((host) => `http://${host}:${String(upstream.port)}`)
+        .find((origin) => typeof location === "string" && location.startsWith(origin));
+      if (typeof location === "string" && own !== undefined) {
         headers.location = location.slice(own.length) || "/";
       }
       // SC-36: the two response headers the gateway always adds. An application's own CSP stays

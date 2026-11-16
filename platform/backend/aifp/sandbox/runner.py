@@ -245,3 +245,27 @@ class RunnerSandbox:
             sandbox_ids = [self._sandboxes.pop(key) for key in mine]
         for sandbox_id in sandbox_ids:
             await self._call("DELETE", f"/v1/sandboxes/{sandbox_id}")
+
+    async def publish_preview(self, workdir: Path, preview_id: str, route: dict[str, Any]) -> bool:
+        services = []
+        for service in route["services"]:
+            # A service runs in the sandbox of its image; the runner routes to that container.
+            sandbox_id = await self._sandbox(workdir, service.get("image"))
+            services.append(
+                {"name": service["name"], "sandbox_id": str(sandbox_id), "port": service["port"]}
+            )
+        await self._call(
+            "PUT",
+            f"/v1/preview-routes/{preview_id}",
+            {
+                "status": route["status"],
+                "token_hash": route["token_hash"],
+                "expires_at": route["expires_at"],
+                "services": services,
+                "routes": route["routes"],
+            },
+        )
+        return True
+
+    async def withdraw_preview(self, workdir: Path, preview_id: str) -> None:
+        await self._call("DELETE", f"/v1/preview-routes/{preview_id}")

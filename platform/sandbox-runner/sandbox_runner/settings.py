@@ -78,6 +78,12 @@ class Settings(BaseSettings):
     database_cpus: float = 0.5
     database_ready_s: int = 60
     docker_bin: str = "docker"
+    # Previews (08 §D3): the gateway's container, attached to a preview sandbox's network so it
+    # can reach the application, and the key the gateway signs its route lookups with. Without
+    # the secret ``/internal/routes`` answers 401; without the container the gateway must
+    # already be able to reach sandbox containers by name.
+    preview_gateway_container: str | None = None
+    sandbox_runner_hmac_secret: SecretStr | None = None
 
     @model_validator(mode="after")
     def _runc_only_in_dev(self) -> Settings:

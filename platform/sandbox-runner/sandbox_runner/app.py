@@ -30,6 +30,7 @@ from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi import Path as PathParam
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
@@ -45,6 +46,7 @@ from sandbox_runner.manager import (
     SandboxManager,
     ServiceState,
 )
+from sandbox_runner.preview import PreviewRouteRequest, PreviewRoutes
 from sandbox_runner.settings import SandboxRuntime, Settings
 from sandbox_runner.spec import (
     CreateSandbox,
@@ -78,6 +80,7 @@ async def signed(request: Request) -> str:
 
 
 Signed = Annotated[str, Depends(signed)]
+PreviewId = Annotated[str, PathParam(pattern=r"^[a-z2-7]{26}$")]
 
 
 def _sandbox_json(sandbox: Sandbox) -> dict[str, Any]:
@@ -149,6 +152,13 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
     app.state.settings = settings
     app.state.manager = manager
     app.state.verifier = Verifier(settings.keys())
+    routes = PreviewRoutes(manager, settings.preview_gateway_container)
+    app.state.preview_routes = routes
+    gateway_secret = settings.sandbox_runner_hmac_secret
+    # The gateway has its own key: it can look routes up and nothing else.
+    gateway_verifier = Verifier(
+        {"gateway": gateway_secret.get_secret_value()} if gateway_secret is not None else {}
+    )
 
     @app.exception_handler(NotFound)
     async def _not_found(_: Request, exc: NotFound) -> Response:
@@ -208,6 +218,7 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
 
     @app.delete("/v1/sandboxes/{sandbox_id}")
     async def destroy(sandbox_id: UUID, _: Signed) -> dict[str, Any]:
+        await routes.forget_sandbox(sandbox_id)
         await manager.destroy(sandbox_id)
         return {"sandbox_id": str(sandbox_id), "status": "destroyed"}
 
@@ -266,6 +277,30 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
     @app.delete("/v1/sandboxes/{sandbox_id}/services/{service_id}")
     async def stop_service(sandbox_id: UUID, service_id: UUID, _: Signed) -> dict[str, Any]:
         return _service_json(*await manager.stop_service(sandbox_id, service_id))
+
+    @app.put("/v1/preview-routes/{preview_id}")
+    async def register_route(
+        preview_id: PreviewId, body: PreviewRouteRequest, _: Signed
+    ) -> dict[str, Any]:
+        await routes.register(preview_id, body)
+        return {"preview_id": preview_id, "registered": True}
+
+    @app.delete("/v1/preview-routes/{preview_id}")
+    async def unregister_route(preview_id: PreviewId, _: Signed) -> dict[str, Any]:
+        return {"preview_id": preview_id, "registered": not await routes.unregister(preview_id)}
+
+    @app.get("/internal/routes/{preview_id}")
+    async def lookup_route(preview_id: PreviewId, request: Request) -> dict[str, Any]:
+        path = request.url.path + (f"?{request.url.query}" if request.url.query else "")
+        try:
+            gateway_verifier.verify(request.headers, request.method, path, b"")
+        except AuthError as exc:
+            log.warning("route_lookup_refused reason=%s", exc.reason)
+            raise HTTPException(status_code=401, detail="unauthorized") from exc
+        found = routes.lookup(preview_id)
+        if found is None:
+            raise NotFound("no such preview")
+        return found
 
     return app
 
