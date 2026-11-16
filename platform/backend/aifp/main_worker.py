@@ -221,6 +221,9 @@ def build_worker(
             sessions=app_sessions,
             sandboxes=sandboxes,
             workspace=services["workspace"],  # type: ignore[arg-type]
+            public_origin=lambda public_id: (
+                f"{settings.preview_scheme}://{public_id}.{settings.preview_domain}"
+            ),
         )
     if keyring is not None:
         services["playbooks"] = PlaybookLoader()

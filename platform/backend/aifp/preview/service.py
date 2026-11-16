@@ -34,6 +34,7 @@ import secrets
 import socket
 import time
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
@@ -337,6 +338,10 @@ class PreviewManager:
     sandboxes: SandboxService
     workspace: WorkspaceService
     probe_timeout_s: float = PROBE_TIMEOUT_S
+    # The address a preview is opened at, from its public id (``<scheme>://<id>.<domain>``).
+    # The frontend gets it as its API base: the gateway sends ``/api`` on that host to the
+    # backend, so the browser never has to reach the backend another way.
+    public_origin: Callable[[str], str] | None = None
     _running: dict[UUID, dict[str, _Running]] = field(default_factory=dict)
     # Each preview's database environment, so a restart keeps its data. It holds the sandbox
     # database's password, so it stays in memory and is never written to the session row.
@@ -381,13 +386,15 @@ class PreviewManager:
         try:
             for name, adapter, root in stacks:
                 problem = await self._install(ref, adapter, root)
-                database: dict[str, str] = {}
+                env: dict[str, str] = {}
                 if problem is None and name == "backend":
-                    database, problem = await self._database(preview_id, ref, adapter, root)
+                    env, problem = await self._database(preview_id, ref, adapter, root)
+                if name == "frontend":
+                    env = self._api_env(preview.public_id, services)
                 state = (
                     {"name": name, "root": root, "port": 0, "status": "error", "error": problem}
                     if problem is not None
-                    else await self._start_service(preview_id, ref, name, adapter, root, database)
+                    else await self._start_service(preview_id, ref, name, adapter, root, env)
                 )
                 services.append(state)
                 if state["status"] != "ready":
@@ -424,15 +431,23 @@ class PreviewManager:
             else:
                 await self._stop_service(preview_id, ref, state)
                 adapter, root = found[name]
-                database, problem = (
+                env, problem = (
                     await self._database(preview_id, ref, adapter, root)
                     if name == "backend"
                     else ({}, None)
                 )
+                if name == "frontend":
+                    # The newest state of each service: restarted ones first, then the rest.
+                    restarted = {str(s.get("name")) for s in services}
+                    current = [
+                        *services,
+                        *(s for s in preview.services if s.get("name") not in restarted),
+                    ]
+                    env = self._api_env(preview.public_id, current)
                 state = (
                     {"name": name, "root": root, "port": 0, "status": "error", "error": problem}
                     if problem is not None
-                    else await self._start_service(preview_id, ref, name, adapter, root, database)
+                    else await self._start_service(preview_id, ref, name, adapter, root, env)
                 )
                 services.append(state)
             if services[-1].get("status") != "ready":
@@ -512,6 +527,15 @@ class PreviewManager:
             return None
         return result.output_tail[-TAIL_CHARS:] or f"the install {result.status}"
 
+    def _api_env(self, public_id: str, states: list[dict[str, Any]]) -> dict[str, str]:
+        """Where the previewed frontend finds its backend: the preview's own origin, when a
+        backend is running. Vite exposes ``VITE_*`` variables to the application as
+        ``import.meta.env``, so a client that reads ``VITE_API_URL`` needs no change."""
+        backend = next((s for s in states if s.get("name") == "backend"), None)
+        if self.public_origin is None or backend is None or backend.get("status") != "ready":
+            return {}
+        return {"VITE_API_URL": self.public_origin(public_id)}
+
     async def _database(
         self, preview_id: UUID, ref: SandboxRef, adapter: TechnologyAdapter, root: str
     ) -> tuple[dict[str, str], str | None]:
@@ -555,7 +579,7 @@ class PreviewManager:
         name: str,
         adapter: TechnologyAdapter,
         root: str,
-        database: dict[str, str] | None = None,
+        extra_env: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         client = self.sandboxes.client
         port = _free_port()
@@ -564,7 +588,7 @@ class PreviewManager:
         bind = "0.0.0.0" if client.isolated else "127.0.0.1"  # noqa: S104 - inside the sandbox
         argv = [bind if arg == "127.0.0.1" else arg for arg in adapter.dev_cmd(port)]
         env = {
-            **(database or {}),
+            **(extra_env or {}),
             **{
                 key: (bind if key == "HOST" else value)
                 for key, value in adapter.service_env(port, "dev").items()
