@@ -55,6 +55,7 @@ from sandbox_runner.spec import (
 log = logging.getLogger("sandbox_runner")
 STATE_DIR = "/tmp/.aifp"  # noqa: S108 - inside the sandbox's tmpfs
 KILL_GRACE_S = 10
+SANDBOX_NETWORK_PREFIX = "aifp-s-"  # spec.sandbox_network
 IDLE_EVICT_S = 20 * 60  # at capacity, a sandbox unused this long gives way to a new one
 ExecStatus = Literal["running", "exited", "timed_out", "killed", "lost"]
 # Runs the command as a session and group leader under `timeout`, recording its pid.
@@ -255,8 +256,7 @@ class SandboxManager:
                 await self.engine.remove(sandbox.database.container)
         await self.engine.remove(container_name(sandbox_id))
         for network in sorted(sandbox.networks) if sandbox is not None else []:
-            with contextlib.suppress(EngineError):
-                await self.engine.remove_network(network)
+            await self._drop_network(network)
         if sandbox is not None:
             for state in sandbox.execs.values():
                 if state.task is not None:
@@ -575,6 +575,37 @@ class SandboxManager:
             state.names[request.database_id] = name
             return state, name, True
 
+    async def _drop_network(self, network: str) -> None:
+        """Remove a sandbox's own network. The preview gateway may still be attached to it (a
+        preview whose sandbox went away without its route being withdrawn), and a network with
+        a container on it cannot be removed: such networks piled up until the engine had no
+        address pool left for a new one."""
+        gateway = self.settings.preview_gateway_container
+        if gateway is not None:
+            with contextlib.suppress(EngineError):
+                await self.engine.network_disconnect(network, gateway)
+        with contextlib.suppress(EngineError):
+            await self.engine.remove_network(network)
+
+    async def _reap_networks(self) -> list[str]:
+        """Remove sandbox networks (``aifp-s-...``) no sandbox container belongs to any more:
+        what a runner restart or a container removed by hand leaves behind."""
+        removed: list[str] = []
+        with contextlib.suppress(EngineError):
+            names = [c.name.replace("-", "") for c in await self.engine.containers()]
+            mine = {
+                n for s in self.sandboxes.values() if s.status != "destroyed" for n in s.networks
+            }
+            for network in await self.engine.list_networks():
+                if not network.startswith(SANDBOX_NETWORK_PREFIX) or network in mine:
+                    continue
+                owner = network.removeprefix(SANDBOX_NETWORK_PREFIX)
+                if any(owner in name for name in names):
+                    continue  # its sandbox, possibly another runner's, still exists
+                await self._drop_network(network)
+                removed.append(network)
+        return removed
+
     # --- reaper ---------------------------------------------------------------------------------
 
     async def reap(self, now: float | None = None) -> list[str]:
@@ -602,13 +633,15 @@ class SandboxManager:
                     with contextlib.suppress(EngineError):
                         await self.engine.remove(container.name)
                         removed.append(container.name)
+        removed += await self._reap_networks()
         return removed
 
     async def reap_forever(self, interval_s: float = 60.0) -> None:
+        # Once at start-up too: what the previous runner process left behind.
         while True:
-            await asyncio.sleep(interval_s)
             with contextlib.suppress(Exception):
                 await self.reap()
+            await asyncio.sleep(interval_s)
 
 
 def _workdir(cwd: str) -> str:

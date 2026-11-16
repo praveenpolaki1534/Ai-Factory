@@ -53,6 +53,8 @@ class Engine(Protocol):
 
     async def remove_network(self, name: str) -> None: ...
 
+    async def list_networks(self) -> list[str]: ...
+
     async def network_connect(self, network: str, name: str) -> None: ...
 
     async def network_disconnect(self, network: str, name: str) -> None: ...
@@ -219,6 +221,13 @@ class DockerCli:
                 name,
             ]
         )
+
+    async def list_networks(self) -> list[str]:
+        """The networks this runner's kind creates (label ``aifp.network``), by name."""
+        out = await self._control(
+            ["network", "ls", "--filter", "label=aifp.network", "--format", "{{.Name}}"]
+        )
+        return [line.strip() for line in out.splitlines() if line.strip()]
 
     async def remove_network(self, name: str) -> None:
         done = await self._run(["network", "rm", name])

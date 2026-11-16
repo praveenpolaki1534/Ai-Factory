@@ -81,6 +81,11 @@ class FakeEngine:
 
     async def remove_network(self, name: str) -> None:
         self.removed_networks.append(name)
+        if name in self.networks:
+            self.networks.remove(name)
+
+    async def list_networks(self) -> list[str]:
+        return list(self.networks)
 
     async def network_connect(self, network: str, name: str) -> None:
         self.net_ops.append(("connect", network))
@@ -584,3 +589,35 @@ async def test_at_capacity_unused_sandboxes_give_way() -> None:
     with pytest.raises(Exception, match="at capacity"):
         await manager.create(CreateSandbox.model_validate(spec()))
     engine.gate.set()
+
+
+async def test_sandbox_networks_do_not_pile_up() -> None:
+    from sandbox_runner.spec import sandbox_network
+
+    engine = FakeEngine()
+    manager = SandboxManager(engine, settings(preview_gateway_container="gateway"))
+    request = CreateSandbox.model_validate(spec())
+    await manager.create(request)
+    mine = sandbox_network(request.sandbox_id)
+    engine.networks.append(mine)
+    manager.sandboxes[request.sandbox_id].networks.add(mine)
+
+    # Left by an earlier runner: one whose sandbox container is gone, one whose container is
+    # still there (another runner's), and a project network, which is not a sandbox's own.
+    lost, alive = uuid4(), uuid4()
+    engine.labels[f"aifp-sbx-{alive}"] = {
+        "aifp.sandbox": "x",
+        "aifp.expires_at": str(int(time.time()) + 3600),
+    }
+    engine.networks += [sandbox_network(lost), sandbox_network(alive), "aifp-p-0123456789ab"]
+
+    removed = await manager.reap()
+    assert removed == [sandbox_network(lost)]
+    # The gateway was taken off it first: a network with a container on it cannot be removed.
+    assert ("disconnect", sandbox_network(lost)) in engine.net_ops
+    assert engine.networks == [mine, sandbox_network(alive), "aifp-p-0123456789ab"]
+
+    # Destroying a sandbox takes the gateway off its network and removes it.
+    await manager.destroy(request.sandbox_id)
+    assert ("disconnect", mine) in engine.net_ops
+    assert mine not in engine.networks
