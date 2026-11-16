@@ -138,7 +138,10 @@ export interface StageView {
   roles: string[];
   dependsOn: StageId[];
   outputs: string[];
+  /** Replaces the status label: why a stage has no tasks. */
   note: string | null;
+  /** Shown beside the status, never instead of it: what happened on the way. */
+  detail: string | null;
 }
 
 const BY_TYPE = new Map<string, StageId>();
@@ -217,13 +220,14 @@ export function deriveStages(
     ).length;
     let status = statusOf(list);
     let note: string | null = null;
+    let detail: string | null = null;
     if (status === "not_planned" && def.id === "debugging") note = "Starts when a check fails";
     if (def.id === "delivery" && run?.status === "completed" && status !== "failed") {
       status = "completed";
       if (list.length === 0) note = "Run completed";
     }
     if (replaced.length > 0) {
-      note =
+      detail =
         replaced.length === 1
           ? "1 task was replaced during the run"
           : `${String(replaced.length)} tasks were replaced during the run`;
@@ -250,6 +254,7 @@ export function deriveStages(
       dependsOn: STAGES.filter((s) => deps.get(def.id)?.has(s.id)).map((s) => s.id),
       outputs,
       note,
+      detail,
     };
   });
 }

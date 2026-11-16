@@ -36,7 +36,7 @@ export function WorkflowStrip({ edges }: { edges: readonly PlanEdge[] }) {
                   : "border-border bg-card",
                 stage.status === "not_planned" && "opacity-60",
               )}
-              title={`${stage.def.name}: ${stage.note ?? look.label}`}
+              title={`${stage.def.name}: ${stage.note ?? look.label}${stage.detail ? ` (${stage.detail})` : ""}`}
             >
               <div className="flex items-center gap-1.5">
                 <span className="tabular text-[11px] text-muted-foreground">{i + 1}</span>
@@ -133,6 +133,7 @@ export function WorkflowBoard({ edges }: { edges: readonly PlanEdge[] }) {
                 {stage.total > 0 ? `${String(stage.completed)}/${String(stage.total)} tasks` : "–"}
               </span>
             </div>
+            {stage.detail ? <p className="text-xs text-muted-foreground">{stage.detail}</p> : null}
             <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-sm">
               <dt className="text-muted-foreground">Agents</dt>
               <dd className="flex flex-wrap gap-1.5">

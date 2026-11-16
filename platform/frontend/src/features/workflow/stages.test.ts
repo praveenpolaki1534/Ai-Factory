@@ -95,7 +95,8 @@ describe("workflow stages", () => {
       total: 2,
       completed: 2,
       failed: 0,
-      note: "1 task was replaced during the run",
+      note: null,
+      detail: "1 task was replaced during the run",
     });
   });
 });
