@@ -183,8 +183,10 @@ It is React with TypeScript and Vite in `frontend/`, with its own `package.json`
 - a `frontend-integrate` task (role `integrator`, task_type `integrate`, gates `compile`, `build`,
   `frontend_start`) after the screens, which owns `frontend/src/App.tsx` again and wires the
   routes, the auth guard and the navigation;
-- frontend tests with Vitest and Testing Library (`frontend/src/**/*.test.tsx`), role `testing`,
-  task_type `generate_tests`, gate `unit_tests`;
+- frontend tests with Vitest and Testing Library, role `testing`, task_type `generate_tests`,
+  gate `unit_tests`: one test task per two or three screens, each owning the test files of its
+  screens (such as `frontend/src/pages/Login*.test.tsx`), never one task for the whole frontend
+  (it does not finish in one attempt);
 - the backend allows the frontend's origin in its CORS setting.
 
 Rules:
@@ -196,6 +198,10 @@ Rules:
   only under `docs/architecture/` or `docs/adr/`.
 - `depends_on` lists task keys that must finish first. No cycles.
 - `gates` come from: {gates}. Implementation tasks normally list `compile`; test tasks `unit_tests`.
+  `api_tests` runs only the tests in `tests/api/` (against the started backend, its address in
+  `APP_BASE_URL`) and `integration_tests` only those in `tests/integration/`: list either gate
+  only on a task that writes tests in that directory or depends on one that does. Without such
+  tests the gate does not run and checks nothing.
 - `priority` is 0 to 100; higher runs first.
 - Keep the graph small: 3 to 20 tasks, each a single module or concern, with tests for every
   implementation task.
