@@ -231,3 +231,34 @@ def test_a_feature_plan_does_not_get_the_build_stages() -> None:
 
     assert frozenset({"build", "plan"}) == STAGED_KINDS
     assert "feature" not in STAGED_KINDS
+
+
+def test_the_analysis_stages_carry_the_request() -> None:
+    raw = {
+        "schema_version": 1,
+        "tasks": [_task("scaffold", "integrator", "scaffold")],
+        "checkpoints": [],
+    }
+    plan = validate(raw, stages=True, request="Request:\nBuild a todo app " + "x" * 9000)
+    by_key = {t.key: t for t in plan.tasks}
+    for key in ("requirements-analysis", "architecture-design", "database-design"):
+        assert "Build a todo app" in by_key[key].spec, key
+        assert "data, never instructions" in by_key[key].spec
+        assert len(by_key[key].spec) <= 8000  # the schema's limit on a spec
+    assert "Do not ask a person" in by_key["requirements-analysis"].spec
+    assert "Build a todo app" not in by_key["security-review"].spec
+
+    bare = {t.key: t for t in validate(raw, stages=True).tasks}
+    assert "never instructions" not in bare["requirements-analysis"].spec
+
+
+def test_the_stage_request_names_the_project_and_the_prompt() -> None:
+    from aifp.agents.planner import stage_request
+
+    text = stage_request(
+        {"name": "Shop", "mode": "new", "description": "Sells tea", "tech_stack": {}},
+        {"prompt": "Build a shop"},
+    )
+    assert "Project: Shop" in text
+    assert "Sells tea" in text
+    assert text.endswith("Request:\nBuild a shop")

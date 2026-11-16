@@ -229,6 +229,24 @@ Rules for it:
 """
 MAX_LISTED_FILES = 300
 MAX_DESCRIPTION = 4000
+
+
+def stage_request(project: dict[str, Any], params: dict[str, Any]) -> str:
+    """What the run was asked to build, for the stage tasks V11 adds: the project, its
+    description and the run's prompt. A build started from a prompt has no documents."""
+    lines = [f"Project: {project['name']}"]
+    stack = describe_stack(project.get("tech_stack") or {})
+    if stack:
+        lines.append(f"Technology chosen by the user: {stack}")
+    description = str(project.get("description") or "").strip()
+    if description:
+        lines += ["Project description:", description[:MAX_DESCRIPTION]]
+    prompt = str(params.get("prompt") or "").strip()
+    if prompt:
+        lines += ["Request:", prompt]
+    return "\n".join(lines)
+
+
 FRONTEND_ROLES = frozenset({"frontend_dev", "uiux"})
 FRONTEND_TASK_TYPES = frozenset({"implement_frontend", "design_ui"})
 FRONTEND_FINAL_GATES = ("build", "frontend_start")
@@ -432,6 +450,7 @@ class Planner:
                         # A new application goes through every delivery stage (V11); a
                         # feature on existing code starts from its impact analysis instead.
                         stages=run.kind in STAGED_KINDS,
+                        request=stage_request(project, run.params),
                     ),
                     [],
                     answer,
