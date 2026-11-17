@@ -32,6 +32,7 @@ from aifp.agents import analysis as agent_analysis
 from aifp.agents import analyst as agent_analyst
 from aifp.agents import executor as agent_executor
 from aifp.agents import planner as agent_planner
+from aifp.agents import scope as agent_scope
 from aifp.agents import triage as agent_triage
 from aifp.agents.playbooks import PlaybookLoader
 from aifp.agents.session import ClaudeCodeBackend
@@ -112,6 +113,7 @@ UNSEAL_HANDLERS: dict[str, Handler] = {
     **agent_planner.HANDLERS,
     **agent_triage.HANDLERS,
     **agent_analyst.HANDLERS,  # extract_requirements (14 §6.1 step 3)
+    **agent_scope.HANDLERS,  # propose_scope: the whole product, proposed from the PRD
     **agent_analysis.HANDLERS,  # run_analyze (13 §2.9)
 }
 

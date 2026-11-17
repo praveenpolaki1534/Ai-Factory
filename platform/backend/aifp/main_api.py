@@ -39,6 +39,7 @@ from aifp.api.v1 import (
     requirements,
     run_views,
     runs,
+    scope,
     sources,
     terminal,
     tokens,
@@ -212,6 +213,7 @@ def create_app(
     v1.include_router(inbox.router)
     v1.include_router(requirements.router)
     v1.include_router(requirements.views_router)
+    v1.include_router(scope.router)
     app.include_router(v1)
     return app
 

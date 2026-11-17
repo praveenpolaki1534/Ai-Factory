@@ -56,6 +56,7 @@ from aifp.orchestrator.models import ExecutionRun, ExecutionTask, TaskDependency
 from aifp.orchestrator.plan import PlanRejectedError, validate
 from aifp.orchestrator.states import NON_TERMINAL_RUN, TERMINAL_TASK
 from aifp.projects.service import load_access, require
+from aifp.requirements import scope as product_scope
 
 router = APIRouter(tags=["runs"])
 
@@ -227,6 +228,9 @@ class AnalyzeIn(RequestModel):
 class ExecuteOptions(RequestModel):
     skip_plan_approval: bool = False
     max_parallel_tasks: int | None = Field(default=None, ge=1, le=16)
+    # Build this release of the approved product scope (aifp.requirements.scope): the
+    # confirmed features of releases 1..n become the run's request.
+    release: int | None = Field(default=None, ge=1, le=9)
 
 
 class ExecuteIn(RequestModel):
@@ -861,6 +865,20 @@ async def start_execute(
         )
         params = _params(body.prompt, body.document_ids)
         options = body.options.model_dump(exclude_none=True) if body.options else {}
+        release = options.get("release")
+        if release is not None and body.plan_run_id is None:
+            # The approved scope of this release is what the run builds; a prompt given with
+            # it adds to it.
+            scoped = await product_scope.release_brief(db, project_id, int(release))
+            if scoped is None:
+                raise field_error(
+                    "options.release",
+                    f"Release {release} has no approved features: approve the product scope first",
+                    "missing_scope",
+                )
+            extra = str(params.get("prompt") or "").strip()
+            params["prompt"] = f"{scoped}\n\n{extra}".strip()[:20_000]
+            params["release"] = int(release)
         if options.get("skip_plan_approval") and await approvals.plan_approval_set(db, project_id):
             raise conflict(
                 "Plan approval is required by the project or organization settings",

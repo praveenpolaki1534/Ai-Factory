@@ -2103,6 +2103,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/scope": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Scope */
+        get: operations["get_scope_api_v1_projects__project_id__scope_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/scope/propose": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Propose Scope */
+        post: operations["propose_scope_api_v1_projects__project_id__scope_propose_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/scope/{scope_id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Approve Scope */
+        post: operations["approve_scope_api_v1_projects__project_id__scope__scope_id__approve_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/sources": {
         parameters: {
             query?: never;
@@ -2857,15 +2908,6 @@ export interface components {
             /** Title */
             title: string;
         };
-        /** ApproveIn */
-        ApproveIn: {
-            /** Increase Usd */
-            increase_usd?: number | string | null;
-            /** Note */
-            note?: string | null;
-            /** Payload Sha256 */
-            payload_sha256?: string | null;
-        };
         /** ArchitectureOut */
         ArchitectureOut: {
             /** Approved At */
@@ -3070,6 +3112,20 @@ export interface components {
              * @enum {string}
              */
             status: "ok" | "fail";
+        };
+        /** ChoiceIn */
+        ChoiceIn: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Priority */
+            priority?: ("must" | "should" | "could" | "wont") | null;
+            /** Release No */
+            release_no?: number | null;
+            /** Selected */
+            selected: boolean;
         };
         /** ChunkOut */
         ChunkOut: {
@@ -3710,6 +3766,8 @@ export interface components {
         ExecuteOptions: {
             /** Max Parallel Tasks */
             max_parallel_tasks?: number | null;
+            /** Release */
+            release?: number | null;
             /**
              * Skip Plan Approval
              * @default false
@@ -5979,6 +6037,87 @@ export interface components {
             /** Task Id */
             task_id: string | null;
         };
+        /** ScopeItemOut */
+        ScopeItemOut: {
+            /** Acceptance */
+            acceptance: string[];
+            /** Description */
+            description: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Module Key */
+            module_key: string;
+            /** Position */
+            position: number;
+            /** Priority */
+            priority: string;
+            /** Rationale */
+            rationale: string;
+            /** Release No */
+            release_no: number;
+            /** Requirement Id */
+            requirement_id: string | null;
+            /** Roles */
+            roles: string[];
+            /** Selected */
+            selected: boolean;
+            /**
+             * Size
+             * @enum {string}
+             */
+            size: "S" | "M" | "L";
+            /** Sources */
+            sources: number;
+            /** Story */
+            story: string;
+            /**
+             * Tier
+             * @enum {string}
+             */
+            tier: "prd" | "standard" | "extra";
+            /** Title */
+            title: string;
+        };
+        /** ScopeOut */
+        ScopeOut: {
+            /** Approved At */
+            approved_at: string | null;
+            /** Cost Usd */
+            cost_usd: string | null;
+            /** Created At */
+            created_at: string | null;
+            /** Domain */
+            domain: string | null;
+            /** Error */
+            error: string | null;
+            /** Id */
+            id: string | null;
+            /** Items */
+            items: components["schemas"]["ScopeItemOut"][];
+            /** Modules */
+            modules: {
+                [key: string]: unknown;
+            }[];
+            /** Releases */
+            releases: {
+                [key: string]: {
+                    [key: string]: unknown;
+                };
+            };
+            /** Roles */
+            roles: {
+                [key: string]: unknown;
+            }[];
+            /** Status */
+            status: string | null;
+            /** Summary */
+            summary: string | null;
+            /** Version */
+            version: number | null;
+        };
         /** SearchHitOut */
         SearchHitOut: {
             /** Line */
@@ -6939,6 +7078,20 @@ export interface components {
             };
             /** Version No */
             version_no: number;
+        };
+        /** ApproveIn */
+        aifp__api__v1__inbox__ApproveIn: {
+            /** Increase Usd */
+            increase_usd?: number | string | null;
+            /** Note */
+            note?: string | null;
+            /** Payload Sha256 */
+            payload_sha256?: string | null;
+        };
+        /** ApproveIn */
+        aifp__api__v1__scope__ApproveIn: {
+            /** Items */
+            items: components["schemas"]["ChoiceIn"][];
         };
     };
     responses: never;
@@ -9267,7 +9420,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["ApproveIn"];
+                "application/json": components["schemas"]["aifp__api__v1__inbox__ApproveIn"];
             };
         };
         responses: {
@@ -11701,6 +11854,104 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TicketOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_scope_api_v1_projects__project_id__scope_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScopeOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    propose_scope_api_v1_projects__project_id__scope_propose_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScopeOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    approve_scope_api_v1_projects__project_id__scope__scope_id__approve_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                scope_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["aifp__api__v1__scope__ApproveIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScopeOut"];
                 };
             };
             /** @description Validation Error */

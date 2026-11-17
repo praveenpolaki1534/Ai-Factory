@@ -174,6 +174,8 @@ export interface StartOptions {
   maxParallelTasks?: number;
   skipPlanApproval?: boolean;
   budgetUsd?: string | null;
+  /** Build this release of the approved product scope; release 1 is the MVP. */
+  release?: number;
 }
 
 /** "Start Factory": POST /execute runs analyze → plan → build end to end (13 §2.9). */
@@ -221,6 +223,7 @@ export function useStartRun(projectId: string) {
             options: {
               skip_plan_approval: options.skipPlanApproval ?? false,
               max_parallel_tasks: options.maxParallelTasks ?? 4,
+              ...(options.release === undefined ? {} : { release: options.release }),
             },
             budget_usd: options.budgetUsd ?? null,
           },

@@ -88,6 +88,7 @@ def test_worker_key_checks(pems: tuple[tuple[str, str], tuple[str, str]]) -> Non
         "run_plan",
         "run_triage",
         "extract_requirements",
+        "propose_scope",
         "run_analyze",
     }
 

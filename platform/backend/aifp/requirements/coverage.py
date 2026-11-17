@@ -129,14 +129,21 @@ async def compute(
     run_id: UUID,
     commit_sha: str,
 ) -> Coverage:
+    # A run building release n of the approved product scope answers for releases 1..n only;
+    # requirements from elsewhere (no release) belong to every run.
+    release = await session.scalar(
+        text("SELECT (params ->> 'release')::int FROM execution_runs WHERE id = :r"),
+        {"r": run_id},
+    )
     requirements = (
         await session.execute(
             text(
                 "SELECT id, req_key, title, priority FROM project_requirements "
                 "WHERE project_id = :p AND kind = ANY(CAST(:kinds AS text[])) "
-                "AND req_status IN ('confirmed', 'draft') AND priority <> 'wont' ORDER BY req_key"
+                "AND req_status IN ('confirmed', 'draft') AND priority <> 'wont' "
+                "AND (release_no IS NULL OR release_no <= COALESCE(:release, 9)) ORDER BY req_key"
             ),
-            {"p": project_id, "kinds": list(IN_SCOPE_KINDS)},
+            {"p": project_id, "kinds": list(IN_SCOPE_KINDS), "release": release},
         )
     ).all()
     if not requirements:
