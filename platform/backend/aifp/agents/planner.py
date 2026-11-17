@@ -597,6 +597,17 @@ async def run_plan(job: Job, ctx: JobContext) -> None:
     except (KeyError, ValueError) as exc:
         msg = "payload field 'run_id' is missing or not a UUID"
         raise PermanentJobError(msg) from exc
+    # A migration is planned from the source application's AppModel, without a model (P6).
+    async with (
+        ctx.app_sessions() as session,
+        tenant_transaction(session, user_id=None, org_id=job.organization_id),
+    ):
+        kind = await session.scalar(select(ExecutionRun.kind).where(ExecutionRun.id == run_id))
+    if kind == "migrate":
+        from aifp.agents import migration
+
+        await migration.plan_migration(ctx, job.organization_id, run_id)
+        return
     planner: Planner | None = ctx.services.get("planner")
     if planner is None:
         gateway: LLMGateway | None = ctx.services.get("llm_gateway")

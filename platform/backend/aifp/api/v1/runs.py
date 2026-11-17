@@ -330,6 +330,11 @@ async def _budgets(db: DbDep, runs: Sequence[ExecutionRun]) -> dict[UUID, RunBud
     }
 
 
+async def run_out(db: DbDep, run: ExecutionRun) -> RunOut:
+    """A run as the API serves it, for the other modules that start runs (migrations)."""
+    return await _out(db, run)
+
+
 async def _out(db: DbDep, run: ExecutionRun) -> RunOut:
     await db.flush()
     return _run(run, (await _budgets(db, [run])).get(run.id, _NO_SPEND))

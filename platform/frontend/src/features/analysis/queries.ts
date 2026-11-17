@@ -15,7 +15,18 @@ export const ANALYSIS_OPS = {
   list: "GET /api/v1/projects/{project_id}/reports",
   detail: "GET /api/v1/projects/{project_id}/reports/{report_id}",
   analyze: "POST /api/v1/projects/{project_id}/analyze",
+  migrations: "GET /api/v1/projects/{project_id}/migrations",
+  migrate: "POST /api/v1/projects/{project_id}/migrate",
 } as const satisfies Record<string, Operation>;
+
+export type MigrationJob = Schemas["MigrationJobOut"];
+
+/** Runs that have not ended: the migration's plan is being made, waits, or is being built. */
+const ACTIVE_RUN = new Set(["queued", "running", "paused", "waiting_approval", "budget_exhausted"]);
+
+export function isActiveMigration(job: MigrationJob | null | undefined): boolean {
+  return job != null && ACTIVE_RUN.has(job.run_status);
+}
 
 /** The parts of the AppModel (15 §6) the page shows. */
 export interface Provenance {
@@ -196,6 +207,52 @@ export function useAnalyseSource(projectId: string) {
         request<Run>("POST", projectPath(projectId, "/analyze"), {
           idempotencyKey: newIdempotencyKey(),
           body: { include_repository: true },
+        }),
+      onSettled: () => client.invalidateQueries({ queryKey: ["project", projectId] }),
+    }),
+  };
+}
+
+/** The project's migration jobs, newest first; polled while the newest one is active. */
+export function useMigrations(projectId: string) {
+  const served = useServed(ANALYSIS_OPS.migrations);
+  const query = useQuery({
+    queryKey: [...key(projectId), "migrations"],
+    queryFn: async ({ signal }) =>
+      (
+        await call(
+          api.GET("/api/v1/projects/{project_id}/migrations", {
+            params: { path: { project_id: projectId } },
+            signal,
+          }),
+        )
+      ).items,
+    enabled: canRequest(served) && projectId !== "",
+    refetchInterval: (state) => (isActiveMigration(state.state.data?.[0]) ? 5000 : false),
+  });
+  return { served, query, latest: query.data?.[0] ?? null };
+}
+
+/** POST …/migrate: the whole application to FastAPI + React, keeping its behaviour. */
+export function useStartMigration(projectId: string) {
+  const client = useQueryClient();
+  const served = useServed(ANALYSIS_OPS.migrate);
+  return {
+    served,
+    mutation: useMutation({
+      mutationFn: () =>
+        request<Run & { migration_job_id: string }>("POST", projectPath(projectId, "/migrate"), {
+          idempotencyKey: newIdempotencyKey(),
+          body: {
+            target: {
+              backend: { framework: "fastapi", language: "python" },
+              frontend: { framework: "react", language: "typescript" },
+            },
+            strategy: "complete",
+            preservation: "strict",
+            data_migration: "none",
+            scope: "all",
+          },
         }),
       onSettled: () => client.invalidateQueries({ queryKey: ["project", projectId] }),
     }),

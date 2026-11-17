@@ -1,0 +1,490 @@
+"""The migration plan (15 §5.4, stage 4): built from the AppModel and its compatibility matrix,
+without a model call, so every element of the source application has a task that implements
+it and a requirement that proves it.
+
+- :func:`requirements`: one requirement per element the application is made of (each
+  endpoint's use case, entity, policy, sign-in scheme, job, and anything the analysis could not
+  read), in its module, with the element id and its source reference. The migration's
+  ``requirements_coverage`` gate then says, per element, whether the target implements it with
+  passing tests: nothing is left out silently.
+- :func:`documents`: what the run commits under ``docs/migration/`` before any task starts: the
+  AppModel, the matrix and one slice per module (its endpoints, request schemas, entities,
+  policies and their mapping rules). Task specs point there instead of carrying the model.
+- :func:`build`: the task graph. The target is FastAPI at the repository root and React in
+  ``frontend/``; the source application has moved to ``source/``, read-only for every task.
+  Order (15 §5.4): scaffold → data model → authentication → one migration task per module (in
+  parallel), its contract tests, background jobs → backend integration → React scaffold, UI
+  shell, one screen task per module → frontend integration (with ``api_contract``) → deployment
+  and documentation. The final checkpoint runs the target's start, tests, build, the API
+  contract and ``requirements_coverage``.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from typing import Any
+
+SOURCE_DIR = "source"
+DOCS = "docs/migration"
+FINAL_GATES = (
+    "compile",
+    "unit_tests",
+    "backend_start",
+    "build",
+    "frontend_start",
+    "api_contract",
+    "requirements_coverage",
+)
+STACK_NAMES = {"laravel": "Laravel", "aspnetcore": "ASP.NET Core"}
+# How validation errors look in the source, kept under strict preservation (15 §7.1, §7.3).
+ERROR_SHAPES = {
+    "laravel": 'Laravel\'s 422 body {"message": "...", "errors": {"field": ["..."]}}',
+    "aspnetcore": 'ASP.NET Core\'s 400 ProblemDetails (application/problem+json with "errors")',
+}
+
+
+@dataclass(frozen=True, slots=True)
+class RequirementSpec:
+    element_id: str
+    title: str
+    description: str
+    priority: str
+    module_key: str | None
+    source_refs: list[dict[str, Any]] = field(default_factory=list)
+
+
+def module_key(module: dict[str, Any]) -> str:
+    return str(module["id"]).removeprefix("MOD-")
+
+
+def _refs(provenance: dict[str, Any] | None, element_id: str) -> list[dict[str, Any]]:
+    """Source references as requirement sources: where in ``source/`` the element is."""
+    refs = list((provenance or {}).get("source_refs") or [])
+    return [
+        {"kind": "code", "element": element_id, "ref": f"{SOURCE_DIR}/{ref}",
+         "quote": f"{SOURCE_DIR}/{ref} ({element_id})"}
+        for ref in refs[:3] if not str(ref).startswith("(framework)")
+    ]  # fmt: skip
+
+
+def _rows_by_element(matrix: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return {str(r["element_id"]): r for r in matrix.get("rows") or []}
+
+
+def _endpoint_module(model: dict[str, Any]) -> dict[str, str]:
+    return {e["id"]: str(e.get("module") or "").removeprefix("MOD-") for e in model["endpoints"]}
+
+
+def requirements(model: dict[str, Any], matrix: dict[str, Any]) -> list[RequirementSpec]:
+    """One requirement per element the target must reproduce."""
+    rows = _rows_by_element(matrix)
+    use_cases = {u["endpoint"]: u for m in model.get("modules") or [] for u in m["use_cases"]}
+    policies = {p["id"]: p for p in model.get("policies") or []}
+    entity_module = {
+        eid: module_key(m)
+        for m in model.get("modules") or []
+        for eid in m["element_ids"]
+        if str(eid).startswith("ENT-")
+    }
+    specs: list[RequirementSpec] = []
+    for e in model.get("endpoints") or []:
+        case = use_cases.get(e["id"]) or {}
+        statement = case.get("statement") or f"{e['method']} {e['path']}"
+        rules = [policies[p]["rule"] for p in e.get("authorization") or [] if p in policies]
+        actor = case.get("actor") or ("signed-in user" if e["auth"]["required"] else "anyone")
+        lines = [
+            f"{e['method']} {e['path']} answers as the source does: same path, method, status "
+            "codes and payload field names.",
+            f"Who: {actor}.",
+        ]
+        if rules:
+            lines.append("Authorization: " + "; ".join(rules))
+        if e.get("request"):
+            lines.append(f"Validation: {e['request']['schema_ref']}.")
+        if e.get("side_effects"):
+            lines.append(f"Side effects: {', '.join(e['side_effects'])}.")
+        mapping = rows.get(e["id"])
+        if mapping:
+            lines.append(f"Mapping {mapping['rule_id']} ({mapping['mapping_status']}): "
+                         f"{mapping['target_construct']}")  # fmt: skip
+        specs.append(
+            RequirementSpec(
+                e["id"],
+                f"{statement} ({e['method']} {e['path']})"[:300],
+                "\n".join(lines),
+                "must",
+                _endpoint_module(model).get(e["id"]),
+                _refs(e.get("provenance"), e["id"]),
+            )
+        )
+    for entity in model.get("entities") or []:
+        fields = ", ".join(f"{f['name']} ({f['type']})" for f in entity.get("fields") or [])
+        specs.append(
+            RequirementSpec(
+                entity["id"],
+                f"Data: {entity['name']} records in table {entity['table']}"[:300],
+                f"The {entity['table']} table with its fields, keys, constraints and relations: "
+                f"{fields}."[:20000],
+                "must",
+                entity_module.get(entity["id"]),
+                _refs(entity.get("provenance"), entity["id"]),
+            )
+        )
+    for policy in model.get("policies") or []:
+        subject = str(policy.get("subject") or "").removeprefix("ENT-") or "the application"
+        specs.append(
+            RequirementSpec(
+                policy["id"],
+                f"Authorization: {policy['action']} on {subject}"[:300],
+                f"Allowed only when: {policy['rule']} (an allow and a deny test).",
+                "must",
+                entity_module.get(str(policy.get("subject"))),
+                _refs(policy.get("provenance"), policy["id"]),
+            )
+        )
+    for scheme in model.get("auth_schemes") or []:
+        algorithm = (scheme.get("password_hash") or {}).get("algorithm")
+        provided = scheme.get("provided_endpoints") or []
+        text = f"Users sign in as in the source ({scheme['kind']})"
+        if algorithm:
+            text += f"; existing {algorithm} password hashes keep working"
+        if provided:
+            text += f"; the framework's account endpoints are kept: {', '.join(provided)}"
+        specs.append(RequirementSpec(scheme["id"], f"Sign-in: {scheme['kind']}"[:300],
+                                     text + ".", "must", None,
+                                     _refs(scheme.get("provenance"), scheme["id"])))  # fmt: skip
+    for job in model.get("jobs") or []:
+        when = f"on the schedule {job['cron']}" if job.get("cron") else f"by {job['trigger']}"
+        specs.append(RequirementSpec(job["id"], f"Background job: {job['name']}"[:300],
+                                     f"{job['name']} runs {when}, as in the source.", "should",
+                                     None, _refs(job.get("provenance"), job["id"])))  # fmt: skip
+    for n, gap in enumerate(model.get("known_gaps") or [], 1):
+        specs.append(RequirementSpec(f"GAP-{n}", f"Review: {gap['element_ref']}"[:300],
+                                     f"Static analysis could not read it: {gap['reason']}.",
+                                     "should", None))  # fmt: skip
+    return specs
+
+
+def module_slice(
+    model: dict[str, Any], matrix: dict[str, Any], module: dict[str, Any]
+) -> dict[str, Any]:
+    """What one module's tasks need: its use cases, endpoints, request schemas, entities,
+    policies and the mapping rule of each."""
+    ids = set(module["element_ids"])
+    endpoints = [e for e in model["endpoints"] if e["id"] in ids]
+    schema_ids = {(e.get("request") or {}).get("schema_ref") for e in endpoints}
+    policy_ids = {p for e in endpoints for p in e.get("authorization") or []} | {
+        i for i in ids if str(i).startswith("POL-")
+    }
+    entities = [e for e in model.get("entities") or [] if e["id"] in ids]
+    entity_ids = {e["id"] for e in entities}
+    wanted = {e["id"] for e in endpoints} | {s for s in schema_ids if s} | policy_ids | entity_ids
+    return {
+        "module": module["name"],
+        "key": module_key(module),
+        "use_cases": module["use_cases"],
+        "endpoints": endpoints,
+        "schemas": [s for s in model.get("schemas") or [] if s["id"] in schema_ids],
+        "entities": entities,
+        "policies": [p for p in model.get("policies") or [] if p["id"] in policy_ids],
+        "mapping": [
+            r for r in matrix.get("rows") or []
+            if r["element_id"] in wanted or str(r["element_id"]).split(".")[0] in entity_ids
+        ],
+    }  # fmt: skip
+
+
+def documents(model: dict[str, Any], matrix: dict[str, Any], source_stack: str) -> dict[str, str]:
+    """Files the run commits under ``docs/migration/`` before any task starts."""
+    files: dict[str, str] = {
+        f"{DOCS}/app-model.json": json.dumps(model, indent=1),
+        f"{DOCS}/compatibility.json": json.dumps(matrix, indent=1),
+    }
+    lines = [
+        f"# Migration from {STACK_NAMES.get(source_stack, source_stack)} to FastAPI + React",
+        "",
+        f"- `{SOURCE_DIR}/`: the application as it was imported. Read it; never change it.",
+        "- `app/`: the FastAPI backend. `frontend/`: the React app.",
+        f"- `{DOCS}/app-model.json`: everything the source application does (AppModel, 15 §6).",
+        f"- `{DOCS}/compatibility.json`: how each element maps to the target (15 §5.3).",
+        f"- `{DOCS}/modules/<module>.json`: one module's use cases, endpoints, schemas, "
+        "entities, policies and mapping rules.",
+        "",
+        "Source references (`routes/api.php:14`) are relative to the source application: "
+        f"read them under `{SOURCE_DIR}/`.",
+        "",
+        "## Modules",
+    ]
+    for module in model.get("modules") or []:
+        key = module_key(module)
+        files[f"{DOCS}/modules/{key}.json"] = json.dumps(
+            module_slice(model, matrix, module), indent=1
+        )
+        lines.append(f"- {module['name']}: {len(module['use_cases'])} use cases "
+                     f"(`{DOCS}/modules/{key}.json`)")  # fmt: skip
+    files[f"{DOCS}/README.md"] = "\n".join(lines) + "\n"
+    return files
+
+
+def _task(
+    key: str,
+    role: str,
+    task_type: str,
+    title: str,
+    spec: str,
+    *,
+    owned: list[str],
+    depends_on: list[str],
+    gates: list[str],
+    requirements: list[str] | None = None,
+    complexity: str = "m",
+    priority: int = 50,
+    read: list[str] | None = None,
+) -> dict[str, Any]:
+    return {
+        "key": key,
+        "role": role,
+        "task_type": task_type,
+        "title": title,
+        "spec": spec[:8000],
+        "requirements": sorted(set(requirements or [])),
+        "owned_paths": owned,
+        "read_paths": read or [f"{SOURCE_DIR}/**", f"{DOCS}/**"],
+        "depends_on": depends_on,
+        "gates": gates,
+        "priority": priority,
+        "estimate": {"complexity": complexity},
+    }
+
+
+SHARED_RULES = (
+    "Migration rules (15 §5.7): the source application is under source/ and is read-only; its "
+    "behaviour is the specification. Keep every path, method, status code and payload field "
+    "name. Business logic goes into app/modules/<module>/service.py, never into route "
+    "handlers. Record each decision a mapping rule leaves open in your report's decisions."
+)
+
+
+def build(
+    model: dict[str, Any],
+    matrix: dict[str, Any],
+    keys: dict[str, str],
+    *,
+    source_stack: str,
+    preservation: str = "strict",
+) -> dict[str, Any]:
+    """The migration's task graph (raw, for :func:`aifp.orchestrator.plan.validate`)."""
+    stack = STACK_NAMES.get(source_stack, source_stack)
+    error_shape = ERROR_SHAPES.get(source_stack, "the source's error format")
+    config = [c["key"] for c in model.get("config") or []]
+    modules = list(model.get("modules") or [])
+
+    def req(ids: list[str]) -> list[str]:
+        """The requirement keys of the elements that have one."""
+        return [keys[i] for i in ids if i in keys]
+
+    entity_ids = [e["id"] for e in model.get("entities") or []]
+    policy_ids = [p["id"] for p in model.get("policies") or []]
+    auth_ids = [a["id"] for a in model.get("auth_schemes") or []]
+    job_ids = [j["id"] for j in model.get("jobs") or []]
+
+    tasks: list[dict[str, Any]] = [
+        _task(
+            "target-scaffold", "integrator", "scaffold", f"FastAPI scaffold for the {stack} app",
+            f"Create the FastAPI application the {stack} application migrates into. "
+            "app/main.py with GET /health; app/core/: settings with pydantic-settings using the "
+            f"same environment variable names as the source ({', '.join(config[:40]) or 'none'}),"
+            " the SQLAlchemy 2 engine and session from DATABASE_URL "
+            "(postgresql+psycopg://...), and an error handler that answers validation errors "
+            f"in {error_shape}"
+            f"{' (strict preservation)' if preservation == 'strict' else ''}. requirements.txt "
+            "lists every package the migration needs: fastapi, uvicorn, sqlalchemy, alembic, "
+            "psycopg[binary], pydantic-settings, bcrypt, httpx, pytest, and what the modules in "
+            f"{DOCS}/modules/ will use. alembic.ini and alembic/env.py read DATABASE_URL. "
+            "tests/conftest.py gives a test client and a clean database per test. .env.example "
+            "lists every setting without real secrets.\n" + SHARED_RULES,
+            owned=["app/main.py", "app/__init__.py", "app/core/**", "requirements.txt",
+                   "pyproject.toml", "alembic.ini", "alembic/env.py", "alembic/script.py.mako",
+                   "tests/__init__.py", "tests/conftest.py", ".env.example"],
+            depends_on=[], gates=["install", "compile", "backend_start"], priority=100,
+        ),
+        _task(
+            "data-model", "database", "implement_db_migration", "Data model and first migration",
+            f"Write the SQLAlchemy 2 models in app/models/ for every entity in {DOCS}/app-model."
+            "json (entities): same tables, columns, types, nullability, defaults, keys, unique "
+            "constraints, indexes and relations, following each field's mapping rule in "
+            f"{DOCS}/compatibility.json (soft deletes, password hashes, decimals). Then the first "
+            "Alembic revision in alembic/versions/ from the models. Framework tables the "
+            "mapping replaces are not migrated.\n" + SHARED_RULES,
+            owned=["app/models/**", "alembic/versions/**"], depends_on=["target-scaffold"],
+            gates=["compile", "db_migration"], requirements=req(entity_ids), priority=95,
+        ),
+        _task(
+            "auth", "backend_dev", "implement_backend", "Authentication and authorization",
+            "Rebuild authentication in app/auth/ as the source does it "
+            f"({DOCS}/app-model.json, auth_schemes and policies): password verification that "
+            "accepts the existing hashes (see the password field's mapping rule), sign-in, "
+            "sign-out and the session or token scheme, the framework's account endpoints when "
+            "the source exposes them, the roles, and one named authorization dependency per "
+            "policy with the source's rule. Tests in tests/auth/ cover a seeded source-format "
+            "hash logging in and an allow and a deny case per policy; mark each test with "
+            "@pytest.mark.req(\"<key>\") of the requirement it proves.\n" + SHARED_RULES,
+            owned=["app/auth/**", "tests/auth/**"], depends_on=["data-model"],
+            gates=["compile", "unit_tests"], requirements=req(auth_ids + policy_ids),
+            complexity="l", priority=90,
+        ),
+    ]  # fmt: skip
+    backend_done = ["auth"]
+    for module in modules:
+        key = module_key(module)
+        ids = [i for i in module["element_ids"] if str(i).startswith("EP-")]
+        if not ids:
+            continue
+        slice_ = f"{DOCS}/modules/{key}.json"
+        tasks.append(
+            _task(
+                f"migrate-{key}", "migration", "migrate_module", f"Migrate {module['name']}",
+                f"Migrate the {module['name']} module ({slice_}): its endpoints as an APIRouter "
+                f"in app/modules/{key}/router.py, the request and response models from its "
+                "schemas in schemas.py, and the logic in service.py, ported from the source "
+                "files each endpoint's provenance names (under source/). Use the auth "
+                "dependencies from app/auth/ for the policies. Each use case of the slice must "
+                "work as in the source.\n" + SHARED_RULES,
+                owned=[f"app/modules/{key}/**"], depends_on=["auth", "data-model"],
+                gates=["compile"], requirements=req(ids),
+                complexity="l" if len(ids) > 4 else "m", priority=80,
+            )
+        )  # fmt: skip
+        module_policies = [i for i in module["element_ids"] if str(i).startswith("POL-")]
+        module_entities = [i for i in module["element_ids"] if str(i).startswith("ENT-")]
+        tasks.append(
+            _task(
+                f"tests-{key}", "testing", "generate_tests", f"Contract tests for {module['name']}",
+                f"Write tests/modules/test_{key}.py from {slice_}: for every endpoint a happy "
+                "path, each required field missing, an anonymous call where sign-in is "
+                "required, and an allow and a deny case per policy, with the status codes and "
+                "body fields of the source. Mark each test with @pytest.mark.req(\"<key>\") of "
+                "the requirements it proves (the endpoint's, the policy's, the entity's).",
+                owned=[f"tests/modules/test_{key}.py"], depends_on=[f"migrate-{key}"],
+                gates=["unit_tests"],
+                requirements=req(ids + module_policies + module_entities), priority=60,
+            )
+        )  # fmt: skip
+        backend_done.append(f"migrate-{key}")
+    if job_ids:
+        tasks.append(
+            _task(
+                "jobs", "backend_dev", "implement_backend", "Background jobs",
+                "Rebuild the source's background jobs in app/jobs/ "
+                f"({DOCS}/app-model.json, jobs): queued work as worker tasks, schedules with the "
+                "same timing; enqueue them where the source dispatches them. Tests in "
+                "tests/jobs/ run each job once and are marked with its requirement key.\n"
+                + SHARED_RULES,
+                owned=["app/jobs/**", "tests/jobs/**"], depends_on=["data-model"],
+                gates=["compile", "unit_tests"], requirements=req(job_ids), priority=55,
+            )
+        )  # fmt: skip
+        backend_done.append("jobs")
+    tasks.append(
+        _task(
+            "backend-integrate", "integrator", "integrate", "Wire the backend together",
+            "Mount every module router, the auth routes and the job wiring in app/main.py; "
+            "CORS for the React app; the whole API answers as in the source.\n" + SHARED_RULES,
+            owned=["app/main.py"], depends_on=backend_done, gates=["compile", "backend_start"],
+            priority=45,
+        )
+    )  # fmt: skip
+
+    screen_modules = [m for m in modules
+                      if any(str(i).startswith("EP-") for i in m["element_ids"])
+                      and module_key(m) not in {"health"}]  # fmt: skip
+    tasks += [
+        _task(
+            "frontend-scaffold", "frontend_dev", "scaffold", "React app scaffold",
+            "React + TypeScript + Vite in frontend/: package.json with every package the "
+            "screens need (react, react-dom, react-router-dom, lucide-react, vitest, jsdom, "
+            "@testing-library/react, @testing-library/jest-dom), scripts dev/build/test, one "
+            "tsconfig.json, and an API client in frontend/src/api/ for every endpoint in "
+            f"{DOCS}/app-model.json with the same paths and payloads. The base URL is "
+            "import.meta.env.VITE_API_URL ?? '' (same origin).",
+            owned=["frontend/package.json", "frontend/index.html", "frontend/vite.config.ts",
+                   "frontend/tsconfig.json", "frontend/src/main.tsx", "frontend/src/App.tsx",
+                   "frontend/src/api/**"],
+            depends_on=["target-scaffold"], gates=["install", "compile", "build"], priority=70,
+        ),
+        _task(
+            "ui-shell", "uiux", "design_ui", "Design system and layout",
+            "The design system and the layout shell of the migrated app (tokens, light and dark "
+            "theme, sidebar with icons, top bar, user menu, shared components) as your playbook "
+            "describes. Navigation entries: "
+            + ", ".join(m["name"] for m in screen_modules) + ".",
+            owned=["frontend/src/components/**", "frontend/src/styles/**"],
+            depends_on=["frontend-scaffold"], gates=["compile", "build"], priority=65,
+        ),
+    ]  # fmt: skip
+    screens: list[str] = []
+    for module in screen_modules:
+        key = module_key(module)
+        ids = [i for i in module["element_ids"] if str(i).startswith("EP-")]
+        statements = "; ".join(u["statement"] for u in module["use_cases"])
+        tasks.append(
+            _task(
+                f"screens-{key}", "frontend_dev", "implement_frontend",
+                f"{module['name']} screens",
+                f"The React screens for the {module['name']} use cases ({statements}), from "
+                f"{DOCS}/modules/{key}.json: the same fields, validation messages and actions "
+                "as the source, actions shown only to who may perform them, through the API "
+                "client. Screens in frontend/src/pages/" + key + "/.",
+                owned=[f"frontend/src/pages/{key}/**"],
+                depends_on=["ui-shell", f"migrate-{key}"], gates=["compile", "build"],
+                requirements=req(ids), priority=50,
+            )
+        )  # fmt: skip
+        screens.append(f"screens-{key}")
+    tasks.append(
+        _task(
+            "frontend-integrate", "integrator", "integrate", "Wire the React app together",
+            "Routes, navigation and the sign-in guard in frontend/src/App.tsx for every screen; "
+            "every navigation entry opens a real screen.",
+            owned=["frontend/src/App.tsx"], depends_on=[*screens, "backend-integrate"],
+            gates=["compile", "build", "frontend_start", "api_contract"], priority=40,
+        )
+    )  # fmt: skip
+    for n in range(0, len(screens), 3):
+        group = screens[n : n + 3]
+        keys_ = [s.removeprefix("screens-") for s in group]
+        tasks.append(
+            _task(
+                f"frontend-tests-{n // 3 + 1}", "testing", "generate_tests",
+                f"Screen tests: {', '.join(keys_)}",
+                "Vitest and Testing Library tests for the "
+                + ", ".join(keys_) + " screens: each renders, validates and calls the API.",
+                owned=[f"frontend/src/pages/{k}/*.test.tsx" for k in keys_],
+                depends_on=group, gates=["unit_tests"], priority=35,
+            )
+        )  # fmt: skip
+    tasks += [
+        _task(
+            "deployment", "devops", "generate_devops", "Docker files",
+            "Dockerfile and docker-compose.yml running the FastAPI app, the React build and "
+            "PostgreSQL, with the settings of .env.example.",
+            owned=["Dockerfile", "docker-compose.yml"], depends_on=["frontend-integrate"],
+            gates=[], priority=30,
+        ),
+        _task(
+            "migration-docs", "documentation", "generate_docs", "Migration notes and README",
+            f"README.md for the migrated application, and {DOCS}/notes.md: what was migrated, "
+            "every adapted mapping and its known difference, and what a person must decide or "
+            f"verify (the manual items of {DOCS}/compatibility.json).",
+            owned=["README.md", f"{DOCS}/notes.md"], depends_on=["frontend-integrate"],
+            gates=[], priority=25,
+        ),
+    ]  # fmt: skip
+    depended = {d for t in tasks for d in t["depends_on"]}
+    leaves = [t["key"] for t in tasks if t["key"] not in depended]
+    return {
+        "schema_version": 1,
+        "tasks": tasks,
+        "checkpoints": [{"name": "final", "after": leaves, "gates": list(FINAL_GATES)}],
+    }

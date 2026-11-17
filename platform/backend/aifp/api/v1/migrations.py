@@ -1,0 +1,321 @@
+"""Stack migration (13 §2.17; 15; P6).
+
+- ``POST /projects/{project_id}/migrate`` (``project:start_run``, ``Idempotency-Key``): starts a
+  ``migrate`` run and its ``migration_jobs`` row → ``202`` with the run and
+  ``migration_job_id``. The project needs an imported source; the target is FastAPI + React.
+  The planning job reads the source into the AppModel, maps it, writes a requirement per
+  element and plans the migration without a model; the plan always waits for approval.
+  Not built yet, and answered ``422`` (type ``unsupported``) rather than half done: the
+  ``incremental`` strategy (a strangler routing layer, 15 §10), ``rewrite_ui`` preservation,
+  ``schema_and_sample`` data migration, a partial ``scope`` and other target stacks.
+- ``GET /projects/{project_id}/migrations`` and ``…/migrations/{migration_job_id}``
+  (``project:view``): the jobs with their stage, source stack, mapping summary and modules.
+- ``GET …/migrations/{migration_job_id}/app-model``: the AppModel the migration was planned
+  from (15 §6), from the run's ``source_analysis`` report.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime
+from typing import Any, Literal
+from uuid import UUID
+
+from fastapi import APIRouter, Request, status
+from pydantic import BaseModel, Field
+from sqlalchemy import text
+
+from aifp.api.deps import DbDep, MetaDep, PrincipalDep
+from aifp.api.v1.runs import IdempotencyKey, RunOut, run_out
+from aifp.api.v1.schemas import RequestModel
+from aifp.core.db import tenant_transaction
+from aifp.core.errors import ProblemCode, conflict, field_error, not_found, problem
+from aifp.core.ids import uuid7
+from aifp.core.objectstore import ObjectStore
+from aifp.iam import audit
+from aifp.iam.policy import ProjectPermission
+from aifp.orchestrator import budgets, service
+from aifp.projects.service import load_access, require
+
+router = APIRouter(tags=["migrations"])
+
+TARGET = {
+    "backend": {"framework": "fastapi", "language": "python"},
+    "frontend": {"framework": "react", "language": "typescript"},
+    "database": {"engine": "postgresql"},
+}
+MAX_CONTENT_BYTES = 16 * 1024 * 1024
+
+
+class MigrateIn(RequestModel):
+    # What the person said the source is; the planning job reads the code and records what it
+    # actually is in the job's source_stack.
+    source: dict[str, Any] | None = None
+    target: dict[str, Any] | None = None
+    source_database: str | None = Field(default=None, max_length=40)
+    target_database: str | None = Field(default=None, max_length=40)
+    strategy: Literal["incremental", "complete"] = "complete"
+    scope: Any = "all"
+    preservation: Literal["strict", "contract", "rewrite_ui"] = "strict"
+    data_migration: Literal["none", "schema_only", "schema_and_sample"] = "none"
+    test_requirements: dict[str, Any] = Field(default_factory=dict)
+
+
+class MigrateRunOut(RunOut):
+    migration_job_id: UUID
+
+
+class MigrationJobOut(BaseModel):
+    id: UUID
+    run_id: UUID
+    run_no: int
+    run_status: str
+    source_stack: dict[str, Any]
+    target_stack: dict[str, Any]
+    strategy: str
+    preservation: str
+    data_migration: str
+    stage: str
+    mapping_summary: dict[str, Any]
+    modules_total: int
+    modules_done: int
+    app_model_report_id: str | None
+    error: dict[str, Any] | None
+    created_at: datetime
+    completed_at: datetime | None
+
+
+class MigrationJobListOut(BaseModel):
+    items: list[MigrationJobOut]
+
+
+def _framework(stack: dict[str, Any] | None, part: str) -> str | None:
+    value = (stack or {}).get(part)
+    return (
+        str(value.get("framework")) if isinstance(value, dict) and value.get("framework") else None
+    )
+
+
+def _check(body: MigrateIn) -> None:
+    """What P6 builds; anything else is refused with what is missing (never half done)."""
+    if _framework(body.target, "backend") not in {None, "fastapi"}:
+        raise field_error("target", "The migration target is FastAPI (Python)", "unsupported")
+    if _framework(body.target, "frontend") not in {None, "react"}:
+        raise field_error("target", "The migration target's frontend is React", "unsupported")
+    if body.target_database not in {None, "postgresql"}:
+        raise field_error("target_database", "The target database is PostgreSQL", "unsupported")
+    if body.strategy != "complete":
+        raise field_error(
+            "strategy", "Incremental migration (a routing layer in front of both apps) is not "
+            "available yet; use complete", "unsupported",
+        )  # fmt: skip
+    if body.preservation == "rewrite_ui":
+        raise field_error("preservation", "A redesigned UI is not available yet", "unsupported")
+    if body.data_migration == "schema_and_sample":
+        raise field_error(
+            "data_migration", "Migrating sample data is not available yet", "unsupported"
+        )
+    if body.scope != "all":
+        raise field_error("scope", "Migrating part of the application is not available yet",
+                          "unsupported")  # fmt: skip
+
+
+@router.post(
+    "/projects/{project_id}/migrate",
+    response_model=MigrateRunOut,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def start_migration(
+    project_id: UUID,
+    body: MigrateIn,
+    db: DbDep,
+    principal: PrincipalDep,
+    meta: MetaDep,
+    idempotency_key: IdempotencyKey = None,
+) -> MigrateRunOut:
+    _check(body)
+    async with tenant_transaction(db, user_id=principal.user_id):
+        access = await load_access(db, user_id=principal.user_id, project_id=project_id)
+        require(access, ProjectPermission.START_RUN)
+        imported = await db.scalar(
+            text(
+                "SELECT count(*) FROM project_sources WHERE project_id = :p AND status = 'imported'"
+            ),
+            {"p": project_id},
+        )
+        if not imported:
+            raise conflict(
+                "Import the application's source first", ProblemCode.INVALID_STATE_TRANSITION
+            )
+        await budgets.require_room(
+            db,
+            organization_id=access.project.organization_id,
+            project_id=project_id,
+            approval_path=True,
+        )
+        params = {
+            "migration": {
+                "strategy": body.strategy,
+                "preservation": body.preservation,
+                "data_migration": body.data_migration,
+                "scope": "all",
+            }
+        }
+        run = await service.create_run(
+            db,
+            organization_id=access.project.organization_id,
+            project_id=project_id,
+            kind="migrate",
+            params=params,
+            requested_by=principal.user_id,
+            idempotency_key=idempotency_key,
+        )
+        await db.execute(
+            text(
+                "INSERT INTO migration_jobs (id, organization_id, project_id, run_id, "
+                "source_stack, target_stack, source_database, target_database, strategy, "
+                "preservation, data_migration, test_requirements, created_by) VALUES (:id, :o, "
+                ":p, :run, CAST(:source AS jsonb), CAST(:target AS jsonb), :sdb, 'postgresql', "
+                ":strategy, :preservation, :data, CAST(:tests AS jsonb), :u) "
+                "ON CONFLICT (run_id) DO NOTHING"
+            ),
+            {
+                "id": uuid7(),
+                "o": access.project.organization_id,
+                "p": project_id,
+                "run": run.id,
+                "source": json.dumps({"declared": body.source or {}}),
+                "target": json.dumps(TARGET),
+                "sdb": body.source_database,
+                "strategy": body.strategy,
+                "preservation": body.preservation,
+                "data": body.data_migration,
+                "tests": json.dumps(body.test_requirements),
+                "u": principal.user_id,
+            },
+        )
+        job_id = await db.scalar(
+            text("SELECT id FROM migration_jobs WHERE run_id = :r"), {"r": run.id}
+        )
+        await audit.record(
+            db,
+            action="migration.start",
+            meta=meta,
+            actor_id=principal.user_id,
+            organization_id=access.project.organization_id,
+            project_id=project_id,
+            target_type="migration_job",
+            target_id=job_id,
+            details={"run_no": run.run_no, "strategy": body.strategy,
+                     "preservation": body.preservation},
+        )  # fmt: skip
+        out = await run_out(db, run)
+    return MigrateRunOut(**out.model_dump(), migration_job_id=job_id)
+
+
+_JOB_COLUMNS = (
+    "j.id, j.run_id, r.run_no, r.status AS run_status, j.source_stack, j.target_stack, "
+    "j.strategy, j.preservation, j.data_migration, j.stage, j.mapping_summary, j.modules_total, "
+    "j.modules_done, j.app_model_artifact_id, j.error, j.created_at, j.completed_at"
+)
+
+
+def _job(row: Any) -> MigrationJobOut:
+    return MigrationJobOut(
+        id=row.id,
+        run_id=row.run_id,
+        run_no=row.run_no,
+        run_status=row.run_status,
+        source_stack=row.source_stack or {},
+        target_stack=row.target_stack or {},
+        strategy=row.strategy,
+        preservation=row.preservation,
+        data_migration=row.data_migration,
+        stage=row.stage,
+        mapping_summary=row.mapping_summary or {},
+        modules_total=row.modules_total,
+        modules_done=row.modules_done,
+        app_model_report_id=f"ta_{row.app_model_artifact_id}"
+        if row.app_model_artifact_id
+        else None,
+        error=row.error,
+        created_at=row.created_at,
+        completed_at=row.completed_at,
+    )
+
+
+@router.get("/projects/{project_id}/migrations", response_model=MigrationJobListOut)
+async def list_migrations(
+    project_id: UUID, db: DbDep, principal: PrincipalDep
+) -> MigrationJobListOut:
+    async with tenant_transaction(db, user_id=principal.user_id):
+        access = await load_access(db, user_id=principal.user_id, project_id=project_id)
+        require(access, ProjectPermission.VIEW)
+        rows = (
+            await db.execute(
+                text(
+                    f"SELECT {_JOB_COLUMNS} FROM migration_jobs j "  # noqa: S608 - fixed columns
+                    "JOIN execution_runs r ON r.id = j.run_id WHERE j.project_id = :p "
+                    "ORDER BY j.created_at DESC LIMIT 50"
+                ),
+                {"p": project_id},
+            )
+        ).all()
+    return MigrationJobListOut(items=[_job(r) for r in rows])
+
+
+async def _get(db: DbDep, project_id: UUID, job_id: UUID) -> Any:
+    row = (
+        await db.execute(
+            text(
+                f"SELECT {_JOB_COLUMNS} FROM migration_jobs j "  # noqa: S608 - fixed columns
+                "JOIN execution_runs r ON r.id = j.run_id WHERE j.project_id = :p AND j.id = :id"
+            ),
+            {"p": project_id, "id": job_id},
+        )
+    ).one_or_none()
+    if row is None:
+        raise not_found()
+    return row
+
+
+@router.get("/projects/{project_id}/migrations/{migration_job_id}", response_model=MigrationJobOut)
+async def get_migration(
+    project_id: UUID, migration_job_id: UUID, db: DbDep, principal: PrincipalDep
+) -> MigrationJobOut:
+    async with tenant_transaction(db, user_id=principal.user_id):
+        access = await load_access(db, user_id=principal.user_id, project_id=project_id)
+        require(access, ProjectPermission.VIEW)
+        return _job(await _get(db, project_id, migration_job_id))
+
+
+@router.get("/projects/{project_id}/migrations/{migration_job_id}/app-model")
+async def get_app_model(
+    project_id: UUID, migration_job_id: UUID, request: Request, db: DbDep, principal: PrincipalDep
+) -> dict[str, Any]:
+    """The AppModel the migration was planned from (15 §6)."""
+    async with tenant_transaction(db, user_id=principal.user_id):
+        access = await load_access(db, user_id=principal.user_id, project_id=project_id)
+        require(access, ProjectPermission.VIEW)
+        job = await _get(db, project_id, migration_job_id)
+        if job.app_model_artifact_id is None:
+            raise conflict("The migration has not read the source yet",
+                           ProblemCode.INVALID_STATE_TRANSITION)  # fmt: skip
+        artifact = (
+            await db.execute(
+                text(
+                    "SELECT inline_content, object_key, size_bytes FROM task_artifacts "
+                    "WHERE id = :id AND project_id = :p"
+                ),
+                {"id": job.app_model_artifact_id, "p": project_id},
+            )
+        ).one()
+    if artifact.inline_content is not None:
+        body = str(artifact.inline_content)
+    else:
+        if artifact.size_bytes > MAX_CONTENT_BYTES:
+            raise problem(ProblemCode.PAYLOAD_TOO_LARGE, 413, "The AppModel is too large")
+        store: ObjectStore = request.app.state.object_store
+        body = (await store.read_head(artifact.object_key, MAX_CONTENT_BYTES)).decode("utf-8")
+    model: dict[str, Any] = json.loads(body)["app_model"]
+    return model

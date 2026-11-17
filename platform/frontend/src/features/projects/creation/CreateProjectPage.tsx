@@ -156,7 +156,7 @@ export function CreateProjectPage() {
   // Migrate
   const [source, setSource] = useState<StackChoice>(MIGRATION_PRESETS[0]?.source ?? DEFAULT_STACK);
   const [target, setTarget] = useState<StackChoice>(MIGRATION_PRESETS[0]?.target ?? DEFAULT_STACK);
-  const [strategy, setStrategy] = useState<"incremental" | "complete">("incremental");
+  const [strategy, setStrategy] = useState<"incremental" | "complete">("complete");
 
   const [steps, setSteps] = useState<Step[] | null>(null);
   const [project, setProject] = useState<Project | null>(null);
@@ -218,7 +218,8 @@ export function CreateProjectPage() {
         status: "skipped",
         detail: null,
       });
-    if (mode !== "build")
+    // A migration reads the source itself; modernization starts with the analysis.
+    if (mode === "modernize" || (mode === "migrate" && served.migrate === "missing"))
       plan.push({
         id: "analyze",
         label: "Analyse the source code",
@@ -299,6 +300,7 @@ export function CreateProjectPage() {
 
     // Modernize and migrate start from what the application does: its source, analysed.
     let analysisStarted = false;
+    let migrationStarted = false;
     if (mode !== "build") {
       const op = repoKind === "git" ? served.repository : served.upload;
       if (op === "missing") {
@@ -324,7 +326,9 @@ export function CreateProjectPage() {
                   ? `${String(finished.file_count)} files imported`
                   : "Imported",
             });
-            if (served.analyze === "missing") {
+            if (mode === "migrate" && served.migrate !== "missing") {
+              // The migration run analyses the source as its first step.
+            } else if (served.analyze === "missing") {
               update("analyze", {
                 status: "waiting",
                 detail: "Source analysis arrives in P5 (POST …/analyze)",
@@ -390,7 +394,14 @@ export function CreateProjectPage() {
                   target_database: target.database === "none" ? null : target.database,
                   strategy,
                 });
-        update("start", { status: "done", detail: `Run #${String(run.run_no)} queued` });
+        update("start", {
+          status: "done",
+          detail:
+            mode === "migrate"
+              ? `Run #${String(run.run_no)} reads the source and plans the migration; the plan waits for your approval`
+              : `Run #${String(run.run_no)} queued`,
+        });
+        if (mode === "migrate") migrationStarted = true;
       } catch (error) {
         update("start", { status: "failed", detail: problemText(error) });
         ok = false;
@@ -403,7 +414,7 @@ export function CreateProjectPage() {
     }
 
     // Modernize and migrate runs arrive in P6; until then the analysis is where to look.
-    if (analysisStarted) void navigate(projectUrl(created.id, "analysis"));
+    if (analysisStarted || migrationStarted) void navigate(projectUrl(created.id, "analysis"));
     else if (ok) void navigate(projectUrl(created.id, "office"));
   };
 
@@ -616,8 +627,9 @@ export function CreateProjectPage() {
                           setStrategy(e.target.value as typeof strategy);
                         }}
                       >
-                        <option value="incremental">
-                          Incremental: module by module, each checked against the original
+                        <option value="incremental" disabled>
+                          Incremental: module by module, each checked against the original (not
+                          available yet)
                         </option>
                         <option value="complete">Complete: convert everything, then verify</option>
                       </Select>

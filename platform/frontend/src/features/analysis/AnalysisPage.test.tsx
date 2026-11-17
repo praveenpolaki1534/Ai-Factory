@@ -251,4 +251,60 @@ describe("source analysis", () => {
     expect(JSON.parse(post?.body ?? "{}")).toEqual({ include_repository: true });
     expect(post?.headers.get("Idempotency-Key")).toBeTruthy();
   }, 10_000);
+
+  it("starts a migration and shows that its plan waits for approval", async () => {
+    let started = false;
+    const job = {
+      id: "01a1a7f7-4444-7000-8000-000000000004",
+      run_id: "01a1a7f7-5555-7000-8000-000000000005",
+      run_no: 2,
+      run_status: "waiting_approval",
+      source_stack: { backend: "laravel@11" },
+      target_stack: {},
+      strategy: "complete",
+      preservation: "strict",
+      data_migration: "none",
+      stage: "planning",
+      mapping_summary: { complete: true },
+      modules_total: 3,
+      modules_done: 0,
+      app_model_report_id: REPORT.id,
+      error: null,
+      created_at: "2026-11-17T11:00:00.000Z",
+      completed_at: null,
+    };
+    const requests = stubApi({
+      ...catalogRoute([
+        ...OPS,
+        "GET /api/v1/projects/{project_id}/migrations",
+        "POST /api/v1/projects/{project_id}/migrate",
+      ]),
+      [`GET ${BASE}/reports`]: { status: 200, body: { items: [REPORT] } },
+      [`GET ${BASE}/reports/${REPORT.id}`]: { status: 200, body: { ...REPORT, content: CONTENT } },
+      [`GET ${BASE}/migrations`]: () => ({
+        status: 200,
+        body: { items: started ? [job] : [] },
+      }),
+      [`POST ${BASE}/migrate`]: () => {
+        started = true;
+        return {
+          status: 202,
+          body: { id: job.run_id, run_no: 2, kind: "migrate", migration_job_id: job.id },
+        };
+      },
+    });
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: /Start migration/ }));
+    expect(await screen.findByText(/waits for your approval in the Inbox/)).toBeInTheDocument();
+    expect(screen.getByText("Run #2")).toBeInTheDocument();
+    const post = requests.find((r) => r.method === "POST");
+    expect(JSON.parse(post?.body ?? "{}")).toMatchObject({
+      strategy: "complete",
+      preservation: "strict",
+      target: { backend: { framework: "fastapi" }, frontend: { framework: "react" } },
+    });
+    expect(post?.headers.get("Idempotency-Key")).toBeTruthy();
+    // A migration in progress cannot be started twice.
+    expect(screen.getByRole("button", { name: /Start migration/ })).toBeDisabled();
+  });
 });

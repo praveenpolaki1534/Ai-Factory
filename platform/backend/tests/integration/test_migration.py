@@ -1,0 +1,161 @@
+"""Planning a migration (13 §2.17, 15 §4 stages 1-4): an imported Laravel application is read
+into the AppModel, mapped, written down as requirements and planned for FastAPI + React, and the
+plan waits for approval. No model call is made. Real git, PostgreSQL and object store."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from aifp.agents.planner import run_plan
+from aifp.core.db import tenant_transaction
+from aifp.core.objectstore import LocalObjectStore
+from aifp.jobs.queue import Job
+from aifp.jobs.worker import JobContext
+from aifp.orchestrator.tick import tick
+from aifp.sources.service import IMPORT_JOB, source_import
+from aifp.workspace.service import WorkspaceService
+from tests.integration.conftest import OBJECT_ROOT, Users, owner_sql
+from tests.integration.test_agent_runtime import workspace  # noqa: F401 - fixture
+from tests.integration.test_budget_gateway import (  # noqa: F401 - fixtures
+    app_sessions,
+    org_with_project,
+)
+from tests.integration.test_source_analysis import zipped
+
+FIXTURES = Path(__file__).resolve().parents[3] / "fixtures"
+
+
+async def test_a_laravel_app_is_planned_for_fastapi_and_react(
+    users: Users,
+    db_urls: tuple[str, str],
+    app_sessions: async_sessionmaker[AsyncSession],  # noqa: F811
+    workspace: WorkspaceService,  # noqa: F811
+) -> None:
+    users.app.state.workspace = workspace
+    owner = db_urls[1]
+    ctx = JobContext(
+        app_sessions=app_sessions,
+        services={"workspace": workspace, "object_store": LocalObjectStore(OBJECT_ROOT)},
+    )
+    user, project = await org_with_project(users, "migrate@plan.test")
+    base = f"/api/v1/projects/{project}"
+
+    # Nothing to migrate before the source is imported.
+    early = await user.post(f"{base}/migrate", json={})
+    assert early.status_code == 409, early.text
+
+    data = zipped(FIXTURES / "laravel-mini", "laravel-mini-main")
+    accepted = await user.post(
+        f"{base}/repository/upload", files={"file": ("app.zip", data, "application/zip")}
+    )
+    payload = {"source_id": accepted.json()["id"], "project_id": str(project)}
+    await source_import(Job(1, user.org_id, "ingestion", IMPORT_JOB, payload, 1, 3, 0), ctx)
+
+    # What P6 does not build is refused, not half done.
+    for body, field in (
+        ({"strategy": "incremental"}, "strategy"),
+        ({"target": {"backend": {"framework": "django"}}}, "target"),
+        ({"preservation": "rewrite_ui"}, "preservation"),
+        ({"scope": {"modules": ["post"]}}, "scope"),
+    ):
+        refused = await user.post(f"{base}/migrate", json=body)
+        assert refused.status_code == 422, refused.text
+        error = refused.json()["errors"][0]
+        assert (error["type"], error["loc"][-1]) == ("unsupported", field)
+
+    request: dict[str, Any] = {
+        "source": {"backend": {"framework": "laravel", "language": "php"}},
+        "target": {"backend": {"framework": "fastapi", "language": "python"},
+                   "frontend": {"framework": "react", "language": "typescript"}},
+        "strategy": "complete",
+        "preservation": "strict",
+    }  # fmt: skip
+    headers = {"Idempotency-Key": "migrate-1"}
+    started = await user.post(f"{base}/migrate", json=request, headers=headers)
+    assert started.status_code == 202, started.text
+    body = started.json()
+    assert (body["kind"], body["status"]) == ("migrate", "queued")
+    again = await user.post(f"{base}/migrate", json=request, headers=headers)
+    assert (again.json()["id"], again.json()["migration_job_id"]) == (
+        body["id"],
+        body["migration_job_id"],
+    )
+    run_id, run_no = UUID(body["id"]), body["run_no"]
+
+    async def step() -> str:
+        async with app_sessions() as s, tenant_transaction(s, user_id=None, org_id=user.org_id):
+            return (await tick(s, run_id)).status
+
+    async def plan_job() -> None:
+        job = Job(1, user.org_id, "agents", "run_plan", {"run_id": str(run_id)}, 1, 5, 0)
+        await run_plan(job, ctx)  # no LLM gateway: a migration is planned without a model
+
+    assert await step() == "running"
+    await plan_job()
+    await step()
+
+    # The plan: a task per module and its tests, the frontend, and an approval to wait for.
+    run = (await user.get(f"{base}/runs/{run_id}")).json()
+    assert run["status"] == "waiting_approval", run
+    assert run["plan_version"] == 1
+    planned = (await user.get(f"{base}/runs/{run_id}/plan")).json()
+    keys = {t["key"] for t in planned["nodes"]}
+    assert {"target-scaffold", "data-model", "auth", "migrate-post", "tests-post",
+            "migrate-comment", "migrate-auth", "jobs", "backend-integrate",
+            "frontend-scaffold", "screens-post", "frontend-integrate",
+            "review-migrate-post"} <= keys  # fmt: skip
+    [final] = [c for c in planned["checkpoints"] if c["name"] == "final"]
+    assert "requirements_coverage" in final["gates"]
+    approvals = await owner_sql(
+        owner,
+        "SELECT kind, status FROM approvals WHERE run_id = :r",
+        {"r": run_id},
+    )
+    assert [tuple(a) for a in approvals] == [("plan", "pending")]
+
+    # Every element of the application is a confirmed requirement with its source.
+    listed = (await user.get(f"{base}/requirements", params={"limit": 100})).json()["items"]
+    assert len(listed) == 17
+    assert {r["req_status"] for r in listed} == {"confirmed"}
+    store = next(r for r in listed if r["title"] == "Create a post (POST /api/posts)")
+    assert store["source_refs"][0]["element"] == "EP-post-store"
+    assert store["module_key"] == "post"
+    claimed = {k for t in planned["nodes"] for k in t["requirement_keys"]}
+    assert {r["req_key"] for r in listed} <= claimed
+
+    # The migration job, and the AppModel it was planned from.
+    [job] = (await user.get(f"{base}/migrations")).json()["items"]
+    assert job["id"] == body["migration_job_id"]
+    assert (job["stage"], job["modules_total"], job["source_stack"]["backend"]) == (
+        "planning",
+        3,
+        "laravel@11",
+    )
+    assert job["mapping_summary"]["complete"] is True
+    assert job["app_model_report_id"].startswith("ta_")
+    model = (await user.get(f"{base}/migrations/{job['id']}/app-model")).json()
+    assert len(model["endpoints"]) == 9
+
+    # The run branch: the application under source/, the migration's documents, main as it was.
+    repo = workspace.repo_dir(user.org_id, project)
+    _, run_tree, _ = await workspace.git(repo, "ls-tree", "--name-only", f"aif/run/{run_no}")
+    assert {"source", "docs"} <= set(run_tree.split())
+    assert "routes" not in run_tree.split()
+    _, main_tree, _ = await workspace.git(repo, "ls-tree", "--name-only", "main")
+    assert "routes" in main_tree.split()
+    _, routes, _ = await workspace.git(repo, "show", f"aif/run/{run_no}:source/routes/api.php")
+    assert "PostController" in routes
+    _, slice_, _ = await workspace.git(
+        repo, "show", f"aif/run/{run_no}:docs/migration/modules/post.json"
+    )
+    assert '"EP-post-store"' in slice_
+
+    # A second delivery of the plan job changes nothing.
+    await plan_job()
+    after = (await user.get(f"{base}/requirements", params={"limit": 100})).json()["items"]
+    assert len(after) == 17
+    assert (await user.get(f"{base}/runs/{run_id}")).json()["plan_version"] == 1

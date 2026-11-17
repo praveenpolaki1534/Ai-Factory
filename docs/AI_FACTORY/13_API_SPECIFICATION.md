@@ -809,11 +809,12 @@ Agent commits follow 08 §A15.2: message `"[<role>] <title>"` with trailers `Tas
 All return `202 Run`, require `proj:editor` and `Idempotency-Key`, and share the §2.9 errors. Each starts with an analysis/impact phase and pauses for plan approval when `autonomy = supervised`.
 
 Implementation notes (P4 slice 25):
-- **Served:** `POST /features`. `/modernize` and `/migrate` are not served yet.
+- **Served:** `POST /features`; `POST /migrate`, `GET /migrations`, `GET /migrations/{migration_job_id}` and `GET /migrations/{migration_job_id}/app-model` (P6 slice 2). `/modernize` and `GET /migration/support-matrix` are not served yet.
 - **Body:** `description` (required), `document_ids`, `constraints` (up to 20), `regression.suites` (`unit`, `api`, `integration`; default `["unit"]`). `regression.require_baseline_pass: true` answers `422`: the baseline run is not built yet.
 - **Precondition:** the project has a validated checkpoint, else `409 invalid_state_transition`.
 - **Run parameters:** `{prompt, document_ids, constraints, regression: {suites}, base_version_id}`.
 - **Plan:** the planner's graph must contain an `impact_analysis` task that every implementation task depends on (rule V10). The final checkpoint's gates always include the regression suites.
+- **Migrate (P6 slice 2):** the project needs an imported source (else `409`). The target is FastAPI + React + PostgreSQL; `strategy` must be `complete`, `preservation` `strict` or `contract`, `data_migration` `none` or `schema_only`, `scope` `"all"`: anything else is `422` with type `unsupported` and the field. The response is the run with `migration_job_id`. Planning reads the source into the AppModel, maps it (stage 3 must leave nothing unclassified, else the run fails with the unmapped elements), writes a confirmed requirement per element, moves the application to `source/` on the run branch with the migration's documents under `docs/migration/`, and plans the migration; the plan always waits for approval. A job: `id`, `run_id`, `run_no`, `run_status`, `source_stack` (`backend`, as read), `target_stack`, `strategy`, `preservation`, `data_migration`, `stage`, `mapping_summary`, `modules_total`, `modules_done`, `app_model_report_id` (`ta_…`, a `source_analysis` report), `error` (`problems` when planning failed), `created_at`, `completed_at`.
 
 | Method | Path | Run `kind` | Description |
 |---|---|---|---|

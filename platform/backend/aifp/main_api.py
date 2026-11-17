@@ -28,6 +28,7 @@ from aifp.api.v1 import (
     inbox,
     invitations,
     logs,
+    migrations,
     orgs,
     preview,
     preview_access,
@@ -205,6 +206,7 @@ def create_app(
     if settings.sandbox_backend == "runner" and settings.sandbox_egress:
         v1.include_router(sources.git_router)  # 09 SC-30: clones run only in import sandboxes
     v1.include_router(reports.router)
+    v1.include_router(migrations.router)
     v1.include_router(preview.router)
     if app.state.terminal_backend is not None:
         v1.include_router(terminal.router)

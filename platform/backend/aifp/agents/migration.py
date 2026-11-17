@@ -1,0 +1,229 @@
+"""Planning a ``migrate`` run (15 §4 stages 1-4; P6): without a model call.
+
+The plan job (:func:`aifp.agents.planner.run_plan`) hands a ``migrate`` run here:
+
+1. **Analyse** the project's current commit into the AppModel (:mod:`aifp.analysis`) and map
+   it to FastAPI + React (:mod:`aifp.migration.compat`). A stack without an extractor, or a
+   mapping that leaves elements unclassified, fails planning with the reason (stage 3 needs 0
+   unclassified elements).
+2. **Store** the analysis as the run's ``source_analysis`` report.
+3. **Requirements:** one confirmed requirement per element (:func:`aifp.migration.plan.
+   requirements`), marked with the element id in its ``source_refs``; a retried job finds them
+   and does not add them twice.
+4. **The run branch:** the application moves to ``source/`` and the migration's documents are
+   committed under ``docs/migration/`` (:meth:`WorkspaceService.prepare_migration`).
+5. **The plan** (:func:`aifp.migration.plan.build`), validated with code reviews and the
+   roles' write scopes, goes the way of every plan (:func:`aifp.agents.planner.apply_plan`):
+   tasks, the final checkpoint, the estimate, and the approval a migration always needs.
+6. The ``migration_jobs`` row records the source stack, the mapping summary, the modules and
+   the analysis report.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from aifp.agents import analysis as analysis_run
+from aifp.analysis import repository
+from aifp.core.db import tenant_transaction
+from aifp.core.logging import get_logger
+from aifp.core.objectstore import ObjectStore
+from aifp.jobs.worker import JobContext, PermanentJobError
+from aifp.migration import compat
+from aifp.migration import plan as migration_plan
+from aifp.orchestrator.models import ExecutionRun
+from aifp.orchestrator.plan import PlanRejectedError, ValidatedPlan, validate
+from aifp.orchestrator.states import TERMINAL_RUN
+from aifp.requirements import service as requirements
+from aifp.workspace.service import WorkspaceError, WorkspaceService
+
+log = get_logger(__name__)
+
+
+async def _run(session: AsyncSession, run_id: UUID) -> ExecutionRun | None:
+    run: ExecutionRun | None = await session.scalar(
+        select(ExecutionRun).where(ExecutionRun.id == run_id).with_for_update()
+    )
+    return run
+
+
+async def _job_row(session: AsyncSession, run_id: UUID) -> Any:
+    return (
+        await session.execute(
+            text("SELECT id, preservation FROM migration_jobs WHERE run_id = :r"), {"r": run_id}
+        )
+    ).one_or_none()
+
+
+async def _requirement_keys(
+    sessions: async_sessionmaker[AsyncSession],
+    org: UUID,
+    project_id: UUID,
+    specs: list[migration_plan.RequirementSpec],
+) -> dict[str, str]:
+    """Element id -> requirement key, creating the requirements that do not exist yet."""
+    async with sessions() as session, tenant_transaction(session, user_id=None, org_id=org):
+        rows = (
+            await session.execute(
+                text(
+                    "SELECT req_key, source_refs FROM project_requirements WHERE project_id = :p "
+                    "AND source_refs @> CAST(:code AS jsonb)"
+                ),
+                {"p": project_id, "code": json.dumps([{"kind": "code"}])},
+            )
+        ).all()
+        keys: dict[str, str] = {}
+        for req_key, refs in rows:
+            for ref in refs or []:
+                if ref.get("kind") == "code" and ref.get("element"):
+                    keys.setdefault(str(ref["element"]), str(req_key))
+        for spec in specs:
+            if spec.element_id in keys:
+                continue
+            refs = spec.source_refs or []
+            if not any(r.get("element") == spec.element_id for r in refs):
+                refs = [{"kind": "code", "element": spec.element_id, "quote": spec.element_id},
+                        *refs]  # fmt: skip
+            created = await requirements.create(
+                session,
+                organization_id=org,
+                project_id=project_id,
+                kind="functional",
+                title=spec.title,
+                description=spec.description,
+                priority=spec.priority,
+                created_by="system",
+                source_refs=refs,
+                module_key=spec.module_key,
+            )
+            # What the source application does is not a draft: it is the specification.
+            await session.execute(
+                text("UPDATE project_requirements SET req_status = 'confirmed' WHERE id = :id"),
+                {"id": created.id},
+            )
+            keys[spec.element_id] = created.req_key
+    return keys
+
+
+async def plan_migration(ctx: JobContext, org: UUID, run_id: UUID) -> None:
+    from aifp.agents.planner import apply_plan, role_scopes
+
+    sessions = ctx.app_sessions
+    workspace: WorkspaceService | None = ctx.services.get("workspace")
+    store: ObjectStore | None = ctx.services.get("object_store")
+    if workspace is None or store is None:
+        msg = "this worker has no workspace or object store"
+        raise PermanentJobError(msg)
+
+    async with sessions() as session, tenant_transaction(session, user_id=None, org_id=org):
+        run = await _run(session, run_id)
+        if run is None or run.kind != "migrate" or run.status in TERMINAL_RUN:
+            return
+        if run.plan_version != 0:
+            return  # planned by an earlier delivery of this job
+        project_id, run_no = run.project_id, run.run_no
+        row = await _job_row(session, run_id)
+        commit = await session.scalar(
+            text(
+                "SELECT v.commit_sha FROM projects p JOIN project_versions v "
+                "ON v.id = p.current_version_id WHERE p.id = :p"
+            ),
+            {"p": project_id},
+        )
+    preservation = str(row.preservation) if row is not None else "strict"
+
+    async def fail(problems: list[str]) -> None:
+        async with sessions() as session, tenant_transaction(session, user_id=None, org_id=org):
+            run = await _run(session, run_id)
+            if run is not None:
+                await apply_plan(session, run, None, problems)
+            await session.execute(
+                text("UPDATE migration_jobs SET error = CAST(:e AS jsonb) WHERE run_id = :r"),
+                {"r": run_id, "e": json.dumps({"problems": problems[:20]})},
+            )
+
+    if not commit:
+        await fail(["The project has no imported source to migrate."])
+        return
+    commit = str(commit).strip()
+    try:
+        result = await repository.analyse_commit(workspace, org, project_id, commit)
+    except WorkspaceError as exc:
+        log.warning("migration.unreadable", run_id=str(run_id), error=str(exc))
+        await fail(["The source could not be read."])
+        return
+    model = result["app_model"]
+    stack = str(result["stack"] or "")
+    if model is None:
+        await fail(["No stack the migration reads was found (Laravel, ASP.NET Core)."])
+        return
+    matrix = compat.classify(model, stack)
+    if matrix is None:
+        await fail([f"There is no mapping from {stack} to FastAPI + React yet."])
+        return
+    if not matrix["summary"]["complete"]:
+        unclassified = ", ".join(matrix["summary"]["unclassified"][:20])
+        await fail([f"Elements without a mapping rule (stage 3 needs none): {unclassified}."])
+        return
+    model["source"]["commit"] = commit
+    summary = {
+        "stack": stack,
+        "source_stack": model["source"]["stack"],
+        "commit": commit,
+        "coverage": model["coverage"],
+        "compatibility": {"pair": matrix["pair"], **matrix["summary"]},
+    }
+    body = json.dumps(
+        {"detected": result["detected"], "stack": stack, "commit": commit,
+         "instruction_files": result.get("instruction_files") or [], "compatibility": matrix,
+         "app_model": model},
+        separators=(",", ":"),
+    )  # fmt: skip
+    artifact_id = await analysis_run.store_report(
+        sessions, store, org, project_id, run_id, body, summary
+    )
+    keys = await _requirement_keys(
+        sessions, org, project_id, migration_plan.requirements(model, matrix)
+    )
+    documents = migration_plan.documents(model, matrix, stack)
+    try:
+        await workspace.prepare_migration(
+            org, project_id, run_no, {k: v.encode("utf-8") for k, v in documents.items()}
+        )
+    except WorkspaceError as exc:
+        log.warning("migration.prepare_failed", run_id=str(run_id), error=str(exc))
+        await fail(["The run branch could not be prepared for the migration."])
+        return
+    raw = migration_plan.build(model, matrix, keys, source_stack=stack, preservation=preservation)
+    validated: ValidatedPlan | None
+    try:
+        validated, problems = validate(raw, reviews=True, write_scopes=role_scopes()), []
+    except PlanRejectedError as exc:
+        validated, problems = None, [f"the migration plan is invalid: {p}" for p in exc.problems]
+    async with sessions() as session, tenant_transaction(session, user_id=None, org_id=org):
+        run = await _run(session, run_id)
+        if run is None:
+            return
+        await apply_plan(session, run, validated, problems)
+        await session.execute(
+            text(
+                "UPDATE migration_jobs SET source_stack = CAST(:source AS jsonb), stage = "
+                "'planning', app_model_artifact_id = :artifact, app_model_revision = 1, "
+                "mapping_summary = CAST(:mapping AS jsonb), modules_total = :modules "
+                "WHERE run_id = :r"
+            ),
+            {
+                "r": run_id,
+                "source": json.dumps({"backend": model["source"]["stack"]}),
+                "artifact": artifact_id,
+                "mapping": json.dumps({"pair": matrix["pair"], **matrix["summary"]}),
+                "modules": len(model.get("modules") or []),
+            },
+        )
+    log.info("migration.planned", run_id=str(run_id), requirements=len(keys),
+             tasks=len(validated.tasks) if validated else 0)  # fmt: skip

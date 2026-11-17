@@ -99,9 +99,10 @@ TASK_ROLES: dict[str, tuple[str, ...]] = {
 }
 WEIGHTS = {"s": 1, "m": 2, "l": 4}
 MAX_TASKS = 200
-# V9: implementation tasks the planner sized medium or large get a code review (08 §B2).
+# V9: implementation tasks the planner sized medium or large get a code review (08 §B2); a
+# migrated module is implementation work too (15 §4 stage 11).
 REVIEWED_TASK_TYPES = frozenset(
-    {"implement_backend", "implement_frontend", "implement_db_migration"}
+    {"implement_backend", "implement_frontend", "implement_db_migration", "migrate_module"}
 )
 REVIEWED_COMPLEXITY = frozenset({"m", "l"})
 

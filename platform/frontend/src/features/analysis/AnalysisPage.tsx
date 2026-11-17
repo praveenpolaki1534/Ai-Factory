@@ -12,7 +12,9 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { type ReactNode, useState } from "react";
-import { useParams } from "react-router";
+import { Link, useParams } from "react-router";
+
+import { projectUrl } from "@/app/shell/current-project";
 
 import { WaitingOnBackend } from "@/components/EndpointGate";
 import { EmptyState, ProblemAlert, Skeleton } from "@/components/status";
@@ -22,6 +24,10 @@ import { Tabs } from "@/components/ui/tabs";
 import { tabId, tabPanelId } from "@/components/ui/tab-ids";
 import {
   ANALYSIS_OPS,
+  isActiveMigration,
+  type MigrationJob,
+  useMigrations,
+  useStartMigration,
   type AppModel,
   type Compatibility,
   type CompatibilityRow,
@@ -501,6 +507,53 @@ function Result({ analysis, at }: { analysis: SourceAnalysis; at: string }) {
   );
 }
 
+const STAGES: Record<string, string> = {
+  analysis: "Reading the source",
+  planning: "Planned",
+  scaffold: "Building the target",
+  module_migration: "Migrating modules",
+  done: "Done",
+};
+
+/** Where the newest migration is: its run, stage and what the person can do now. */
+function MigrationStatus({ job, projectId }: { job: MigrationJob; projectId: string }) {
+  const waiting = job.run_status === "waiting_approval";
+  const failed = job.run_status === "failed";
+  const problems = (job.error?.problems as string[] | undefined) ?? [];
+  return (
+    <Card
+      className={cn(
+        "space-y-2 border-l-4",
+        failed ? "border-l-destructive" : waiting ? "border-l-warning" : "border-l-accent",
+      )}
+    >
+      <h3 className="flex flex-wrap items-center gap-2 font-semibold">
+        Migration to FastAPI + React
+        <Chip tone="accent">Run #{job.run_no}</Chip>
+        <Chip>{STAGES[job.stage] ?? job.stage}</Chip>
+        <Chip>{job.run_status.replaceAll("_", " ")}</Chip>
+      </h3>
+      {waiting ? (
+        <p className="text-sm">
+          The plan is ready and waits for your approval in the Inbox (top bar): one task per module,
+          its contract tests, the React screens, and a final check that every requirement is
+          implemented.
+        </p>
+      ) : null}
+      {failed && problems.length > 0 ? (
+        <ul className="list-disc pl-5 text-sm text-destructive">
+          {problems.map((p) => (
+            <li key={p}>{p}</li>
+          ))}
+        </ul>
+      ) : null}
+      <Link to={projectUrl(projectId, "tasks")} className="text-sm text-accent hover:underline">
+        Open the task plan
+      </Link>
+    </Card>
+  );
+}
+
 /** What an imported application does: its use cases, endpoints, data and rules, read from its
  * source (P5) as the basis for modernizing or migrating it. */
 export function AnalysisPage() {
@@ -508,6 +561,10 @@ export function AnalysisPage() {
   const [waitingFor, setWaitingFor] = useState<string | null>(null);
   const analysis = useSourceAnalysis(projectId, waitingFor);
   const start = useAnalyseSource(projectId);
+  const migrations = useMigrations(projectId);
+  const migrate = useStartMigration(projectId);
+  const mappable = analysis.detail.data?.compatibility?.summary.complete === true;
+  const migrating = isActiveMigration(migrations.latest);
   const running =
     start.mutation.isPending || (waitingFor !== null && analysis.newest?.run_id !== waitingFor);
 
@@ -524,28 +581,55 @@ export function AnalysisPage() {
               rules, each traced to the file and line it came from.
             </p>
           </div>
-          {start.served !== "missing" ? (
-            <Button
-              onClick={() => {
-                start.mutation.mutate(undefined, {
-                  onSuccess: (run) => {
-                    setWaitingFor(run.id);
-                  },
-                });
-              }}
-              disabled={running}
-            >
-              {running ? (
-                <Loader2 aria-hidden="true" className="size-4 animate-spin" />
-              ) : (
-                <ScanSearch aria-hidden="true" className="size-4" />
-              )}
-              {running ? "Analysing…" : "Analyse source"}
-            </Button>
-          ) : null}
+          <div className="flex flex-wrap gap-2">
+            {migrate.served !== "missing" && mappable ? (
+              <Button
+                variant="outline"
+                onClick={() => {
+                  migrate.mutation.mutate();
+                }}
+                disabled={migrate.mutation.isPending || migrating || running}
+                title={
+                  migrating
+                    ? "A migration is already planned or running"
+                    : "Plan the migration of the whole application to FastAPI + React"
+                }
+              >
+                {migrate.mutation.isPending ? (
+                  <Loader2 aria-hidden="true" className="size-4 animate-spin" />
+                ) : (
+                  <Route aria-hidden="true" className="size-4" />
+                )}
+                Start migration
+              </Button>
+            ) : null}
+            {start.served !== "missing" ? (
+              <Button
+                onClick={() => {
+                  start.mutation.mutate(undefined, {
+                    onSuccess: (run) => {
+                      setWaitingFor(run.id);
+                    },
+                  });
+                }}
+                disabled={running}
+              >
+                {running ? (
+                  <Loader2 aria-hidden="true" className="size-4 animate-spin" />
+                ) : (
+                  <ScanSearch aria-hidden="true" className="size-4" />
+                )}
+                {running ? "Analysing…" : "Analyse source"}
+              </Button>
+            ) : null}
+          </div>
         </header>
 
         {start.mutation.isError ? <ProblemAlert error={start.mutation.error} /> : null}
+        {migrate.mutation.isError ? <ProblemAlert error={migrate.mutation.error} /> : null}
+        {migrations.latest ? (
+          <MigrationStatus job={migrations.latest} projectId={projectId} />
+        ) : null}
 
         {analysis.served === "missing" ? (
           <WaitingOnBackend

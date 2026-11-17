@@ -1571,6 +1571,77 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/migrate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start Migration */
+        post: operations["start_migration_api_v1_projects__project_id__migrate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/migrations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Migrations */
+        get: operations["list_migrations_api_v1_projects__project_id__migrations_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/migrations/{migration_job_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Migration */
+        get: operations["get_migration_api_v1_projects__project_id__migrations__migration_job_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/migrations/{migration_job_id}/app-model": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get App Model
+         * @description The AppModel the migration was planned from (15 §6).
+         */
+        get: operations["get_app_model_api_v1_projects__project_id__migrations__migration_job_id__app_model_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/modules": {
         parameters: {
             query?: never;
@@ -4317,6 +4388,181 @@ export interface components {
             joined_at: string;
             role: components["schemas"]["OrgRole"];
             user: components["schemas"]["UserRef"];
+        };
+        /** MigrateIn */
+        MigrateIn: {
+            /**
+             * Data Migration
+             * @default none
+             * @enum {string}
+             */
+            data_migration: "none" | "schema_only" | "schema_and_sample";
+            /**
+             * Preservation
+             * @default strict
+             * @enum {string}
+             */
+            preservation: "strict" | "contract" | "rewrite_ui";
+            /**
+             * Scope
+             * @default all
+             */
+            scope: unknown;
+            /** Source */
+            source?: {
+                [key: string]: unknown;
+            } | null;
+            /** Source Database */
+            source_database?: string | null;
+            /**
+             * Strategy
+             * @default complete
+             * @enum {string}
+             */
+            strategy: "incremental" | "complete";
+            /** Target */
+            target?: {
+                [key: string]: unknown;
+            } | null;
+            /** Target Database */
+            target_database?: string | null;
+            /** Test Requirements */
+            test_requirements?: {
+                [key: string]: unknown;
+            };
+        };
+        /** MigrateRunOut */
+        MigrateRunOut: {
+            budget: components["schemas"]["RunBudgetOut"];
+            /** Cancel Reason */
+            cancel_reason: string | null;
+            /** Cancel Requested At */
+            cancel_requested_at: string | null;
+            /** Completed At */
+            completed_at: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            estimate?: components["schemas"]["RunEstimateOut"] | null;
+            /** Failure Reason */
+            failure_reason: string | null;
+            forecast?: components["schemas"]["RunForecastOut"] | null;
+            /** Git Branch */
+            git_branch: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Kind */
+            kind: string;
+            /** Llm Calls */
+            llm_calls: number;
+            /**
+             * Migration Job Id
+             * Format: uuid
+             */
+            migration_job_id: string;
+            /** Parent Run Id */
+            parent_run_id: string | null;
+            /** Pause Mode */
+            pause_mode: string | null;
+            /** Pause Requested At */
+            pause_requested_at: string | null;
+            /** Paused Reason */
+            paused_reason: string | null;
+            /** Phase */
+            phase: string | null;
+            /** Plan Version */
+            plan_version: number;
+            /**
+             * Project Id
+             * Format: uuid
+             */
+            project_id: string;
+            /** Requested By */
+            requested_by: string | null;
+            /** Run No */
+            run_no: number;
+            /** Started At */
+            started_at: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "queued" | "running" | "paused" | "waiting_approval" | "completed" | "failed" | "cancelled" | "budget_exhausted";
+            /** Summary */
+            summary: {
+                [key: string]: unknown;
+            };
+            /** Trigger */
+            trigger: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /** MigrationJobListOut */
+        MigrationJobListOut: {
+            /** Items */
+            items: components["schemas"]["MigrationJobOut"][];
+        };
+        /** MigrationJobOut */
+        MigrationJobOut: {
+            /** App Model Report Id */
+            app_model_report_id: string | null;
+            /** Completed At */
+            completed_at: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Data Migration */
+            data_migration: string;
+            /** Error */
+            error: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Mapping Summary */
+            mapping_summary: {
+                [key: string]: unknown;
+            };
+            /** Modules Done */
+            modules_done: number;
+            /** Modules Total */
+            modules_total: number;
+            /** Preservation */
+            preservation: string;
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+            /** Run No */
+            run_no: number;
+            /** Run Status */
+            run_status: string;
+            /** Source Stack */
+            source_stack: {
+                [key: string]: unknown;
+            };
+            /** Stage */
+            stage: string;
+            /** Strategy */
+            strategy: string;
+            /** Target Stack */
+            target_stack: {
+                [key: string]: unknown;
+            };
         };
         /** ModelCallOut */
         ModelCallOut: {
@@ -10764,6 +11010,140 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    start_migration_api_v1_projects__project_id__migrate_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MigrateIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MigrateRunOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_migrations_api_v1_projects__project_id__migrations_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MigrationJobListOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_migration_api_v1_projects__project_id__migrations__migration_job_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                migration_job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MigrationJobOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_app_model_api_v1_projects__project_id__migrations__migration_job_id__app_model_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                migration_job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
             };
             /** @description Validation Error */
             422: {

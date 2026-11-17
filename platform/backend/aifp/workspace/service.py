@@ -31,6 +31,8 @@ from aifp.workspace.projection import COMMIT_MESSAGE, PROJECTION_DIR
 
 GIT_TIMEOUT_S = 120.0
 PROTECTED_TAG = "aif/baseline"
+# Where a migration keeps the imported application on its run branch (15 §5.4).
+MIGRATION_SOURCE_DIR = "source"
 AGENT_EMAIL = "agents@aifactory.invalid"
 _REF_PART = re.compile(r"^[a-z0-9][a-z0-9._:-]{0,120}$")
 
@@ -518,6 +520,57 @@ class WorkspaceService:
                 return None
             await self.git(tree, "commit", "--quiet", "-m", COMMIT_MESSAGE, "--", *paths)
             return await self.rev_parse(tree, "HEAD")
+
+    async def prepare_migration(
+        self, org_id: UUID, project_id: UUID, run_no: int, files: Mapping[str, bytes]
+    ) -> str:
+        """The run branch of a migration (15 §5.4): the imported application moved, as it is,
+        into ``source/`` (``git mv``, so its history follows), and ``files`` (the migration's
+        documents) written, in one commit. The target is then built at the root, where gates,
+        previews and exports expect an application. Idempotent: on a branch already prepared
+        only changed documents are committed. Returns the branch head."""
+        for rel in files:
+            if check_relative(rel).split("/", 1)[0] in {MIGRATION_SOURCE_DIR, PROJECTION_DIR}:
+                msg = f"{rel!r} may not be written by the migration's preparation"
+                raise WorkspaceError(msg)
+        key = (UUID(str(org_id)), UUID(str(project_id)))
+        lock = self._merge_locks.setdefault(key, asyncio.Lock())
+        async with lock:
+            await self.ensure_run_branch(org_id, project_id, run_no)
+            tree = self.run_worktree(org_id, project_id, run_no)
+            _, listing, _ = await self.git(tree, "ls-tree", "--name-only", "HEAD")
+            entries = [e for e in listing.splitlines() if e]
+            if MIGRATION_SOURCE_DIR not in entries:
+                moving = [e for e in entries if e not in {PROJECTION_DIR, ".gitignore"}]
+                if moving:
+                    await asyncio.to_thread((tree / MIGRATION_SOURCE_DIR).mkdir, 0o755, True)
+                    for entry in moving:
+                        await self.git(tree, "mv", "--", entry, f"{MIGRATION_SOURCE_DIR}/{entry}")
+
+            def write() -> None:
+                for rel, data in sorted(files.items()):
+                    target = tree / rel
+                    if target.is_file() and target.read_bytes() == data:
+                        continue
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(data)
+
+            await asyncio.to_thread(write)
+            if files:
+                await self.git(tree, "add", "--", *sorted(files))
+            code, _, _ = await self.git(tree, "diff", "--cached", "--quiet", check=False)
+            if code != 0:
+                await self.git(
+                    tree,
+                    "commit",
+                    "--quiet",
+                    "-m",
+                    f"Prepare the migration: the application moves to {MIGRATION_SOURCE_DIR}/",
+                    author="workspace",
+                )
+            head = await self.rev_parse(tree, "HEAD")
+            assert head is not None
+            return head
 
     # --- trees and blobs (the code index, 14 §7.2-7.3) -------------------------------------------
 

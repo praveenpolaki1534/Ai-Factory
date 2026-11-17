@@ -180,4 +180,49 @@ describe("project creation workspace", () => {
     );
     expect(JSON.parse(analyze?.body ?? "{}")).toEqual({ include_repository: true });
   }, 15_000);
+
+  it("imports a ZIP for migration and starts the migration, which reads the source itself", async () => {
+    const requests = stubApi({
+      ...catalogRoute([
+        "POST /api/v1/projects",
+        "POST /api/v1/projects/{project_id}/repository/upload",
+        "POST /api/v1/projects/{project_id}/analyze",
+        "POST /api/v1/projects/{project_id}/migrate",
+      ]),
+      "GET /api/v1/auth/me": { status: 200, body: ME },
+      "GET /api/v1/projects": { status: 200, body: { items: [], next_cursor: null } },
+      "POST /api/v1/projects": { status: 201, body: { id: PROJECT, name: "Legacy" } },
+      [`POST /api/v1/projects/${PROJECT}/repository/upload`]: {
+        status: 202,
+        body: { id: "s1", kind: "zip", status: "importing" },
+      },
+      [`GET /api/v1/projects/${PROJECT}/sources/s1`]: {
+        status: 200,
+        body: { id: "s1", kind: "zip", status: "imported", file_count: 31, error: null },
+      },
+      [`POST /api/v1/projects/${PROJECT}/migrate`]: {
+        status: 202,
+        body: { id: "r1", run_no: 1, kind: "migrate", status: "queued", migration_job_id: "m1" },
+      },
+      [`GET /api/v1/projects/${PROJECT}`]: { status: 404, body: null },
+      [`GET /api/v1/projects/${PROJECT}/usage`]: { status: 404, body: null },
+    });
+    const router = renderNew();
+    fireEvent.click(await screen.findByLabelText(/Migrate technology stack/));
+    fireEvent.change(screen.getByLabelText("Project name"), { target: { value: "Legacy" } });
+    fireEvent.click(screen.getByRole("radio", { name: "ZIP upload" }));
+    const zip = new File(["PK"], "legacy.zip", { type: "application/zip" });
+    fireEvent.change(screen.getByLabelText("Source ZIP"), { target: { files: [zip] } });
+    fireEvent.click(screen.getByRole("button", { name: "Create project" }));
+
+    await waitFor(
+      () => {
+        expect(router.state.location.pathname).toBe(`/projects/${PROJECT}/analysis`);
+      },
+      { timeout: 8000 },
+    );
+    expect(requests.some((r) => r.path.endsWith("/analyze"))).toBe(false);
+    const migrate = requests.find((r) => r.method === "POST" && r.path.endsWith("/migrate"));
+    expect(JSON.parse(migrate?.body ?? "{}")).toMatchObject({ strategy: "complete" });
+  }, 15_000);
 });

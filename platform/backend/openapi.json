@@ -5324,6 +5324,495 @@
         "title": "MemberOut",
         "type": "object"
       },
+      "MigrateIn": {
+        "additionalProperties": false,
+        "properties": {
+          "data_migration": {
+            "default": "none",
+            "enum": [
+              "none",
+              "schema_only",
+              "schema_and_sample"
+            ],
+            "title": "Data Migration",
+            "type": "string"
+          },
+          "preservation": {
+            "default": "strict",
+            "enum": [
+              "strict",
+              "contract",
+              "rewrite_ui"
+            ],
+            "title": "Preservation",
+            "type": "string"
+          },
+          "scope": {
+            "default": "all",
+            "title": "Scope"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "source_database": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Database"
+          },
+          "strategy": {
+            "default": "complete",
+            "enum": [
+              "incremental",
+              "complete"
+            ],
+            "title": "Strategy",
+            "type": "string"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target"
+          },
+          "target_database": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Database"
+          },
+          "test_requirements": {
+            "additionalProperties": true,
+            "title": "Test Requirements",
+            "type": "object"
+          }
+        },
+        "title": "MigrateIn",
+        "type": "object"
+      },
+      "MigrateRunOut": {
+        "properties": {
+          "budget": {
+            "$ref": "#/components/schemas/RunBudgetOut"
+          },
+          "cancel_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cancel Reason"
+          },
+          "cancel_requested_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cancel Requested At"
+          },
+          "completed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "estimate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunEstimateOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "failure_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failure Reason"
+          },
+          "forecast": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunForecastOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "git_branch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Git Branch"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "llm_calls": {
+            "title": "Llm Calls",
+            "type": "integer"
+          },
+          "migration_job_id": {
+            "format": "uuid",
+            "title": "Migration Job Id",
+            "type": "string"
+          },
+          "parent_run_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Run Id"
+          },
+          "pause_mode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pause Mode"
+          },
+          "pause_requested_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pause Requested At"
+          },
+          "paused_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Paused Reason"
+          },
+          "phase": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Phase"
+          },
+          "plan_version": {
+            "title": "Plan Version",
+            "type": "integer"
+          },
+          "project_id": {
+            "format": "uuid",
+            "title": "Project Id",
+            "type": "string"
+          },
+          "requested_by": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requested By"
+          },
+          "run_no": {
+            "title": "Run No",
+            "type": "integer"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "status": {
+            "enum": [
+              "queued",
+              "running",
+              "paused",
+              "waiting_approval",
+              "completed",
+              "failed",
+              "cancelled",
+              "budget_exhausted"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "summary": {
+            "additionalProperties": true,
+            "title": "Summary",
+            "type": "object"
+          },
+          "trigger": {
+            "title": "Trigger",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "run_no",
+          "kind",
+          "status",
+          "phase",
+          "failure_reason",
+          "cancel_reason",
+          "trigger",
+          "requested_by",
+          "plan_version",
+          "git_branch",
+          "parent_run_id",
+          "cancel_requested_at",
+          "pause_requested_at",
+          "pause_mode",
+          "paused_reason",
+          "llm_calls",
+          "budget",
+          "summary",
+          "started_at",
+          "completed_at",
+          "created_at",
+          "updated_at",
+          "migration_job_id"
+        ],
+        "title": "MigrateRunOut",
+        "type": "object"
+      },
+      "MigrationJobListOut": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/MigrationJobOut"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "MigrationJobListOut",
+        "type": "object"
+      },
+      "MigrationJobOut": {
+        "properties": {
+          "app_model_report_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "App Model Report Id"
+          },
+          "completed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "data_migration": {
+            "title": "Data Migration",
+            "type": "string"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "mapping_summary": {
+            "additionalProperties": true,
+            "title": "Mapping Summary",
+            "type": "object"
+          },
+          "modules_done": {
+            "title": "Modules Done",
+            "type": "integer"
+          },
+          "modules_total": {
+            "title": "Modules Total",
+            "type": "integer"
+          },
+          "preservation": {
+            "title": "Preservation",
+            "type": "string"
+          },
+          "run_id": {
+            "format": "uuid",
+            "title": "Run Id",
+            "type": "string"
+          },
+          "run_no": {
+            "title": "Run No",
+            "type": "integer"
+          },
+          "run_status": {
+            "title": "Run Status",
+            "type": "string"
+          },
+          "source_stack": {
+            "additionalProperties": true,
+            "title": "Source Stack",
+            "type": "object"
+          },
+          "stage": {
+            "title": "Stage",
+            "type": "string"
+          },
+          "strategy": {
+            "title": "Strategy",
+            "type": "string"
+          },
+          "target_stack": {
+            "additionalProperties": true,
+            "title": "Target Stack",
+            "type": "object"
+          }
+        },
+        "required": [
+          "id",
+          "run_id",
+          "run_no",
+          "run_status",
+          "source_stack",
+          "target_stack",
+          "strategy",
+          "preservation",
+          "data_migration",
+          "stage",
+          "mapping_summary",
+          "modules_total",
+          "modules_done",
+          "app_model_report_id",
+          "error",
+          "created_at",
+          "completed_at"
+        ],
+        "title": "MigrationJobOut",
+        "type": "object"
+      },
       "ModelCallOut": {
         "properties": {
           "cache_read_input_tokens": {
@@ -20815,6 +21304,228 @@
         "summary": "Put Project Member",
         "tags": [
           "projects"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/migrate": {
+      "post": {
+        "operationId": "start_migration_api_v1_projects__project_id__migrate_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MigrateIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MigrateRunOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Start Migration",
+        "tags": [
+          "migrations"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/migrations": {
+      "get": {
+        "operationId": "list_migrations_api_v1_projects__project_id__migrations_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MigrationJobListOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Migrations",
+        "tags": [
+          "migrations"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/migrations/{migration_job_id}": {
+      "get": {
+        "operationId": "get_migration_api_v1_projects__project_id__migrations__migration_job_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "migration_job_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Migration Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MigrationJobOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Migration",
+        "tags": [
+          "migrations"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/migrations/{migration_job_id}/app-model": {
+      "get": {
+        "description": "The AppModel the migration was planned from (15 §6).",
+        "operationId": "get_app_model_api_v1_projects__project_id__migrations__migration_job_id__app_model_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "migration_job_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Migration Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get App Model Api V1 Projects  Project Id  Migrations  Migration Job Id  App Model Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get App Model",
+        "tags": [
+          "migrations"
         ]
       }
     },

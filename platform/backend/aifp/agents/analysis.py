@@ -207,6 +207,21 @@ async def _repository(
         },
         separators=(",", ":"),
     )
+    artifact_id = await store_report(sessions, store, org, project_id, run_id, body, summary)
+    return {"status": "completed", "artifact_id": str(artifact_id), **summary}
+
+
+async def store_report(
+    sessions: async_sessionmaker[AsyncSession],
+    store: ObjectStore,
+    org: UUID,
+    project_id: UUID,
+    run_id: UUID,
+    body: str,
+    summary: dict[str, Any],
+) -> UUID:
+    """A run's ``source_analysis`` report: inline up to :data:`INLINE_MAX`, else in the object
+    store; ``summary`` is its metadata. Used by the analyze run and the migrate run."""
     data = body.encode("utf-8")
     artifact_id = uuid7()
     object_key = None
@@ -236,7 +251,7 @@ async def _repository(
                 "meta": json.dumps(summary),
             },
         )
-    return {"status": "completed", "artifact_id": str(artifact_id), **summary}
+    return artifact_id
 
 
 async def analyze(
