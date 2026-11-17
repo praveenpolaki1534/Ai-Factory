@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import { estimateText, isEstimate, type RunEstimate } from "@/features/execution/estimate";
+import {
+  estimateText,
+  forecastText,
+  isEstimate,
+  type RunEstimate,
+} from "@/features/execution/estimate";
 
 const ESTIMATE: RunEstimate = {
   p25_usd: "5.2",
@@ -26,5 +31,26 @@ describe("run estimate", () => {
     expect(isEstimate(ESTIMATE)).toBe(true);
     expect(isEstimate(null)).toBe(false);
     expect(isEstimate({ p50_usd: 7 })).toBe(false);
+  });
+
+  it("says where an active run is heading", () => {
+    expect(
+      forecastText({
+        p25_usd: "6.9",
+        p50_usd: "7.6",
+        p75_usd: "8.4",
+        remaining_tasks: 1,
+        basis: "run",
+      }),
+    ).toEqual({ range: "$6.90–$8.40", detail: "1 task left, at this run's average so far" });
+    expect(
+      forecastText({
+        p25_usd: "3",
+        p50_usd: "3",
+        p75_usd: "3",
+        remaining_tasks: 0,
+        basis: "plan",
+      }).range,
+    ).toBe("$3.00");
   });
 });

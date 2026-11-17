@@ -1,6 +1,6 @@
-import type { RunEstimate } from "@/api/contract";
+import type { RunEstimate, RunForecast } from "@/api/contract";
 
-export type { RunEstimate };
+export type { RunEstimate, RunForecast };
 
 /** "$7.10" from the API's decimal string. */
 export function formatUsd(value: string): string {
@@ -17,6 +17,21 @@ export function estimateText(estimate: RunEstimate): { range: string; detail: st
       ? `from what ${String(estimate.samples)} finished tasks cost`
       : "from default figures: too few finished tasks to learn from yet";
   return { range, detail: `${typical}, ${source}` };
+}
+
+/** "heading for $6.90–$8.40" for an active run, with how many tasks are left. */
+export function forecastText(forecast: RunForecast): { range: string; detail: string } {
+  const range =
+    forecast.p25_usd === forecast.p75_usd
+      ? formatUsd(forecast.p50_usd)
+      : `${formatUsd(forecast.p25_usd)}–${formatUsd(forecast.p75_usd)}`;
+  const left =
+    forecast.remaining_tasks === 1 ? "1 task" : `${String(forecast.remaining_tasks)} tasks`;
+  const source =
+    forecast.basis === "plan"
+      ? "at the plan's expected cost per task"
+      : "at this run's average so far";
+  return { range, detail: `${left} left, ${source}` };
 }
 
 /** Is `value` an estimate the API served (older runs have none)? */

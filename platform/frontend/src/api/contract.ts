@@ -56,6 +56,16 @@ export interface RunEstimate {
   samples: number;
 }
 
+/** An active run's remaining-to-completion figure (07 §11.4). */
+export interface RunForecast {
+  p25_usd: string;
+  p50_usd: string;
+  p75_usd: string;
+  remaining_tasks: number;
+  /** `plan`: per task from the plan's estimate; `run`: the run's own average so far. */
+  basis: "plan" | "run";
+}
+
 export interface Run {
   id: string;
   project_id: string;
@@ -77,6 +87,8 @@ export interface Run {
   paused_reason?: string | null;
   /** What the plan was expected to cost when it was made (07 §11.4); absent before planning. */
   estimate?: RunEstimate | null;
+  /** Where an active run is heading: its spend plus its unfinished tasks' expected cost. */
+  forecast?: RunForecast | null;
   /** What the run has spent, and its own cap when it has one. */
   budget?: { limit_usd: string | null; spent_usd: string; inherits_from: "run" | "project" };
   summary: RunSummary;

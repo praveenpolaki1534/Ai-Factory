@@ -5690,6 +5690,27 @@ export interface components {
             /** Tasks */
             tasks: number;
         };
+        /**
+         * RunForecastOut
+         * @description Where an active run is heading (07 §11.4): its spend plus what its unfinished tasks are
+         *     expected to cost, per task from the plan's estimate (``plan``) or, for a run planned before
+         *     estimates, the run's own average per completed task (``run``).
+         */
+        RunForecastOut: {
+            /**
+             * Basis
+             * @enum {string}
+             */
+            basis: "plan" | "run";
+            /** P25 Usd */
+            p25_usd: string;
+            /** P50 Usd */
+            p50_usd: string;
+            /** P75 Usd */
+            p75_usd: string;
+            /** Remaining Tasks */
+            remaining_tasks: number;
+        };
         /** RunListOut */
         RunListOut: {
             /** Items */
@@ -5712,6 +5733,7 @@ export interface components {
             estimate?: components["schemas"]["RunEstimateOut"] | null;
             /** Failure Reason */
             failure_reason: string | null;
+            forecast?: components["schemas"]["RunForecastOut"] | null;
             /** Git Branch */
             git_branch: string | null;
             /**

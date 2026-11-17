@@ -3,7 +3,7 @@ import { useExecution } from "@/features/execution/store";
 import { humanize } from "@/features/execution/roles";
 import { runStatusTone } from "@/features/projects/project-status";
 import { ConnectionBadge } from "@/features/workspace/ProjectWorkspace";
-import { estimateText, formatUsd, isEstimate } from "@/features/execution/estimate";
+import { estimateText, forecastText, formatUsd, isEstimate } from "@/features/execution/estimate";
 import { formatDuration, secondsBetween } from "@/lib/format";
 
 /** Current run at a glance: number, status, phase, task progress, duration. */
@@ -22,6 +22,14 @@ export function RunSummary() {
   );
   const done = countable.filter((t) => t.status === "completed").length;
   const estimate = isEstimate(run?.estimate) ? estimateText(run.estimate) : null;
+  // An active run says where it is heading; a finished one, what it was expected to cost.
+  const heading = !finished && run?.forecast ? forecastText(run.forecast) : null;
+  const costTitle = [
+    heading ? `Heading for ${heading.range}: ${heading.detail}` : null,
+    estimate ? `Expected ${estimate.range}, ${estimate.detail}` : null,
+  ]
+    .filter(Boolean)
+    .join(". ");
   const pct = countable.length > 0 ? Math.round((done / countable.length) * 100) : 0;
   if (!run) {
     return (
@@ -91,12 +99,13 @@ export function RunSummary() {
         </div>
         <div>
           <dt className="text-xs text-muted-foreground">Cost</dt>
-          <dd
-            className="tabular font-medium"
-            title={estimate ? `Expected ${estimate.range}, ${estimate.detail}` : undefined}
-          >
+          <dd className="tabular font-medium" title={costTitle || undefined}>
             {run.budget ? formatUsd(run.budget.spent_usd) : "–"}
-            {estimate ? (
+            {heading ? (
+              <span className="block text-xs font-normal text-muted-foreground">
+                heading for {heading.range}
+              </span>
+            ) : estimate ? (
               <span className="block text-xs font-normal text-muted-foreground">
                 expected {estimate.range}
               </span>

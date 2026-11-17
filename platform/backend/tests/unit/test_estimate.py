@@ -71,3 +71,31 @@ def test_too_little_history_is_ignored() -> None:
     assert result["basis"] == "defaults"
     assert result["p50_usd"] == str(DEFAULTS["s"][1])
     assert result["samples"] == 4
+
+
+def test_a_run_heads_for_its_spend_plus_its_remaining_tasks() -> None:
+    from aifp.orchestrator.estimate import to_completion
+
+    plan = {"p25_usd": "4.00", "p50_usd": "6.00", "p75_usd": "10.00", "tasks": 20}
+    # Ten of twenty done for $4: the other ten at the plan's 20, 30 and 50 cents a task.
+    assert to_completion(plan, Decimal("4"), completed=10, remaining=10) == {
+        "p25_usd": "6.00",
+        "p50_usd": "7.00",
+        "p75_usd": "9.00",
+        "remaining_tasks": 10,
+        "basis": "plan",
+    }
+    # Nothing left: what it spent.
+    done = to_completion(plan, Decimal("7.5"), completed=20, remaining=0)
+    assert done is not None
+    assert (done["p25_usd"], done["p75_usd"]) == ("7.50", "7.50")
+
+
+def test_without_a_plan_estimate_the_run_average_is_used() -> None:
+    from aifp.orchestrator.estimate import to_completion
+
+    heading = to_completion(None, Decimal("3"), completed=6, remaining=4)
+    assert heading is not None
+    assert (heading["p50_usd"], heading["basis"]) == ("5.00", "run")
+    assert to_completion(None, Decimal(0), completed=0, remaining=5) is None
+    assert to_completion({"tasks": 0}, Decimal(0), completed=0, remaining=5) is None

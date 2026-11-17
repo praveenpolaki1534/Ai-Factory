@@ -51,9 +51,10 @@ from aifp.iam import audit
 from aifp.iam.policy import ProjectPermission
 from aifp.llm import budget as budget_manager
 from aifp.orchestrator import approvals, budgets, guards, service
+from aifp.orchestrator import estimate as cost_estimate
 from aifp.orchestrator.models import ExecutionRun, ExecutionTask, TaskDependency
 from aifp.orchestrator.plan import PlanRejectedError, validate
-from aifp.orchestrator.states import NON_TERMINAL_RUN
+from aifp.orchestrator.states import NON_TERMINAL_RUN, TERMINAL_TASK
 from aifp.projects.service import load_access, require
 
 router = APIRouter(tags=["runs"])
@@ -100,6 +101,18 @@ class RunEstimateOut(BaseModel):
     samples: int
 
 
+class RunForecastOut(BaseModel):
+    """Where an active run is heading (07 §11.4): its spend plus what its unfinished tasks are
+    expected to cost, per task from the plan's estimate (``plan``) or, for a run planned before
+    estimates, the run's own average per completed task (``run``)."""
+
+    p25_usd: MoneyOut
+    p50_usd: MoneyOut
+    p75_usd: MoneyOut
+    remaining_tasks: int
+    basis: Literal["plan", "run"]
+
+
 class RunOut(BaseModel):
     id: UUID
     project_id: UUID
@@ -121,6 +134,7 @@ class RunOut(BaseModel):
     llm_calls: int
     budget: RunBudgetOut
     estimate: RunEstimateOut | None = None
+    forecast: RunForecastOut | None = None  # active runs only
     summary: dict[str, Any]
     started_at: datetime | None
     completed_at: datetime | None
@@ -327,6 +341,22 @@ def _estimate(value: dict[str, Any] | None) -> RunEstimateOut | None:
         return None
 
 
+def _forecast(run: ExecutionRun, spent: Decimal) -> RunForecastOut | None:
+    """The remaining-to-completion figure of an active run, from the tick's task counts."""
+    if run.status not in {s.value for s in NON_TERMINAL_RUN}:
+        return None
+    counts = ((run.summary or {}).get("tasks") or {}).get("by_status") or {}
+    if not counts:
+        return None  # not planned yet
+    finished = {s.value for s in TERMINAL_TASK}
+    remaining = sum(int(n) for status, n in counts.items() if status not in finished)
+    completed = int(counts.get("completed") or 0)
+    figures = cost_estimate.to_completion(
+        run.estimate, spent, completed=completed, remaining=remaining
+    )
+    return RunForecastOut.model_validate(figures) if figures else None
+
+
 def _run(run: ExecutionRun, budget: RunBudgetOut = _NO_SPEND) -> RunOut:
     return RunOut(
         id=run.id,
@@ -349,6 +379,7 @@ def _run(run: ExecutionRun, budget: RunBudgetOut = _NO_SPEND) -> RunOut:
         llm_calls=run.llm_calls,
         budget=budget,
         estimate=_estimate(run.estimate),
+        forecast=_forecast(run, budget.spent_usd),
         summary=run.summary or {},
         started_at=run.started_at,
         completed_at=run.completed_at,
@@ -889,5 +920,8 @@ async def start_execute(
                     f"The stored plan no longer validates: {exc}",
                     ProblemCode.INVALID_STATE_TRANSITION,
                 ) from exc
+            # The build is expected to cost what its plan was (07 §11.4): kept on the build, it
+            # is what the build's spend is compared with.
+            run.estimate = source.estimate
             await service.insert_plan(db, run, plan)
         return await _out(db, run)

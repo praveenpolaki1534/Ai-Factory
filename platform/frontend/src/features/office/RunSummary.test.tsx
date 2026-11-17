@@ -61,6 +61,34 @@ describe("run summary cost", () => {
     );
   });
 
+  it("shows where an active run is heading", () => {
+    renderWith({
+      ...RUN,
+      budget: { limit_usd: null, spent_usd: "4.00", inherits_from: "project" },
+      estimate: {
+        p25_usd: "5.20",
+        p50_usd: "7.10",
+        p75_usd: "9.80",
+        basis: "history",
+        tasks: 37,
+        samples: 80,
+      },
+      forecast: {
+        p25_usd: "6.90",
+        p50_usd: "7.60",
+        p75_usd: "8.40",
+        remaining_tasks: 12,
+        basis: "plan",
+      },
+    });
+    const cost = screen.getByText("Cost").nextElementSibling as HTMLElement;
+    expect(cost).toHaveTextContent("$4.00heading for $6.90–$8.40");
+    expect(cost.getAttribute("title")).toBe(
+      "Heading for $6.90–$8.40: 12 tasks left, at the plan's expected cost per task. " +
+        "Expected $5.20–$9.80, typically $7.10, from what 80 finished tasks cost",
+    );
+  });
+
   it("shows a dash for a run planned before estimates and without spend", () => {
     renderWith(RUN);
     const cost = screen.getByText("Cost").nextElementSibling as HTMLElement;

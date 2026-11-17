@@ -432,7 +432,13 @@ async def test_a_plan_carries_its_cost_estimate(world: World) -> None:
     build = await w.user.post(f"{w.base}/execute", json={})
     assert build.status_code == 202, build.text
     build_id = build.json()["id"]
+    assert build.json()["estimate"] == first  # the build keeps its plan's estimate
     await w.tick(UUID(build_id))
+    # Nothing spent and nothing done: it heads for its plan's estimate.
+    heading = (await w.user.get(f"{w.base}/runs/{build_id}")).json()["forecast"]
+    assert heading["basis"] == "plan"
+    assert heading["remaining_tasks"] == first["tasks"]
+    assert (heading["p25_usd"], heading["p75_usd"]) == (first["p25_usd"], first["p75_usd"])
     await w.owner_sql(
         f"UPDATE execution_tasks SET status = 'completed', completed_at = now(), "
         f"started_at = now(), merged_commit = repeat('a', 40) "
@@ -452,6 +458,8 @@ async def test_a_plan_carries_its_cost_estimate(world: World) -> None:
         f"UPDATE execution_runs SET status = 'completed', phase = NULL, completed_at = now() "
         f"WHERE id = '{build_id}'"
     )
+    finished = (await w.user.get(f"{w.base}/runs/{build_id}")).json()
+    assert finished["forecast"] is None  # a finished run has no forecast, only its spend
     second = await planned_estimate("estimate-2")
     assert second["basis"] == "history"
     assert second["samples"] >= 5

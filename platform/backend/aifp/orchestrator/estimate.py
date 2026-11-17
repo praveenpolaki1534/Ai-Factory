@@ -118,3 +118,39 @@ async def load_history(session: AsyncSession, organization_id: UUID) -> dict[str
     for task_type, cost in rows:
         history.setdefault(str(task_type), []).append(Decimal(cost))
     return history
+
+
+def to_completion(
+    estimate: Mapping[str, Any] | None, spent: Decimal, *, completed: int, remaining: int
+) -> dict[str, Any] | None:
+    """Where a run is heading (07 §11.4, remaining-to-completion): what it has spent plus what
+    its unfinished tasks are expected to cost. Per task, the plan's estimate divided by its
+    tasks (``basis: plan``); for a run planned before estimates, the run's own average per
+    completed task (``basis: run``). ``None`` when there is neither."""
+    per_task: tuple[Decimal, Decimal, Decimal] | None = None
+    basis = "plan"
+    tasks = int((estimate or {}).get("tasks") or 0)
+    if estimate and tasks > 0:
+        try:
+            per_task = (
+                Decimal(str(estimate["p25_usd"])) / tasks,
+                Decimal(str(estimate["p50_usd"])) / tasks,
+                Decimal(str(estimate["p75_usd"])) / tasks,
+            )
+        except (KeyError, ArithmeticError):
+            per_task = None
+    if per_task is None and completed > 0:
+        average = spent / completed
+        per_task, basis = (average, average, average), "run"
+    if per_task is None:
+        return None
+    p25, p50, p75 = (
+        (spent + figure * remaining).quantize(CENT, rounding=ROUND_HALF_UP) for figure in per_task
+    )
+    return {
+        "p25_usd": str(p25),
+        "p50_usd": str(p50),
+        "p75_usd": str(p75),
+        "remaining_tasks": remaining,
+        "basis": basis,
+    }

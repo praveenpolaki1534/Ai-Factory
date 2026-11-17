@@ -10361,6 +10361,44 @@
         "title": "RunEstimateOut",
         "type": "object"
       },
+      "RunForecastOut": {
+        "description": "Where an active run is heading (07 §11.4): its spend plus what its unfinished tasks are\nexpected to cost, per task from the plan's estimate (``plan``) or, for a run planned before\nestimates, the run's own average per completed task (``run``).",
+        "properties": {
+          "basis": {
+            "enum": [
+              "plan",
+              "run"
+            ],
+            "title": "Basis",
+            "type": "string"
+          },
+          "p25_usd": {
+            "title": "P25 Usd",
+            "type": "string"
+          },
+          "p50_usd": {
+            "title": "P50 Usd",
+            "type": "string"
+          },
+          "p75_usd": {
+            "title": "P75 Usd",
+            "type": "string"
+          },
+          "remaining_tasks": {
+            "title": "Remaining Tasks",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "p25_usd",
+          "p50_usd",
+          "p75_usd",
+          "remaining_tasks",
+          "basis"
+        ],
+        "title": "RunForecastOut",
+        "type": "object"
+      },
       "RunListOut": {
         "properties": {
           "items": {
@@ -10442,6 +10480,16 @@
               }
             ],
             "title": "Failure Reason"
+          },
+          "forecast": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunForecastOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "git_branch": {
             "anyOf": [
