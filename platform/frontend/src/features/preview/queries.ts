@@ -43,9 +43,11 @@ export function useStartPreview(projectId: string) {
   return {
     available,
     mutation: useMutation({
-      mutationFn: () =>
+      // "head": the project's checkpoint; "run": what the active build has merged so far, with
+      // an overlay of the work still in progress (the api falls back to the checkpoint).
+      mutationFn: (ref: "head" | "run") =>
         request<PreviewState>("POST", projectPath(projectId, "/preview/start"), {
-          body: { ref: "head", services: null },
+          body: { ref, services: null },
         }),
       onSettled: invalidate,
     }),

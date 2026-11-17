@@ -1,6 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import {
   ExternalLink,
+  Hammer,
   Loader2,
   Maximize2,
   Minimize2,
@@ -219,14 +220,18 @@ function PreviewWorkspace({ projectId, sandbox, sessions, canEdit }: WorkspacePr
       ? previewStatusTone(sandbox.status)
       : null;
 
-  const startPreview = () => {
+  const run = useExecution((s) => s.run);
+  const building = run !== null && BUILDING.has(run.status);
+  const startPreview = (ref: "head" | "run" = "head") => {
     setFrame(null);
     setFailedFor(null);
-    start.mutation.mutate(undefined, {
+    start.mutation.mutate(ref, {
       onSuccess: () => {
         toast.ok(
           "Preview starting",
-          "Services come up in the preview sandbox; this view updates by itself.",
+          ref === "run"
+            ? "It runs what the build has finished so far; a panel in the app lists what is still being developed."
+            : "Services come up in the preview sandbox; this view updates by itself.",
         );
       },
       onError: (error) => {
@@ -477,7 +482,13 @@ function PreviewWorkspace({ projectId, sandbox, sessions, canEdit }: WorkspacePr
             startMissing={start.available === "missing"}
             starting={start.mutation.isPending}
             editReason={editReason}
-            onStart={startPreview}
+            onStart={() => {
+              startPreview("head");
+            }}
+            building={building}
+            onStartBuild={() => {
+              startPreview("run");
+            }}
           />
         )}
       </div>
@@ -496,7 +507,12 @@ interface NotRunningProps {
   starting: boolean;
   editReason: string | null;
   onStart: () => void;
+  /** A build is running: offer a preview of what it has merged so far. */
+  building: boolean;
+  onStartBuild: () => void;
 }
+
+const BUILDING = new Set(["queued", "running", "paused", "waiting_approval", "budget_exhausted"]);
 
 function NotRunning({
   sandbox,
@@ -509,6 +525,8 @@ function NotRunning({
   starting,
   editReason,
   onStart,
+  building,
+  onStartBuild,
 }: NotRunningProps) {
   const anyRunning = sessions.some((s) => isRunning(s.status));
   const busy =
@@ -597,6 +615,16 @@ function NotRunning({
                 )}
                 Start preview
               </Button>
+              {building ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={starting || editReason !== null}
+                  onClick={onStartBuild}
+                >
+                  <Hammer aria-hidden="true" className="size-4" /> Preview the build so far
+                </Button>
+              ) : null}
               {editReason ? <p className="text-xs text-muted-foreground">{editReason}</p> : null}
             </div>
           )

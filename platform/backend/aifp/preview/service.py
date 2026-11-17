@@ -54,6 +54,7 @@ from aifp.events.service import emit
 from aifp.iam.policy import ProjectPermission
 from aifp.jobs.queue import Job, enqueue
 from aifp.jobs.worker import Handler, JobContext, PermanentJobError
+from aifp.preview import progress as run_progress
 from aifp.projects.service import ProjectAccess, require
 from aifp.sandbox.client import ExecResult, SandboxUnavailableError, ServiceHandle
 from aifp.sandbox.service import SandboxRef, SandboxService
@@ -133,10 +134,14 @@ async def _load(session: AsyncSession, preview_id: UUID) -> PreviewRow | None:
 
 
 async def request_start(
-    session: AsyncSession, access: ProjectAccess, *, user_id: UUID
+    session: AsyncSession, access: ProjectAccess, *, user_id: UUID, ref: str = "head"
 ) -> tuple[PreviewRow, bool]:
-    """Queue a preview of the project's current checkpoint; returns it and whether it is new
-    (a preview that is already starting or running is returned instead of a second one)."""
+    """Queue a preview; returns it and whether it is new (a preview that is already starting or
+    running is returned instead of a second one).
+
+    ``head`` previews the project's current checkpoint. ``run`` previews the code the active run
+    has merged so far (:mod:`aifp.preview.progress`), with an overlay of what is still being
+    built; without an active run that has merged something it falls back to the checkpoint."""
     require(access, ProjectPermission.CONTROL_PREVIEW)
     project = access.project
     await session.execute(
@@ -155,16 +160,24 @@ async def request_start(
             ),
             {"id": existing.id},
         )
-    commit = await session.scalar(
-        text(
-            "SELECT v.commit_sha FROM projects p JOIN project_versions v "
-            "ON v.id = p.current_version_id WHERE p.id = :p"
-        ),
-        {"p": project.id},
-    )
+    source = "checkpoint"
+    commit = None
+    if ref == "run":
+        head = await run_progress.active_run_head(session, project.id)
+        if head is not None:
+            source, commit = "run_head", head[1]
+    if commit is None:
+        commit = await session.scalar(
+            text(
+                "SELECT v.commit_sha FROM projects p JOIN project_versions v "
+                "ON v.id = p.current_version_id WHERE p.id = :p"
+            ),
+            {"p": project.id},
+        )
     if commit is None:
         raise conflict(
-            "Nothing to preview yet: the project has no checkpoint",
+            "Nothing to preview yet: the project has no checkpoint and its build has not "
+            "merged any work",
             ProblemCode.INVALID_STATE_TRANSITION,
         )
     running = await session.scalar(
@@ -184,7 +197,7 @@ async def request_start(
         text(
             "INSERT INTO preview_sessions (id, organization_id, project_id, public_id, "
             "commit_sha, source_ref, token_hash, expires_at, created_by) VALUES (:id, :org, :p, "
-            ":public, :sha, 'checkpoint', :hash, now() + make_interval(secs => :ttl), :u)"
+            ":public, :sha, :source, :hash, now() + make_interval(secs => :ttl), :u)"
         ),
         {
             "id": preview_id,
@@ -192,6 +205,7 @@ async def request_start(
             "p": project.id,
             "public": new_public_id(),
             "sha": str(commit).strip(),
+            "source": source,
             "hash": hashlib.sha256(secrets.token_bytes(32)).digest(),
             "ttl": MAX_LIFETIME.total_seconds(),
             "u": user_id,
@@ -358,6 +372,12 @@ class PreviewManager:
             project = await s.scalar(
                 text("SELECT project_id FROM preview_sessions WHERE id = :id"), {"id": preview_id}
             )
+            assert isinstance(project, UUID)
+            building = (
+                await run_progress.snapshot(s, project)
+                if preview.source_ref == "run_head"
+                else None
+            )
         assert isinstance(project, UUID)
         try:
             workdir = await self.workspace.checkout_preview(
@@ -376,6 +396,9 @@ class PreviewManager:
             stacks.append(("backend", backend, "."))
         if front is not None:
             stacks.append(("frontend", front.adapter, front.root))
+            if building is not None:  # a build in progress: say what is still being made
+                directory = workdir if front.root in {"", "."} else workdir / front.root
+                await asyncio.to_thread(run_progress.inject, directory, building)
         if not stacks:
             await self._finish(
                 org, project, preview_id, [], None, "The project has no application to start"

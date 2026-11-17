@@ -6251,9 +6251,9 @@ export interface components {
             /**
              * Ref
              * @default head
-             * @constant
+             * @enum {string}
              */
-            ref: "head";
+            ref: "head" | "run";
             /** Services */
             services?: null;
         };

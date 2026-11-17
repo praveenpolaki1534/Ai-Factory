@@ -11844,8 +11844,11 @@
         "additionalProperties": false,
         "properties": {
           "ref": {
-            "const": "head",
             "default": "head",
+            "enum": [
+              "head",
+              "run"
+            ],
             "title": "Ref",
             "type": "string"
           },

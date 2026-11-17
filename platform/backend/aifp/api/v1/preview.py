@@ -66,7 +66,9 @@ class PreviewOut(BaseModel):
 
 
 class StartIn(RequestModel):
-    ref: Literal["head"] = "head"
+    # head: the project's checkpoint. run: what the active build has merged so far, with an
+    # overlay of the work still in progress (falls back to the checkpoint without one).
+    ref: Literal["head", "run"] = "head"
     services: None = None  # every service the stack declares; a subset is not supported yet
 
 
@@ -146,7 +148,8 @@ async def start_preview(
 ) -> PreviewOut:
     async with tenant_transaction(db, user_id=principal.user_id):
         access = await load_access(db, user_id=principal.user_id, project_id=project_id)
-        row, _ = await service.request_start(db, access, user_id=principal.user_id)
+        ref = body.ref if body is not None else "head"
+        row, _ = await service.request_start(db, access, user_id=principal.user_id, ref=ref)
         return await _out(db, row)
 
 

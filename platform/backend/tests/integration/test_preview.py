@@ -581,3 +581,19 @@ async def test_a_migration_that_fails_stops_the_preview_with_its_output(harness:
     assert backend["error"].startswith("the database migrations failed")
     assert "disk quota" in backend["error"]
     assert backend["container_port"] == 0  # the server was never started
+
+
+async def test_a_build_preview_without_an_active_run_shows_the_checkpoint(harness: Harness) -> None:
+    h = harness
+    nothing = await h.user.post(f"{h.base}/preview/start", json={"ref": "run", "services": None})
+    assert nothing.status_code == 409, nothing.text  # no checkpoint and no build to show
+    await h.import_zip({"app/__init__.py": "", "app/main.py": APP, "requirements.txt": "fastapi\n"})
+    started = await h.user.post(f"{h.base}/preview/start", json={"ref": "run", "services": None})
+    assert started.status_code == 202, started.text
+    rows = await owner_sql(
+        h.owner_url,
+        "SELECT s.source_ref, s.commit_sha = v.commit_sha FROM preview_sessions s "
+        "JOIN projects p ON p.id = s.project_id JOIN project_versions v "
+        "ON v.id = p.current_version_id WHERE s.id::text <> '' ",
+    )
+    assert [tuple(r) for r in rows] == [("checkpoint", True)]
