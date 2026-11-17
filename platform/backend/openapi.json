@@ -6013,6 +6013,48 @@
         "title": "MigrationJobOut",
         "type": "object"
       },
+      "MigrationReportOut": {
+        "properties": {
+          "body": {
+            "additionalProperties": true,
+            "title": "Body",
+            "type": "object"
+          },
+          "generated_at": {
+            "format": "date-time",
+            "title": "Generated At",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "progress",
+              "final"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "markdown": {
+            "title": "Markdown",
+            "type": "string"
+          },
+          "stored": {
+            "items": {
+              "$ref": "#/components/schemas/StoredReportOut"
+            },
+            "title": "Stored",
+            "type": "array"
+          }
+        },
+        "required": [
+          "kind",
+          "generated_at",
+          "body",
+          "markdown",
+          "stored"
+        ],
+        "title": "MigrationReportOut",
+        "type": "object"
+      },
       "ModelCallOut": {
         "properties": {
           "cache_read_input_tokens": {
@@ -12905,6 +12947,36 @@
           }
         },
         "title": "StartIn",
+        "type": "object"
+      },
+      "StoredReportOut": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "format": {
+            "title": "Format",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "format",
+          "created_at"
+        ],
+        "title": "StoredReportOut",
         "type": "object"
       },
       "TaskDetailOut": {
@@ -21778,6 +21850,121 @@
           }
         },
         "summary": "Get Golden Cases",
+        "tags": [
+          "migrations"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/migrations/{migration_job_id}/report": {
+      "get": {
+        "description": "The migration report (15 §12) as it stands: JSON sections and Markdown.",
+        "operationId": "get_report_api_v1_projects__project_id__migrations__migration_job_id__report_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "migration_job_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Migration Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MigrationReportOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Report",
+        "tags": [
+          "migrations"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/migrations/{migration_job_id}/reports/{report_id}": {
+      "get": {
+        "description": "A stored report snapshot, as the file it was written as.",
+        "operationId": "download_report_api_v1_projects__project_id__migrations__migration_job_id__reports__report_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "migration_job_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Migration Job Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "report_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Report Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {},
+              "text/markdown": {}
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Download Report",
         "tags": [
           "migrations"
         ]

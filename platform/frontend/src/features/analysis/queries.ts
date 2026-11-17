@@ -18,7 +18,10 @@ export const ANALYSIS_OPS = {
   migrations: "GET /api/v1/projects/{project_id}/migrations",
   migrate: "POST /api/v1/projects/{project_id}/migrate",
   goldenCases: "GET /api/v1/projects/{project_id}/migrations/{migration_job_id}/golden-cases",
+  report: "GET /api/v1/projects/{project_id}/migrations/{migration_job_id}/report",
 } as const satisfies Record<string, Operation>;
+
+export type MigrationReport = Schemas["MigrationReportOut"];
 
 export type MigrationJob = Schemas["MigrationJobOut"];
 export type GoldenCases = Schemas["GoldenCasesOut"];
@@ -270,6 +273,33 @@ export function useGoldenCases(projectId: string, job: MigrationJob | null) {
         }),
       ),
     enabled: canRequest(served) && projectId !== "" && summary?.golden != null,
+  });
+  return { served, query };
+}
+
+/** The migration report (15 §12) as it stands, fetched when the person opens it and again
+ * when the job moves on. */
+export function useMigrationReport(projectId: string, job: MigrationJob | null, open: boolean) {
+  const served = useServed(ANALYSIS_OPS.report);
+  const summary = job ? equivalenceOf(job) : null;
+  const query = useQuery({
+    queryKey: [
+      ...key(projectId),
+      "report",
+      job?.id,
+      job?.stage,
+      job?.run_status,
+      job?.modules_done,
+      summary?.status,
+    ],
+    queryFn: async ({ signal }) =>
+      call(
+        api.GET("/api/v1/projects/{project_id}/migrations/{migration_job_id}/report", {
+          params: { path: { project_id: projectId, migration_job_id: job?.id ?? "" } },
+          signal,
+        }),
+      ),
+    enabled: open && canRequest(served) && projectId !== "" && job != null,
   });
   return { served, query };
 }

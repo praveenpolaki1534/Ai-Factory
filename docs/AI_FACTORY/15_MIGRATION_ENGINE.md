@@ -505,11 +505,13 @@ Stored as a `migration_reports` row (DDL in [05](05_DATABASE_DESIGN.md)) with a 
 | 11. Manual steps & runbook | Cut-over checklist, data migration commands, environment variables to set | Plan + scripts |
 | 12. Next steps | Remaining blocked items, recommended follow-ups | Planner |
 
+**Implementation notes (P6 slice 4).** `aifp/migration/report.py` builds the report on request (`GET /migrations/{id}/report`, `progress` or `final`) and a worker job stores the final one when the run completes: Markdown and JSON in the object store, one `migration_reports` row per format. The Markdown is not committed to the target repository yet (the run's final checkpoint has already moved `main` when the report is written); it is downloaded from the platform. Sections 6 and 7 report what exists: the `db_migration` gate, no data verification without a dump or seed data, and no approved known differences (approvals of that kind are not built yet).
+
 ## 13. Migration gates (summary)
 
 | Gate | Blocking in migrate mode | Notes |
 |---|---|---|
-| `equivalence` | Yes | §5.9; `not_run` for static-only sources is a **non-pass** and the run ends `completed` only with the user's explicit acceptance (approval `plan` addendum) |
+| `equivalence` | Yes | §5.9; `not_run` for static-only sources is a **non-pass** and the run ends `completed` only with the user's explicit acceptance (approval `plan` addendum). Implemented (P6 slices 3-4) as `warn` with the reason, and the plan approval of every migration states that runtime equivalence is not proven, so approving it is the acceptance |
 | `db_migration` | Yes | Includes §5.6 verification |
 | `requirements_coverage` | Yes | Over AppModel-derived requirements |
 | `install`, `compile`, `backend_start`, `frontend_start`, `unit_tests`, `api_tests`, `build`, `runtime` | Yes | Standard set ([08](08_EXECUTION_ENGINE.md)) |

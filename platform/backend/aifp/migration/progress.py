@@ -19,6 +19,9 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from aifp.jobs import queue
+from aifp.migration.report import REPORT_JOB
+
 STAGE_OF_TYPE = {
     "scaffold": "scaffold",
     "implement_db_migration": "db_conversion",
@@ -59,16 +62,28 @@ async def sync(
     completed: bool,
     summary: dict[str, Any] | None,
 ) -> None:
-    """Write the job's stage, its migrated modules and, once done, when it completed."""
+    """Write the job's stage, its migrated modules and, once done, when it completed; a job
+    that just reached ``done`` gets its final report (15 §12) written by a worker job."""
     final = ((summary or {}).get("checkpoints") or {}).get("final") or {}
     current = stage(tasks, completed=completed, final_checkpoint=final.get("status"))
     done = sum(1 for t, s in tasks if t == "migrate_module" and s == "completed")
-    await session.execute(
-        text(
-            "UPDATE migration_jobs SET stage = :stage, modules_done = :done, completed_at = "
-            "CASE WHEN :stage = 'done' THEN COALESCE(completed_at, now()) ELSE completed_at END "
-            "WHERE run_id = :r AND (stage <> :stage OR modules_done <> :done "
-            "OR (:stage = 'done' AND completed_at IS NULL))"
-        ),
-        {"r": run_id, "stage": current, "done": done},
-    )
+    changed = (
+        await session.execute(
+            text(
+                "UPDATE migration_jobs SET stage = :stage, modules_done = :done, completed_at = "
+                "CASE WHEN :stage = 'done' THEN COALESCE(completed_at, now()) "
+                "ELSE completed_at END WHERE run_id = :r AND (stage <> :stage "
+                "OR modules_done <> :done OR (:stage = 'done' AND completed_at IS NULL)) "
+                "RETURNING id, organization_id"
+            ),
+            {"r": run_id, "stage": current, "done": done},
+        )
+    ).one_or_none()
+    if changed is not None and current == "done":
+        await queue.enqueue(
+            session,
+            job_type=REPORT_JOB,
+            payload={"migration_job_id": str(changed.id)},
+            organization_id=changed.organization_id,
+            dedupe_key=f"migration-report:{changed.id}",
+        )

@@ -421,4 +421,72 @@ describe("source analysis", () => {
     expect(within(second).getByLabelText("Equal")).toBeInTheDocument();
     expect(screen.getByText(/Last replay .* on abcdef01/)).toBeInTheDocument();
   });
+
+  it("shows the migration report on request and offers it as Markdown", async () => {
+    const job = {
+      id: "01a1a7f7-6666-7000-8000-000000000006",
+      run_id: "01a1a7f7-7777-7000-8000-000000000007",
+      run_no: 3,
+      run_status: "completed",
+      source_stack: { backend: "laravel@11" },
+      target_stack: {},
+      strategy: "complete",
+      preservation: "strict",
+      data_migration: "none",
+      stage: "done",
+      mapping_summary: { complete: true },
+      modules_total: 3,
+      modules_done: 3,
+      app_model_report_id: REPORT.id,
+      equivalence_summary: {},
+      error: null,
+      created_at: "2026-11-18T09:00:00.000Z",
+      completed_at: "2026-11-18T09:42:00.000Z",
+    };
+    const markdown = [
+      "# Migration report: Laravel to FastAPI + React",
+      "",
+      "## 1. Summary",
+      "",
+      "- Modules migrated: 3 of 3",
+      "",
+      "## 8. Limitations",
+      "",
+      "| Element | Category |",
+      "|---|---|",
+      "| Runtime equivalence | runtime_only |",
+      "",
+    ].join("\n");
+    const requests = stubApi({
+      ...catalogRoute([
+        ...OPS,
+        "GET /api/v1/projects/{project_id}/migrations",
+        "GET /api/v1/projects/{project_id}/migrations/{migration_job_id}/report",
+      ]),
+      [`GET ${BASE}/reports`]: { status: 200, body: { items: [REPORT] } },
+      [`GET ${BASE}/reports/${REPORT.id}`]: { status: 200, body: { ...REPORT, content: CONTENT } },
+      [`GET ${BASE}/migrations`]: { status: 200, body: { items: [job] } },
+      [`GET ${BASE}/migrations/${job.id}/report`]: {
+        status: 200,
+        body: {
+          kind: "final",
+          generated_at: "2026-11-18T10:00:00.000Z",
+          body: {},
+          markdown,
+          stored: [],
+        },
+      },
+    });
+    renderPage();
+    const show = await screen.findByRole("button", { name: /Show report/ });
+    // Nothing is fetched until the person asks for the report.
+    expect(requests.some((r) => r.path.endsWith("/report"))).toBe(false);
+    fireEvent.click(show);
+    expect(
+      await screen.findByRole("heading", { name: "Migration report: Laravel to FastAPI + React" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("cell", { name: "Runtime equivalence" })).toBeInTheDocument();
+    expect(screen.getByText(/Final report, built/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Download Markdown/ })).toBeInTheDocument();
+  });
 });

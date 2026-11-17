@@ -213,6 +213,14 @@ function PlanDetails({ details }: { details: Record<string, unknown> }) {
           );
         })}
       </ul>
+      {str(details.run_kind) === "migrate" ? (
+        // 15 §13: with static golden cases only, the run completes only with this acceptance.
+        <p className="rounded-md border border-warning/40 bg-warning/10 p-2 text-xs">
+          The source application cannot run in a sandbox yet, so the final equivalence check replays
+          golden cases read from its code: routes, sign-in, missing records and list shapes. Runtime
+          equivalence is not proven. Approving this plan accepts that.
+        </p>
+      ) : null}
       {notes.length > 0 ? (
         <ul className="list-disc space-y-0.5 pl-5 text-muted-foreground">
           {notes.slice(0, 4).map((n) => (

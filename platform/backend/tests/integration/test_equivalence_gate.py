@@ -10,10 +10,12 @@ from pathlib import Path
 
 from aifp.agents.analysis import store_report
 from aifp.analysis import laravel
+from aifp.core.db import tenant_transaction
 from aifp.core.ids import uuid7
 from aifp.core.objectstore import LocalObjectStore
 from aifp.gates.runner import GateOutcome, GateRunner
 from aifp.migration import golden
+from aifp.migration import progress as migration_progress
 from aifp.sandbox.client import LocalProcessSandbox
 from aifp.sandbox.service import SandboxService
 from tests.integration.conftest import OBJECT_ROOT, owner_sql
@@ -213,3 +215,33 @@ async def test_the_golden_cases_fail_a_wrong_target_and_warn_on_a_faithful_one(
     assert (summary["status"], summary["equal"], summary["runtime_cases"]) == ("warn", 14, 0)
     # Nothing the replay wrote is left in the work directory.
     assert sorted(p.name for p in target.iterdir()) == ["app"]
+
+    # The report shows the replay (15 §12 section 5).
+    report = (await w.user.get(f"{base}/report")).json()
+    assert (report["body"]["equivalence"]["status"], report["body"]["equivalence"]["equal"]) == (
+        "warn",
+        14,
+    )
+    assert "14 of 14 cases equal; critical 12 of 12; runtime cases 0." in report["markdown"]
+
+    # The run completing moves the job to `done` and queues its final report, once.
+    async def finish() -> None:
+        async with w.sessions() as s, tenant_transaction(s, user_id=None, org_id=w.org):
+            await migration_progress.sync(
+                s,
+                run_id=w.run_id,
+                tasks=[("migrate_module", "completed")],
+                completed=True,
+                summary={"checkpoints": {"final": {"status": "passed"}}},
+            )
+
+    await finish()
+    await finish()
+    job = (await w.user.get(base)).json()
+    assert (job["stage"], job["modules_done"]) == ("done", 1)
+    assert job["completed_at"] is not None
+    queued = await owner_sql(
+        w.owner_url,
+        "SELECT payload->>'migration_job_id' FROM jobs WHERE job_type = 'migration_report'",
+    )
+    assert [r[0] for r in queued] == [str(job_id)]

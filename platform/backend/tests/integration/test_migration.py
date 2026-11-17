@@ -10,6 +10,7 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from aifp.agents import migration
 from aifp.agents.planner import run_plan
 from aifp.core.db import tenant_transaction
 from aifp.core.objectstore import LocalObjectStore
@@ -173,3 +174,27 @@ async def test_a_laravel_app_is_planned_for_fastapi_and_react(
     after = (await user.get(f"{base}/requirements", params={"limit": 100})).json()["items"]
     assert len(after) == 17
     assert (await user.get(f"{base}/runs/{run_id}")).json()["plan_version"] == 1
+
+    # The report as it stands (15 §12): a progress report, nothing replayed or stored yet.
+    current = (await user.get(f"{base}/migrations/{job['id']}/report")).json()
+    assert current["kind"] == "progress"
+    assert current["body"]["summary"]["requirements"] == 17
+    assert current["body"]["summary"]["impl_status"]["not_implemented"] == 17
+    assert current["body"]["equivalence"]["status"] == "not_run"
+    assert current["body"]["compatibility"]["summary"]["elements"] == 41
+    assert "## 8. Limitations" in current["markdown"]
+    assert current["stored"] == []
+
+    # The final report the worker stores when the run completes: Markdown and JSON, once.
+    store = LocalObjectStore(OBJECT_ROOT)
+    assert await migration.store_report(app_sessions, store, user.org_id, UUID(job["id"]))
+    assert await migration.store_report(app_sessions, store, user.org_id, UUID(job["id"])) is None
+    stored = (await user.get(f"{base}/migrations/{job['id']}/report")).json()["stored"]
+    assert sorted(r["format"] for r in stored) == ["json", "md"]
+    markdown = next(r for r in stored if r["format"] == "md")
+    download = await user.get(f"{base}/migrations/{job['id']}/reports/{markdown['id']}")
+    assert download.status_code == 200, download.text
+    assert download.headers["content-type"].startswith("text/markdown")
+    assert download.text.startswith("# Migration report: Laravel to FastAPI + React")
+    missing = await user.get(f"{base}/migrations/{job['id']}/reports/{run_id}")
+    assert missing.status_code == 404

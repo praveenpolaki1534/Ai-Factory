@@ -5,6 +5,8 @@ import {
   CircleDashed,
   Clock,
   Database,
+  Download,
+  FileText,
   KeyRound,
   Loader2,
   Route,
@@ -20,6 +22,7 @@ import { Link, useParams } from "react-router";
 import { projectUrl } from "@/app/shell/current-project";
 
 import { WaitingOnBackend } from "@/components/EndpointGate";
+import { Markdown } from "@/features/architecture/Markdown";
 import { EmptyState, ProblemAlert, Skeleton } from "@/components/status";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/field";
@@ -32,6 +35,7 @@ import {
   isActiveMigration,
   type MigrationJob,
   useGoldenCases,
+  useMigrationReport,
   useMigrations,
   useStartMigration,
   type AppModel,
@@ -703,6 +707,71 @@ function GoldenCasesPanel({ projectId, job }: { projectId: string; job: Migratio
   );
 }
 
+/** The migration report (15 §12): built from what the run recorded, shown on request and
+ * downloadable as Markdown. */
+function MigrationReportPanel({ projectId, job }: { projectId: string; job: MigrationJob }) {
+  const [open, setOpen] = useState(false);
+  const report = useMigrationReport(projectId, job, open);
+  const data = report.query.data;
+  if (report.served === "missing") return null;
+  const download = () => {
+    if (!data) return;
+    const url = URL.createObjectURL(
+      new Blob([data.markdown], { type: "text/markdown;charset=utf-8" }),
+    );
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `migration-report-run-${String(job.run_no)}.md`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+  return (
+    <Card className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h3 className="font-semibold">Migration report</h3>
+          <p className="text-xs text-muted-foreground">
+            Gates, coverage, golden cases, limitations and the runbook, from what the run recorded.
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button
+            variant="outline"
+            aria-expanded={open}
+            onClick={() => {
+              setOpen((value) => !value);
+            }}
+          >
+            <FileText aria-hidden="true" className="size-4" />
+            {open ? "Hide report" : "Show report"}
+          </Button>
+          {data ? (
+            <Button variant="outline" onClick={download}>
+              <Download aria-hidden="true" className="size-4" />
+              Download Markdown
+            </Button>
+          ) : null}
+        </div>
+      </div>
+      {!open ? null : report.query.isError ? (
+        <ProblemAlert error={report.query.error} />
+      ) : data ? (
+        <>
+          <p className="text-xs text-muted-foreground">
+            {data.kind === "final" ? "Final report" : "Progress report"}, built{" "}
+            {formatDateTime(data.generated_at)}.
+          </p>
+          <div className="max-h-[32rem] overflow-y-auto rounded-md border border-border p-4">
+            <Markdown source={data.markdown} />
+          </div>
+        </>
+      ) : (
+        <Skeleton className="h-40" />
+      )}
+    </Card>
+  );
+}
+
 /** What an imported application does: its use cases, endpoints, data and rules, read from its
  * source (P5) as the basis for modernizing or migrating it. */
 export function AnalysisPage() {
@@ -780,6 +849,7 @@ export function AnalysisPage() {
           <>
             <MigrationStatus job={migrations.latest} projectId={projectId} />
             <GoldenCasesPanel job={migrations.latest} projectId={projectId} />
+            <MigrationReportPanel job={migrations.latest} projectId={projectId} />
           </>
         ) : null}
 

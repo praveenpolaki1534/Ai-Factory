@@ -20,11 +20,16 @@ The plan job (:func:`aifp.agents.planner.run_plan`) hands a ``migrate`` run here
    tasks, the final checkpoint, the estimate, and the approval a migration always needs.
 7. The ``migration_jobs`` row records the source stack, the mapping summary, the modules, the
    analysis report and the golden cases planned.
+
+When the run completes, the ``migration_report`` job (:func:`write_report`) stores the final
+report (15 §12, :mod:`aifp.migration.report`) as Markdown and JSON.
 """
 
 from __future__ import annotations
 
 import json
+import tempfile
+from pathlib import Path
 from typing import Any
 from uuid import UUID
 
@@ -34,11 +39,14 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from aifp.agents import analysis as analysis_run
 from aifp.analysis import repository
 from aifp.core.db import tenant_transaction
+from aifp.core.ids import uuid7
 from aifp.core.logging import get_logger
-from aifp.core.objectstore import ObjectStore
-from aifp.jobs.worker import JobContext, PermanentJobError
+from aifp.core.objectstore import ObjectStore, project_key
+from aifp.jobs.queue import Job
+from aifp.jobs.worker import Handler, JobContext, PermanentJobError
 from aifp.migration import compat, golden
 from aifp.migration import plan as migration_plan
+from aifp.migration import report as migration_report
 from aifp.orchestrator.models import ExecutionRun
 from aifp.orchestrator.plan import PlanRejectedError, ValidatedPlan, validate
 from aifp.orchestrator.states import TERMINAL_RUN
@@ -240,3 +248,82 @@ async def plan_migration(ctx: JobContext, org: UUID, run_id: UUID) -> None:
         )
     log.info("migration.planned", run_id=str(run_id), requirements=len(keys),
              tasks=len(validated.tasks) if validated else 0)  # fmt: skip
+
+
+async def store_report(
+    sessions: async_sessionmaker[AsyncSession],
+    store: ObjectStore,
+    org: UUID,
+    migration_job_id: UUID,
+    kind: str = "final",
+) -> UUID | None:
+    """The migration report (15 §12) as Markdown and JSON in the object store, one
+    ``migration_reports`` row per format; returns the report's id. A ``final`` report is
+    written once."""
+    async with sessions() as session, tenant_transaction(session, user_id=None, org_id=org):
+        if kind == "final" and await session.scalar(
+            text(
+                "SELECT 1 FROM migration_reports WHERE migration_job_id = :j AND kind = 'final' "
+                "LIMIT 1"
+            ),
+            {"j": migration_job_id},
+        ):
+            return None
+        inputs = await migration_report.gather(session, migration_job_id, store)
+    if inputs is None:
+        return None
+    body, markdown = migration_report.build(inputs)
+    project_id = inputs.job["project_id"]
+    report_id = uuid7()
+    rows = []
+    with tempfile.TemporaryDirectory(prefix="aifp-migration-report-") as tmp:
+        for fmt, content, media in (
+            ("md", markdown, "text/markdown"),
+            ("json", json.dumps(body, indent=1, default=str), "application/json"),
+        ):
+            key = project_key(org, project_id, "migration", f"{report_id}.{fmt}")
+            path = Path(tmp) / f"report.{fmt}"
+            path.write_text(content, encoding="utf-8")
+            await store.put_file(key, path, content_type=media)
+            rows.append((fmt, key))
+    async with sessions() as session, tenant_transaction(session, user_id=None, org_id=org):
+        for fmt, key in rows:
+            await session.execute(
+                text(
+                    "INSERT INTO migration_reports (id, organization_id, project_id, "
+                    "migration_job_id, kind, format, object_key, summary) VALUES (:id, :org, :p, "
+                    ":j, :kind, :fmt, :key, CAST(:summary AS jsonb))"
+                ),
+                {
+                    "id": report_id if fmt == "md" else uuid7(),
+                    "org": org,
+                    "p": project_id,
+                    "j": migration_job_id,
+                    "kind": kind,
+                    "fmt": fmt,
+                    "key": key,
+                    "summary": json.dumps(
+                        {**body["summary"], "report_id": str(report_id)}, default=str
+                    ),
+                },
+            )
+    log.info("migration.report_stored", migration_job_id=str(migration_job_id), kind=kind)
+    return report_id
+
+
+async def write_report(job: Job, ctx: JobContext) -> None:
+    """``migration_report``: the final report of a migration whose run completed."""
+    store: ObjectStore | None = ctx.services.get("object_store")
+    if job.organization_id is None or store is None:
+        msg = "migration_report jobs are organization-scoped and need the object store"
+        raise PermanentJobError(msg)
+    await store_report(
+        ctx.app_sessions,
+        store,
+        job.organization_id,
+        UUID(str(job.payload["migration_job_id"])),
+        str(job.payload.get("kind", "final")),
+    )
+
+
+HANDLERS: dict[str, Handler] = {migration_report.REPORT_JOB: write_report}

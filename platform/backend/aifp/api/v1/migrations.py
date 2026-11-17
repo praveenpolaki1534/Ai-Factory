@@ -14,6 +14,10 @@
   from (15 §6), from the run's ``source_analysis`` report.
 - ``GET …/migrations/{migration_job_id}/golden-cases``: the golden cases the final
   ``equivalence`` gate replays (15 §5.8), each with the latest replay's verdict.
+- ``GET …/migrations/{migration_job_id}/report``: the migration report (15 §12) built from what
+  the run recorded, ``progress`` while it runs and ``final`` once it ended, as JSON sections and
+  Markdown; ``GET …/reports/{report_id}`` downloads a stored snapshot (the final report the
+  worker writes when the run completes).
 """
 
 from __future__ import annotations
@@ -23,7 +27,7 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Request, status
+from fastapi import APIRouter, Request, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
@@ -37,6 +41,7 @@ from aifp.core.objectstore import ObjectStore
 from aifp.iam import audit
 from aifp.iam.policy import ProjectPermission
 from aifp.migration import golden
+from aifp.migration import report as migration_report
 from aifp.orchestrator import budgets, service
 from aifp.projects.service import load_access, require
 
@@ -129,6 +134,23 @@ class GoldenCasesOut(BaseModel):
     summary: dict[str, Any]
     replay: GoldenReplayOut | None
     items: list[GoldenCaseOut]
+
+
+class StoredReportOut(BaseModel):
+    id: UUID
+    kind: str
+    format: str
+    created_at: datetime
+
+
+class MigrationReportOut(BaseModel):
+    # `progress` while the run is active, `final` once it ended; built on request from what
+    # the run recorded (15 §12). `stored` lists the snapshots kept (the final report).
+    kind: Literal["progress", "final"]
+    generated_at: datetime
+    body: dict[str, Any]
+    markdown: str
+    stored: list[StoredReportOut]
 
 
 def _framework(stack: dict[str, Any] | None, part: str) -> str | None:
@@ -441,3 +463,79 @@ async def get_golden_cases(
         for c in golden.from_jsonl(content)
     ]
     return GoldenCasesOut(summary=artifact.metadata or {}, replay=replay, items=items)
+
+
+@router.get(
+    "/projects/{project_id}/migrations/{migration_job_id}/report",
+    response_model=MigrationReportOut,
+)
+async def get_report(
+    project_id: UUID, migration_job_id: UUID, request: Request, db: DbDep, principal: PrincipalDep
+) -> MigrationReportOut:
+    """The migration report (15 §12) as it stands: JSON sections and Markdown."""
+    async with tenant_transaction(db, user_id=principal.user_id):
+        access = await load_access(db, user_id=principal.user_id, project_id=project_id)
+        require(access, ProjectPermission.VIEW)
+        await _get(db, project_id, migration_job_id)
+        inputs = await migration_report.gather(db, migration_job_id, request.app.state.object_store)
+        stored = (
+            await db.execute(
+                text(
+                    "SELECT id, kind, format, created_at FROM migration_reports "
+                    "WHERE migration_job_id = :j ORDER BY created_at DESC, format"
+                ),
+                {"j": migration_job_id},
+            )
+        ).all()
+    if inputs is None:
+        raise not_found()
+    body, markdown = migration_report.build(inputs)
+    return MigrationReportOut(
+        kind=body["kind"],
+        generated_at=inputs.generated_at,
+        body=body,
+        markdown=markdown,
+        stored=[
+            StoredReportOut(id=r.id, kind=r.kind, format=r.format, created_at=r.created_at)
+            for r in stored
+        ],
+    )
+
+
+@router.get(
+    "/projects/{project_id}/migrations/{migration_job_id}/reports/{report_id}",
+    response_class=Response,
+    responses={200: {"content": {"text/markdown": {}, "application/json": {}}}},
+)
+async def download_report(
+    project_id: UUID,
+    migration_job_id: UUID,
+    report_id: UUID,
+    request: Request,
+    db: DbDep,
+    principal: PrincipalDep,
+) -> Response:
+    """A stored report snapshot, as the file it was written as."""
+    async with tenant_transaction(db, user_id=principal.user_id):
+        access = await load_access(db, user_id=principal.user_id, project_id=project_id)
+        require(access, ProjectPermission.VIEW)
+        row = (
+            await db.execute(
+                text(
+                    "SELECT kind, format, object_key FROM migration_reports WHERE id = :id "
+                    "AND migration_job_id = :j AND project_id = :p"
+                ),
+                {"id": report_id, "j": migration_job_id, "p": project_id},
+            )
+        ).one_or_none()
+    if row is None:
+        raise not_found()
+    store: ObjectStore = request.app.state.object_store
+    content = await store.read_head(row.object_key, MAX_CONTENT_BYTES)
+    media = "text/markdown" if row.format == "md" else "application/json"
+    name = f"migration-report-{row.kind}.{row.format}"
+    return Response(
+        content=content,
+        media_type=f"{media}; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{name}"'},
+    )

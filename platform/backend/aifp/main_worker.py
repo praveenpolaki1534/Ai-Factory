@@ -31,6 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from aifp.agents import analysis as agent_analysis
 from aifp.agents import analyst as agent_analyst
 from aifp.agents import executor as agent_executor
+from aifp.agents import migration as agent_migration
 from aifp.agents import planner as agent_planner
 from aifp.agents import scope as agent_scope
 from aifp.agents import triage as agent_triage
@@ -103,6 +104,7 @@ HANDLERS: dict[str, Handler] = {
     **preview_service.HANDLERS,  # preview_start, preview_restart, preview_stop (08 Part D)
     **source_service.HANDLERS,  # source_import (13 §2.8: an uploaded ZIP becomes the baseline)
     **workspace_remote.HANDLERS,  # workspace_read (13 §2.15: the api's file reads)
+    **agent_migration.HANDLERS,  # migration_report: a completed migration's report (15 §12)
 }
 # Handlers that unseal credentials: registered only when the worker holds a KEK private key, so
 # a worker without one leaves those jobs queued for a worker that has it.

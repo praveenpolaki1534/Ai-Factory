@@ -134,6 +134,31 @@ describe("inbox", () => {
     expect(within(budget).queryByRole("button", { name: /Raise budget/ })).not.toBeInTheDocument();
   });
 
+  it("tells the approver of a migration plan that runtime equivalence is not proven", async () => {
+    const migrate = approval("plan", {
+      id: "ap-migrate",
+      details: {
+        plan_version: 1,
+        run_kind: "migrate",
+        tasks: [{ key: "migrate-post", role: "migration", title: "Migrate Post" }],
+        notes: [],
+      },
+    });
+    stubApi({
+      ...catalogRoute(OPS),
+      [`GET ${BASE}/approvals`]: { status: 200, body: { items: [migrate, approval("plan")] } },
+      [`GET ${BASE}/questions`]: { status: 200, body: { items: [] } },
+    });
+    renderInbox("editor");
+    const [first, second] = await screen.findAllByRole("article", {
+      name: "Approve the plan of run 1",
+    });
+    if (!first || !second) throw new Error("expected two plan approvals");
+    expect(within(first).getByText(/Runtime equivalence is not proven/)).toBeInTheDocument();
+    // A build plan has no such note.
+    expect(within(second).queryByText(/Runtime equivalence is not proven/)).toBeNull();
+  });
+
   it("answers a question with the chosen option", async () => {
     const requests = stubApi({
       ...catalogRoute(OPS),

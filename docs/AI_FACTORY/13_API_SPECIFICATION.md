@@ -809,7 +809,7 @@ Agent commits follow 08 §A15.2: message `"[<role>] <title>"` with trailers `Tas
 All return `202 Run`, require `proj:editor` and `Idempotency-Key`, and share the §2.9 errors. Each starts with an analysis/impact phase and pauses for plan approval when `autonomy = supervised`.
 
 Implementation notes (P4 slice 25):
-- **Served:** `POST /features`; `POST /migrate`, `GET /migrations`, `GET /migrations/{migration_job_id}` and `GET /migrations/{migration_job_id}/app-model` (P6 slice 2); `GET /migrations/{migration_job_id}/golden-cases` (P6 slice 3). `/modernize` and `GET /migration/support-matrix` are not served yet.
+- **Served:** `POST /features`; `POST /migrate`, `GET /migrations`, `GET /migrations/{migration_job_id}` and `GET /migrations/{migration_job_id}/app-model` (P6 slice 2); `GET /migrations/{migration_job_id}/golden-cases` (P6 slice 3); `GET /migrations/{migration_job_id}/report` and `GET /migrations/{migration_job_id}/reports/{report_id}` (P6 slice 4). `/modernize` and `GET /migration/support-matrix` are not served yet.
 - **Body:** `description` (required), `document_ids`, `constraints` (up to 20), `regression.suites` (`unit`, `api`, `integration`; default `["unit"]`). `regression.require_baseline_pass: true` answers `422`: the baseline run is not built yet.
 - **Precondition:** the project has a validated checkpoint, else `409 invalid_state_transition`.
 - **Run parameters:** `{prompt, document_ids, constraints, regression: {suites}, base_version_id}`.
@@ -858,6 +858,8 @@ POST /api/v1/projects/{project_id}/migrate
 | GET | `/projects/{project_id}/migrations/{migration_job_id}` | proj:viewer | Status, modules progress, equivalence summary, AppModel version |
 | GET | `/projects/{project_id}/migrations/{migration_job_id}/app-model` | proj:viewer | AppModel IR JSON (15) |
 | GET | `/projects/{project_id}/migrations/{migration_job_id}/golden-cases` | proj:viewer | The golden cases (15 §5.8) with the latest replay's verdict per case: `{summary, replay: {status, reason, commit_sha, checked_at} \| null, items: [{case_id, endpoint_id, kind, class, origin, module, statement, request, expected, source_refs, verdict: {equal, status, difference} \| null}]}`; `409` before the migration planned them |
+| GET | `/projects/{project_id}/migrations/{migration_job_id}/report` | proj:viewer | The migration report (15 §12) built from what the run recorded: `{kind: progress \| final, generated_at, body (sections 1-12), markdown, stored: [{id, kind, format, created_at}]}` |
+| GET | `/projects/{project_id}/migrations/{migration_job_id}/reports/{report_id}` | proj:viewer | A stored report snapshot (`migration_reports`) as a file: `text/markdown` or `application/json`, `Content-Disposition: attachment`. The final report is stored once when the run completes |
 | GET | `/migration/support-matrix` | user | Supported source → target pairs with release status |
 
 ### 2.18 Preview [P4 basic, P7 complete]
