@@ -3,6 +3,7 @@ import { useExecution } from "@/features/execution/store";
 import { humanize } from "@/features/execution/roles";
 import { runStatusTone } from "@/features/projects/project-status";
 import { ConnectionBadge } from "@/features/workspace/ProjectWorkspace";
+import { estimateText, formatUsd, isEstimate } from "@/features/execution/estimate";
 import { formatDuration, secondsBetween } from "@/lib/format";
 
 /** Current run at a glance: number, status, phase, task progress, duration. */
@@ -20,6 +21,7 @@ export function RunSummary() {
     (t) => t.status !== "skipped" && t.status !== "cancelled" && !(finished && stopped.includes(t)),
   );
   const done = countable.filter((t) => t.status === "completed").length;
+  const estimate = isEstimate(run?.estimate) ? estimateText(run.estimate) : null;
   const pct = countable.length > 0 ? Math.round((done / countable.length) * 100) : 0;
   if (!run) {
     return (
@@ -63,7 +65,7 @@ export function RunSummary() {
           style={{ width: `${String(pct)}%` }}
         />
       </div>
-      <dl className="grid grid-cols-3 gap-2">
+      <dl className="grid grid-cols-2 gap-2 sm:grid-cols-4">
         <div>
           <dt className="text-xs text-muted-foreground">Phase</dt>
           <dd className="font-medium">
@@ -85,6 +87,20 @@ export function RunSummary() {
           <dt className="text-xs text-muted-foreground">Duration</dt>
           <dd className="tabular font-medium">
             {formatDuration(secondsBetween(run.started_at, run.completed_at))}
+          </dd>
+        </div>
+        <div>
+          <dt className="text-xs text-muted-foreground">Cost</dt>
+          <dd
+            className="tabular font-medium"
+            title={estimate ? `Expected ${estimate.range}, ${estimate.detail}` : undefined}
+          >
+            {run.budget ? formatUsd(run.budget.spent_usd) : "–"}
+            {estimate ? (
+              <span className="block text-xs font-normal text-muted-foreground">
+                expected {estimate.range}
+              </span>
+            ) : null}
           </dd>
         </div>
       </dl>

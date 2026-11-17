@@ -37,6 +37,8 @@ class ExecutionRun(Base):
     params: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default="{}")
     plan: Mapped[dict[str, Any] | None] = mapped_column(NULLABLE_JSON)
     plan_version: Mapped[int] = mapped_column(Integer, server_default="0")
+    # The plan-time cost estimate (07 §11.4): {p25_usd, p50_usd, p75_usd, basis, tasks, samples}.
+    estimate: Mapped[dict[str, Any] | None] = mapped_column(NULLABLE_JSON)
     budget_id: Mapped[UUID | None] = mapped_column()  # the run-level budget (07 §7.1), if any
     git_branch: Mapped[str | None] = mapped_column(Text)
     checkpoint_end_id: Mapped[UUID | None] = mapped_column()

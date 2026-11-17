@@ -94,6 +94,7 @@ describe("start factory", () => {
       runId: "r-plan",
       runNo: 2,
       tasks: 14,
+      estimate: null, // planned before estimates
     });
     expect(readyPlan([run("r3", 3, "build", "completed"), PLAN])).toBeNull();
     expect(
@@ -157,6 +158,29 @@ describe("start factory", () => {
       prompt: "Start with checkout.",
       document_ids: null,
     });
+  });
+
+  it("shows what a finished plan is expected to cost", async () => {
+    renderControls([
+      {
+        ...PLAN,
+        estimate: {
+          p25_usd: "5.2",
+          p50_usd: "7.10",
+          p75_usd: "9.80",
+          basis: "history",
+          tasks: 14,
+          samples: 120,
+        },
+      },
+    ]);
+    const dialog = await openDialog();
+    expect(
+      within(dialog).getByText(
+        "Expected cost $5.20–$9.80, typically $7.10, from what 120 finished tasks cost.",
+        { exact: false },
+      ),
+    ).toBeInTheDocument();
   });
 
   it("builds from a finished plan with a spending cap", async () => {

@@ -10318,6 +10318,49 @@
         "title": "RunBudgetOut",
         "type": "object"
       },
+      "RunEstimateOut": {
+        "description": "What the plan was expected to cost when it was made (07 §11.4): a range from the\norganization's past task costs, or from default figures while there are none.",
+        "properties": {
+          "basis": {
+            "enum": [
+              "history",
+              "defaults"
+            ],
+            "title": "Basis",
+            "type": "string"
+          },
+          "p25_usd": {
+            "title": "P25 Usd",
+            "type": "string"
+          },
+          "p50_usd": {
+            "title": "P50 Usd",
+            "type": "string"
+          },
+          "p75_usd": {
+            "title": "P75 Usd",
+            "type": "string"
+          },
+          "samples": {
+            "title": "Samples",
+            "type": "integer"
+          },
+          "tasks": {
+            "title": "Tasks",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "p25_usd",
+          "p50_usd",
+          "p75_usd",
+          "basis",
+          "tasks",
+          "samples"
+        ],
+        "title": "RunEstimateOut",
+        "type": "object"
+      },
       "RunListOut": {
         "properties": {
           "items": {
@@ -10378,6 +10421,16 @@
             "format": "date-time",
             "title": "Created At",
             "type": "string"
+          },
+          "estimate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunEstimateOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "failure_reason": {
             "anyOf": [

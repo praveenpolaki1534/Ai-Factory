@@ -45,6 +45,17 @@ export type RunPhase =
   | "debugging"
   | "reviewing";
 
+/** A run's plan-time cost estimate: a range from the organization's past task costs. */
+export interface RunEstimate {
+  p25_usd: string;
+  p50_usd: string;
+  p75_usd: string;
+  /** `history`: the organization's finished tasks; `defaults`: too few of them yet. */
+  basis: "history" | "defaults";
+  tasks: number;
+  samples: number;
+}
+
 export interface Run {
   id: string;
   project_id: string;
@@ -64,6 +75,10 @@ export interface Run {
   pause_mode: string | null;
   /** Why a paused run stopped: `user`, `budget`, `call_limit`, `role_token_limit`, `provider_quota`. */
   paused_reason?: string | null;
+  /** What the plan was expected to cost when it was made (07 §11.4); absent before planning. */
+  estimate?: RunEstimate | null;
+  /** What the run has spent, and its own cap when it has one. */
+  budget?: { limit_usd: string | null; spent_usd: string; inherits_from: "run" | "project" };
   summary: RunSummary;
   started_at: string | null;
   completed_at: string | null;

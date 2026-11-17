@@ -1,10 +1,19 @@
 /** Runs, tasks, agents and run controls (13 §2.9–§2.12). */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
-import type { AgentRow, Plan, Run, RunList, TaskDetail, TaskList } from "@/api/contract";
+import type {
+  AgentRow,
+  Plan,
+  Run,
+  RunEstimate,
+  RunList,
+  TaskDetail,
+  TaskList,
+} from "@/api/contract";
 import { api, call } from "@/api/http";
 import { newIdempotencyKey, projectPath, request, seg } from "@/api/request";
 import { canTry, useEndpoint } from "@/api/capabilities";
+import { isEstimate } from "@/features/execution/estimate";
 import type { Usage } from "@/features/execution/model";
 
 const TERMINAL: ReadonlySet<string> = new Set(["completed", "failed", "cancelled"]);
@@ -289,6 +298,8 @@ export interface ReadyPlan {
   runId: string;
   runNo: number;
   tasks: number | null;
+  /** What the plan is expected to cost; null for plans made before estimates. */
+  estimate: RunEstimate | null;
 }
 
 /**
@@ -300,7 +311,12 @@ export function readyPlan(runs: readonly Run[]): ReadyPlan | null {
   for (const run of runs) {
     if (run.kind === "build") return null;
     if (run.kind === "plan" && run.status === "completed" && run.plan_version > 0) {
-      return { runId: run.id, runNo: run.run_no, tasks: run.summary.tasks?.total ?? null };
+      return {
+        runId: run.id,
+        runNo: run.run_no,
+        tasks: run.summary.tasks?.total ?? null,
+        estimate: isEstimate(run.estimate) ? run.estimate : null,
+      };
     }
   }
   return null;

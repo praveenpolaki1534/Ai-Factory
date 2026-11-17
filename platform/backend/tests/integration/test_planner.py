@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 from dataclasses import dataclass, field
+from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
@@ -399,3 +400,60 @@ async def test_execute_options_and_a_run_budget(world: World) -> None:
     assert approved.status_code == 200, approved.text
     run = (await w.user.get(f"{w.base}/runs/{run_id}")).json()
     assert (run["status"], run["budget"]["limit_usd"]) == ("running", "5.000000")
+
+
+async def test_a_plan_carries_its_cost_estimate(world: World) -> None:
+    """FR-TOK-11, 07 §11.4: the default figures in a new organization, its own past task costs
+    once it has some; on the run, its API and the run.plan_ready event."""
+    w = world
+
+    async def planned_estimate(key: str) -> dict[str, Any]:
+        started = await w.user.post(
+            f"{w.base}/plan", json={"prompt": PROMPT}, headers={"Idempotency-Key": key}
+        )
+        run_id = UUID(started.json()["id"])
+        await w.tick(run_id)
+        w.provider.answers = [json.dumps(graph())]
+        await w.plan_job(run_id)
+        served = (await w.user.get(f"{w.base}/runs/{run_id}")).json()["estimate"]
+        [event] = await w.owner_sql(
+            f"SELECT payload FROM run_events WHERE run_id = '{run_id}' AND type = 'run.plan_ready'"
+        )
+        assert event[0]["estimate"] == (await w.run(run_id)).estimate
+        assert await w.tick(run_id) == "completed"
+        return dict(served)
+
+    first = await planned_estimate("estimate-1")
+    assert first["basis"] == "defaults"
+    assert first["samples"] == 0
+    assert Decimal(first["p25_usd"]) < Decimal(first["p50_usd"]) < Decimal(first["p75_usd"])
+
+    # Ten finished tasks that cost 50 cents each (two model calls of 25 cents).
+    build = await w.user.post(f"{w.base}/execute", json={})
+    assert build.status_code == 202, build.text
+    build_id = build.json()["id"]
+    await w.tick(UUID(build_id))
+    await w.owner_sql(
+        f"UPDATE execution_tasks SET status = 'completed', completed_at = now(), "
+        f"started_at = now(), merged_commit = repeat('a', 40) "
+        f"WHERE run_id = '{build_id}'"
+    )
+    for _ in range(2):
+        await w.owner_sql(
+            "INSERT INTO model_usage (id, organization_id, project_id, run_id, task_id, "
+            "model_config_id, provider, model, tier, status, cost_usd) "
+            "SELECT gen_random_uuid(), t.organization_id, t.project_id, t.run_id, t.id, m.id, "
+            "'anthropic', m.model_id, 't2_balanced', 'success', 0.25 "
+            "FROM execution_tasks t, (SELECT id, model_id FROM model_configurations "
+            "WHERE organization_id IS NULL LIMIT 1) m "
+            f"WHERE t.run_id = '{build_id}'"
+        )
+    await w.owner_sql(
+        f"UPDATE execution_runs SET status = 'completed', phase = NULL, completed_at = now() "
+        f"WHERE id = '{build_id}'"
+    )
+    second = await planned_estimate("estimate-2")
+    assert second["basis"] == "history"
+    assert second["samples"] >= 5
+    per_task = Decimal("0.50") * second["tasks"]
+    assert Decimal(second["p25_usd"]) == Decimal(second["p75_usd"]) == per_task

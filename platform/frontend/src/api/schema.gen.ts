@@ -5668,6 +5668,28 @@ export interface components {
             /** Spent Usd */
             spent_usd: string;
         };
+        /**
+         * RunEstimateOut
+         * @description What the plan was expected to cost when it was made (07 §11.4): a range from the
+         *     organization's past task costs, or from default figures while there are none.
+         */
+        RunEstimateOut: {
+            /**
+             * Basis
+             * @enum {string}
+             */
+            basis: "history" | "defaults";
+            /** P25 Usd */
+            p25_usd: string;
+            /** P50 Usd */
+            p50_usd: string;
+            /** P75 Usd */
+            p75_usd: string;
+            /** Samples */
+            samples: number;
+            /** Tasks */
+            tasks: number;
+        };
         /** RunListOut */
         RunListOut: {
             /** Items */
@@ -5687,6 +5709,7 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+            estimate?: components["schemas"]["RunEstimateOut"] | null;
             /** Failure Reason */
             failure_reason: string | null;
             /** Git Branch */

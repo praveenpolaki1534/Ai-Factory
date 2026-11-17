@@ -19,6 +19,7 @@ import {
   useResumeRun,
   useStartRun,
 } from "@/features/execution/queries";
+import { estimateText } from "@/features/execution/estimate";
 import { pauseNote, waitingNote } from "@/features/execution/pause-note";
 import { activeRun, useExecution } from "@/features/execution/store";
 import { useDocuments, useProject } from "@/features/projects/queries";
@@ -373,7 +374,7 @@ function StartButton({
           {
             id: "from_plan" as const,
             title: `Build from plan #${String(plan.runNo)}`,
-            detail: `Builds the plan from run #${String(plan.runNo)}${plan.tasks === null ? "" : ` (${String(plan.tasks)} tasks)`} without planning again.`,
+            detail: `Builds the plan from run #${String(plan.runNo)}${plan.tasks === null ? "" : ` (${String(plan.tasks)} tasks)`} without planning again.${plan.estimate ? ` Expected cost ${estimateText(plan.estimate).range}, ${estimateText(plan.estimate).detail}.` : ""}`,
           },
         ]
       : []),

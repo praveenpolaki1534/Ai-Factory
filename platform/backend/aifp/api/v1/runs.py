@@ -39,7 +39,7 @@ from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Header, Query, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select, text
 
 from aifp.api.deps import DbDep, MetaDep, PrincipalDep
@@ -88,6 +88,18 @@ class RunBudgetOut(BaseModel):
     inherits_from: Literal["run", "project"]
 
 
+class RunEstimateOut(BaseModel):
+    """What the plan was expected to cost when it was made (07 §11.4): a range from the
+    organization's past task costs, or from default figures while there are none."""
+
+    p25_usd: MoneyOut
+    p50_usd: MoneyOut
+    p75_usd: MoneyOut
+    basis: Literal["history", "defaults"]
+    tasks: int
+    samples: int
+
+
 class RunOut(BaseModel):
     id: UUID
     project_id: UUID
@@ -108,6 +120,7 @@ class RunOut(BaseModel):
     paused_reason: str | None
     llm_calls: int
     budget: RunBudgetOut
+    estimate: RunEstimateOut | None = None
     summary: dict[str, Any]
     started_at: datetime | None
     completed_at: datetime | None
@@ -304,6 +317,16 @@ async def _out(db: DbDep, run: ExecutionRun) -> RunOut:
     return _run(run, (await _budgets(db, [run])).get(run.id, _NO_SPEND))
 
 
+def _estimate(value: dict[str, Any] | None) -> RunEstimateOut | None:
+    """The stored estimate, or None for runs planned before estimates (or a malformed one)."""
+    if not value:
+        return None
+    try:
+        return RunEstimateOut.model_validate(value)
+    except ValidationError:
+        return None
+
+
 def _run(run: ExecutionRun, budget: RunBudgetOut = _NO_SPEND) -> RunOut:
     return RunOut(
         id=run.id,
@@ -325,6 +348,7 @@ def _run(run: ExecutionRun, budget: RunBudgetOut = _NO_SPEND) -> RunOut:
         paused_reason=run.paused_reason,
         llm_calls=run.llm_calls,
         budget=budget,
+        estimate=_estimate(run.estimate),
         summary=run.summary or {},
         started_at=run.started_at,
         completed_at=run.completed_at,

@@ -127,6 +127,7 @@ def plan_details(run: ExecutionRun) -> dict[str, Any]:
         "tasks": tasks,
         "checkpoints": list(plan.get("checkpoints", [])),
         "notes": list(plan.get("notes", [])),
+        "estimate": run.estimate,  # what the plan is expected to cost (07 §11.4), or None
     }
 
 

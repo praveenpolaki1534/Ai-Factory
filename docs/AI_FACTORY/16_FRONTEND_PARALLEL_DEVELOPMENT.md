@@ -209,7 +209,7 @@ Backend status: runs, tasks, plan, pause/resume/cancel and task retry are in the
 
 | UI item (E4.10) | Lane | Consumes | Start |
 |---|---|---|---|
-| Full Mode A flow; pre-run cost estimate before Start | E + A | `POST …/analyze`, `/plan`, `/execute`; `run.plan_ready.estimated_cost_usd` | Staged starts done 2026-11-12 (Start dialog); the estimate waits for the backend (D3) |
+| Full Mode A flow; pre-run cost estimate before Start | E + A | `POST …/analyze`, `/plan`, `/execute`; `run.plan_ready.estimated_cost_usd` | Staged starts done 2026-11-12 (Start dialog); the estimate on a ready plan and spent-vs-expected in the run summary done 2026-11-17 (`Run.estimate`) |
 | Requirements list, unified spec, traceability matrix (CSV export) | B | §2.14 `requirements`, `spec`, `traceability`; `requirement.*` events | Done 2026-11-10 |
 | Document ingestion status, injection-scan warnings | B | `document.status_changed`, `document.ingested`, `document.chunk_released`; Document `injection_scan`; `…/chunks`, `…/release`, `…/reprocess` | Done 2026-11-12 (document review page) |
 | File explorer: virtualized 10k-file tree, G/M/baseline indicators, two-ref compare | B | §2.15 | Built (gated); check virtualization with a 10k fixture |

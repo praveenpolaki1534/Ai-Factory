@@ -52,6 +52,7 @@ from aifp.llm.types import (
     Role,
 )
 from aifp.orchestrator import approvals, budgets, guards, service
+from aifp.orchestrator import estimate as cost_estimate
 from aifp.orchestrator.checkpoints import DEFAULT_FINAL_GATES
 from aifp.orchestrator.models import ExecutionRun
 from aifp.orchestrator.plan import (
@@ -555,11 +556,25 @@ async def apply_plan(
         await service.set_run_status(session, run, RunStatus.FAILED)
         return
     plan = with_final_gates(plan, run)
+    # FR-TOK-11: what the plan is expected to cost, before anyone starts it.
+    history = await cost_estimate.load_history(session, run.organization_id)
+    run.estimate = cost_estimate.estimate(
+        (
+            cost_estimate.PlannedCost(t.task_type, t.estimate.complexity if t.estimate else None)
+            for t in plan.tasks
+        ),
+        history,
+    )
     if run.kind == "plan":
         run.plan = plan.snapshot()
         run.plan_version = 1
         await service.emit_run(
-            session, run, "run.plan_ready", plan_version=1, tasks=len(plan.tasks)
+            session,
+            run,
+            "run.plan_ready",
+            plan_version=1,
+            tasks=len(plan.tasks),
+            estimate=run.estimate,
         )
         await service.wake(session, run.id)
     else:

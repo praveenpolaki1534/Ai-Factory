@@ -340,7 +340,9 @@ async def insert_plan(
                 "cause": "plan",
             },
         )
-    await emit_run(session, run, "run.plan_ready", plan_version=1, tasks=len(by_key))
+    await emit_run(
+        session, run, "run.plan_ready", plan_version=1, tasks=len(by_key), estimate=run.estimate
+    )
     await wake(session, run.id)
     return list(by_key.values())
 
