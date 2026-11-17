@@ -33,6 +33,12 @@ PLAN: dict[str, Any] = {
 }  # fmt: skip
 
 
+REQUIREMENTS = "# Requirements\n\n- FR-1 GET /health answers ok.\n- FR-2 /items CRUD.\n"
+NO_DATABASE = "# Database\n\nThe service stores nothing: items live in memory.\n"
+DOCKERFILE = "FROM python:3.12-slim\nCOPY . /app\nWORKDIR /app\n"
+COMPOSE = "services:\n  app:\n    build: .\n    ports: ['8000:8000']\n"
+
+
 def report(summary: str, files: list[str], **extra: Any) -> list[tuple[str, dict[str, Any]]]:
     return [
         (
@@ -56,7 +62,43 @@ SCRIPTS: dict[str, Turns] = {
     ],
     # The review the platform added for the medium-sized task (plan rule V9).
     "review-service": [report("Nothing to fix.", [], role_payload={"findings": []})],
+    # The delivery stages the platform added around the planner's tasks (plan rule V11).
+    "requirements-analysis": [
+        [("fs.write_new", {"path": "docs/requirements.md", "content": REQUIREMENTS})],
+        report("Requirements.", ["docs/requirements.md"]),
+    ],
+    "architecture-design": [
+        [("fs.write_new", {"path": "docs/architecture/overview.md", "content": "# Overview\n"})],
+        report("Architecture.", ["docs/architecture/overview.md"]),
+    ],
+    "database-design": [
+        [("fs.write_new", {"path": "docs/database/schema.md", "content": NO_DATABASE})],
+        report("No database: items live in memory.", ["docs/database/schema.md"]),
+    ],
+    "api-integration": [report("Every route is mounted; nothing to change.", [])],
+    "security-review": [report("No findings.", [])],
+    "deployment-setup": [
+        [
+            ("fs.write_new", {"path": "Dockerfile", "content": DOCKERFILE}),
+            ("fs.write_new", {"path": "docker-compose.yml", "content": COMPOSE}),
+            ("fs.write_new", {"path": ".env.example", "content": "PORT=8000\n"}),
+        ],
+        report("Docker files.", ["Dockerfile", "docker-compose.yml", ".env.example"]),
+    ],
+    "project-docs": [
+        [("fs.write_new", {"path": "README.md", "content": "# Items\n\nRun: uvicorn.\n"})],
+        report("README.", ["README.md"]),
+    ],
 }
+STAGES = [
+    "requirements-analysis",
+    "architecture-design",
+    "database-design",
+    "api-integration",
+    "security-review",
+    "deployment-setup",
+    "project-docs",
+]
 
 
 async def test_a_prompt_becomes_a_validated_reviewed_and_exported_service(
@@ -78,7 +120,7 @@ async def test_a_prompt_becomes_a_validated_reviewed_and_exported_service(
     assert (run["status"], run["plan_version"]) == ("completed", 1)
     assert (await r.get(user, project, ""))["status"] == "completed"
     tasks = {t["key"]: t["status"] for t in (await r.get(user, project, "/tasks"))["items"]}
-    assert tasks == {"service": "completed", "tests": "completed", "review-service": "completed"}
+    assert tasks == dict.fromkeys(["service", "tests", "review-service", *STAGES], "completed")
 
     # --- gate evidence: every final gate has a verdict computed from what ran
     gates = (await r.get(user, project, "/gates", history="true", limit=100))["items"]
@@ -103,7 +145,19 @@ async def test_a_prompt_becomes_a_validated_reviewed_and_exported_service(
 
     # --- agents: who did what, and what they said
     agents = {a["role"]: a for a in (await r.get(user, project, "/agents"))["items"]}
-    assert set(agents) == {"backend_dev", "testing", "code_review"}
+    assert set(agents) == {
+        "backend_dev",
+        "testing",
+        "code_review",
+        # the delivery stages' agents
+        "requirements_analyst",
+        "architect",
+        "database",
+        "integrator",
+        "security",
+        "devops",
+        "documentation",
+    }
     assert {a["status"] for a in agents.values()} == {"completed"}
     attempts = (await r.get(user, project, "/agent-executions", role="backend_dev"))["items"]
     transcript = await r.get(user, project, f"/agent-executions/{attempts[0]['id']}/messages")
@@ -121,7 +175,8 @@ async def test_a_prompt_becomes_a_validated_reviewed_and_exported_service(
     # --- delivery: the checkpoint as a scanned ZIP
     export, names = await r.export(user, project)
     assert (export["status"], export["secret_scan"]["findings_count"]) == ("succeeded", 0)
-    assert {"app/main.py", "tests/test_main.py", "SECURITY_REPORT.md"} <= names
+    assert {"app/main.py", "tests/test_main.py", "SECURITY_REPORT.md", "README.md"} <= names
+    assert {"Dockerfile", "docker-compose.yml", ".env.example", "docs/requirements.md"} <= names
 
     # --- the timeline tells the story in order
     events = (await r.get(user, project, f"/runs/{started['id']}/timeline", limit=500))["items"]

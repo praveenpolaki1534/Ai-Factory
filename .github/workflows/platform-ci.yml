@@ -90,6 +90,15 @@ jobs:
           AIFP_TEST_DATABASE_MIGRATION_URL: postgresql+asyncpg://aifp_owner:aifp_owner_dev@localhost:5432/aifp
           AIFP_TEST_DATABASE_SYSTEM_URL: postgresql+asyncpg://aifp_system:aifp_system_dev@localhost:5432/aifp
           AIFP_REQUIRE_INTEGRATION: "1"
+      # The full build path (plan, delivery stages, gates, review, export) with a scripted model.
+      # A plan-rule change that the scripts do not cover makes it fail here, not in a demo.
+      - name: Scenario suites (TS-*, 11 §7)
+        run: uv run pytest -m scenario tests/scenarios
+        env:
+          AIFP_TEST_DATABASE_URL: postgresql+asyncpg://aifp_app:aifp_app_dev@localhost:5432/aifp
+          AIFP_TEST_DATABASE_MIGRATION_URL: postgresql+asyncpg://aifp_owner:aifp_owner_dev@localhost:5432/aifp
+          AIFP_TEST_DATABASE_SYSTEM_URL: postgresql+asyncpg://aifp_system:aifp_system_dev@localhost:5432/aifp
+          AIFP_REQUIRE_INTEGRATION: "1"
 
   sandbox-runner:
     name: sandbox-runner · lint, types, tests
