@@ -19,6 +19,7 @@ from typing import Literal
 
 from aifp.indexing import pysymbols, scripts
 from aifp.indexing.symbols import Import, Parsed, Symbol, sha256
+from aifp.workspace.paths import is_instruction_file
 
 ParseStatus = Literal["parsed", "skipped", "error"]
 Parser = Callable[[str, str], Parsed]
@@ -82,16 +83,6 @@ GENERATED_FILES = frozenset(
     }
 )
 GENERATED_SUFFIXES = (".min.js", ".min.css", ".map", ".pyc")
-INSTRUCTION_FILES = frozenset(
-    {
-        "AGENTS.md",
-        "CLAUDE.md",
-        "GEMINI.md",
-        ".cursorrules",
-        ".windsurfrules",
-        "copilot-instructions.md",
-    }
-)
 TEST_DIRS = frozenset({"test", "tests", "__tests__", "e2e"})
 _TEST_FILE = re.compile(
     r"(^test_.*\.py$|.*_test\.py$|^conftest\.py$|.*\.(test|spec)\.[cm]?[jt]sx?$)"
@@ -149,7 +140,7 @@ def is_test_path(path: str) -> bool:
 
 
 def _instruction(path: str) -> bool:
-    return _parts(path)[-1] in INSTRUCTION_FILES or ".cursor/rules/" in path
+    return is_instruction_file(path)
 
 
 def blob_marker(blob_sha: str) -> bytes:

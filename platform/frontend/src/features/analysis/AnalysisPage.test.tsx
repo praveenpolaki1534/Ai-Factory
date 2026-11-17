@@ -47,6 +47,14 @@ const INDEX = {
 };
 const CONTENT = {
   stack: "laravel",
+  instruction_files: [
+    {
+      path: "AGENTS.md",
+      verdict: "critical",
+      findings: ["critical: instruction override (line 3)"],
+    },
+    { path: ".cursorrules", verdict: "clean", findings: [] },
+  ],
   commit: "0123456789abcdef0123456789abcdef01234567",
   detected: [{ stack: "laravel", language: "php", version: "11" }],
   app_model: {
@@ -136,6 +144,9 @@ describe("source analysis", () => {
     renderPage();
     expect(await screen.findByText("Laravel 11")).toBeInTheDocument();
     expect(screen.getByText("commit 0123456")).toBeInTheDocument();
+    expect(screen.getByText(/never as\s+instructions/)).toBeInTheDocument();
+    expect(screen.getByText(/1 contains text that tries to direct an AI/)).toBeInTheDocument();
+    expect(screen.getByText(/critical: instruction override/)).toBeInTheDocument();
     expect(screen.getByText("Create a post")).toBeInTheDocument();
     const create = screen.getByText("Create a post").closest("li") as HTMLElement;
     expect(within(create).getByText("signed-in user")).toBeInTheDocument();

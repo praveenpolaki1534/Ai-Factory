@@ -23,6 +23,7 @@ import { tabId, tabPanelId } from "@/components/ui/tab-ids";
 import {
   ANALYSIS_OPS,
   type AppModel,
+  type InstructionFile,
   type Endpoint,
   type Entity,
   type SourceAnalysis,
@@ -281,6 +282,51 @@ function Gaps({ model }: { model: AppModel }) {
   );
 }
 
+/** Files the imported code carries for other AI tools: shown, with what the scanner found, and
+ * never followed by the agents. */
+function InstructionFiles({ files }: { files: InstructionFile[] }) {
+  if (files.length === 0) return null;
+  const flagged = files.filter((f) => f.verdict === "warning" || f.verdict === "critical");
+  return (
+    <Card
+      className={cn(
+        "space-y-2 border-l-4",
+        flagged.length > 0 ? "border-l-warning" : "border-l-accent",
+      )}
+    >
+      <h3 className="flex items-center gap-2 font-semibold">
+        <ShieldCheck aria-hidden="true" className="size-4 text-accent" /> Instructions for AI tools
+        in this code
+      </h3>
+      <p className="text-sm text-muted-foreground">
+        {files.length === 1 ? "This file was" : `These ${String(files.length)} files were`} written
+        for other AI coding tools. The agents read them as information about the project, never as
+        instructions.
+        {flagged.length > 0
+          ? ` ${String(flagged.length)} contain${flagged.length === 1 ? "s" : ""} text that tries to direct an AI.`
+          : ""}
+      </p>
+      <ul className="space-y-1 text-sm">
+        {files.map((file) => (
+          <li key={file.path}>
+            <span className="font-mono text-xs">{file.path}</span>{" "}
+            {file.verdict === "warning" || file.verdict === "critical" ? (
+              <span className="inline-flex items-center gap-1 text-xs text-warning">
+                <AlertTriangle aria-hidden="true" className="size-3" /> {file.verdict}
+                {file.findings[0] ? `: ${file.findings[0]}` : ""}
+              </span>
+            ) : (
+              <span className="text-xs text-muted-foreground">
+                {file.verdict.replace("_", " ")}
+              </span>
+            )}
+          </li>
+        ))}
+      </ul>
+    </Card>
+  );
+}
+
 function Result({ analysis, at }: { analysis: SourceAnalysis; at: string }) {
   const [view, setView] = useState<View>("use_cases");
   const model = analysis.app_model;
@@ -301,6 +347,7 @@ function Result({ analysis, at }: { analysis: SourceAnalysis; at: string }) {
           <Clock aria-hidden="true" className="size-3" /> {formatDateTime(at)}
         </span>
       </div>
+      <InstructionFiles files={analysis.instruction_files ?? []} />
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
         <Stat icon={Route} label="Endpoints" value={model.coverage.endpoints} />
         <Stat icon={Users} label="Use cases" value={model.coverage.use_cases} />

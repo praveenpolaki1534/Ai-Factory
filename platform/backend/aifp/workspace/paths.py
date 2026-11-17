@@ -118,6 +118,36 @@ def glob_matches(glob: str, path: str) -> bool:
     return not any(c in glob for c in "*?[") and path.startswith(glob + "/")
 
 
+# Files written for AI coding tools (09 SC-38, P5 E5.6): in an imported repository they are the
+# repository author's instructions to other tools. Agents read them as data, never instructions.
+INSTRUCTION_FILES = frozenset(
+    {
+        "AGENTS.md",
+        "AGENT.md",
+        "CLAUDE.md",
+        "GEMINI.md",
+        ".cursorrules",
+        ".windsurfrules",
+        ".clinerules",
+        "copilot-instructions.md",
+    }
+)
+INSTRUCTION_DIRS = (".cursor/rules/", ".windsurf/rules/", ".claude/", ".github/prompts/")
+
+
+def is_instruction_file(path: str) -> bool:
+    """Is ``path`` (relative, POSIX) a file written to instruct an AI coding tool?"""
+    normal = path.replace("\\", "/").lstrip("/")
+    while normal.startswith("./"):
+        normal = normal[2:]
+    name = normal.rsplit("/", 1)[-1]
+    return (
+        name in INSTRUCTION_FILES
+        or name.endswith(".instructions.md")
+        or any(f"/{d}" in f"/{normal}" for d in INSTRUCTION_DIRS)
+    )
+
+
 # Where a frontend lives when it is not the whole project (the adapters' detection and the
 # sandbox's in-memory dependency directories both look there).
 FRONTEND_DIRS = (".", "frontend", "web", "client", "ui")

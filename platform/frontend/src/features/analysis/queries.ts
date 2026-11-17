@@ -94,9 +94,18 @@ export interface AppModel {
   };
 }
 
+/** A file written to instruct AI coding tools, found in the imported code (P5 E5.6). */
+export interface InstructionFile {
+  path: string;
+  verdict: "clean" | "warning" | "critical" | "not_scanned";
+  findings: string[];
+}
+
 export interface SourceAnalysis {
   stack: string;
   commit: string;
+  /** Absent in analyses made before the field existed. */
+  instruction_files?: InstructionFile[];
   detected: { stack: string; language: string; version: string | null }[];
   app_model: AppModel;
 }

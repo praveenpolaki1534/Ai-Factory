@@ -169,12 +169,14 @@ async def _repository(
         for d in result["detected"]
     ]
     model = result["app_model"]
+    instructions = result.get("instruction_files") or []
     if model is None:
         return {
             "status": "unsupported",
             "commit": commit,
             "files": result["files"],
             "detected": detected,
+            "instruction_files": instructions,
             "problem": "No stack the analysis reads was found (Laravel, ASP.NET Core).",
         }
     summary = {
@@ -185,10 +187,18 @@ async def _repository(
         "detected": detected,
         "coverage": model["coverage"],
         "modules": [m["name"] for m in model["modules"]][:50],
+        # Files written for AI tools, read by the agents as data only (P5 E5.6).
+        "instruction_files": instructions,
     }
     model["source"]["commit"] = commit
     body = json.dumps(
-        {"detected": detected, "stack": result["stack"], "commit": commit, "app_model": model},
+        {
+            "detected": detected,
+            "stack": result["stack"],
+            "commit": commit,
+            "instruction_files": instructions,
+            "app_model": model,
+        },
         separators=(",", ":"),
     )
     data = body.encode("utf-8")

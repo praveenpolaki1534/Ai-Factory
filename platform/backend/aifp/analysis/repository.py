@@ -17,6 +17,8 @@ from uuid import UUID
 
 from aifp.analysis.extract import analyse
 from aifp.analysis.source import MAX_FILE_BYTES, SKIPPED_DIRS
+from aifp.security.injection_scan import scan_text
+from aifp.workspace.paths import is_instruction_file
 from aifp.workspace.service import TreeFile, WorkspaceService
 
 SUFFIXES = (".php", ".cs", ".csproj")
@@ -24,6 +26,8 @@ NAMES = frozenset({"composer.json", ".env.example", "appsettings.json", "artisan
 MAX_FILES = 20_000
 MAX_TOTAL_BYTES = 64 * 1024 * 1024
 BATCH = 500
+MAX_INSTRUCTION_FILES = 50
+MAX_INSTRUCTION_BYTES = 256 * 1024
 
 
 def wanted(path: str, size: int) -> bool:
@@ -69,6 +73,34 @@ async def materialize(
     return {"files": len(chosen), "bytes": total, "left_out": left_out}
 
 
+async def instruction_files(
+    workspace: WorkspaceService, org: UUID, project: UUID, commit: str
+) -> list[dict[str, Any]]:
+    """Files in the commit written to instruct AI coding tools (AGENTS.md, CLAUDE.md,
+    .cursorrules, ...), each with the injection scanner's verdict (09 SC-38, P5 E5.6). The
+    platform's agents read them as data only; this says which exist and what they try to do."""
+    tree = await workspace.tree(org, project, commit)
+    found = [t for t in tree if is_instruction_file(t.path)][:MAX_INSTRUCTION_FILES]
+    readable = [t for t in found if t.size <= MAX_INSTRUCTION_BYTES]
+    blobs = await workspace.read_blobs(org, project, [t.blob for t in readable])
+    listed: list[dict[str, Any]] = []
+    for item in found:
+        data = blobs.get(item.blob)
+        if data is None:
+            listed.append({"path": item.path, "verdict": "not_scanned", "findings": []})
+            continue
+        scan = scan_text(data.decode("utf-8", errors="replace"), source_kind="repository")
+        listed.append(
+            {
+                "path": item.path,
+                "verdict": scan.verdict,
+                "findings": [f"{f.severity.lower()}: {f.description} (line {f.line})"
+                             for f in scan.findings[:10]],
+            }
+        )  # fmt: skip
+    return listed
+
+
 async def analyse_commit(
     workspace: WorkspaceService, org: UUID, project: UUID, commit: str
 ) -> dict[str, Any]:
@@ -77,4 +109,5 @@ async def analyse_commit(
         root = Path(tmp)
         files = await materialize(workspace, org, project, commit, root)
         result = await asyncio.to_thread(analyse, root)
-    return {**result, "files": files}
+    instructions = await instruction_files(workspace, org, project, commit)
+    return {**result, "files": files, "instruction_files": instructions}
