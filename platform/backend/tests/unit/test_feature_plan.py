@@ -113,7 +113,14 @@ def test_a_feature_run_always_validates_with_its_regression_suites() -> None:
 def test_a_plan_with_screens_validates_the_frontend_at_the_end() -> None:
     build = ExecutionRun(kind="build", params={})
     [final] = with_final_gates(plan(role="frontend_dev"), build).checkpoints
-    assert final.gates == ("compile", "unit_tests", "backend_start", "build", "frontend_start")
+    assert final.gates == (
+        "compile",
+        "unit_tests",
+        "backend_start",
+        "build",
+        "frontend_start",
+        "api_contract",
+    )
     # The planner's own choice still wins.
     [chosen] = with_final_gates(plan(["compile"], role="frontend_dev"), build).checkpoints
     assert chosen.gates == ("compile",)
@@ -323,3 +330,26 @@ def test_the_stages_v11_adds_fit_the_real_write_scopes() -> None:
     }
     validate(raw, stages=True, reviews=True, write_scopes=role_scopes())  # no V12 problem
     assert "devops:" in rules_text()
+
+
+def test_v13_the_frontend_integrator_checks_the_api_contract() -> None:
+    raw = {
+        "schema_version": 1,
+        "tasks": [
+            _task("scaffold", "integrator", "scaffold"),
+            _task("frontend-integrate", "integrator", "integrate",
+                  owned_paths=["frontend/src/App.tsx"], gates=["compile", "build"],
+                  depends_on=["scaffold"]),
+            _task("backend-integrate", "integrator", "integrate", owned_paths=["app/main.py"],
+                  depends_on=["scaffold"]),
+            _task("listed", "integrator", "integrate", owned_paths=["web/src/main.tsx"],
+                  gates=["api_contract"], depends_on=["scaffold"]),
+        ],
+        "checkpoints": [],
+    }  # fmt: skip
+    plan = validate(raw)
+    by_key = {t.key: t for t in plan.tasks}
+    assert by_key["frontend-integrate"].gates == ("compile", "build", "api_contract")
+    assert by_key["backend-integrate"].gates == ()  # no frontend files: nothing to compare
+    assert by_key["listed"].gates == ("api_contract",)  # already there: not twice
+    assert sum(1 for n in plan.notes if n.startswith("V13")) == 1

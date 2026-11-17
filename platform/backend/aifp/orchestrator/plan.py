@@ -11,7 +11,9 @@ Implemented rules:
   the planner gave a ``final`` checkpoint are kept);
 - **V11** auto-fix (build and plan runs): the twelve delivery stages, and documentation and
   security review after the code;
-- **V12** a literal owned path must lie in the write scope of the task's role.
+- **V12** a literal owned path must lie in the write scope of the task's role;
+- **V13** auto-fix: an ``integrate`` task that owns frontend files gets the ``api_contract``
+  gate, so the screens' API calls are checked against the backend wherever they are wired.
 
 V3 (requirement coverage), V5 (adapter shared files), V6 (adapter gates), V7 (budget) and V9
 (baseline protection) need requirements, adapters and budgets in the planner context; they arrive
@@ -514,6 +516,24 @@ def _impact_problems(tasks: tuple[PlannedTask, ...], edges: list[Edge]) -> list[
     ]
 
 
+FRONTEND_ROOTS = frozenset({"frontend", "web", "client", "ui"})
+
+
+def _with_contract(graph: TaskGraph, notes: list[str]) -> TaskGraph:
+    """V13: the task that wires the screens together checks their API calls (``api_contract``)."""
+    tasks = list(graph.tasks)
+    changed = False
+    for i, task in enumerate(tasks):
+        if task.task_type != "integrate" or "api_contract" in task.gates:
+            continue
+        roots = {_bare(p).split("/", 1)[0] for p in task.owned_paths}
+        if roots & FRONTEND_ROOTS:
+            tasks[i] = task.model_copy(update={"gates": (*task.gates, "api_contract")})
+            notes.append(f"V13 {task.key} checks the API contract: it wires the frontend")
+            changed = True
+    return graph.model_copy(update={"tasks": tuple(tasks)}) if changed else graph
+
+
 def _after_code(
     tasks: list[PlannedTask],
     late: frozenset[str],
@@ -603,6 +623,7 @@ def validate(
         graph = _with_stages(graph, notes, request)
     if reviews:
         graph = _with_reviews(graph, notes)
+    graph = _with_contract(graph, notes)
     keys = [t.key for t in graph.tasks]
     if not keys:
         problems.append("tasks: the plan has no tasks")

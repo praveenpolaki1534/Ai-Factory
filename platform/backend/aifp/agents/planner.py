@@ -183,9 +183,12 @@ It is React with TypeScript and Vite in `frontend/`, with its own `package.json`
   activity, or a list as cards with status badges, search, filters and an empty state. Always
   plan a dashboard or home screen that summarises the data;
 - a `frontend-integrate` task (role `integrator`, task_type `integrate`, gates `compile`, `build`,
-  `frontend_start`) after the screens, which owns `frontend/src/App.tsx` again and wires the
-  routes, the auth guard and the navigation. Every entry the navigation shows has a screen task
-  of its own (a "My tasks" entry needs a "My tasks" screen task);
+  `frontend_start`, `api_contract`) after the screens and the backend tasks, which owns
+  `frontend/src/App.tsx` again and wires the routes, the auth guard and the navigation. Its
+  `api_contract` gate compares every API call of the screens with the backend's routes: a route
+  the screens call but no task built becomes a change request to the backend. Every entry the
+  navigation shows has a screen task of its own (a "My tasks" entry needs a "My tasks" screen
+  task);
 - frontend tests with Vitest and Testing Library, role `testing`, task_type `generate_tests`,
   gate `unit_tests`: one test task per two or three screens, each owning the test files of its
   screens (such as `frontend/src/pages/Login*.test.tsx`), never one task for the whole frontend
@@ -267,7 +270,9 @@ def stage_request(project: dict[str, Any], params: dict[str, Any]) -> str:
 
 FRONTEND_ROLES = frozenset({"frontend_dev", "uiux"})
 FRONTEND_TASK_TYPES = frozenset({"implement_frontend", "design_ui"})
-FRONTEND_FINAL_GATES = ("build", "frontend_start")
+# A plan with screens is not done until the frontend builds, its dev server serves, and every
+# API route the screens call exists in the backend (api_contract).
+FRONTEND_FINAL_GATES = ("build", "frontend_start", "api_contract")
 
 
 def describe_stack(stack: dict[str, Any]) -> str:
