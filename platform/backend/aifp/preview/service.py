@@ -46,6 +46,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from aifp import adapters
 from aifp.adapters.base import TechnologyAdapter
+from aifp.adapters.config_env import example_env
 from aifp.core.db import tenant_transaction
 from aifp.core.errors import ProblemCode, conflict
 from aifp.core.ids import uuid7
@@ -601,6 +602,10 @@ class PreviewManager:
             env=env or None,
             cwd=root,
             image=adapter.image,
+            # The app's example settings, e.g. the admin it seeds, so a person can log in.
+            config_env=await asyncio.to_thread(
+                example_env, ref.workdir if root in {"", "."} else ref.workdir / root
+            ),
         )
         running = _Running(handle, exec_id)
         process = handle.process

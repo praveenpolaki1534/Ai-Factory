@@ -36,7 +36,6 @@ from uuid import UUID
 
 import httpx
 
-from aifp.adapters import FRONTEND_DIRS
 from aifp.core.ids import uuid7
 from aifp.sandbox.client import (
     ExecResult,
@@ -44,6 +43,7 @@ from aifp.sandbox.client import (
     SandboxUnavailableError,
     ServiceHandle,
 )
+from aifp.workspace.paths import FRONTEND_DIRS
 
 WAIT_S = 25
 KILL_MARGIN_S = 60
@@ -245,6 +245,7 @@ class RunnerSandbox:
         env: dict[str, str] | None = None,
         cwd: str = ".",
         image: str | None = None,
+        config_env: dict[str, str] | None = None,
     ) -> ServiceHandle:
         service_id = uuid7()
         body = {
@@ -255,6 +256,8 @@ class RunnerSandbox:
             "env": env or {},
             "port": port,
         }
+        if config_env:  # the app's example settings; the runner drops runtime/network keys
+            body["config_env"] = config_env
         sandbox_id, _ = await self._in_sandbox(
             workdir, image, lambda sid: self._call("POST", f"/v1/sandboxes/{sid}/services", body)
         )

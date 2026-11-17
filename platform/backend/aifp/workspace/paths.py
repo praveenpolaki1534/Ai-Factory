@@ -118,6 +118,11 @@ def glob_matches(glob: str, path: str) -> bool:
     return not any(c in glob for c in "*?[") and path.startswith(glob + "/")
 
 
+# Where a frontend lives when it is not the whole project (the adapters' detection and the
+# sandbox's in-memory dependency directories both look there).
+FRONTEND_DIRS = (".", "frontend", "web", "client", "ui")
+
+
 def covered(path: str, globs: tuple[str, ...] | list[str]) -> bool:
     return any(glob_matches(g, path) for g in globs)
 

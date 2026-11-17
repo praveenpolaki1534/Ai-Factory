@@ -24,6 +24,7 @@ import {
   TaskArtifactsSection,
   TaskDiffSection,
 } from "@/features/tasks/TaskChanges";
+import { blockedNote } from "@/features/tasks/blocked-note";
 import { TaskGraph } from "@/features/tasks/TaskGraph";
 import { WorkflowBoard } from "@/features/workflow/WorkflowStages";
 import { formatDuration, formatTime, secondsBetween } from "@/lib/format";
@@ -282,6 +283,7 @@ function TaskDetailPanel({
   const canRetry =
     (task.status === "failed" || task.status === "blocked") &&
     canControlRuns(project.data?.my_role);
+  const blocked = task.status === "blocked" ? blockedNote(task.blocked_reason) : null;
   return (
     <aside
       aria-label="Task details"
@@ -338,7 +340,7 @@ function TaskDetailPanel({
           {task.blocked_reason ? (
             <>
               <dt className="text-muted-foreground">Blocked</dt>
-              <dd>{task.blocked_reason}</dd>
+              <dd>{blocked?.text ?? task.blocked_reason}</dd>
             </>
           ) : null}
           {d?.last_error ? (
@@ -383,11 +385,17 @@ function TaskDetailPanel({
                 { taskId: task.id, note: note.trim() ? note.trim() : null },
                 {
                   onSuccess: () => {
-                    toast.ok("Retry requested", "The task gets one more attempt.");
+                    toast.ok(
+                      "Retry requested",
+                      blocked?.upstream
+                        ? `${blocked.upstream} gets one more attempt; this task starts after it.`
+                        : "The task gets one more attempt.",
+                    );
                     setNote("");
                   },
                   onError: (error) => {
                     toast.error("Could not retry the task", error);
+                    void detail.refetch(); // the status shown may be out of date
                   },
                 },
               );
@@ -409,7 +417,8 @@ function TaskDetailPanel({
               size="sm"
               disabled={retry.mutation.isPending || retry.available === "missing"}
             >
-              <RotateCcw aria-hidden="true" className="size-4" /> Retry task
+              <RotateCcw aria-hidden="true" className="size-4" />{" "}
+              {blocked?.upstream ? `Retry ${blocked.upstream}` : "Retry task"}
             </Button>
           </form>
         ) : null}

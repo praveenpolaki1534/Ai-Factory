@@ -9,7 +9,14 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+)
 
 from aifp.gates.runner import GateOutcome
 
@@ -24,6 +31,10 @@ Category = Literal[
 ]  # fmt: skip
 
 
+SUMMARY_MAX = 1000
+FIX_MAX = 4000
+
+
 class Finding(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -33,9 +44,19 @@ class Finding(BaseModel):
     category: Category = "correctness"
     file: Annotated[str, Field(min_length=1, max_length=1024)]
     line: Annotated[int, Field(ge=1)] | None = None
-    summary: Annotated[str, Field(min_length=1, max_length=1000)]
-    suggested_fix: Annotated[str, Field(max_length=4000)] | None = None
+    summary: Annotated[str, Field(min_length=1, max_length=SUMMARY_MAX)]
+    suggested_fix: Annotated[str, Field(max_length=FIX_MAX)] | None = None
     validated: bool = False
+
+    @field_validator("summary", "suggested_fix", mode="before")
+    @classmethod
+    def _cut(cls, value: object, info: ValidationInfo) -> object:
+        """A finding that says too much is cut, not refused: a refused report costs the whole
+        review attempt, and the finding's first thousand characters carry its point."""
+        limit = SUMMARY_MAX if info.field_name == "summary" else FIX_MAX
+        if isinstance(value, str) and len(value) > limit:
+            return value[: limit - 1].rstrip() + "…"
+        return value
 
     @property
     def blocking(self) -> bool:

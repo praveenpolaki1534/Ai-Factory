@@ -93,15 +93,48 @@ function runningState(role: string, exec: ExecutionInfo | null): RobotState {
   if (message?.kind === "request_change" && (!tool || message.ts >= tool.ts)) {
     return "collaborating";
   }
-  if (role === "testing" || (tool?.status === "started" && isTestActivity(tool.summary))) {
+  if (role === "testing" || (tool && isTestActivity(tool.summary))) {
     return "testing";
   }
   if (role === "debugging") return "debugging";
   if (info.kind === "judge") return "reviewing";
   if (tool?.status === "started") return "working";
   if (info.kind === "planner" || info.kind === "analyst") return "thinking";
-  if (!exec || exec.toolTurns === 0) return "thinking";
+  if (!exec || (exec.toolTurns === 0 && !tool)) return "thinking";
   return "working";
+}
+
+const DOING_MAX = 34;
+
+function short(text: string): string {
+  return text.length <= DOING_MAX ? text : `${text.slice(0, DOING_MAX - 1)}…`;
+}
+
+/**
+ * What the agent's last tool call says it is doing, in a person's words: `fs.apply_patch
+ * app/cart.py` → "Editing cart.py". Null when there is no call yet or the tool is unknown.
+ */
+export function doingLabel(tool: { tool: string; summary: string } | null): string | null {
+  if (!tool) return null;
+  const name = tool.tool;
+  const rest = tool.summary.startsWith(name) ? tool.summary.slice(name.length).trim() : "";
+  const file = rest.split(/\s+/)[0]?.split("/").pop() ?? "";
+  if (name === "fs.write_new") return short(file ? `Writing ${file}` : "Writing a file");
+  if (name === "fs.apply_patch" || name === "fs.write") {
+    return short(file ? `Editing ${file}` : "Editing a file");
+  }
+  if (name === "fs.read") return short(file ? `Reading ${file}` : "Reading the code");
+  if (name.startsWith("fs.") || name.startsWith("code.")) return "Reading the code";
+  if (name.startsWith("context.")) return "Reading the project brief";
+  if (name.startsWith("git.")) return "Checking its changes";
+  if (name === "task.report") return "Writing its report";
+  if (name.startsWith("exec.")) {
+    if (isTestActivity(rest)) return "Running the tests";
+    if (/\b(tsc|build|compile|mypy|ruff|eslint|lint)\b/i.test(rest)) return "Checking the build";
+    if (/\b(install|ci)\b/i.test(rest)) return "Installing dependencies";
+    return "Running a command";
+  }
+  return null;
 }
 
 function waitLabel(reason: string | null): string {
@@ -138,7 +171,10 @@ function shapeForTask(task: Task, exec: ExecutionInfo | null): Shape {
       return {
         robot,
         placement: robot === "collaborating" ? "meeting" : "desk",
-        label: RUNNING_LABEL[robot],
+        label:
+          robot === "collaborating"
+            ? RUNNING_LABEL[robot]
+            : (doingLabel(exec?.lastTool ?? null) ?? RUNNING_LABEL[robot]),
       };
     }
     case "retrying":

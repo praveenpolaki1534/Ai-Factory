@@ -1,4 +1,5 @@
 import type { Run } from "@/api/contract";
+import { formatDateTime } from "@/lib/format";
 
 export interface PauseNote {
   /** A few words for the run controls. */
@@ -11,10 +12,18 @@ export interface PauseNote {
  * it. `summary.paused_limit.message` carries the provider's own words for `provider_quota`. */
 export function pauseNote(run: Run): PauseNote | null {
   if (run.status !== "paused") return null;
-  const limit = run.summary.paused_limit as { message?: unknown } | undefined;
+  const limit = run.summary.paused_limit as { message?: unknown; resets_at?: unknown } | undefined;
   switch (run.paused_reason) {
     case "provider_quota": {
       const said = typeof limit?.message === "string" ? ` The provider said: ${limit.message}` : "";
+      // The worker resumes the run when the limit resets or its account changes (quota_resume).
+      const resets = typeof limit?.resets_at === "string" ? formatDateTime(limit.resets_at) : null;
+      if (resets && resets !== "–") {
+        return {
+          short: `Usage limit reached · resumes ${resets}`,
+          detail: `The AI provider account has no usage left. The run resumes by itself when the limit resets (${resets}), or within a minute of signing the worker in with another account. You can also resume it yourself.${said}`,
+        };
+      }
       return {
         short: "AI provider usage limit reached",
         detail: `The AI provider account has no usage left. Raise its spend limit or add credits in the provider's console, then resume.${said}`,

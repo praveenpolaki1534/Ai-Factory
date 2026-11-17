@@ -50,8 +50,12 @@ class ReactViteAdapter:
 
     def install_cmd(self, root: Path) -> list[str] | None:
         # A lockfile makes the install reproducible; without one npm resolves the ranges.
-        command = "ci" if (root / "package-lock.json").is_file() else "install"
-        return ["npm", command, "--no-audit", "--no-fund"]
+        if (root / "package-lock.json").is_file():
+            return ["npm", "ci", "--no-audit", "--no-fund"]
+        # The install must not leave a lockfile behind: the next install would be `npm ci`
+        # against a file no task wrote, and npm 10 refuses its own lockfile when two packages
+        # disagree on an optional peer (jsdom and pdfjs-dist on canvas).
+        return ["npm", "install", "--no-package-lock", "--no-audit", "--no-fund"]
 
     def compile_cmd(self) -> list[str]:
         return ["npx", "--no-install", "tsc", "--noEmit", "-p", "."]

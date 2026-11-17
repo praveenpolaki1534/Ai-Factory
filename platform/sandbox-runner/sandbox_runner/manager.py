@@ -47,6 +47,7 @@ from sandbox_runner.spec import (
     container_name,
     database_args,
     database_container,
+    filter_config_env,
     filter_env,
     network_name,
     sandbox_network,
@@ -410,7 +411,9 @@ class SandboxManager:
         existing = sandbox.services.get(request.service_id)
         if existing is not None:
             return existing
+        config, _ = filter_config_env(request.config_env)
         env, _ = filter_env(request.env, self.settings)
+        env = {**config, **env}  # the platform's values win over the example file's
         base = f"{STATE_DIR}/svc-{request.service_id}"
         argv = [
             "setsid",

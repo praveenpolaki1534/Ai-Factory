@@ -62,6 +62,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from aifp.adapters import Stack, detect, frontend
 from aifp.adapters.base import SuiteKind, TechnologyAdapter, TestReport, parse_junit
+from aifp.adapters.config_env import example_env
 from aifp.core.db import tenant_transaction
 from aifp.core.ids import uuid7
 from aifp.exports import rules
@@ -694,6 +695,7 @@ class GateRunner:
             argv,
             port=port,
             env={**env, **adapter.service_env(port, "dev")} or None,
+            config_env=await asyncio.to_thread(example_env, ref.workdir),
         )
         started = time.perf_counter()
         output = ""
@@ -856,6 +858,9 @@ class GateRunner:
             env={**env, **adapter.service_env(port, "dev")} or None,
             cwd=stack.root if stack is not None else ".",
             image=adapter.image,
+            config_env=await asyncio.to_thread(
+                example_env, stack.path(ref.workdir) if stack is not None else ref.workdir
+            ),
         )
         started = time.perf_counter()
         status_code: int | None = None
@@ -944,6 +949,7 @@ class GateRunner:
             port=port,
             env={**env, **adapter.service_env(port, "prod")} or None,
             image=adapter.image,
+            config_env=await asyncio.to_thread(example_env, ref.workdir),
         )
         started = time.perf_counter()
         status_code: int | None = None

@@ -18,7 +18,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from aifp.agents.definitions import seed_agent_definitions
+from aifp.agents.definitions import load_definitions, seed_agent_definitions
 from aifp.agents.executor import TaskExecutor
 from aifp.agents.runtime import AgentRuntime, Outcome
 from aifp.core.db import tenant_transaction
@@ -230,7 +230,8 @@ async def test_task_runs_end_to_end_and_the_run_completes(world: World) -> None:
         "definition_version, length(playbook_sha256), route_decision->>'tier' "
         "FROM agent_executions",
     )
-    assert tuple(execution) == ("reported", 3, 4, True, True, 1, 32, "t2_balanced")
+    version = load_definitions()["backend_dev"].version  # bumped with each playbook change
+    assert tuple(execution) == ("reported", 3, 4, True, True, version, 32, "t2_balanced")
     errors = await owner_sql(
         owner,
         "SELECT tool_name, content->>'error' FROM agent_messages "

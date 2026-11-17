@@ -175,7 +175,13 @@ def test_react_vite_adapter_and_frontend_discovery(tmp_path: Path) -> None:
     (tmp_path / "package.json").write_text(manifest.read_text(encoding="utf-8"), encoding="utf-8")
     assert frontend(tmp_path) == Stack(found.adapter, ".")
 
-    assert adapter.install_cmd(web) == ["npm", "install", "--no-audit", "--no-fund"]
+    assert adapter.install_cmd(web) == [
+        "npm",
+        "install",
+        "--no-package-lock",
+        "--no-audit",
+        "--no-fund",
+    ]
     (web / "package-lock.json").write_text("{}", encoding="utf-8")
     assert adapter.install_cmd(web) == ["npm", "ci", "--no-audit", "--no-fund"]
     assert FastAPIAdapter().install_cmd(web) is None  # no requirements.txt
@@ -272,7 +278,13 @@ def test_express_adapter_detects_a_node_backend_and_takes_its_port_from_the_envi
     assert adapter.prod_cmd(3000) == ["npm", "run", "start"]
     assert adapter.service_env(3000, "dev") == {"PORT": "3000", "HOST": "127.0.0.1"}
     assert adapter.service_env(3000, "prod")["NODE_ENV"] == "production"
-    assert adapter.install_cmd(tmp_path) == ["npm", "install", "--no-audit", "--no-fund"]
+    assert adapter.install_cmd(tmp_path) == [
+        "npm",
+        "install",
+        "--no-package-lock",
+        "--no-audit",
+        "--no-fund",
+    ]
     unit = adapter.test_cmd(tmp_path / "r.xml").argv
     assert "--exclude=tests/api/**" in unit
     assert adapter.test_cmd(tmp_path / "r.xml", "api").argv[-2:] == ["--dir", "tests/api"]

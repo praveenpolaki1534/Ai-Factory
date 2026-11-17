@@ -70,6 +70,14 @@ def test_invalid_findings_are_refused(payload: dict[str, Any]) -> None:
         parse(payload)
 
 
+def test_a_finding_that_says_too_much_is_cut_not_refused() -> None:
+    (found,) = parse({"findings": [finding(summary="s" * 1500, suggested_fix="f" * 5000)]})
+    assert (len(found.summary), found.summary[-1]) == (1000, "…")
+    assert found.suggested_fix is not None
+    assert len(found.suggested_fix) == 4000
+    assert found.blocking  # the finding still counts
+
+
 def test_blocking_findings_become_a_change_request() -> None:
     findings = parse(
         {

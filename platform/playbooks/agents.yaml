@@ -59,9 +59,11 @@ agents:
     tools: ["@read", fs.write_new, fs.apply_patch, "@control"]
     write_scope: ["docs/architecture/**", "docs/adr/**"]
   database:
-    version: 1
+    version: 2
     name: Database Engineer
     kind: writer
+    # A feature task writes many files: 40 turns cut seven attempts short in one run.
+    max_tool_turns: 80
     tier: t2_balanced
     effort: high
     escalation: {tier: t3_reasoning, effort: high}
@@ -70,9 +72,11 @@ agents:
     # v2: the playbook asks for a full design system (tokens, shell, component set,
     # illustrations, icons); generated applications looked plain and dated.
     # v3: the sidebar is viewport-tall and sticky; it stopped short on long pages.
-    version: 3
+    version: 4
     name: UI/UX Designer
     kind: writer
+    # A feature task writes many files: 40 turns cut seven attempts short in one run.
+    max_tool_turns: 80
     tier: t2_balanced
     effort: medium
     escalation: {tier: t3_reasoning, effort: medium}
@@ -83,17 +87,21 @@ agents:
     # previews, where the backend is served at /api on the frontend's origin.
     # v4: how the screens must look and feel (shell components, icons, dashboards, states).
     # v5: every navigation item opens a real page; text built from data is a whole sentence.
-    version: 5
+    version: 6
     name: Frontend Developer
     kind: writer
+    # A feature task writes many files: 40 turns cut seven attempts short in one run.
+    max_tool_turns: 80
     tier: t2_balanced
     effort: medium
     escalation: {tier: t3_reasoning, effort: high}
     tools: ["@read", "@write", "@exec", http.request, browser.check, "@control"]
   backend_dev:
-    version: 1
+    version: 2
     name: Backend Developer
     kind: writer
+    # A feature task writes many files: 40 turns cut seven attempts short in one run.
+    max_tool_turns: 80
     tier: t2_balanced
     effort: medium
     escalation: {tier: t3_reasoning, effort: high}
@@ -101,25 +109,31 @@ agents:
   integrator:
     # v2: a backend scaffold serves GET /health (the backend_start gate probes it).
     # v3: frontend routes: no route that only redirects to fill a menu entry.
-    version: 3
+    version: 4
     name: Integrator
     kind: writer
+    # A feature task writes many files: 40 turns cut seven attempts short in one run.
+    max_tool_turns: 80
     tier: t2_balanced
     effort: medium
     escalation: {tier: t3_reasoning, effort: high}
     tools: ["@read", "@write", "@exec", "@probe", "@control"]
   migration:
-    version: 1
+    version: 2
     name: Migration Engineer
     kind: writer
+    # A feature task writes many files: 40 turns cut seven attempts short in one run.
+    max_tool_turns: 80
     tier: t3_reasoning
     effort: high
     escalation: {tier: t3_reasoning, effort: xhigh}
     tools: ["@read", "@write", "@exec", "@probe", "@control"]
   testing:
-    version: 1
+    version: 2
     name: Test Engineer
     kind: writer
+    # A feature task writes many files: 40 turns cut seven attempts short in one run.
+    max_tool_turns: 80
     tier: t2_balanced
     effort: medium
     escalation: {tier: t3_reasoning, effort: medium}
@@ -127,9 +141,11 @@ agents:
     write_scope: ["**/test/**", "**/tests/**", "**/__tests__/**", "**/*.test.*", "**/*.spec.*",
                   "**/test_*.py", "**/*_test.py", "**/*_test.go", "e2e/**"]
   debugging:
-    version: 1
+    version: 2
     name: Debugger
     kind: writer
+    # A feature task writes many files: 40 turns cut seven attempts short in one run.
+    max_tool_turns: 80
     tier: t2_balanced
     effort: high
     escalation: {tier: t3_reasoning, effort: high}
@@ -143,7 +159,7 @@ agents:
     escalation: {tier: t3_reasoning, effort: high}
     tools: ["@read", exec.logs, task.report]
   devops:
-    version: 1
+    version: 2
     name: DevOps Engineer
     kind: writer
     tier: t2_balanced
@@ -152,7 +168,8 @@ agents:
     tools: ["@read", "@write", exec.run, exec.logs, "@control"]
     write_scope: ["Dockerfile*", "**/Dockerfile*", "docker-compose*.yml", "**/docker-compose*.yml",
                   ".github/workflows/**", ".env.example", "**/.env.example", "deploy/**",
-                  "Makefile"]
+                  "Makefile", ".dockerignore", "**/.dockerignore", "**/*.dockerignore",
+                  "nginx.conf", "**/nginx.conf", "**/nginx/**"]
   documentation:
     version: 1
     name: Technical Writer

@@ -114,6 +114,9 @@ class ServiceRequest(_Model):
     argv: list[str] = Field(min_length=1, max_length=64)
     cwd: str = "."
     env: dict[str, str] = Field(default_factory=dict)
+    # The app's own settings from its repository's example env file (placeholders such as a
+    # seed admin's email): any application key, minus the runtime and network keys below.
+    config_env: dict[str, str] = Field(default_factory=dict, max_length=200)
     port: int = Field(ge=1024, le=65_535)
 
     @field_validator("cwd")
@@ -214,6 +217,38 @@ def database_args(
         f"aifp.expires_at={expires_at}",
         image,
     ]
+
+
+# Keys that change how the runtime, the package tools or the network behave: never app config.
+CONFIG_DENIED = frozenset(
+    {
+        "PATH", "HOME", "USER", "LOGNAME", "SHELL", "PWD", "TMPDIR", "TEMP", "TMP", "IFS",
+        "ENV", "BASH_ENV", "PS4", "PROMPT_COMMAND", "NODE_OPTIONS", "NODE_PATH",
+        "NODE_EXTRA_CA_CERTS", "PYTHONHOME", "PYTHONSTARTUP", "PYTHONINSPECT", "PYTHONUSERBASE",
+        "PYTHONPATH", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "FTP_PROXY",
+        "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "PORT", "HOST", "DATABASE_URL",
+    }
+)  # fmt: skip
+CONFIG_DENIED_PREFIXES = (
+    "LD_", "DYLD_", "NPM_CONFIG_", "YARN_", "PIP_", "UV_", "GIT_", "SSL_", "DOCKER_", "AIFP_",
+)  # fmt: skip
+
+
+def filter_config_env(env: dict[str, str]) -> tuple[dict[str, str], list[str]]:
+    """A service's settings from its repository's example env file, and the keys dropped.
+
+    These are the project's own placeholders, not the host's environment, so any application
+    key is accepted except those that steer the runtime, package tools or network
+    (:data:`CONFIG_DENIED`); the platform's own values (port, host, database) always win."""
+    allowed: dict[str, str] = {}
+    dropped: list[str] = []
+    for key, value in sorted(env.items()):
+        denied = key in CONFIG_DENIED or key.startswith(CONFIG_DENIED_PREFIXES)
+        if _ENV_KEY.match(key) and not denied and "\x00" not in value and len(value) <= 8192:
+            allowed[key] = value
+        else:
+            dropped.append(key)
+    return allowed, dropped
 
 
 def filter_env(env: dict[str, str], settings: Settings) -> tuple[dict[str, str], list[str]]:

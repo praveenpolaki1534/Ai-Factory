@@ -621,3 +621,24 @@ async def test_sandbox_networks_do_not_pile_up() -> None:
     await manager.destroy(request.sandbox_id)
     assert ("disconnect", mine) in engine.net_ops
     assert mine not in engine.networks
+
+
+def test_a_service_takes_its_example_settings_but_not_runtime_keys() -> None:
+    from sandbox_runner.spec import filter_config_env
+
+    allowed, dropped = filter_config_env(
+        {
+            "SUPERADMIN_EMAIL": "admin@example.com",
+            "SECRET_KEY": "change-me",
+            "PATH": "/evil",
+            "LD_PRELOAD": "/x.so",
+            "HTTPS_PROXY": "http://elsewhere",
+            "DATABASE_URL": "sqlite://",
+            "NODE_OPTIONS": "--require /x",
+            "bad key": "y",
+        }
+    )
+    assert allowed == {"SECRET_KEY": "change-me", "SUPERADMIN_EMAIL": "admin@example.com"}
+    assert dropped == [
+        "DATABASE_URL", "HTTPS_PROXY", "LD_PRELOAD", "NODE_OPTIONS", "PATH", "bad key"
+    ]  # fmt: skip

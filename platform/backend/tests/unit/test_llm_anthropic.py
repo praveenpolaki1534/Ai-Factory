@@ -12,6 +12,7 @@ import pytest
 from aifp.llm.adapters.anthropic import (
     FALLBACK_BETA,
     REQUIRED_TOOL_INSTRUCTION,
+    THINKING_BINDING_BETA,
     AnthropicProvider,
 )
 from aifp.llm.provider import BlockStop, Done, StaticModels, TextDelta, ToolInputDelta
@@ -119,11 +120,15 @@ async def test_request_mapping_for_opus() -> None:
     sent = seen[-1]
 
     assert sent.url.path == "/v1/messages"
-    assert sent.headers["anthropic-beta"] == FALLBACK_BETA  # refusal fallbacks on Opus 5.5
+    # Thinking blocks of another conversation are dropped, not refused; refusal fallbacks on.
+    assert sent.headers["anthropic-beta"] == f"{THINKING_BINDING_BETA},{FALLBACK_BETA}"
     assert sent.headers["authorization"] == f"Bearer {KEY}"  # SDK 2.x auth header
     assert body["fallbacks"] == "default"
     assert body["model"] == "claude-opus-5-5"
-    assert body["thinking"] == {"type": "adaptive"}
+    assert body["thinking"] == {
+        "type": "adaptive",
+        "block_binding": {"prefix_mismatch_behavior": "drop_block"},
+    }
     assert body["output_config"] == {"effort": "medium"}  # the model default, sent explicitly
     assert body["system"] == [
         {
@@ -159,7 +164,7 @@ async def test_request_mapping_for_haiku_forced_choice_and_no_fallbacks() -> Non
         )
     )
     body = body_of(seen)
-    assert "anthropic-beta" not in seen[-1].headers
+    assert seen[-1].headers["anthropic-beta"] == THINKING_BINDING_BETA  # no fallback beta
     assert "fallbacks" not in body
     assert body["tool_choice"] == {"type": "any"}
     assert body["output_config"] == {"effort": "low"}

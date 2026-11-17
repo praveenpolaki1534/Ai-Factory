@@ -103,6 +103,7 @@ class SandboxClient(Protocol):
         env: dict[str, str] | None = None,
         cwd: str = ".",
         image: str | None = None,
+        config_env: dict[str, str] | None = None,
     ) -> ServiceHandle: ...
 
     async def probe(self, handle: ServiceHandle, path: str) -> int | None:
@@ -259,12 +260,13 @@ class LocalProcessSandbox:
         env: dict[str, str] | None = None,
         cwd: str = ".",
         image: str | None = None,
+        config_env: dict[str, str] | None = None,
     ) -> ServiceHandle:
         directory = workdir if cwd in {"", "."} else resolve(workdir, cwd)
         process = await asyncio.create_subprocess_exec(
             *_argv(argv),
             cwd=str(directory),
-            env=_env(workdir, env),
+            env=_env(workdir, {**(config_env or {}), **(env or {})}),
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.PIPE,
         )

@@ -632,7 +632,9 @@ function applyOne(draft: Draft, env: EventEnvelope) {
       const status = str(data, "status") ?? "ok";
       updateExecution(draft, exec.id, (e) => ({
         ...e,
-        toolTurns: status === "started" ? e.toolTurns + 1 : e.toolTurns,
+        // The api reports a call once, when it ends; a "started" event, when sent, counts first.
+        toolTurns:
+          status === "started" || e.lastTool?.status !== "started" ? e.toolTurns + 1 : e.toolTurns,
         lastTool: { tool, summary, status, ts: env.ts, durationMs: num(data, "duration_ms") },
       }));
       if (status !== "started") {

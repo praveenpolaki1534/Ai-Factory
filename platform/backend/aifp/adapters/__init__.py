@@ -17,13 +17,12 @@ from aifp.adapters.fastapi import FastAPIAdapter
 from aifp.adapters.nestjs import NestAdapter
 from aifp.adapters.nextjs import NextAdapter
 from aifp.adapters.react_vite import ReactViteAdapter
+from aifp.workspace.paths import FRONTEND_DIRS
 
 # The first match wins: a NestJS project also depends on express.
 BACKENDS: tuple[TechnologyAdapter, ...] = (FastAPIAdapter(), NestAdapter(), ExpressAdapter())
 FRONTENDS: tuple[TechnologyAdapter, ...] = (ReactViteAdapter(), NextAdapter())
 ADAPTERS: tuple[TechnologyAdapter, ...] = (*BACKENDS, *FRONTENDS)
-# Where a frontend lives when it is not the whole project.
-FRONTEND_DIRS = (".", "frontend", "web", "client", "ui")
 
 
 @dataclass(frozen=True, slots=True)

@@ -70,6 +70,10 @@ if TYPE_CHECKING:
 
 ANTHROPIC = "anthropic"
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
+# Thinking blocks are bound to the conversation that produced them: a continuation or retry
+# whose system prompt or earlier turns differ (a retry note, a newer playbook) replays blocks the
+# API refuses with a 400. With this beta the API drops those blocks and the call proceeds.
+THINKING_BINDING_BETA = "thinking-binding-controls-2026-08-01"
 STREAM_ABOVE_MAX_TOKENS = 16_000
 DEFAULT_TIMEOUT_S = 600.0
 REQUIRED_TOOL_INSTRUCTION = "Respond by calling one of the provided tools."
@@ -426,14 +430,19 @@ class AnthropicProvider:
             }
         if output_config:
             params["output_config"] = output_config
+        betas: list[str] = []
         if caps.thinking == "adaptive":
-            params["thinking"] = {"type": "adaptive"}
-
-        beta = caps.refusal_fallbacks
-        if beta:
-            params["betas"] = [FALLBACK_BETA]
+            params["thinking"] = {
+                "type": "adaptive",
+                "block_binding": {"prefix_mismatch_behavior": "drop_block"},
+            }
+            betas.append(THINKING_BINDING_BETA)
+        if caps.refusal_fallbacks:
+            betas.append(FALLBACK_BETA)
             params["fallbacks"] = "default"
-        return params, beta, to_canonical
+        if betas:
+            params["betas"] = betas
+        return params, bool(betas), to_canonical
 
     @staticmethod
     def _tool_choice(

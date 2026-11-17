@@ -42,6 +42,27 @@ def _bounded(content: Any) -> str:
     return json.dumps({"truncated": True, "sha256": digest, "head": head})
 
 
+SUMMARY_MAX = 160
+
+
+def tool_summary(call: ToolCall) -> str:
+    """``fs.apply_patch app/cart.py``, ``exec.run npm test``: the tool and what it acts on.
+
+    Only the path, the command line or the search text: never file contents, patches or a
+    report's body, which stay in the transcript.
+    """
+    data = call.input if isinstance(call.input, dict) else {}
+    argv = data.get("argv")
+    if isinstance(argv, list) and argv:
+        target = " ".join(str(a) for a in argv)
+    else:
+        target = next(
+            (str(data[k]) for k in ("path", "command", "query", "url") if data.get(k)), ""
+        )
+    text = f"{call.name} {' '.join(target.split())}".strip()
+    return text if len(text) <= SUMMARY_MAX else text[: SUMMARY_MAX - 1] + "…"
+
+
 @dataclass
 class ExecutionStore:
     sessions: async_sessionmaker[AsyncSession]
@@ -118,6 +139,9 @@ class ExecutionStore:
             "agent.tool_call",
             {
                 "tool": call.name,
+                # What the clients show as the agent's activity: the tool and its target.
+                "summary": tool_summary(call),
+                "status": "error" if result.is_error else "ok",
                 "outcome": result.error_code or ("control" if result.control else "ok"),
                 "duration_ms": result.duration_ms,
             },

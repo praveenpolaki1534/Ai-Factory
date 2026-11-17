@@ -7,12 +7,16 @@ from __future__ import annotations
 
 import time
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
 from aifp.agents.runtime import Outcome
+from aifp.agents.session import limit_message
 from aifp.core.db import tenant_transaction
 from aifp.llm.types import LLMRequest, QuotaExhausted
-from aifp.orchestrator import service
+from aifp.orchestrator import quota_resume, service
 from aifp.orchestrator.plan import validate
 from aifp.orchestrator.tasktime import ATTEMPT_WALL_CLOCK_S
 from tests.integration.conftest import ApiUser, owner_sql
@@ -152,6 +156,55 @@ async def test_a_provider_account_with_no_usage_left_pauses_the_run(world: World
     assert await w.execute("api") is Outcome.REPORTED
     await w.tick()
     assert (await w.task("api")).status == "completed"
+
+
+async def test_a_quota_pause_ends_by_itself_at_the_reset_time_or_on_another_account(
+    world: World,  # noqa: F811
+    system_sessions: async_sessionmaker[AsyncSession],  # noqa: F811
+) -> None:
+    w = world
+    await plan(w, task("api", owned_paths=["app/api.py"]))
+    resets = datetime(2026, 11, 17, 9, 50, tzinfo=UTC)
+
+    def spent(_request: LLMRequest) -> Any:
+        raise QuotaExhausted(limit_message("five_hour", int(resets.timestamp())), http_status=429)
+
+    async def status() -> tuple[str, dict[str, Any]]:
+        run = (await owner(w).get(f"{base(w)}/runs/{w.run_id}")).json()
+        return run["status"], run["summary"].get("paused_limit") or {}
+
+    async def resume_due(now: datetime, account: str | None) -> int:
+        async def signed_in() -> str | None:
+            return account
+
+        async with system_sessions() as s, s.begin():
+            return await quota_resume.resume_due(s, account=signed_in, now=now)
+
+    w.provider.turns = [spent] * 4
+    assert await w.execute("api") is Outcome.PROVIDER_QUOTA
+    assert (await status())[0] == "paused"
+
+    # Before the reset, on the account that hit the limit: it stays paused and notes both.
+    assert await resume_due(resets - timedelta(minutes=30), "first@example.test") == 0
+    state, limit = await status()
+    assert state == "paused"
+    assert limit["resets_at"] == resets.isoformat()
+    assert "@" not in limit["account"]
+    assert await resume_due(resets - timedelta(minutes=29), "first@example.test") == 0
+
+    # The CLI is signed in with another account: the run carries on without a person.
+    assert await resume_due(resets - timedelta(minutes=28), "second@example.test") == 1
+    assert (await status())[0] == "running"
+
+    # The second account runs out too; nobody switches, and the reset time passes.
+    await w.tick()
+    w.provider.turns = [spent] * 4
+    assert await w.execute("api") is Outcome.PROVIDER_QUOTA
+    assert await resume_due(resets, "second@example.test") == 0  # not before the grace minute
+    assert await resume_due(resets + timedelta(minutes=2), "second@example.test") == 1
+    state, limit = await status()
+    assert (state, limit) == ("running", {})
+    assert await resume_due(resets + timedelta(minutes=3), "second@example.test") == 0
 
 
 # --- the task's total time across attempts (08 §A9) -------------------------------------------
