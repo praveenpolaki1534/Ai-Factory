@@ -153,7 +153,9 @@ describe("source analysis", () => {
     expect(within(create).getByText("validates SCH-store-post-request")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("tab", { name: "Endpoints" }));
-    const row = screen.getAllByText("/api/posts")[1].closest("tr") as HTMLElement;
+    // Two endpoints share the path (GET and POST); the second row is the POST.
+    const row = screen.getAllByText("/api/posts").at(1)?.closest("tr");
+    if (!row) throw new Error("the POST /api/posts row is missing");
     expect(within(row).getByText("Signed in")).toBeInTheDocument();
     expect(within(row).getByText("routes/api.php:14")).toBeInTheDocument();
 
