@@ -28,6 +28,7 @@ from uuid import UUID
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from aifp.agents.definitions import load_definitions
 from aifp.agents.playbooks import PlaybookLoader
 from aifp.context import memory
 from aifp.context.builder import ContextItem, build_context, memory_item
@@ -195,8 +196,8 @@ Rules:
 - Each task has one `role` and a `task_type` that role can do: {compat}.
 - `owned_paths` are the globs a task may write. Tasks that can run in parallel must not own
   overlapping paths; the platform serialises them otherwise. Agents can never write
-  `.ai-factory/`, `.git/`, `.env` files or keys, so no task owns them. Architect tasks write
-  only under `docs/architecture/` or `docs/adr/`.
+  `.ai-factory/`, `.git/`, `.env` files or keys, so no task owns them. Some roles write only
+  where their scope allows, and a task never owns a file its role may not write: {scopes}.
 - `depends_on` lists task keys that must finish first. No cycles.
 - `gates` come from: {gates}. Implementation tasks normally list `compile`; test tasks `unit_tests`.
   `api_tests` runs only the tests in `tests/api/` (against the started backend, its address in
@@ -222,7 +223,14 @@ Rules:
 
 def rules_text() -> str:
     compat = "; ".join(f"{t}: {', '.join(r)}" for t, r in TASK_ROLES.items())
-    return RULES.format(compat=compat, gates=", ".join(GATE_TYPES))
+    scopes = "; ".join(f"{role}: {', '.join(globs)}" for role, globs in role_scopes().items())
+    return RULES.format(compat=compat, gates=", ".join(GATE_TYPES), scopes=scopes)
+
+
+def role_scopes() -> dict[str, tuple[str, ...]]:
+    """Where each role with a write scope may write (playbooks/agents.yaml): the planner is
+    told, and plan rule V12 rejects a task that owns a file outside its role's scope."""
+    return {role: d.write_scope for role, d in load_definitions().items() if d.write_scope}
 
 
 FEATURE_RULES = """This run adds a feature to an existing, working codebase (listed below).
@@ -460,6 +468,7 @@ class Planner:
                         # feature on existing code starts from its impact analysis instead.
                         stages=run.kind in STAGED_KINDS,
                         request=stage_request(project, run.params),
+                        write_scopes=role_scopes(),
                     ),
                     [],
                     answer,

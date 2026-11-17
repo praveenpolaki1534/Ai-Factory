@@ -8,7 +8,10 @@ Implemented rules:
 - **V4** auto-fix: two tasks that could run concurrently (no path between them) with intersecting
   ``owned_paths`` get an ``order`` edge; the lower-priority task waits (ties: the later one);
 - **V8** auto-fix: a ``final`` checkpoint after every leaf task is added when missing (gates
-  the planner gave a ``final`` checkpoint are kept).
+  the planner gave a ``final`` checkpoint are kept);
+- **V11** auto-fix (build and plan runs): the twelve delivery stages, and documentation and
+  security review after the code;
+- **V12** a literal owned path must lie in the write scope of the task's role.
 
 V3 (requirement coverage), V5 (adapter shared files), V6 (adapter gates), V7 (budget) and V9
 (baseline protection) need requirements, adapters and budgets in the planner context; they arrive
@@ -22,13 +25,14 @@ l = 4 (default m), so tasks that unlock long chains are dispatched first.
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from aifp.orchestrator.globs import any_intersect
-from aifp.workspace.paths import is_protected
+from aifp.orchestrator.globs import any_intersect, is_literal
+from aifp.workspace.paths import covered, is_protected
 
 EdgeKind = Literal["hard", "order", "on_failure"]
 
@@ -264,6 +268,8 @@ def _with_reviews(graph: TaskGraph, notes: list[str]) -> TaskGraph:
 
 
 ANALYSIS_TYPES = frozenset({"extract_requirements", "design_architecture", "design_database"})
+# Stages that review or describe the finished code: they wait for every implementation task.
+LATE_TYPES = ("generate_docs", "security_review")
 IMPLEMENTATION_TYPES = frozenset(
     {"scaffold", "implement_backend", "implement_frontend", "implement_db_migration", "design_ui"}
 )
@@ -466,6 +472,9 @@ def _with_stages(graph: TaskGraph, notes: list[str], request: str | None = None)
             priority=25,
         )
     )
+    # The planner's own late stages wait for the code too: documentation written before the
+    # code existed reported "not in the code yet" and was retried until it ran out of attempts.
+    tasks = _after_code(tasks, frozenset(LATE_TYPES), integrated, notes)
     if len(tasks) == len(graph.tasks) and all(
         a is b for a, b in zip(tasks, graph.tasks, strict=True)
     ):
@@ -504,6 +513,66 @@ def _impact_problems(tasks: tuple[PlannedTask, ...], edges: list[Edge]) -> list[
     ]
 
 
+def _after_code(
+    tasks: list[PlannedTask],
+    late: frozenset[str],
+    code: tuple[str, ...],
+    notes: list[str],
+) -> list[PlannedTask]:
+    """Make each task of a ``late`` type depend on the ``code`` tasks it does not wait for yet.
+    A code task that itself waits for the late task (directly or not) is left out: the edge
+    would close a cycle."""
+    dependents: dict[str, set[str]] = {}
+    for task in tasks:
+        for dep in task.depends_on:
+            dependents.setdefault(dep, set()).add(task.key)
+
+    def downstream(key: str) -> set[str]:
+        seen: set[str] = set()
+        queue = deque([key])
+        while queue:
+            for nxt in dependents.get(queue.popleft(), ()):
+                if nxt not in seen:
+                    seen.add(nxt)
+                    queue.append(nxt)
+        return seen
+
+    out: list[PlannedTask] = []
+    for task in tasks:
+        if task.task_type not in late:
+            out.append(task)
+            continue
+        blocked = downstream(task.key) | {task.key}
+        missing = [k for k in code if k not in blocked and k not in task.depends_on]
+        if missing:
+            notes.append(f"V11 {task.key} waits for the code: {', '.join(missing)}")
+            task = task.model_copy(update={"depends_on": (*task.depends_on, *missing)})
+        out.append(task)
+    return out
+
+
+def _scope_problems(
+    tasks: tuple[PlannedTask, ...], write_scopes: Mapping[str, Sequence[str]]
+) -> list[str]:
+    """V12: a task that owns a file its role may not write cannot finish: every write is
+    refused, the agent reports partial and the task runs out of attempts. Only literal owned
+    paths are checked; a glob may cover files the role may write."""
+    problems: list[str] = []
+    for task in tasks:
+        scope = tuple(write_scopes.get(task.role) or ())
+        if not scope:
+            continue  # no write scope: the role writes wherever its leases allow
+        outside = [p for p in task.owned_paths if is_literal(_bare(p))]
+        outside = [p for p in outside if not covered(_bare(p), scope)]
+        if outside:
+            problems.append(
+                f"V12 {task.key}: role {task.role} may not write {', '.join(outside)} (it writes "
+                f"only {', '.join(scope)}); give those files to a task of a role that may write "
+                "them, or leave them out"
+            )
+    return problems
+
+
 def _bare(glob: str) -> str:
     """An owned-path glob without surrounding blanks or leading ``./``."""
     glob = glob.strip()
@@ -519,11 +588,13 @@ def validate(
     feature: bool = False,
     stages: bool = False,
     request: str | None = None,
+    write_scopes: Mapping[str, Sequence[str]] | None = None,
 ) -> ValidatedPlan:
     """Validate a planner's task graph. With ``stages``, add the delivery stages the plan lacks
     (V11), each analysis stage carrying ``request`` (what the run was asked to build); with
     ``reviews``, add the V9 review tasks; with ``feature``, apply V10 (impact
-    analysis first)."""
+    analysis first); with ``write_scopes`` (role -> globs), reject owned files a task's role
+    may not write (V12)."""
     graph = _schema(raw)
     problems: list[str] = []
     notes: list[str] = []
@@ -550,6 +621,8 @@ def validate(
                 f"V1 {task.key}: owned paths {', '.join(protected)} are protected; agents never "
                 "write .ai-factory/, .git/, .env files or keys"
             )
+    if write_scopes is not None:
+        problems += _scope_problems(graph.tasks, write_scopes)
     known = set(keys)
     edges: list[Edge] = []
     for task in graph.tasks:

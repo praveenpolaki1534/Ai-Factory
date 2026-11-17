@@ -5,9 +5,11 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from aifp.agents.planner import MAX_LISTED_FILES, brief, with_final_gates
 from aifp.orchestrator.models import ExecutionRun
-from aifp.orchestrator.plan import validate
+from aifp.orchestrator.plan import PlanRejectedError, validate
 
 PROJECT = {"name": "Shop", "mode": "build"}
 
@@ -262,3 +264,62 @@ def test_the_stage_request_names_the_project_and_the_prompt() -> None:
     assert "Project: Shop" in text
     assert "Sells tea" in text
     assert text.endswith("Request:\nBuild a shop")
+
+
+def test_docs_and_security_written_by_the_planner_wait_for_the_code() -> None:
+    raw = {
+        "schema_version": 1,
+        "tasks": [
+            _task("scaffold", "integrator", "scaffold"),
+            _task("docs", "documentation", "generate_docs", owned_paths=["README.md"]),
+            _task("api", "backend_dev", "implement_backend", depends_on=["scaffold"]),
+            _task("sec", "security", "security_review", owned_paths=[]),
+            # A code task that waits for the docs keeps doing so: no cycle is made.
+            _task("ui", "frontend_dev", "implement_frontend", depends_on=["docs"]),
+        ],
+        "checkpoints": [],
+    }
+    by_key = {t.key: t for t in validate(raw, stages=True).tasks}
+    assert {"scaffold", "api"} <= set(by_key["docs"].depends_on)
+    assert "ui" not in by_key["docs"].depends_on
+    assert {"scaffold", "api", "ui"} <= set(by_key["sec"].depends_on)
+    # Without stages (a feature run), the plan is left as written.
+    plain = {t.key: t for t in validate(raw).tasks}
+    assert plain["docs"].depends_on == ()
+
+
+def test_v12_rejects_a_file_the_role_may_not_write() -> None:
+    raw = {
+        "schema_version": 1,
+        "tasks": [
+            _task("scaffold", "integrator", "scaffold"),
+            _task(
+                "devops",
+                "devops",
+                "generate_devops",
+                owned_paths=["Dockerfile", "frontend/nginx.conf", "deploy/**"],
+                depends_on=["scaffold"],
+            ),
+        ],
+        "checkpoints": [],
+    }
+    scopes = {"devops": ("Dockerfile*", "**/Dockerfile*")}
+    with pytest.raises(PlanRejectedError) as caught:
+        validate(raw, write_scopes=scopes)
+    [problem] = [p for p in caught.value.problems if p.startswith("V12")]
+    assert "frontend/nginx.conf" in problem
+    assert "Dockerfile," not in problem  # in scope
+    assert "deploy/**" not in problem  # globs are not judged
+    validate(raw)  # without scopes nothing is checked
+
+
+def test_the_stages_v11_adds_fit_the_real_write_scopes() -> None:
+    from aifp.agents.planner import role_scopes, rules_text
+
+    raw = {
+        "schema_version": 1,
+        "tasks": [_task("scaffold", "integrator", "scaffold")],
+        "checkpoints": [],
+    }
+    validate(raw, stages=True, reviews=True, write_scopes=role_scopes())  # no V12 problem
+    assert "devops:" in rules_text()
