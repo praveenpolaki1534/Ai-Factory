@@ -12,6 +12,7 @@ from contextlib import asynccontextmanager
 from fastapi import APIRouter, FastAPI
 
 from aifp import __version__
+from aifp.agents.session_status import StatusCache
 from aifp.api import health
 from aifp.api.errors import register_error_handlers
 from aifp.api.middleware import RequestContextMiddleware
@@ -139,6 +140,13 @@ def create_app(
     )
     app.state.workspace_reads = (
         WorkerReads(app.state.sessionmaker) if settings.api_workspace_mode == "worker" else None
+    )
+    # The providers page shows the Claude session's sign-in where this host offers sessions.
+    session_token = settings.claude_session_token
+    app.state.session_status = (
+        StatusCache(session_token.get_secret_value() if session_token else None)
+        if settings.agent_backend == "claude_session"
+        else None
     )
     app.state.terminal_tickets = terminal.Tickets()
     # 13 §4: the shell runs on the sandbox-runner; without one there is no terminal.

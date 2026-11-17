@@ -305,3 +305,33 @@ export function readyPlan(runs: readonly Run[]): ReadyPlan | null {
   }
   return null;
 }
+
+export interface UnfinishedRun {
+  runId: string;
+  runNo: number;
+  /** Tasks it completed and tasks it planned, when the orchestrator wrote the counts. */
+  done: number | null;
+  total: number | null;
+}
+
+/**
+ * The newest build or feature run that stopped (failed or cancelled) after it had a plan. It can
+ * carry on with its plan, code and completed tasks, where a new run would plan and build again.
+ * Later runs that never got a plan do not hide it; a later run that built something does.
+ */
+export function unfinishedRun(runs: readonly Run[]): UnfinishedRun | null {
+  // Newest first, as GET /runs returns them.
+  for (const run of runs) {
+    if (run.kind !== "build" && run.kind !== "feature") continue;
+    const stopped = run.status === "failed" || run.status === "cancelled";
+    if (stopped && run.plan_version === 0) continue;
+    if (!stopped) return null;
+    return {
+      runId: run.id,
+      runNo: run.run_no,
+      done: run.summary.tasks?.by_status?.completed ?? null,
+      total: run.summary.tasks?.total ?? null,
+    };
+  }
+  return null;
+}

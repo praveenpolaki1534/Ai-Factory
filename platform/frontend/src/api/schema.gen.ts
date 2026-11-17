@@ -648,6 +648,44 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/orgs/{org_id}/models/session": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Session Backend */
+        get: operations["get_session_backend_api_v1_orgs__org_id__models_session_get"];
+        /** Set Session Backend */
+        put: operations["set_session_backend_api_v1_orgs__org_id__models_session_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/orgs/{org_id}/models/session/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check Session Backend
+         * @description Ask the CLI again now, instead of the answer of the last minute.
+         */
+        post: operations["check_session_backend_api_v1_orgs__org_id__models_session_check_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/orgs/{org_id}/models/{model_config_id}": {
         parameters: {
             query?: never;
@@ -5783,6 +5821,46 @@ export interface components {
             /** Truncated */
             truncated: boolean;
         };
+        /** SessionBackendIn */
+        SessionBackendIn: {
+            /** Enabled */
+            enabled: boolean;
+        };
+        /**
+         * SessionBackendOut
+         * @description The ``claude_session`` agent backend for this organization (aifp.agents.session).
+         *
+         *     ``offered``: the deployment runs task attempts as Claude Code sessions
+         *     (``AIFP_AGENT_BACKEND=claude_session``). ``enabled``: this organization uses them; otherwise
+         *     its attempts use the provider key. ``state`` is the sign-in of the Claude account on the host:
+         *     ``not_offered`` when the deployment has no sessions. ``account`` and ``organization`` are
+         *     shown to members who may manage providers.
+         */
+        SessionBackendOut: {
+            /** Account */
+            account: string | null;
+            /** Auth */
+            auth: ("login" | "token") | null;
+            /** Detail */
+            detail: string | null;
+            /** Enabled */
+            enabled: boolean;
+            /** Login Expires At */
+            login_expires_at: string | null;
+            /** Model */
+            model: string | null;
+            /** Offered */
+            offered: boolean;
+            /** Organization */
+            organization: string | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "signed_in" | "signed_out" | "unavailable" | "not_offered";
+            /** Subscription */
+            subscription: string | null;
+        };
         /** SessionInfo */
         SessionInfo: {
             /** Created At */
@@ -8165,6 +8243,103 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CredentialOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_session_backend_api_v1_orgs__org_id__models_session_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionBackendOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_session_backend_api_v1_orgs__org_id__models_session_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionBackendIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionBackendOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    check_session_backend_api_v1_orgs__org_id__models_session_check_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionBackendOut"];
                 };
             };
             /** @description Validation Error */

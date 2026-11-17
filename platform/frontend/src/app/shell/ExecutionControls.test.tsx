@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import type { Run } from "@/api/contract";
 import { ExecutionControls } from "@/app/shell/ExecutionControls";
 import { StaticExecutionProvider } from "@/features/execution/ExecutionProvider";
-import { readyPlan } from "@/features/execution/queries";
+import { readyPlan, unfinishedRun } from "@/features/execution/queries";
 import { createExecutionStore, executionActions } from "@/features/execution/store";
 import { stubApi } from "@/test/api-stub";
 import { catalogRoute } from "@/test/catalog";
@@ -51,6 +51,7 @@ function renderControls(
   ops: string[] = OPS,
   projectStatus = "created",
   documents: string[] = [],
+  extra: Parameters<typeof stubApi>[0] = {},
 ) {
   const requests = stubApi({
     ...catalogRoute(ops),
@@ -66,6 +67,7 @@ function renderControls(
     [`POST ${BASE}/execute`]: { status: 202, body: run("r3", 3, "build", "queued") },
     [`POST ${BASE}/plan`]: { status: 202, body: run("r3", 3, "plan", "queued") },
     [`POST ${BASE}/analyze`]: { status: 202, body: run("r3", 3, "analyze", "queued") },
+    ...extra,
   });
   const store = createExecutionStore(PROJECT);
   executionActions.hydrate(store, { run: runs[0] ?? null, tasks: [] });
@@ -97,6 +99,43 @@ describe("start factory", () => {
     expect(
       readyPlan([run("r3", 3, "plan", "failed"), run("r1", 1, "analyze", "completed")]),
     ).toBeNull();
+  });
+
+  it("offers to continue a run that stopped half-way instead of starting over", async () => {
+    const half: Run = {
+      ...run("r-half", 3, "build", "failed"),
+      plan_version: 1,
+      failure_reason: "wall_clock_exceeded",
+      summary: { tasks: { total: 35, by_status: { completed: 10 } } },
+    };
+    const empty = run("r-empty", 4, "build", "cancelled"); // stopped before it had a plan
+    expect(unfinishedRun([empty, half])).toEqual({
+      runId: "r-half",
+      runNo: 3,
+      done: 10,
+      total: 35,
+    });
+    expect(unfinishedRun([run("r5", 5, "build", "completed"), half])).toBeNull();
+    expect(unfinishedRun([empty])).toBeNull();
+
+    const requests = renderControls(
+      [empty, half],
+      [...OPS, "POST /api/v1/projects/{project_id}/runs/{run_id}/resume"],
+      "failed",
+      [],
+      {
+        [`POST ${BASE}/runs/r-half/resume`]: { status: 202, body: { ...half, status: "running" } },
+      },
+    );
+    const button = await screen.findByRole("button", { name: "Continue run #3" });
+    expect(button).toHaveAttribute("title", expect.stringContaining("10 of 35 tasks are done"));
+    expect(screen.getByRole("button", { name: /Start Factory/ })).toBeInTheDocument();
+    fireEvent.click(button);
+    await waitFor(() => {
+      expect(
+        requests.some((r) => r.method === "POST" && r.path.endsWith("/runs/r-half/resume")),
+      ).toBe(true);
+    });
   });
 
   it("can stop after planning", async () => {

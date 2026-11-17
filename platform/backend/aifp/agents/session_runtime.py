@@ -1,0 +1,373 @@
+"""The agent runtime on a Claude Code session (``AIFP_AGENT_BACKEND=claude_session``).
+
+One attempt is one session (:mod:`aifp.agents.session`). The session's model runs the turn loop;
+this runtime keeps everything else the API runtime does (:mod:`aifp.agents.runtime`):
+
+- the same context (L1 playbook … L6 failure digest) as the system prompt and first message;
+- the same tools, each call through the ToolGateway with the attempt's leases and audit;
+- the same stop conditions: a valid ``task.report`` (``changed_files`` must equal the diff; one
+  invalid report is returned to the model, a second is ``output_invalid``), ``human.ask``,
+  ``task.request_change``, the tool-turn limit, two nudges without a report (``no_report``), the
+  loop guards (``repetition``, ``no_progress``, ``stagnation``, ``attempt_timeout``,
+  ``task_timeout``) and cancellation of the run.
+
+What differs, because the session is not a gateway call:
+
+- **No budget reservation, routing or fallback.** The session is billed to the signed-in account,
+  so the attempt costs ``0`` USD here. Tokens are recorded: one ``model_usage`` row per attempt
+  with provider ``claude_session``, when the served model is in the registry.
+- **Not counted** towards ``max_llm_calls_per_run`` or ``max_tokens_per_agent_role``.
+- **The account's usage limit** ends the attempt as ``provider_quota``: the run pauses until
+  someone resumes it after the limit resets (the same path as an API account without credit).
+- **History** is the CLI's: it compacts its own conversation, so there is no ``context_full``
+  checkpoint.
+- A session that cannot start (CLI missing, not signed in) is an infrastructure failure. It never
+  falls back to the API key by itself: that would spend money the operator chose not to spend.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import time
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from decimal import Decimal
+from typing import Any
+
+from aifp.agents.guards import LoopGuard
+from aifp.agents.runtime import (
+    CONTEXT_WINDOW,
+    MAX_OUTPUT_TOKENS,
+    NO_TOOL_NUDGE,
+    AgentRuntime,
+    AttemptContext,
+    AttemptResult,
+    Outcome,
+)
+from aifp.agents.session import (
+    AUTH_HINT,
+    PROVIDER,
+    LimitHit,
+    LiveSession,
+    SessionBackend,
+    SessionError,
+    SessionSpec,
+    Turn,
+    TurnEnd,
+    limit_message,
+    served_model,
+    session_tool_name,
+)
+from aifp.agents.session_gateway import record_usage
+from aifp.agents.store import ExecutionStore
+from aifp.context.builder import build_context
+from aifp.core.logging import get_logger
+from aifp.llm.types import Usage
+from aifp.tools.exec_tools import ExecAccess
+from aifp.tools.gateway import ToolCall, ToolContext
+from aifp.tools.specs import EXEC_TOOLS, TOOLS, llm_tools
+
+log = get_logger(__name__)
+POLL_S = 2.0  # how often cancellation and the wall clock are checked while the model works
+DRAIN_S = 10.0  # how long an interrupted session may take to say it stopped
+ENDED = json.dumps({"ended": True, "note": "The attempt is over. Do not call any more tools."})
+
+
+def tool_note(names: list[str]) -> str:
+    """The playbooks name tools as ``fs.read``; the session serves them under MCP names."""
+    lines = "\n".join(f"- {name} is {session_tool_name(name)}" for name in names)
+    return (
+        "Tool names in this session\n"
+        "The instructions above name tools in dotted form. Call them by these names:\n"
+        f"{lines}\n"
+        "These are your only tools. Finish by calling task.report."
+    )
+
+
+@dataclass
+class _Attempt:
+    result: AttemptResult
+    guard: LoopGuard
+    max_tool_turns: int
+    ended: asyncio.Event = field(default_factory=asyncio.Event)
+    usage: dict[str, Usage] = field(default_factory=dict)  # by message id: the latest wins
+    tool_messages: set[str] = field(default_factory=set)
+    model: str | None = None
+    error: str | None = None  # the last assistant error (authentication_failed, rate_limit, ...)
+    limit: LimitHit | None = None  # the last rejected usage window the CLI reported
+    calls: int = 0
+    turns: int = 0
+    nudges: int = 0
+    report_failures: int = 0
+    started: float = field(default_factory=time.perf_counter)
+
+    def end(self, outcome: Outcome, error_class: str | None = None, msg: str | None = None) -> None:
+        if self.ended.is_set():  # the first stop condition decides
+            return
+        self.result.outcome, self.result.error_class = outcome, error_class
+        self.result.error_message = msg
+        self.ended.set()
+
+    def total(self) -> Usage:
+        parts = list(self.usage.values())
+        return Usage(
+            input_tokens=sum(u.input_tokens for u in parts),
+            output_tokens=sum(u.output_tokens for u in parts),
+            cache_read_input_tokens=sum(u.cache_read_input_tokens for u in parts),
+            cache_write_input_tokens=sum(u.cache_write_input_tokens for u in parts),
+            cache_write_5m_tokens=sum(u.cache_write_5m_tokens for u in parts),
+        )
+
+
+class SessionAgentRuntime(AgentRuntime):
+    def __init__(self, *, backend: SessionBackend, poll_s: float = POLL_S, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.backend = backend
+        self.poll_s = poll_s
+
+    async def _run_attempt(
+        self,
+        ctx: AttemptContext,
+        store: ExecutionStore,
+        cancelled: Callable[[], Awaitable[bool]],
+        sandbox: ExecAccess | None,
+    ) -> AttemptResult:
+        allowed = frozenset(ctx.definition.tools) & frozenset(TOOLS)
+        if sandbox is None:
+            allowed -= EXEC_TOOLS
+        specs = llm_tools(allowed)
+        built = build_context(
+            await self._context_items(ctx),
+            task_type=ctx.task_type,
+            max_input_tokens=CONTEXT_WINDOW,
+            max_tokens=MAX_OUTPUT_TOKENS,
+            tools=specs,
+        )
+        tool_ctx = ToolContext(
+            workspace=self.workspace,
+            worktree=ctx.worktree,
+            org_id=ctx.organization_id,
+            project_id=ctx.project_id,
+            run_no=ctx.run_no,
+            task_id=ctx.task_id,
+            role=ctx.definition.role,
+            allowed_tools=allowed,
+            lease_globs=ctx.owned_paths,
+            write_scope=ctx.definition.write_scope,
+            other_leases=ctx.other_leases,
+            audit=store,
+            sessions=self.sessions,
+            sandbox=sandbox,
+        )
+        prompt = "\n\n".join(b.text or "" for b in built.first_user_message.content)
+        await store.message(
+            "system",
+            {
+                "playbook_role": ctx.definition.role,
+                "prefix_sha256": built.manifest["prefix_sha256"],
+            },
+        )
+        await store.message("user", {"text": prompt})
+        attempt = _Attempt(
+            result=AttemptResult(Outcome.FAILED, manifest=built.manifest),
+            guard=LoopGuard(clock=self.clock, task_left_s=ctx.task_time_left_s),
+            max_tool_turns=ctx.definition.max_tool_turns,
+        )
+        lock = asyncio.Lock()  # the session may send a turn's tool calls at once
+
+        async def call_tool(name: str, tool_input: dict[str, Any]) -> tuple[str, bool]:
+            async with lock:
+                if attempt.ended.is_set():
+                    return ENDED, True
+                attempt.calls += 1
+                call = ToolCall(f"session_{attempt.calls}", name, tool_input)
+                if (stop := attempt.guard.before_tools([call])) is not None:
+                    attempt.end(Outcome.FAILED, stop.error_class, stop.message)
+                    return ENDED, True
+                results = await self.tools.call_many(tool_ctx, [call])
+                attempt.result.tool_calls += 1
+                outcome = await self._control(ctx, [call], results, attempt.result, store)
+                answer = results[0]  # _control may have replaced an invalid report's result
+                if outcome == "invalid_report" or (
+                    outcome is None and answer.name == "task.report" and answer.is_error
+                ):
+                    attempt.report_failures += 1
+                    if attempt.report_failures > 1:
+                        attempt.end(
+                            Outcome.FAILED, "output_invalid", "the report was invalid twice"
+                        )
+                        return ENDED, True
+                elif outcome is not None:
+                    attempt.end(outcome)
+                    return ENDED, False
+                elif (stop := attempt.guard.after_tools([call], results)) is not None:
+                    attempt.end(Outcome.FAILED, stop.error_class, stop.message)
+                    return ENDED, True
+                return answer.as_text(), answer.is_error
+
+        spec = SessionSpec(
+            system="\n\n".join(
+                [*(b.text or "" for b in built.system_blocks), tool_note(sorted(allowed))]
+            ),
+            prompt=prompt,
+            tools=specs,
+            effort=ctx.definition.effort,
+        )
+        try:
+            async with self.backend.open(spec, call_tool) as live:
+                await self._drive(live, attempt, store, cancelled)
+        except SessionError as exc:
+            log.warning("session.failed", task_id=str(ctx.task_id), error=str(exc))
+            attempt.end(Outcome.INFRA, "provider_transient", f"{PROVIDER}: {exc}"[:1000])
+        attempt.end(
+            Outcome.INFRA, "provider_transient", f"{PROVIDER}: the session closed without a result"
+        )
+        await self._record_usage(ctx, attempt)
+        return attempt.result
+
+    async def _drive(
+        self,
+        live: LiveSession,
+        attempt: _Attempt,
+        store: ExecutionStore,
+        cancelled: Callable[[], Awaitable[bool]],
+    ) -> None:
+        """Read the session until a stop condition; then interrupt it and let it say it stopped."""
+        pump = asyncio.create_task(self._consume(live, attempt, store))
+        ended = asyncio.create_task(attempt.ended.wait())
+        try:
+            while not pump.done():
+                await asyncio.wait(
+                    {pump, ended}, timeout=self.poll_s, return_when=asyncio.FIRST_COMPLETED
+                )
+                if pump.done():
+                    break
+                if attempt.ended.is_set():
+                    with contextlib.suppress(Exception):
+                        await asyncio.wait_for(live.interrupt(), DRAIN_S)
+                    await asyncio.wait({pump}, timeout=DRAIN_S)
+                    break
+                if await cancelled():
+                    attempt.end(Outcome.CANCELLED, "cancelled")
+                elif (stop := attempt.guard.before_call()) is not None:
+                    attempt.end(Outcome.FAILED, stop.error_class, stop.message)
+            if pump.done() and not pump.cancelled() and (exc := pump.exception()) is not None:
+                raise exc
+        finally:
+            for task in (pump, ended):
+                task.cancel()
+            await asyncio.gather(pump, ended, return_exceptions=True)
+
+    async def _consume(self, live: LiveSession, attempt: _Attempt, store: ExecutionStore) -> None:
+        async for event in live.events():
+            if isinstance(event, Turn):
+                await self._turn(event, attempt, store)
+            elif isinstance(event, LimitHit):
+                # Only a notice: the attempt stops when a request is refused (_session_error).
+                attempt.limit = event
+                log.info("session.limit_notice", kind=event.kind, resets_at=event.resets_at)
+            elif isinstance(event, TurnEnd):
+                if attempt.ended.is_set():
+                    return
+                if event.is_error or attempt.error is not None:
+                    self._session_error(event, attempt)
+                    return
+                attempt.nudges += 1
+                if attempt.nudges > 2:
+                    attempt.end(Outcome.FAILED, "no_report", "no task.report after two nudges")
+                    return
+                await store.message("user", {"text": NO_TOOL_NUDGE})
+                await live.send(NO_TOOL_NUDGE)
+
+    async def _turn(self, turn: Turn, attempt: _Attempt, store: ExecutionStore) -> None:
+        attempt.model = served_model(turn.model) or attempt.model
+        attempt.error = turn.error or attempt.error
+        key = turn.message_id or f"turn_{len(attempt.usage)}"
+        if turn.usage is not None:
+            attempt.usage[key] = turn.usage
+        blocks: list[dict[str, Any]] = [{"type": "text", "text": t} for t in turn.text]
+        blocks += [
+            {"type": "tool_use", "data": {"id": u.id, "name": u.name, "input": u.input}}
+            for u in turn.tool_uses
+        ]
+        if not blocks:  # thinking only
+            return
+        await store.message(
+            "assistant", blocks, tokens=turn.usage.output_tokens if turn.usage else None
+        )
+        if not turn.tool_uses or key in attempt.tool_messages:
+            return
+        attempt.tool_messages.add(key)
+        await store.event(
+            "agent.step",
+            {
+                "turn": attempt.turns,
+                "model": turn.model,
+                "cost_usd": "0",
+                "stop_reason": "tool_use",
+            },
+        )
+        attempt.turns += 1
+        attempt.result.tool_turns = attempt.turns
+        if attempt.turns > attempt.max_tool_turns:
+            attempt.end(
+                Outcome.FAILED,
+                "turn_limit",
+                f"{attempt.max_tool_turns} tool turns without a report",
+            )
+
+    @staticmethod
+    def _session_error(event: TurnEnd, attempt: _Attempt) -> None:
+        detail = (event.detail or attempt.error or "the session failed")[:800]
+        if attempt.error in {"rate_limit", "billing_error"} or event.api_status == 429:
+            limit = attempt.limit
+            attempt.end(
+                Outcome.PROVIDER_QUOTA,
+                "cancelled",
+                limit_message(limit.kind, limit.resets_at)
+                if limit is not None
+                else f"The Claude account has no usage left: {detail}",
+            )
+        elif attempt.error == "authentication_failed" or event.api_status in {401, 403}:
+            attempt.end(Outcome.INFRA, "provider_transient", f"{PROVIDER}: {AUTH_HINT} ({detail})")
+        else:
+            attempt.end(Outcome.INFRA, "provider_transient", f"{PROVIDER}: {detail}")
+
+    async def _record_usage(self, ctx: AttemptContext, attempt: _Attempt) -> None:
+        """The attempt's tokens as one ledger row at no cost; the route on the execution."""
+        model = attempt.model
+        attempt.result.cost_usd = Decimal(0)
+        attempt.result.effort = ctx.definition.effort
+        attempt.result.route = {
+            "model": model,
+            "tier": None,
+            "effort": ctx.definition.effort,
+            "reason_codes": [PROVIDER],
+            "fallback_chain": [],
+        }
+        if model is None or not attempt.usage:
+            return
+        recorded = await record_usage(
+            self.sessions,
+            organization_id=ctx.organization_id,
+            model=model,
+            usage=attempt.total(),
+            status="success" if attempt.result.outcome is not Outcome.INFRA else "fatal_error",
+            latency_ms=round((time.perf_counter() - attempt.started) * 1000),
+            preferred_tier=ctx.definition.tier,
+            project_id=ctx.project_id,
+            run_id=ctx.run_id,
+            task_id=ctx.task_id,
+            agent_execution_id=ctx.execution_id,
+            metadata={
+                "agent_role": ctx.definition.role,
+                "task_type": ctx.task_type,
+                "model_messages": len(attempt.usage),
+            },
+        )
+        if recorded is None:
+            return
+        attempt.result.model_config_id, attempt.result.tier = recorded
+        attempt.result.route["tier"] = recorded[1]

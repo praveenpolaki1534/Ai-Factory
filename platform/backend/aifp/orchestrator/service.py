@@ -44,6 +44,7 @@ from aifp.orchestrator.states import (
     NON_TERMINAL_RUN,
     REOPENABLE,
     SKIPPABLE,
+    SUSPENDED_RUN,
     TERMINAL_TASK,
     InvalidTransitionError,
     RunStatus,
@@ -54,6 +55,7 @@ from aifp.orchestrator.states import (
 
 R, T = RunStatus, TaskStatus
 ORCHESTRATE_JOB = "run_orchestrate"
+SUSPENDED_AT = "suspended_at"  # run.summary: since when the run has been suspended
 TASK_EXECUTE_JOB = "task_execute"
 PLAN_JOB = "run_plan"
 ANALYZE_JOB = "run_analyze"
@@ -120,6 +122,17 @@ async def set_run_status(
     now = now or _now()
     if new is R.RUNNING and run.started_at is None:
         run.started_at = now
+    # The wall clock (08 §A9) limits the time a run works, not the time it waits for a person,
+    # a budget or a usage limit: the time spent suspended is given back on the way out.
+    if new in SUSPENDED_RUN and old not in {s.value for s in SUSPENDED_RUN}:
+        run.summary = {**(run.summary or {}), SUSPENDED_AT: now.isoformat()}
+    elif old in {s.value for s in SUSPENDED_RUN} and new not in SUSPENDED_RUN:
+        summary = dict(run.summary or {})
+        raw = summary.pop(SUSPENDED_AT, None)
+        since = datetime.fromisoformat(raw) if isinstance(raw, str) else None
+        if since is not None and run.started_at is not None and now > since:
+            run.started_at = run.started_at + (now - since)
+        run.summary = summary
     if new in {R.COMPLETED, R.FAILED, R.CANCELLED}:
         run.completed_at = now
         run.phase = None
@@ -373,8 +386,11 @@ async def request_pause(
     return run
 
 
-async def resume(session: AsyncSession, run: ExecutionRun) -> ExecutionRun:
-    """``paused`` / ``budget_exhausted`` → ``running`` (08 §A11). Resuming a failed run is P3+."""
+async def resume(
+    session: AsyncSession, run: ExecutionRun, *, now: datetime | None = None
+) -> ExecutionRun:
+    """``paused`` / ``budget_exhausted`` → ``running`` (08 §A11). The time it was suspended does
+    not count towards the wall clock. A failed run carries on with :func:`continue_run`."""
     if run.status not in {R.PAUSED.value, R.BUDGET_EXHAUSTED.value}:
         raise conflict(
             f"A {run.status} run cannot be resumed", ProblemCode.INVALID_STATE_TRANSITION
@@ -384,7 +400,106 @@ async def resume(session: AsyncSession, run: ExecutionRun) -> ExecutionRun:
     run.paused_reason = None
     if "paused_limit" in (run.summary or {}):  # which run limit paused it (orchestrator.guards)
         run.summary = {k: v for k, v in run.summary.items() if k != "paused_limit"}
-    await set_run_status(session, run, R.RUNNING)
+    await set_run_status(session, run, R.RUNNING, now=now)
+    await ensure_orchestrator(session, run)
+    return run
+
+
+CONTINUABLE_RUN = frozenset({R.FAILED.value, R.CANCELLED.value})
+CONTINUED_TASKS = frozenset({T.CANCELLED.value, T.FAILED.value, T.BLOCKED.value})
+MAX_ATTEMPTS_CAP = 10
+
+
+async def continue_run(
+    session: AsyncSession, run: ExecutionRun, *, now: datetime | None = None
+) -> ExecutionRun:
+    """Carry on a ``failed`` or ``cancelled`` run that has a plan, instead of starting over.
+
+    A new run branches from ``main`` and plans again, so everything an unfinished run built is
+    left behind on its run branch. Continuing keeps the run: its plan, its run branch with every
+    merged task, and its completed tasks. Tasks that were cancelled, failed or blocked go back to
+    ``pending`` with at least one attempt and 45 minutes left; the next tick makes the ones whose
+    dependencies are done ``ready``. The run's wall clock starts again from now.
+
+    Refused while another run of the project is active (one non-terminal run per project), and
+    for a run without a plan (nothing to continue: start a new run).
+    """
+    if run.status not in CONTINUABLE_RUN:
+        raise conflict(
+            f"A {run.status} run cannot be continued", ProblemCode.INVALID_STATE_TRANSITION
+        )
+    if run.plan_version == 0 or run.kind == "test":
+        raise conflict(
+            "This run has no plan to continue; start a new run",
+            ProblemCode.INVALID_STATE_TRANSITION,
+        )
+    await session.execute(
+        text("SELECT id FROM projects WHERE id = :p FOR UPDATE"), {"p": run.project_id}
+    )
+    active = await session.scalar(
+        select(ExecutionRun.run_no).where(
+            ExecutionRun.project_id == run.project_id,
+            ExecutionRun.status.in_([s.value for s in NON_TERMINAL_RUN]),
+        )
+    )
+    if active is not None:
+        raise conflict(
+            f"Run {active} is still active; stop it before continuing run {run.run_no}",
+            ProblemCode.RUN_ALREADY_ACTIVE,
+        )
+    tasks = list(
+        await session.scalars(
+            select(ExecutionTask).where(ExecutionTask.run_id == run.id).with_for_update()
+        )
+    )
+    reopened = 0
+    for task in tasks:
+        if task.status not in CONTINUED_TASKS:
+            continue
+        if task.attempt_count >= task.max_attempts:
+            task.max_attempts = min(task.attempt_count + 1, MAX_ATTEMPTS_CAP)
+        await tasktime.grant(session, task, tasktime.ATTEMPT_WALL_CLOCK_S)
+        old = task.status
+        task.status = T.PENDING.value
+        task.blocked_reason = None
+        task.wait_reason = None
+        task.retry_at = None
+        task.completed_at = None
+        task.error_fingerprint = None
+        task.current_agent_execution_id = None
+        await emit_task(session, task, old, T.PENDING.value, "run_continued")
+        reopened += 1
+    await session.execute(
+        text(
+            "UPDATE budgets SET max_retry_budget_pct = 100 WHERE scope_type = 'task' "
+            "AND scope_id IN (SELECT id FROM execution_tasks WHERE run_id = :run)"
+        ),
+        {"run": run.id},
+    )
+    old_status = run.status
+    now = now or _now()
+    run.status = R.RUNNING.value  # not a normal transition: only this reopens a finished run
+    run.started_at = now  # the wall clock (08 §A9) counts from the continuation
+    run.completed_at = None
+    run.cancel_requested_at = None
+    run.cancel_reason = None
+    run.failure_reason = None
+    run.error = None
+    run.pause_requested_at = None
+    run.pause_mode = None
+    run.paused_reason = None
+    run.phase = "developing"
+    run.summary = {
+        **{k: v for k, v in (run.summary or {}).items() if k != "paused_limit"},
+        "continued": int((run.summary or {}).get("continued", 0)) + 1,
+    }
+    await emit_run(
+        session,
+        run,
+        "run.status_changed",
+        **{"from": old_status, "to": run.status, "reason": "continued", "reopened": reopened},
+    )
+    await session.flush()
     await ensure_orchestrator(session, run)
     return run
 
@@ -555,6 +670,8 @@ async def retry_task(
             f"Only failed or blocked tasks can be retried (this one is {task.status})",
             ProblemCode.INVALID_STATE_TRANSITION,
         )
+    if task.status == T.BLOCKED.value and (task.blocked_reason or "").startswith("dependency_"):
+        return await _retry_upstream(session, task, tier_hint=tier_hint, note=note)
     if task.attempt_count >= task.max_attempts:
         if task.max_attempts >= 10:
             raise conflict("This task has no attempts left", ProblemCode.INVALID_STATE_TRANSITION)
@@ -580,6 +697,36 @@ async def retry_task(
     await _unblock_dependents(session, task)
     await session.flush()
     await wake(session, task.run_id)
+    return task
+
+
+async def _retry_upstream(
+    session: AsyncSession, task: ExecutionTask, *, tier_hint: str | None, note: str | None
+) -> ExecutionTask:
+    """Retry of a task that only waits on a failed dependency: retry that dependency instead.
+
+    The task itself never ran, so reopening it as ``ready`` would start it before the work it
+    depends on. The task named in its ``blocked_reason`` is retried (following the chain to the
+    task that failed for its own reasons), which sends this one back to ``pending``. When that
+    task is no longer failed or blocked, this one only goes back to ``pending`` for the next tick.
+    """
+    key = (task.blocked_reason or "").partition(":")[2]
+    upstream = await session.scalar(
+        select(ExecutionTask).where(
+            ExecutionTask.run_id == task.run_id, ExecutionTask.task_key == key
+        )
+    )
+    if upstream is not None and TaskStatus(upstream.status) in REOPENABLE:
+        await retry_task(session, upstream, tier_hint=tier_hint, note=note)
+    if task.status == T.BLOCKED.value:  # the upstream moved on without this task
+        old = task.status
+        task.status = T.PENDING.value
+        task.blocked_reason = None
+        task.completed_at = None
+        await emit_task(session, task, old, T.PENDING.value, "upstream_retried")
+        await _unblock_dependents(session, task)
+        await session.flush()
+        await wake(session, task.run_id)
     return task
 
 

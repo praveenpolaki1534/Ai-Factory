@@ -1,4 +1,4 @@
-import { AlertTriangle, Loader2, Pause, Play, Rocket, Square } from "lucide-react";
+import { AlertTriangle, History, Loader2, Pause, Play, Rocket, Square } from "lucide-react";
 import { useState } from "react";
 
 import { WaitingOnBackend } from "@/components/EndpointGate";
@@ -13,6 +13,7 @@ import {
   readyPlan,
   type StartMode,
   type StartOptions,
+  unfinishedRun,
   useCancelRun,
   usePauseRun,
   useResumeRun,
@@ -65,7 +66,8 @@ export function ExecutionControls({ projectId, projectName, myRole, compact = fa
     cancel.mutation.isPending;
 
   if (!active) {
-    return (
+    const unfinished = unfinishedRun(runs);
+    const start_ = (
       <StartButton
         projectName={projectName}
         compact={compact}
@@ -108,6 +110,47 @@ export function ExecutionControls({ projectId, projectName, myRole, compact = fa
           });
         }}
       />
+    );
+    if (!unfinished || resume.available === "missing") return start_;
+    // A run that stopped half-way keeps its plan, code and completed tasks: carrying on is
+    // offered first, because a new run plans and builds everything again.
+    const progress =
+      unfinished.done !== null && unfinished.total !== null
+        ? `${String(unfinished.done)} of ${String(unfinished.total)} tasks are done. `
+        : "";
+    return (
+      <div className="flex items-center gap-1.5" role="group" aria-label="Run controls">
+        <Button
+          size="sm"
+          disabled={busy || !allowed}
+          title={
+            roleReason ??
+            `${progress}Continue run #${String(unfinished.runNo)} with its plan, code and completed tasks. Start Factory would plan and build everything again.`
+          }
+          onClick={() => {
+            resume.mutation.mutate(unfinished.runId, {
+              onSuccess: () => {
+                toast.ok(
+                  `Run #${String(unfinished.runNo)} continues`,
+                  "Completed tasks are kept; the unfinished ones start again.",
+                );
+              },
+              onError: (error) => {
+                toast.error("Could not continue the run", error);
+              },
+            });
+          }}
+          className="bg-accent text-accent-foreground hover:bg-accent/90"
+        >
+          <History aria-hidden="true" className="size-4" />
+          {compact ? (
+            <span className="sr-only">Continue run #{unfinished.runNo}</span>
+          ) : (
+            `Continue run #${String(unfinished.runNo)}`
+          )}
+        </Button>
+        {start_}
+      </div>
     );
   }
 

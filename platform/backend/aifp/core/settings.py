@@ -207,6 +207,17 @@ class Settings(BaseSettings):
     # Self-hosted model endpoints on private addresses (Ollama, vLLM): opt-in, audited (SC-42).
     allow_private_provider_urls: bool = False
 
+    # --- agent backend (aifp.agents.session) ---
+    # Where task attempts get their model turns. api: the LLM gateway with the organization's
+    # provider key, billed per token. claude_session: one Claude Code session per attempt,
+    # billed to the account the `claude` CLI is signed in with on the worker (a Max plan's
+    # included usage). Planning, triage and extraction answer from the session too.
+    agent_backend: Literal["api", "claude_session"] = "api"
+    # The session's model (a CLI alias or model id). Unset: the account's default.
+    claude_session_model: str | None = None
+    # A token from `claude setup-token`, for a worker without an interactive `claude login`.
+    claude_session_token: SecretStr | None = None
+
     # --- email (FR-IAM-02/05, 02 §11: console mailer in dev) ---
     # console: .eml files in mail_outbox_dir (local/ci only); smtp: deliver; disabled: no mail.
     # Unset: console in local/ci, disabled elsewhere (see `effective_mail_backend`).

@@ -294,7 +294,8 @@ async def test_retries_infra_backoff_stagnation_and_manual_retry(
     assert tasks["docs"].status == "running"  # unrelated work continues
 
     async def reopen(s: AsyncSession) -> None:
-        current = await service.get_task(s, ctx.project, tasks["api"].id)
+        # Retrying the task that only waits on the failed one retries the failed one.
+        current = await service.get_task(s, ctx.project, tasks["client"].id)
         await service.retry_task(s, current, note="Use the shared validator.")
 
     await ctx.tx(reopen)
@@ -536,3 +537,90 @@ async def test_runs_and_tasks_api(
     cancel = await user.post(f"{base}/runs/{run.id}/cancel", json={"reason": "demo over"})
     assert cancel.status_code == 202
     assert cancel.json()["cancel_reason"] == "demo over"
+
+
+async def test_a_failed_run_continues_with_its_plan_and_completed_tasks(
+    users: Users, sessions: async_sessionmaker[AsyncSession], db_urls: tuple[str, str]
+) -> None:
+    """A run that ran out of wall clock keeps what it built: continuing reopens its unfinished
+    tasks, leaves the completed ones alone and starts the clock again."""
+    ctx = await setup(users, sessions, "continue@orch.test")
+    run = await ctx.run()
+    await owner_sql(
+        db_urls[1], "UPDATE execution_runs SET wall_clock_limit_s = 60 WHERE id = :r", {"r": run.id}
+    )
+    await ctx.tick(run.id, T0)
+    await ctx.plan(run.id, graph(task("one"), task("two", depends_on=["one"]), task("three")))
+    await ctx.tick(run.id, T0 + timedelta(seconds=1))
+    await ctx.outcome(run.id, "one", DONE, T0 + timedelta(seconds=2))
+    await ctx.outcome(
+        run.id, "three", AttemptOutcome("failed", error_class="tool_error", retryable=False), T0
+    )
+    await ctx.tick(run.id, T0 + timedelta(seconds=61))
+    over = await ctx.tick(run.id, T0 + timedelta(seconds=92))
+    assert over.status == "failed"
+    before = await ctx.statuses(run.id)
+    assert (before["one"], before["two"]) == ("completed", "cancelled")
+    assert before["three"] in {"failed", "cancelled"}
+
+    later = T0 + timedelta(hours=10)
+
+    async def carry_on(s: AsyncSession) -> ExecutionRun:
+        return await service.continue_run(
+            s, await service.get_run(s, ctx.project, run.id, lock=True), now=later
+        )
+
+    continued = await ctx.tx(carry_on)
+    assert (continued.status, continued.failure_reason, continued.completed_at) == (
+        "running", None, None,
+    )  # fmt: skip
+    assert continued.summary["continued"] == 1
+    assert await ctx.statuses(run.id) == {"one": "completed", "two": "pending", "three": "pending"}
+    with pytest.raises(ProblemError) as busy:
+        await ctx.run()  # the continued run is the project's active run again
+    assert busy.value.problem.code == "run_already_active"
+
+    ticked = await ctx.tick(run.id, later + timedelta(seconds=1))
+    assert ticked.status == "running"  # the wall clock counts from the continuation
+    after = await ctx.tasks(run.id)
+    assert (after["one"].status, after["two"].status, after["three"].status) == (
+        "completed", "running", "running",
+    )  # fmt: skip
+    assert after["three"].max_attempts > after["three"].attempt_count - 1
+
+    with pytest.raises(ProblemError) as active:
+        await ctx.tx(carry_on)  # only a finished run can be continued
+    assert active.value.problem.code == "invalid_state_transition"
+
+
+async def test_time_spent_suspended_does_not_count_towards_the_wall_clock(
+    users: Users, sessions: async_sessionmaker[AsyncSession], db_urls: tuple[str, str]
+) -> None:
+    ctx = await setup(users, sessions, "suspended@orch.test")
+    run = await ctx.run()
+    await owner_sql(
+        db_urls[1], "UPDATE execution_runs SET wall_clock_limit_s = 60 WHERE id = :r", {"r": run.id}
+    )
+    await ctx.tick(run.id, T0)
+    await ctx.plan(run.id, graph(task("slow")))
+    await ctx.tick(run.id, T0 + timedelta(seconds=1))
+
+    async def pause(s: AsyncSession) -> None:
+        current = await service.get_run(s, ctx.project, run.id, lock=True)
+        await service.request_pause(s, current, now_mode=True)
+
+    await ctx.tx(pause)
+    paused = await ctx.tick(run.id, T0 + timedelta(seconds=10))
+    assert paused.status == "paused"
+    morning = T0 + timedelta(hours=9)  # paused overnight, far past the limit
+
+    async def resume(s: AsyncSession) -> None:
+        current = await service.get_run(s, ctx.project, run.id, lock=True)
+        await service.resume(s, current, now=morning)
+
+    await ctx.tx(resume)
+    assert (await ctx.tick(run.id, morning + timedelta(seconds=30))).status == "running"
+    await ctx.tick(run.id, morning + timedelta(seconds=55))  # 10 s before + 55 s after > 60 s
+    over = await ctx.tick(run.id, morning + timedelta(seconds=90))
+    assert over.status == "failed"
+    assert (await ctx.get_run(run.id)).failure_reason == "wall_clock_exceeded"

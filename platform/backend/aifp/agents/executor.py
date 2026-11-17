@@ -68,6 +68,8 @@ from aifp.agents.definitions import (
 )
 from aifp.agents.playbooks import PlaybookLoader
 from aifp.agents.runtime import AgentRuntime, AttemptContext, AttemptResult, Outcome
+from aifp.agents.session import ORG_SETTING, SessionBackend
+from aifp.agents.session_runtime import SessionAgentRuntime
 from aifp.agents.store import ExecutionStore
 from aifp.context import memory, writers
 from aifp.context.memory import MemoryKind
@@ -1481,17 +1483,34 @@ async def task_execute(job: Job, ctx: JobContext) -> None:
             msg = "this worker cannot run agents (no LLM gateway or workspace configured)"
             raise PermanentJobError(msg)
         playbooks: PlaybookLoader | None = ctx.services.get("playbooks")
+        parts: dict[str, Any] = {
+            "sessions": ctx.app_sessions,
+            "llm": gateway,
+            "workspace": workspace,
+            "playbooks": playbooks,
+            "sandboxes": ctx.services.get("sandboxes"),
+            "object_store": ctx.services.get("object_store"),
+        }
+        backend: SessionBackend | None = ctx.services.get("session_backend")
+        if backend is not None:
+            # The worker offers sessions; an organization can still choose its API key.
+            async with (
+                ctx.app_sessions() as session,
+                tenant_transaction(session, user_id=None, org_id=job.organization_id),
+            ):
+                chosen = await session.scalar(
+                    text("SELECT settings->>:key FROM organizations WHERE id = :id"),
+                    {"key": ORG_SETTING, "id": job.organization_id},
+                )
+            if chosen == "api":
+                backend = None
         executor = TaskExecutor(
             sessions=ctx.app_sessions,
             system_sessions=ctx.system_sessions,
-            runtime=AgentRuntime(
-                sessions=ctx.app_sessions,
-                llm=gateway,
-                workspace=workspace,
-                playbooks=playbooks,
-                sandboxes=ctx.services.get("sandboxes"),
-                object_store=ctx.services.get("object_store"),
-            ),
+            # AIFP_AGENT_BACKEND=claude_session: the attempt's model turns come from a session.
+            runtime=AgentRuntime(**parts)
+            if backend is None
+            else SessionAgentRuntime(backend=backend, **parts),
             workspace=workspace,
             gates=ctx.services.get("gates"),
         )

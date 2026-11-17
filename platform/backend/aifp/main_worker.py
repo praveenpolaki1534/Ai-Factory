@@ -24,6 +24,9 @@ import signal
 import sys
 import tempfile
 from pathlib import Path
+from typing import Any
+
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from aifp.agents import analysis as agent_analysis
 from aifp.agents import analyst as agent_analyst
@@ -31,6 +34,9 @@ from aifp.agents import executor as agent_executor
 from aifp.agents import planner as agent_planner
 from aifp.agents import triage as agent_triage
 from aifp.agents.playbooks import PlaybookLoader
+from aifp.agents.session import ClaudeCodeBackend
+from aifp.agents.session_gateway import SessionGateway
+from aifp.agents.session_status import check as session_account_check
 from aifp.analytics.rollup import rollup_token_usage
 from aifp.context import classify
 from aifp.context import ingest as document_ingest
@@ -66,6 +72,7 @@ from aifp.orchestrator import approvals as orchestrator_approvals
 from aifp.orchestrator import checkpoints as orchestrator_checkpoints
 from aifp.orchestrator import guards as orchestrator_guards
 from aifp.orchestrator import jobs as orchestrator_jobs
+from aifp.orchestrator import quota_resume
 from aifp.orchestrator.service import WAKEUP_CHANNEL
 from aifp.preview import service as preview_service
 from aifp.requirements import structured as structured_requirements
@@ -175,6 +182,23 @@ USAGE_ROLLUP = MaintenanceTask(
 )
 
 
+def quota_resume_task(settings: Settings) -> MaintenanceTask:
+    """Resume runs a provider usage limit paused once the limit resets, or, on the
+    ``claude_session`` backend, once the CLI is signed in with another account."""
+    account = None
+    if settings.agent_backend == "claude_session":
+        secret = settings.claude_session_token
+        token = secret.get_secret_value() if secret is not None else None
+
+        async def account() -> str | None:
+            return (await session_account_check(token)).account
+
+    async def run(session: AsyncSession) -> int:
+        return await quota_resume.resume_due(session, account=account)
+
+    return MaintenanceTask(name="quota_resume", lock_key=0x41494650_0007, interval_s=60.0, run=run)
+
+
 def build_worker(
     settings: Settings,
     handlers: dict[str, Handler] | None = None,
@@ -225,20 +249,35 @@ def build_worker(
                 f"{settings.preview_scheme}://{public_id}.{settings.preview_domain}"
             ),
         )
+    if settings.agent_backend == "claude_session":
+        # Task attempts run as Claude Code sessions on the signed-in account, not per-token calls.
+        token = settings.claude_session_token
+        services["session_backend"] = ClaudeCodeBackend(
+            model=settings.claude_session_model,
+            oauth_token=token.get_secret_value() if token is not None else None,
+        )
+        log.info("worker.agent_backend", backend="claude_session")
     if keyring is not None:
         services["playbooks"] = PlaybookLoader()
         # One gateway per worker process: adapters are cached per credential version and the
         # circuit breaker sees every call this worker makes (06 §7.3).
-        services["llm_gateway"] = LLMGateway(
-            sessions=app_sessions,
-            providers=CredentialProviders(
+        gateway_args: dict[str, Any] = {
+            "sessions": app_sessions,
+            "providers": CredentialProviders(
                 system_sessions=system_sessions,
                 keyring=keyring,
                 allow_private_urls=settings.allow_private_provider_urls,
             ),
-            breaker=CircuitBreaker(),
-            call_guard=orchestrator_guards.count_call,  # max_llm_calls_per_run (07 §7.7)
-            reserve_guard=orchestrator_guards.check_role_tokens,  # max_tokens_per_agent_role
+            "breaker": CircuitBreaker(),
+            "call_guard": orchestrator_guards.count_call,  # max_llm_calls_per_run (07 §7.7)
+            "reserve_guard": orchestrator_guards.check_role_tokens,  # max_tokens_per_agent_role
+        }
+        session_backend = services.get("session_backend")
+        # With sessions, planning, triage and extraction answer from the session too.
+        services["llm_gateway"] = (
+            SessionGateway(backend=session_backend, **gateway_args)
+            if isinstance(session_backend, ClaudeCodeBackend)
+            else LLMGateway(**gateway_args)
         )
     context = JobContext(
         app_sessions=app_sessions,
@@ -253,7 +292,13 @@ def build_worker(
         handlers=handlers,
         system_sessions=system_sessions,
         context=context,
-        maintenance=(BUDGET_REAPER, USAGE_ROLLUP, APPROVAL_EXPIRY, PREVIEW_EXPIRY),
+        maintenance=(
+            BUDGET_REAPER,
+            USAGE_ROLLUP,
+            APPROVAL_EXPIRY,
+            PREVIEW_EXPIRY,
+            quota_resume_task(settings),
+        ),
         config=WorkerConfig(
             concurrency=settings.worker_concurrency,
             lease_s=settings.job_lease_s,

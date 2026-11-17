@@ -11,6 +11,7 @@ import { api, ApiProblem, call, type Schemas } from "@/api/http";
 import { EmptyState, ProblemAlert, Skeleton, StatusBadge, type Tone } from "@/components/status";
 import { Button } from "@/components/ui/button";
 import { Card, Field, Input, Select } from "@/components/ui/field";
+import { SessionBackendCard } from "@/features/providers/SessionBackendCard";
 import { useSession } from "@/features/session/org-context";
 import { canManage } from "@/features/session/queries";
 
@@ -73,6 +74,7 @@ export function ProvidersPage() {
           You can see connection status. Owners and admins manage providers and keys.
         </p>
       ) : null}
+      {orgId ? <SessionBackendCard orgId={orgId} admin={admin} /> : null}
       {providers.isPending ? (
         <Skeleton className="h-32" />
       ) : providers.isError ? (

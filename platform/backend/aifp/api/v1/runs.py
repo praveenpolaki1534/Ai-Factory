@@ -489,6 +489,10 @@ async def resume_run(project_id: UUID, run_id: UUID, db: DbDep, principal: Princ
     async with tenant_transaction(db, user_id=principal.user_id):
         await _access(db, principal.user_id, project_id, ProjectPermission.CONTROL_RUN)
         run = await service.get_run(db, project_id, run_id, lock=True)
+        if run.status in service.CONTINUABLE_RUN:
+            # A failed or cancelled run with a plan carries on with what it built (its plan,
+            # run branch and completed tasks) instead of a new run that starts over.
+            return await _out(db, await service.continue_run(db, run))
         if run.status == "budget_exhausted":
             await budgets.require_room(
                 db, organization_id=run.organization_id, project_id=project_id, run=run

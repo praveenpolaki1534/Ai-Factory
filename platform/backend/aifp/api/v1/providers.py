@@ -17,13 +17,18 @@ from fastapi import APIRouter, Header, Request, Response, status
 from fastapi.responses import JSONResponse
 from pydantic import AfterValidator, Field, SecretStr, field_validator
 
+from aifp.agents.session import ORG_SETTING, SESSION
+from aifp.agents.session_status import SessionStatus, StatusCache
 from aifp.api.deps import DbDep, MetaDep, PrincipalDep
 from aifp.api.etag import etag_for, require_if_match
 from aifp.api.v1.schemas import Name, Page, RequestModel, ResponseModel, Timestamp
 from aifp.core.db import tenant_transaction
-from aifp.core.errors import ProblemCode, problem
+from aifp.core.errors import ProblemCode, conflict, problem
 from aifp.core.logging import is_sensitive_key
 from aifp.core.ratelimit import TokenBucketLimiter
+from aifp.iam import audit
+from aifp.iam import service as iam
+from aifp.iam.policy import OrgPermission, OrgRole, org_can
 from aifp.jobs import queue
 from aifp.llm import service
 from aifp.llm.models import (
@@ -321,6 +326,118 @@ async def delete_provider(
             db, user_id=principal.user_id, org_id=org_id, provider_id=provider_id, meta=meta
         )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# --- the Claude session backend -------------------------------------------------------------
+
+
+class SessionBackendOut(ResponseModel):
+    """The ``claude_session`` agent backend for this organization (aifp.agents.session).
+
+    ``offered``: the deployment runs task attempts as Claude Code sessions
+    (``AIFP_AGENT_BACKEND=claude_session``). ``enabled``: this organization uses them; otherwise
+    its attempts use the provider key. ``state`` is the sign-in of the Claude account on the host:
+    ``not_offered`` when the deployment has no sessions. ``account`` and ``organization`` are
+    shown to members who may manage providers.
+    """
+
+    offered: bool
+    enabled: bool
+    state: Literal["signed_in", "signed_out", "unavailable", "not_offered"]
+    auth: Literal["login", "token"] | None
+    account: str | None
+    organization: str | None
+    subscription: str | None
+    login_expires_at: Timestamp | None
+    model: str | None
+    detail: str | None
+
+
+class SessionBackendIn(RequestModel):
+    enabled: bool
+
+
+def _session_out(
+    request: Request, settings: dict[str, Any], role: OrgRole, found: SessionStatus | None
+) -> SessionBackendOut:
+    offered = found is not None
+    manages = org_can(role, OrgPermission.MANAGE_PROVIDERS)
+    return SessionBackendOut(
+        offered=offered,
+        enabled=offered and settings.get(ORG_SETTING) != "api",
+        state=found.state if found is not None else "not_offered",
+        auth=found.auth if found else None,
+        account=found.account if found and manages else None,
+        organization=found.organization if found and manages else None,
+        subscription=found.subscription if found else None,
+        login_expires_at=found.login_expires_at if found else None,
+        model=request.app.state.settings.claude_session_model if offered else None,
+        detail=found.detail if found else None,
+    )
+
+
+async def _session_status(request: Request, *, refresh: bool = False) -> SessionStatus | None:
+    cache: StatusCache | None = getattr(request.app.state, "session_status", None)
+    return await cache.get(refresh=refresh) if cache is not None else None
+
+
+@router.get("/session", response_model=SessionBackendOut)
+async def get_session_backend(
+    org_id: UUID, request: Request, db: DbDep, principal: PrincipalDep
+) -> SessionBackendOut:
+    async with tenant_transaction(db, user_id=principal.user_id):
+        org, role = await iam.require_org(db, principal.user_id, org_id, OrgPermission.VIEW)
+        settings = dict(org.settings)
+    return _session_out(request, settings, role, await _session_status(request))
+
+
+@router.post("/session/check", response_model=SessionBackendOut)
+async def check_session_backend(
+    org_id: UUID, request: Request, db: DbDep, principal: PrincipalDep
+) -> SessionBackendOut:
+    """Ask the CLI again now, instead of the answer of the last minute."""
+    async with tenant_transaction(db, user_id=principal.user_id):
+        org, role = await iam.require_org(
+            db, principal.user_id, org_id, OrgPermission.MANAGE_PROVIDERS
+        )
+        settings = dict(org.settings)
+    _test_rate_limit(request, org_id)
+    return _session_out(request, settings, role, await _session_status(request, refresh=True))
+
+
+@router.put("/session", response_model=SessionBackendOut)
+async def set_session_backend(
+    org_id: UUID,
+    body: SessionBackendIn,
+    request: Request,
+    db: DbDep,
+    principal: PrincipalDep,
+    meta: MetaDep,
+) -> SessionBackendOut:
+    found = await _session_status(request)
+    async with tenant_transaction(db, user_id=principal.user_id):
+        org, role = await iam.require_org(
+            db, principal.user_id, org_id, OrgPermission.MANAGE_PROVIDERS
+        )
+        if body.enabled and found is None:
+            raise conflict(
+                "This deployment does not run Claude sessions (AIFP_AGENT_BACKEND is not "
+                "claude_session)"
+            )
+        org.settings = {**org.settings, ORG_SETTING: SESSION if body.enabled else "api"}
+        await db.flush()
+        await audit.record(
+            db,
+            action="org.agent_backend",
+            meta=meta,
+            actor_id=principal.user_id,
+            organization_id=org_id,
+            target_type="organization",
+            target_id=org_id,
+            details={"backend": org.settings[ORG_SETTING]},
+        )
+        settings = dict(org.settings)
+    return _session_out(request, settings, role, found)
 
 
 # --- credentials ----------------------------------------------------------------------------

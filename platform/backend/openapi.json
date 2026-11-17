@@ -10813,6 +10813,138 @@
         "title": "SearchOut",
         "type": "object"
       },
+      "SessionBackendIn": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "title": "SessionBackendIn",
+        "type": "object"
+      },
+      "SessionBackendOut": {
+        "description": "The ``claude_session`` agent backend for this organization (aifp.agents.session).\n\n``offered``: the deployment runs task attempts as Claude Code sessions\n(``AIFP_AGENT_BACKEND=claude_session``). ``enabled``: this organization uses them; otherwise\nits attempts use the provider key. ``state`` is the sign-in of the Claude account on the host:\n``not_offered`` when the deployment has no sessions. ``account`` and ``organization`` are\nshown to members who may manage providers.",
+        "properties": {
+          "account": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Account"
+          },
+          "auth": {
+            "anyOf": [
+              {
+                "enum": [
+                  "login",
+                  "token"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auth"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "login_expires_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Login Expires At"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "offered": {
+            "title": "Offered",
+            "type": "boolean"
+          },
+          "organization": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Organization"
+          },
+          "state": {
+            "enum": [
+              "signed_in",
+              "signed_out",
+              "unavailable",
+              "not_offered"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "subscription": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subscription"
+          }
+        },
+        "required": [
+          "offered",
+          "enabled",
+          "state",
+          "auth",
+          "account",
+          "organization",
+          "subscription",
+          "login_expires_at",
+          "model",
+          "detail"
+        ],
+        "title": "SessionBackendOut",
+        "type": "object"
+      },
       "SessionInfo": {
         "properties": {
           "created_at": {
@@ -15582,6 +15714,144 @@
           }
         },
         "summary": "Create Credential",
+        "tags": [
+          "models"
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/models/session": {
+      "get": {
+        "operationId": "get_session_backend_api_v1_orgs__org_id__models_session_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Org Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionBackendOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Session Backend",
+        "tags": [
+          "models"
+        ]
+      },
+      "put": {
+        "operationId": "set_session_backend_api_v1_orgs__org_id__models_session_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Org Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionBackendIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionBackendOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Set Session Backend",
+        "tags": [
+          "models"
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/models/session/check": {
+      "post": {
+        "description": "Ask the CLI again now, instead of the answer of the last minute.",
+        "operationId": "check_session_backend_api_v1_orgs__org_id__models_session_check_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Org Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionBackendOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Check Session Backend",
         "tags": [
           "models"
         ]
