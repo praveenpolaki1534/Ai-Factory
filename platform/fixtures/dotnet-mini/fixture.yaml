@@ -1,0 +1,28 @@
+# The expected truth tests assert against (11 §5). Static extraction (P5) reads the source only;
+# the baseline run and the Roslyn extractor need the dotnet8 sandbox image (P7), which does not
+# exist yet, so there is no packages.lock.json and no bin/ or obj/.
+name: dotnet-mini
+stack: { language: csharp, framework: aspnetcore, version: "8", db: sqlite }
+expected_detection: { adapters: [aspnetcore], package_manager: nuget }
+expected_commands: { install: ["dotnet", "restore"], test: ["dotnet", "test"] }
+features:
+  - { id: F-products, name: "Product catalogue (admins delete)", evidence: ["Program.cs"] }
+  - { id: F-orders, name: "Orders that take stock", evidence: ["Controllers/OrdersController.cs"] }
+  - { id: F-accounts, name: "Sign up and sign in (ASP.NET Identity)", evidence: ["Program.cs"] }
+endpoints_count: 9
+endpoints:
+  - "GET /health"
+  - "GET /api/products"
+  - "GET /api/products/{id:int}"
+  - "POST /api/products"
+  - "PUT /api/products/{id:int}"
+  - "DELETE /api/products/{id:int}"
+  - "GET /api/Orders"
+  - "GET /api/Orders/{id}"
+  - "POST /api/Orders"
+authenticated: ["POST /api/products", "PUT /api/products/{id:int}", "DELETE /api/products/{id:int}", "GET /api/Orders", "GET /api/Orders/{id}", "POST /api/Orders"]
+# MapIdentityApi<AppUser>() adds the framework's account endpoints (/register, /login, ...).
+framework_endpoints: aspnet_identity_api
+entities: [Product, Order, AppUser]
+password_hash: aspnet_identity_v3
+tests: 4

@@ -2,7 +2,7 @@
 
 Small, deterministic repositories, documents and prompts that tests assert against ([11 §5](../../docs/AI_FACTORY/11_TESTING_STRATEGY.md#5-fixtures-catalogue-platformfixtures)).
 
-Empty in P0. Fixtures arrive with their first consumer: LLM replay recordings in P2, `react-fastapi-todo` and `prompts/` for P3/P4 scenarios, and `laravel-mini`, `express-mini` and the others for P5/P6.
+Fixtures arrive with their first consumer. Present: `laravel-mini` (Laravel 11) and `dotnet-mini` (ASP.NET Core 8), the source applications of the first migrations (P5 analysis, P6 TS-G/TS-H). Their baseline runs and lockfiles arrive with the `php83-composer` and `dotnet8` sandbox images (P7); until then the static analysis tests read them as text.
 
 Rules (11 §5):
 

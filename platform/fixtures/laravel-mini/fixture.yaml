@@ -1,0 +1,30 @@
+# The expected truth tests assert against (11 §5). Static extraction (P5) reads the source only;
+# the baseline run needs the php83-composer sandbox image (P7) and is not part of this fixture yet,
+# so there is no composer.lock and no vendor/ directory.
+name: laravel-mini
+stack: { language: php, framework: laravel, version: "11", db: mysql }
+expected_detection: { adapters: [laravel], package_manager: composer }
+expected_commands: { install: ["composer", "install", "--no-interaction"], test: ["php", "artisan", "test"] }
+features:
+  - { id: F-auth, name: "Login / logout", evidence: ["routes/web.php:7", "app/Http/Controllers/AuthController.php"] }
+  - { id: F-posts, name: "Posts CRUD with author policy", evidence: ["app/Policies/PostPolicy.php"] }
+  - { id: F-comments, name: "Comments on posts", evidence: ["app/Http/Controllers/CommentController.php"] }
+endpoints_count: 9
+endpoints:
+  - "GET /login"
+  - "POST /login"
+  - "POST /logout"
+  - "GET /api/posts"
+  - "GET /api/posts/{post}"
+  - "POST /api/posts"
+  - "PUT /api/posts/{post}"
+  - "DELETE /api/posts/{post}"
+  - "POST /api/posts/{post}/comments"
+authenticated: ["POST /logout", "POST /api/posts", "PUT /api/posts/{post}", "DELETE /api/posts/{post}", "POST /api/posts/{post}/comments"]
+entities: [User, Post, Comment]
+framework_tables: [password_reset_tokens, sessions]
+policies: ["Post.update", "Post.delete"]
+jobs: [SendPostDigest]
+password_hash: bcrypt
+seed: database/seeders/DatabaseSeeder.php
+tests: 8
