@@ -1,0 +1,414 @@
+import {
+  AlertTriangle,
+  Boxes,
+  Clock,
+  Database,
+  KeyRound,
+  Loader2,
+  Route,
+  ScanSearch,
+  ShieldCheck,
+  Users,
+  type LucideIcon,
+} from "lucide-react";
+import { type ReactNode, useState } from "react";
+import { useParams } from "react-router";
+
+import { WaitingOnBackend } from "@/components/EndpointGate";
+import { EmptyState, ProblemAlert, Skeleton } from "@/components/status";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/field";
+import { Tabs } from "@/components/ui/tabs";
+import { tabId, tabPanelId } from "@/components/ui/tab-ids";
+import {
+  ANALYSIS_OPS,
+  type AppModel,
+  type Endpoint,
+  type Entity,
+  type SourceAnalysis,
+  useAnalyseSource,
+  useSourceAnalysis,
+} from "@/features/analysis/queries";
+import { formatDateTime } from "@/lib/format";
+import { cn } from "@/lib/utils";
+
+type View = "use_cases" | "endpoints" | "data" | "gaps";
+
+const STACKS: Record<string, string> = { laravel: "Laravel", aspnetcore: "ASP.NET Core" };
+
+const METHOD_TONE: Record<string, string> = {
+  GET: "bg-sky-500/10 text-sky-700 dark:text-sky-300",
+  POST: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
+  PUT: "bg-amber-500/10 text-amber-700 dark:text-amber-300",
+  PATCH: "bg-amber-500/10 text-amber-700 dark:text-amber-300",
+  DELETE: "bg-rose-500/10 text-rose-700 dark:text-rose-300",
+};
+
+function stackLabel(stack: string): string {
+  const [name, version] = stack.split("@");
+  const label = STACKS[name ?? ""] ?? name ?? stack;
+  return version && version !== "unknown" ? `${label} ${version}` : label;
+}
+
+function Method({ method }: { method: string }) {
+  return (
+    <span
+      className={cn(
+        "inline-flex w-16 shrink-0 justify-center rounded-md px-1.5 py-0.5 font-mono text-xs font-semibold",
+        METHOD_TONE[method] ?? "bg-muted text-muted-foreground",
+      )}
+    >
+      {method}
+    </span>
+  );
+}
+
+function Chip({ children, tone = "muted" }: { children: ReactNode; tone?: "muted" | "accent" }) {
+  return (
+    <span
+      className={cn(
+        "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium",
+        tone === "accent" ? "bg-accent/10 text-accent" : "bg-muted text-muted-foreground",
+      )}
+    >
+      {children}
+    </span>
+  );
+}
+
+function Stat({ icon: Icon, label, value }: { icon: LucideIcon; label: string; value: number }) {
+  return (
+    <div className="flex items-center gap-3 rounded-lg border border-border bg-card p-4 shadow-sm">
+      <span className="grid size-10 place-items-center rounded-full bg-accent/10 text-accent">
+        <Icon aria-hidden="true" className="size-5" />
+      </span>
+      <div>
+        <p className="tabular text-2xl font-semibold leading-none">{value}</p>
+        <p className="mt-1 text-xs text-muted-foreground">{label}</p>
+      </div>
+    </div>
+  );
+}
+
+/** Where a fact came from: the first source reference, the rest in the tooltip. */
+function Source({ refs }: { refs: string[] }) {
+  if (refs.length === 0) return null;
+  return (
+    <span className="truncate font-mono text-xs text-muted-foreground" title={refs.join("\n")}>
+      {refs[0]}
+    </span>
+  );
+}
+
+function UseCases({ model }: { model: AppModel }) {
+  const endpoints = new Map(model.endpoints.map((e) => [e.id, e]));
+  return (
+    <div className="grid gap-4 lg:grid-cols-2">
+      {model.modules.map((module) => (
+        <Card key={module.id} className="space-y-3">
+          <h3 className="flex items-center gap-2 font-semibold">
+            <Boxes aria-hidden="true" className="size-4 text-accent" /> {module.name}
+            <span className="text-xs font-normal text-muted-foreground">
+              {module.use_cases.length} use {module.use_cases.length === 1 ? "case" : "cases"}
+            </span>
+          </h3>
+          <ul className="space-y-2">
+            {module.use_cases.map((useCase) => {
+              const endpoint = endpoints.get(useCase.endpoint);
+              return (
+                <li key={useCase.id} className="rounded-md border border-border p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="font-medium">{useCase.statement}</p>
+                    <Chip tone={useCase.actor === "anyone" ? "muted" : "accent"}>
+                      <Users aria-hidden="true" className="size-3" /> {useCase.actor}
+                    </Chip>
+                  </div>
+                  {endpoint ? (
+                    <p className="mt-1.5 flex items-center gap-2 text-sm">
+                      <Method method={endpoint.method} />
+                      <span className="truncate font-mono text-xs">{endpoint.path}</span>
+                    </p>
+                  ) : null}
+                  {useCase.authorization.length > 0 || useCase.validation ? (
+                    <p className="mt-1.5 flex flex-wrap gap-1.5">
+                      {useCase.authorization.map((policy) => (
+                        <Chip key={policy}>
+                          <ShieldCheck aria-hidden="true" className="size-3" /> {policy}
+                        </Chip>
+                      ))}
+                      {useCase.validation ? <Chip>validates {useCase.validation}</Chip> : null}
+                    </p>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+        </Card>
+      ))}
+    </div>
+  );
+}
+
+function Endpoints({ endpoints }: { endpoints: Endpoint[] }) {
+  return (
+    <Card className="overflow-x-auto p-0">
+      <table className="w-full min-w-[44rem] text-sm">
+        <thead className="border-b border-border text-left text-xs text-muted-foreground">
+          <tr>
+            <th className="px-4 py-2 font-medium">Endpoint</th>
+            <th className="px-4 py-2 font-medium">Access</th>
+            <th className="px-4 py-2 font-medium">Validation</th>
+            <th className="px-4 py-2 font-medium">Source</th>
+          </tr>
+        </thead>
+        <tbody>
+          {endpoints.map((endpoint) => (
+            <tr key={endpoint.id} className="border-b border-border last:border-0">
+              <td className="px-4 py-2">
+                <span className="flex items-center gap-2">
+                  <Method method={endpoint.method} />
+                  <span className="font-mono text-xs">{endpoint.path}</span>
+                </span>
+              </td>
+              <td className="px-4 py-2 text-xs">
+                {endpoint.auth.required ? (
+                  <span className="inline-flex items-center gap-1">
+                    <KeyRound aria-hidden="true" className="size-3" />
+                    {[...(endpoint.roles ?? []), ...endpoint.authorization].join(", ") ||
+                      "Signed in"}
+                  </span>
+                ) : (
+                  <span className="text-muted-foreground">Public</span>
+                )}
+              </td>
+              <td className="px-4 py-2 text-xs">{endpoint.request?.schema_ref ?? "–"}</td>
+              <td className="max-w-56 px-4 py-2">
+                <Source refs={endpoint.provenance.source_refs} />
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </Card>
+  );
+}
+
+function describe(field: Entity["fields"][number]): string {
+  const parts = [field.type];
+  if (field.max_length) parts[0] = `${field.type}(${String(field.max_length)})`;
+  if (field.precision !== undefined)
+    parts[0] = `${field.type}(${String(field.precision)},${String(field.scale ?? 0)})`;
+  if (field.pk) parts.push("key");
+  if (field.unique) parts.push("unique");
+  if (field.nullable) parts.push("optional");
+  if (field.semantic === "password_hash") parts.push("password hash");
+  if (field.semantic === "soft_delete") parts.push("soft delete");
+  const target = field.references?.table ?? field.references?.entity;
+  if (target) parts.push(`→ ${target}`);
+  return parts.join(" · ");
+}
+
+function Data({ model }: { model: AppModel }) {
+  return (
+    <div className="space-y-4">
+      <div className="grid gap-4 lg:grid-cols-2">
+        {model.entities.map((entity) => (
+          <Card key={entity.id} className="space-y-3">
+            <div className="flex items-baseline justify-between gap-2">
+              <h3 className="flex items-center gap-2 font-semibold">
+                <Database aria-hidden="true" className="size-4 text-accent" /> {entity.name}
+              </h3>
+              <span className="font-mono text-xs text-muted-foreground">{entity.table}</span>
+            </div>
+            <ul className="divide-y divide-border text-sm">
+              {entity.fields.map((field) => (
+                <li key={field.name} className="flex justify-between gap-3 py-1.5">
+                  <span className="font-mono text-xs">{field.name}</span>
+                  <span className="text-right text-xs text-muted-foreground">
+                    {describe(field)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+            {entity.relations.length > 0 ? (
+              <p className="flex flex-wrap gap-1.5">
+                {entity.relations.map((relation) => (
+                  <Chip key={relation.name}>
+                    {relation.name}: {relation.kind.replaceAll("_", " ")}
+                  </Chip>
+                ))}
+              </p>
+            ) : null}
+            <Source refs={entity.provenance.source_refs} />
+          </Card>
+        ))}
+      </div>
+      {model.framework_tables.length > 0 ? (
+        <p className="text-sm text-muted-foreground">
+          Framework tables (kept as they are):{" "}
+          {model.framework_tables.map((t) => t.table).join(", ")}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+function Gaps({ model }: { model: AppModel }) {
+  const items = [
+    ...model.known_gaps.map((g) => ({ ref: g.element_ref, reason: g.reason })),
+    ...model.coverage.unmapped.map((u) => ({ ref: u.split(" ")[0] ?? u, reason: u })),
+  ];
+  if (items.length === 0) {
+    return (
+      <EmptyState title="Nothing left unread">
+        Every route, handler, model and table the analysis found maps to an element of the model.
+      </EmptyState>
+    );
+  }
+  return (
+    <Card>
+      <ul className="space-y-2 text-sm">
+        {items.map((item, i) => (
+          <li key={`${item.ref}-${String(i)}`} className="flex items-start gap-2">
+            <AlertTriangle aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-warning" />
+            <span>
+              <span className="font-mono text-xs">{item.ref}</span> — {item.reason}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </Card>
+  );
+}
+
+function Result({ analysis, at }: { analysis: SourceAnalysis; at: string }) {
+  const [view, setView] = useState<View>("use_cases");
+  const model = analysis.app_model;
+  const gaps = model.coverage.gaps + model.coverage.unmapped.length;
+  const auth = model.auth_schemes[0];
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center gap-2 text-sm">
+        <Chip tone="accent">{stackLabel(model.source.stack)}</Chip>
+        <Chip>commit {analysis.commit.slice(0, 7)}</Chip>
+        {auth?.password_hash ? (
+          <Chip>
+            <KeyRound aria-hidden="true" className="size-3" /> passwords:{" "}
+            {String(auth.password_hash.algorithm)}
+          </Chip>
+        ) : null}
+        <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+          <Clock aria-hidden="true" className="size-3" /> {formatDateTime(at)}
+        </span>
+      </div>
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+        <Stat icon={Route} label="Endpoints" value={model.coverage.endpoints} />
+        <Stat icon={Users} label="Use cases" value={model.coverage.use_cases} />
+        <Stat icon={Database} label="Entities" value={model.coverage.entities} />
+        <Stat icon={ShieldCheck} label="Policies" value={model.coverage.policies} />
+        <Stat icon={Clock} label="Background jobs" value={model.coverage.jobs} />
+        <Stat icon={AlertTriangle} label="Gaps to review" value={gaps} />
+      </div>
+      <Tabs
+        idPrefix="analysis"
+        label="Analysis views"
+        value={view}
+        onChange={setView}
+        items={[
+          { id: "use_cases", label: "Use cases" },
+          { id: "endpoints", label: "Endpoints" },
+          { id: "data", label: "Data" },
+          { id: "gaps", label: "Gaps", badge: gaps > 0 ? gaps : undefined },
+        ]}
+      />
+      <div
+        role="tabpanel"
+        id={tabPanelId("analysis", view)}
+        aria-labelledby={tabId("analysis", view)}
+      >
+        {view === "use_cases" ? <UseCases model={model} /> : null}
+        {view === "endpoints" ? <Endpoints endpoints={model.endpoints} /> : null}
+        {view === "data" ? <Data model={model} /> : null}
+        {view === "gaps" ? <Gaps model={model} /> : null}
+      </div>
+    </div>
+  );
+}
+
+/** What an imported application does: its use cases, endpoints, data and rules, read from its
+ * source (P5) as the basis for modernizing or migrating it. */
+export function AnalysisPage() {
+  const { projectId = "" } = useParams();
+  const [waitingFor, setWaitingFor] = useState<string | null>(null);
+  const analysis = useSourceAnalysis(projectId, waitingFor);
+  const start = useAnalyseSource(projectId);
+  const running =
+    start.mutation.isPending || (waitingFor !== null && analysis.newest?.run_id !== waitingFor);
+
+  return (
+    <div className="min-h-0 flex-1 overflow-y-auto px-4 py-6 md:px-8">
+      <div className="mx-auto max-w-6xl space-y-6">
+        <header className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h1 className="flex items-center gap-2 text-2xl font-bold tracking-tight">
+              <ScanSearch aria-hidden="true" className="size-6 text-accent" /> Source Analysis
+            </h1>
+            <p className="text-sm text-muted-foreground">
+              What the imported application does, read from its code: use cases, endpoints, data and
+              rules, each traced to the file and line it came from.
+            </p>
+          </div>
+          {start.served !== "missing" ? (
+            <Button
+              onClick={() => {
+                start.mutation.mutate(undefined, {
+                  onSuccess: (run) => {
+                    setWaitingFor(run.id);
+                  },
+                });
+              }}
+              disabled={running}
+            >
+              {running ? (
+                <Loader2 aria-hidden="true" className="size-4 animate-spin" />
+              ) : (
+                <ScanSearch aria-hidden="true" className="size-4" />
+              )}
+              {running ? "Analysing…" : "Analyse source"}
+            </Button>
+          ) : null}
+        </header>
+
+        {start.mutation.isError ? <ProblemAlert error={start.mutation.error} /> : null}
+
+        {analysis.served === "missing" ? (
+          <WaitingOnBackend
+            operation={ANALYSIS_OPS.list}
+            feature="Source analysis reports"
+            phase="P5"
+          />
+        ) : analysis.list.isPending || (analysis.newest && analysis.detail.isPending) ? (
+          <div className="space-y-3">
+            <Skeleton className="h-8 w-1/3" />
+            <Skeleton className="h-24 w-full" />
+            <Skeleton className="h-64 w-full" />
+          </div>
+        ) : analysis.list.isError ? (
+          <ProblemAlert error={analysis.list.error} onRetry={() => void analysis.list.refetch()} />
+        ) : analysis.detail.isError ? (
+          <ProblemAlert
+            error={analysis.detail.error}
+            onRetry={() => void analysis.detail.refetch()}
+          />
+        ) : analysis.newest && analysis.detail.data ? (
+          <Result analysis={analysis.detail.data} at={analysis.newest.created_at} />
+        ) : (
+          <EmptyState title="No analysis yet">
+            Import the application's source (a ZIP of a Laravel or ASP.NET Core project), then
+            choose Analyse source to see its use cases, endpoints and data.
+          </EmptyState>
+        )}
+      </div>
+    </div>
+  );
+}

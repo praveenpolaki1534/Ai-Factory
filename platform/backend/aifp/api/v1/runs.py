@@ -666,16 +666,28 @@ async def start_analyze(
 ) -> RunOut:
     """Start an ``analyze`` run: the prompt is stored as a document, the selected documents
     (all of them when ``document_ids`` is null) are ingested, their requirements extracted and
-    unified. The outcome is the run's ``summary.analysis``."""
+    unified. With ``include_repository`` the imported source is read into the AppModel too
+    (stored as the run's ``source_analysis`` report); documents are then optional. The outcome
+    is the run's ``summary.analysis``."""
     async with tenant_transaction(db, user_id=principal.user_id):
         access = await load_access(db, user_id=principal.user_id, project_id=project_id)
         require(access, ProjectPermission.START_RUN)
-        if body.include_repository:
-            raise field_error(
-                "include_repository", "Repository analysis is not available yet", "unsupported"
-            )
         params = _params(body.prompt, body.document_ids)
-        if "prompt" not in params:
+        if body.include_repository:
+            # P5: the imported source is read into the AppModel (aifp.analysis).
+            imported = await db.scalar(
+                text(
+                    "SELECT count(*) FROM project_sources WHERE project_id = :p "
+                    "AND status = 'imported'"
+                ),
+                {"p": project_id},
+            )
+            if not imported:
+                raise field_error(
+                    "include_repository", "Import the project's source first", "missing_input"
+                )
+            params["include_repository"] = True
+        if "prompt" not in params and not body.include_repository:
             usable = await db.scalar(
                 text(
                     "SELECT count(*) FROM project_documents WHERE project_id = :p "

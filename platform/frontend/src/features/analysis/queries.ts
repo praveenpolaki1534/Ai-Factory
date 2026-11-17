@@ -1,0 +1,163 @@
+/** The source analysis of an imported application (P5): the newest `source_analysis` report
+ * (13 §2.24) and starting a new one (`POST …/analyze` with `include_repository`). */
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+
+import type { Operation } from "@/api/capabilities";
+import { api, call, type Schemas } from "@/api/http";
+import { newIdempotencyKey, projectPath, request } from "@/api/request";
+import type { Run } from "@/api/contract";
+import { useRefreshOn } from "@/features/execution/revisions";
+import { canRequest, useServed } from "@/features/files/served";
+
+export type Report = Schemas["ReportOut"];
+
+export const ANALYSIS_OPS = {
+  list: "GET /api/v1/projects/{project_id}/reports",
+  detail: "GET /api/v1/projects/{project_id}/reports/{report_id}",
+  analyze: "POST /api/v1/projects/{project_id}/analyze",
+} as const satisfies Record<string, Operation>;
+
+/** The parts of the AppModel (15 §6) the page shows. */
+export interface Provenance {
+  source_refs: string[];
+  extractor: string;
+  confidence: number;
+}
+
+export interface Endpoint {
+  id: string;
+  method: string;
+  path: string;
+  handler: string | null;
+  auth: { scheme: string | null; required: boolean };
+  authorization: string[];
+  roles?: string[];
+  request?: { content_type: string; schema_ref: string };
+  side_effects: string[];
+  module?: string;
+  provenance: Provenance;
+}
+
+export interface Field {
+  name: string;
+  type: string;
+  nullable: boolean;
+  pk?: boolean;
+  unique?: boolean;
+  max_length?: number;
+  precision?: number;
+  scale?: number;
+  semantic?: string;
+  references?: { table?: string; entity?: string; column: string; on_delete?: string };
+}
+
+export interface Entity {
+  id: string;
+  name: string;
+  table: string;
+  fields: Field[];
+  relations: { name: string; kind: string; target: string | null; fk: string | null }[];
+  constraints: { kind: string; fields: string[] }[];
+  provenance: Provenance;
+}
+
+export interface UseCase {
+  id: string;
+  statement: string;
+  endpoint: string;
+  actor: string;
+  authorization: string[];
+  validation: string | null;
+}
+
+export interface AppModel {
+  source: { stack: string; commit: string | null };
+  modules: { id: string; name: string; element_ids: string[]; use_cases: UseCase[] }[];
+  entities: Entity[];
+  endpoints: Endpoint[];
+  schemas: { id: string; name: string; json_schema: Record<string, unknown> }[];
+  auth_schemes: { id: string; kind: string; password_hash?: Record<string, unknown> }[];
+  policies: { id: string; action: string; rule: string; subject: string | null }[];
+  roles: { id: string; name: string }[];
+  jobs: { id: string; name: string; trigger: string; cron?: string | null }[];
+  framework_tables: { id: string; table: string }[];
+  known_gaps: { element_ref: string; reason: string }[];
+  coverage: {
+    endpoints: number;
+    entities: number;
+    schemas: number;
+    policies: number;
+    jobs: number;
+    use_cases: number;
+    gaps: number;
+    unmapped: string[];
+  };
+}
+
+export interface SourceAnalysis {
+  stack: string;
+  commit: string;
+  detected: { stack: string; language: string; version: string | null }[];
+  app_model: AppModel;
+}
+
+function key(projectId: string) {
+  return ["project", projectId, "source-analysis"] as const;
+}
+
+/** The newest source analysis report with its content; `null` when there is none yet.
+ * `waitingFor` (a run id) polls until that run's report arrives. */
+export function useSourceAnalysis(projectId: string, waitingFor: string | null) {
+  const served = useServed(ANALYSIS_OPS.list);
+  useRefreshOn("requirements", key(projectId)); // run.analysis_ready
+  const list = useQuery({
+    queryKey: [...key(projectId), "list"],
+    queryFn: async ({ signal }) =>
+      (
+        await call(
+          api.GET("/api/v1/projects/{project_id}/reports", {
+            params: {
+              path: { project_id: projectId },
+              query: { type: "source_analysis", limit: 1 },
+            },
+            signal,
+          }),
+        )
+      ).items,
+    enabled: canRequest(served) && projectId !== "",
+    refetchInterval: (query) =>
+      waitingFor !== null && query.state.data?.[0]?.run_id !== waitingFor ? 4000 : false,
+  });
+  const newest = list.data?.[0] ?? null;
+  const detail = useQuery({
+    queryKey: [...key(projectId), "detail", newest?.id],
+    queryFn: async ({ signal }) =>
+      (
+        await call(
+          api.GET("/api/v1/projects/{project_id}/reports/{report_id}", {
+            params: { path: { project_id: projectId, report_id: newest?.id ?? "" } },
+            signal,
+          }),
+        )
+      ).content as SourceAnalysis,
+    enabled: newest !== null,
+    staleTime: Infinity, // a report never changes
+  });
+  return { served, list, newest, detail };
+}
+
+export function useAnalyseSource(projectId: string) {
+  const client = useQueryClient();
+  const served = useServed(ANALYSIS_OPS.analyze);
+  return {
+    served,
+    mutation: useMutation({
+      mutationFn: () =>
+        request<Run>("POST", projectPath(projectId, "/analyze"), {
+          idempotencyKey: newIdempotencyKey(),
+          body: { include_repository: true },
+        }),
+      onSettled: () => client.invalidateQueries({ queryKey: ["project", projectId] }),
+    }),
+  };
+}

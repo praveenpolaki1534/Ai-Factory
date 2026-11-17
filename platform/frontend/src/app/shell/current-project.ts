@@ -7,6 +7,7 @@ export const PROJECT_VIEWS = [
   "office",
   "agents",
   "files",
+  "analysis",
   "architecture",
   "requirements",
   "tasks",

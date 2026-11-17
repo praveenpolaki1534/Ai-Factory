@@ -1,0 +1,180 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import { createMemoryRouter, RouterProvider } from "react-router";
+import { describe, expect, it } from "vitest";
+
+import { AnalysisPage } from "@/features/analysis/AnalysisPage";
+import { stubApi } from "@/test/api-stub";
+import { catalogRoute } from "@/test/catalog";
+
+const PROJECT = "01a1a7f7-1111-7000-8000-000000000001";
+const BASE = `/api/v1/projects/${PROJECT}`;
+const OPS = [
+  "GET /api/v1/projects/{project_id}/reports",
+  "GET /api/v1/projects/{project_id}/reports/{report_id}",
+  "POST /api/v1/projects/{project_id}/analyze",
+];
+const RUN = "01a1a7f7-2222-7000-8000-000000000002";
+const REPORT = {
+  id: "ta_01a1a7f7-3333-7000-8000-000000000003",
+  type: "source_analysis",
+  name: "source-analysis.json",
+  run_id: RUN,
+  media_type: "application/json",
+  size_bytes: 1234,
+  metadata: { stack: "laravel" },
+  created_at: "2026-11-17T10:00:00.000Z",
+};
+const provenance = (ref: string) => ({ source_refs: [ref], extractor: "static", confidence: 0.9 });
+const STORE = {
+  id: "EP-post-store",
+  method: "POST",
+  path: "/api/posts",
+  handler: "App\\Http\\Controllers\\PostController@store",
+  auth: { scheme: "AUTH-sanctum", required: true },
+  authorization: [],
+  request: { content_type: "application/json", schema_ref: "SCH-store-post-request" },
+  side_effects: [],
+  provenance: provenance("routes/api.php:14"),
+};
+const INDEX = {
+  ...STORE,
+  id: "EP-post-index",
+  method: "GET",
+  auth: { scheme: null, required: false },
+  request: undefined,
+  provenance: provenance("routes/api.php:10"),
+};
+const CONTENT = {
+  stack: "laravel",
+  commit: "0123456789abcdef0123456789abcdef01234567",
+  detected: [{ stack: "laravel", language: "php", version: "11" }],
+  app_model: {
+    source: { stack: "laravel@11", commit: "0123456789abcdef" },
+    modules: [
+      {
+        id: "MOD-post",
+        name: "Post",
+        element_ids: ["EP-post-index", "EP-post-store"],
+        use_cases: [
+          {
+            id: "UC-post-index",
+            statement: "List posts",
+            endpoint: "EP-post-index",
+            actor: "anyone",
+            authorization: [],
+            validation: null,
+          },
+          {
+            id: "UC-post-store",
+            statement: "Create a post",
+            endpoint: "EP-post-store",
+            actor: "signed-in user",
+            authorization: [],
+            validation: "SCH-store-post-request",
+          },
+        ],
+      },
+    ],
+    entities: [
+      {
+        id: "ENT-post",
+        name: "Post",
+        table: "posts",
+        fields: [
+          { name: "id", type: "integer", nullable: false, pk: true },
+          { name: "slug", type: "string", nullable: false, unique: true, max_length: 255 },
+        ],
+        relations: [{ name: "author", kind: "many_to_one", target: "ENT-user", fk: "user_id" }],
+        constraints: [],
+        provenance: provenance("app/Models/Post.php:11-31"),
+      },
+    ],
+    endpoints: [INDEX, STORE],
+    schemas: [],
+    auth_schemes: [
+      { id: "AUTH-sanctum", kind: "token_and_session", password_hash: { algorithm: "bcrypt" } },
+    ],
+    policies: [],
+    roles: [],
+    jobs: [],
+    framework_tables: [{ id: "TBL-session", table: "sessions" }],
+    known_gaps: [],
+    coverage: {
+      endpoints: 2,
+      entities: 1,
+      schemas: 1,
+      policies: 0,
+      jobs: 0,
+      use_cases: 2,
+      gaps: 0,
+      unmapped: [],
+    },
+  },
+};
+
+function renderPage() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const router = createMemoryRouter(
+    [{ path: "/projects/:projectId/analysis", element: <AnalysisPage /> }],
+    { initialEntries: [`/projects/${PROJECT}/analysis`] },
+  );
+  render(
+    <QueryClientProvider client={client}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+}
+
+describe("source analysis", () => {
+  it("shows what the imported application does, by use case, endpoint and data", async () => {
+    stubApi({
+      ...catalogRoute(OPS),
+      [`GET ${BASE}/reports`]: { status: 200, body: { items: [REPORT] } },
+      [`GET ${BASE}/reports/${REPORT.id}`]: { status: 200, body: { ...REPORT, content: CONTENT } },
+    });
+    renderPage();
+    expect(await screen.findByText("Laravel 11")).toBeInTheDocument();
+    expect(screen.getByText("commit 0123456")).toBeInTheDocument();
+    expect(screen.getByText("Create a post")).toBeInTheDocument();
+    const create = screen.getByText("Create a post").closest("li") as HTMLElement;
+    expect(within(create).getByText("signed-in user")).toBeInTheDocument();
+    expect(within(create).getByText("validates SCH-store-post-request")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Endpoints" }));
+    const row = screen.getAllByText("/api/posts")[1].closest("tr") as HTMLElement;
+    expect(within(row).getByText("Signed in")).toBeInTheDocument();
+    expect(within(row).getByText("routes/api.php:14")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Data" }));
+    expect(screen.getByText("string(255) · unique")).toBeInTheDocument();
+    expect(screen.getByText("author: many to one")).toBeInTheDocument();
+    expect(screen.getByText(/Framework tables .*sessions/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Gaps" }));
+    expect(screen.getByText("Nothing left unread")).toBeInTheDocument();
+  });
+
+  it("starts an analysis and shows it when its run has written the report", async () => {
+    let started = false;
+    const requests = stubApi({
+      ...catalogRoute(OPS),
+      [`GET ${BASE}/reports`]: () => ({
+        status: 200,
+        body: { items: started ? [REPORT] : [] },
+      }),
+      [`POST ${BASE}/analyze`]: () => {
+        started = true;
+        return { status: 202, body: { id: RUN, kind: "analyze", status: "queued" } };
+      },
+      [`GET ${BASE}/reports/${REPORT.id}`]: { status: 200, body: { ...REPORT, content: CONTENT } },
+    });
+    renderPage();
+    expect(await screen.findByText("No analysis yet")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Analyse source/ }));
+    expect(await screen.findByText("Laravel 11", {}, { timeout: 6000 })).toBeInTheDocument();
+    const post = requests.find((r) => r.method === "POST");
+    expect(JSON.parse(post?.body ?? "{}")).toEqual({ include_repository: true });
+    expect(post?.headers.get("Idempotency-Key")).toBeTruthy();
+  }, 10_000);
+});

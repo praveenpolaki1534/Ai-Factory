@@ -19,6 +19,7 @@ import {
   Settings,
   SquareTerminal,
   X,
+  ScanSearch,
 } from "lucide-react";
 import { NavLink } from "react-router";
 
@@ -38,6 +39,7 @@ const PROJECT_ITEMS: { view: ProjectView; label: string; icon: LucideIcon }[] = 
   { view: "office", label: "Virtual Office", icon: Building2 },
   { view: "agents", label: "Agent Workforce", icon: Bot },
   { view: "files", label: "Project Files", icon: FileCode },
+  { view: "analysis", label: "Source Analysis", icon: ScanSearch },
   { view: "architecture", label: "Architecture", icon: Network },
   { view: "requirements", label: "Requirements", icon: ClipboardList },
   { view: "tasks", label: "Task Manager", icon: ListChecks },

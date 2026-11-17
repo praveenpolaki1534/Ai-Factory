@@ -35,6 +35,7 @@ from aifp.api.v1 import (
     providers,
     quality,
     registry,
+    reports,
     requirements,
     run_views,
     runs,
@@ -200,6 +201,7 @@ def create_app(
     v1.include_router(versions.router)
     v1.include_router(logs.router)
     v1.include_router(sources.router)
+    v1.include_router(reports.router)
     v1.include_router(preview.router)
     if app.state.terminal_backend is not None:
         v1.include_router(terminal.router)

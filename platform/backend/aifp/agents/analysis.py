@@ -10,6 +10,9 @@ order:
 3. extract requirements: deterministically from OpenAPI and SQL chunks, and with the
    requirements analyst (a model) from prose;
 4. unify them: duplicates merged, conflicts grouped and resolved by precedence (14 §6.1);
+4a. with ``include_repository`` (Mode B/C, P5): read the project's current commit into the
+   AppModel (:mod:`aifp.analysis`), stored as the run's ``source_analysis`` artifact, with its
+   summary in ``summary.analysis.repository``. Documents are then optional;
 5. record the outcome in ``run.summary["analysis"]`` and wake the orchestrator, which completes
    or fails the run.
 
@@ -20,7 +23,11 @@ no usable document, or every model extraction failed and no requirement exists.
 
 from __future__ import annotations
 
+import hashlib
+import json
+import tempfile
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 from uuid import UUID
 
@@ -28,10 +35,12 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from aifp.agents import analyst
+from aifp.analysis import repository
 from aifp.context import ingest as ingestion
 from aifp.core.db import tenant_transaction
+from aifp.core.ids import uuid7
 from aifp.core.logging import get_logger
-from aifp.core.objectstore import ObjectStore
+from aifp.core.objectstore import ObjectStore, project_key
 from aifp.documents import service as documents
 from aifp.jobs.queue import Job
 from aifp.jobs.worker import Handler, JobContext, PermanentJobError
@@ -41,16 +50,19 @@ from aifp.orchestrator.models import ExecutionRun
 from aifp.orchestrator.service import ANALYZE_JOB
 from aifp.orchestrator.states import TERMINAL_RUN
 from aifp.requirements import structured, unify
+from aifp.workspace.service import WorkspaceError, WorkspaceService
 
 log = get_logger(__name__)
 
 MAX_DOCUMENTS = 200
+INLINE_MAX = 65_536  # task_artifacts.inline_content; larger analyses go to the object store
 
 
 async def _prepare(
     sessions: async_sessionmaker[AsyncSession], store: ObjectStore, org: UUID, run_id: UUID
-) -> tuple[UUID, UUID | None, list[UUID]] | None:
-    """Store the prompt and select the documents: (project, prompt document, documents)."""
+) -> tuple[UUID, UUID | None, list[UUID], bool] | None:
+    """Store the prompt and select the documents: (project, prompt document, documents, whether
+    the repository is analysed too)."""
     async with sessions() as session, tenant_transaction(session, user_id=None, org_id=org):
         run = await session.scalar(
             select(ExecutionRun).where(ExecutionRun.id == run_id).with_for_update()
@@ -90,7 +102,12 @@ async def _prepare(
                 "n": MAX_DOCUMENTS,
             },
         )
-        return run.project_id, prompt_document, [r[0] for r in rows]
+        return (
+            run.project_id,
+            prompt_document,
+            [r[0] for r in rows],
+            bool(params.get("include_repository")),
+        )
 
 
 async def _totals(session: AsyncSession, project_id: UUID) -> dict[str, int]:
@@ -109,18 +126,121 @@ async def _totals(session: AsyncSession, project_id: UUID) -> dict[str, int]:
     return {"requirements": int(row[0]), "open_conflicts": int(row[1]), "ambiguities": int(row[2])}
 
 
+async def _repository(
+    sessions: async_sessionmaker[AsyncSession],
+    store: ObjectStore,
+    workspace: WorkspaceService | None,
+    org: UUID,
+    run_id: UUID,
+    project_id: UUID,
+) -> dict[str, Any]:
+    """The source analysis of the project's current commit (P5, 15 §5.1-5.2)."""
+    async with sessions() as session, tenant_transaction(session, user_id=None, org_id=org):
+        commit = await session.scalar(
+            text(
+                "SELECT v.commit_sha FROM projects p JOIN project_versions v "
+                "ON v.id = p.current_version_id WHERE p.id = :p"
+            ),
+            {"p": project_id},
+        )
+        stored = (
+            await session.execute(
+                text(
+                    "SELECT id, metadata FROM task_artifacts WHERE run_id = :r "
+                    "AND type = 'source_analysis' ORDER BY created_at DESC LIMIT 1"
+                ),
+                {"r": run_id},
+            )
+        ).one_or_none()
+    if stored is not None:  # a retried job: the analysis is already stored
+        return {"status": "completed", "artifact_id": str(stored[0]), **(stored[1] or {})}
+    if workspace is None:
+        return {"status": "failed", "problem": "This worker has no workspace to read from."}
+    if not commit:
+        return {"status": "failed", "problem": "The project has no imported source to analyse."}
+    commit = str(commit).strip()
+    try:
+        result = await repository.analyse_commit(workspace, org, project_id, commit)
+    except WorkspaceError as exc:
+        log.warning("analysis.repository_unreadable", run_id=str(run_id), error=str(exc))
+        return {"status": "failed", "commit": commit, "problem": "The source could not be read."}
+    detected = [
+        {k: d.get(k) for k in ("stack", "language", "version", "package_manager", "evidence")}
+        for d in result["detected"]
+    ]
+    model = result["app_model"]
+    if model is None:
+        return {
+            "status": "unsupported",
+            "commit": commit,
+            "files": result["files"],
+            "detected": detected,
+            "problem": "No stack the analysis reads was found (Laravel, ASP.NET Core).",
+        }
+    summary = {
+        "stack": result["stack"],
+        "source_stack": model["source"]["stack"],
+        "commit": commit,
+        "files": result["files"],
+        "detected": detected,
+        "coverage": model["coverage"],
+        "modules": [m["name"] for m in model["modules"]][:50],
+    }
+    model["source"]["commit"] = commit
+    body = json.dumps(
+        {"detected": detected, "stack": result["stack"], "commit": commit, "app_model": model},
+        separators=(",", ":"),
+    )
+    data = body.encode("utf-8")
+    artifact_id = uuid7()
+    object_key = None
+    if len(body) > INLINE_MAX:
+        object_key = project_key(org, project_id, "analysis", f"{artifact_id}.json")
+        with tempfile.TemporaryDirectory(prefix="aifp-analysis-out-") as tmp:
+            path = Path(tmp) / "analysis.json"
+            path.write_bytes(data)
+            await store.put_file(object_key, path, content_type="application/json")
+    async with sessions() as session, tenant_transaction(session, user_id=None, org_id=org):
+        await session.execute(
+            text(
+                "INSERT INTO task_artifacts (id, organization_id, project_id, run_id, type, name, "
+                "media_type, inline_content, object_key, size_bytes, sha256, metadata) VALUES "
+                "(:id, :org, :p, :run, 'source_analysis', 'source-analysis.json', "
+                "'application/json', :inline, :key, :size, :sha, CAST(:meta AS jsonb))"
+            ),
+            {
+                "id": artifact_id,
+                "org": org,
+                "p": project_id,
+                "run": run_id,
+                "inline": None if object_key else body,
+                "key": object_key,
+                "size": len(data),
+                "sha": hashlib.sha256(data).digest(),
+                "meta": json.dumps(summary),
+            },
+        )
+    return {"status": "completed", "artifact_id": str(artifact_id), **summary}
+
+
 async def analyze(
     sessions: async_sessionmaker[AsyncSession],
     store: ObjectStore,
     gateway: LLMGateway,
     org: UUID,
     run_id: UUID,
+    workspace: WorkspaceService | None = None,
 ) -> dict[str, Any] | None:
     """Run the analysis for one run; returns what was recorded, or None when there is no work."""
     prepared = await _prepare(sessions, store, org, run_id)
     if prepared is None:
         return None
-    project_id, prompt_document, selected = prepared
+    project_id, prompt_document, selected, include_repository = prepared
+    source = (
+        await _repository(sessions, store, workspace, org, run_id, project_id)
+        if include_repository
+        else None
+    )
     created = linked = 0
     analysed: list[str] = []
     failures: list[dict[str, str]] = []
@@ -150,9 +270,12 @@ async def analyze(
     async with sessions() as session, tenant_transaction(session, user_id=None, org_id=org):
         totals = await _totals(session, project_id)
         problems: list[str] = []
-        if not selected:
+        source_ok = source is not None and source["status"] == "completed"
+        if source is not None and not source_ok and not analysed:
+            problems.append(str(source.get("problem") or "The source could not be analysed."))
+        elif not selected and source is None:
             problems.append("There is no document to analyse.")
-        elif not analysed and totals["requirements"] == 0:
+        elif selected and not analysed and totals["requirements"] == 0 and not source_ok:
             reasons = sorted({f["error"] for f in failures}) or ["no readable text"]
             problems.append(f"No document could be analysed: {', '.join(reasons)}.")
         outcome: dict[str, Any] = {
@@ -168,6 +291,8 @@ async def analyze(
             "problems": problems,
             "at": datetime.now(UTC).isoformat(),
         }
+        if source is not None:
+            outcome["repository"] = source
         run = await session.scalar(
             select(ExecutionRun).where(ExecutionRun.id == run_id).with_for_update()
         )
@@ -182,6 +307,8 @@ async def analyze(
             requirements=totals["requirements"],
             open_conflicts=totals["open_conflicts"],
             ambiguities=totals["ambiguities"],
+            repository=(source or {}).get("status"),
+            stack=(source or {}).get("stack"),
         )
         await runs.ensure_orchestrator(session, run)
     log.info("analysis.done", run_id=str(run_id), **{k: outcome[k] for k in ("status", "created")})
@@ -202,7 +329,8 @@ async def run_analyze(job: Job, ctx: JobContext) -> None:
     if store is None or gateway is None:
         msg = "this worker has no object store or no LLM gateway"
         raise PermanentJobError(msg)
-    await analyze(ctx.app_sessions, store, gateway, job.organization_id, run_id)
+    workspace: WorkspaceService | None = ctx.services.get("workspace")
+    await analyze(ctx.app_sessions, store, gateway, job.organization_id, run_id, workspace)
 
 
 HANDLERS: dict[str, Handler] = {ANALYZE_JOB: run_analyze}

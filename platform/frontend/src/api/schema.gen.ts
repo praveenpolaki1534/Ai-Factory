@@ -930,7 +930,9 @@ export interface paths {
          * Start Analyze
          * @description Start an ``analyze`` run: the prompt is stored as a document, the selected documents
          *     (all of them when ``document_ids`` is null) are ingested, their requirements extracted and
-         *     unified. The outcome is the run's ``summary.analysis``.
+         *     unified. With ``include_repository`` the imported source is read into the AppModel too
+         *     (stored as the run's ``source_analysis`` report); documents are then optional. The outcome
+         *     is the run's ``summary.analysis``.
          */
         post: operations["start_analyze_api_v1_projects__project_id__analyze_post"];
         delete?: never;
@@ -1719,6 +1721,40 @@ export interface paths {
         put?: never;
         /** Answer Question */
         post: operations["answer_question_api_v1_projects__project_id__questions__question_id__answer_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/reports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Reports */
+        get: operations["list_reports_api_v1_projects__project_id__reports_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/reports/{report_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Report */
+        get: operations["get_report_api_v1_projects__project_id__reports__report_id__get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -5407,6 +5443,67 @@ export interface components {
         ReleaseIn: {
             /** Note */
             note: string;
+        };
+        /** ReportDetailOut */
+        ReportDetailOut: {
+            /** Content */
+            content: unknown;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Id */
+            id: string;
+            /** Media Type */
+            media_type: string;
+            /** Metadata */
+            metadata: {
+                [key: string]: unknown;
+            };
+            /** Name */
+            name: string;
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+            /** Size Bytes */
+            size_bytes: number;
+            /** Type */
+            type: string;
+        };
+        /** ReportListOut */
+        ReportListOut: {
+            /** Items */
+            items: components["schemas"]["ReportOut"][];
+        };
+        /** ReportOut */
+        ReportOut: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Id */
+            id: string;
+            /** Media Type */
+            media_type: string;
+            /** Metadata */
+            metadata: {
+                [key: string]: unknown;
+            };
+            /** Name */
+            name: string;
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+            /** Size Bytes */
+            size_bytes: number;
+            /** Type */
+            type: string;
         };
         /** ReprocessOut */
         ReprocessOut: {
@@ -10775,6 +10872,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["QuestionOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_reports_api_v1_projects__project_id__reports_get: {
+        parameters: {
+            query?: {
+                type?: ("source_analysis" | "architecture_report" | "dependency_inventory" | "api_inventory" | "db_inventory" | "feature_inventory" | "tech_debt_report" | "security_report" | "code_quality_report" | "modernization_plan_draft" | "impact_report" | "change_report" | "equivalence_report" | "db_verification_report" | "test_report" | "delivery_report") | null;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReportListOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_report_api_v1_projects__project_id__reports__report_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                report_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReportDetailOut"];
                 };
             };
             /** @description Validation Error */

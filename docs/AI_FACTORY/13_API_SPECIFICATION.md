@@ -569,7 +569,8 @@ POST /api/v1/projects/{project_id}/execute
   - with neither, from the latest completed plan run, else `422` (`loc ["body","prompt"]`, type `missing_plan_or_prompt`).
   - A run that has no completed plan is `409 invalid_state_transition`.
 - **`/analyze` (P4 slice 10).** Body `{prompt?, document_ids?, include_repository?}`, `project:start_run`, `202 Run` with `kind: "analyze"`.
-  - Without a prompt and without a usable document it is `422` (`loc ["body","prompt"]`, type `missing_input`). `include_repository: true` is `422` (type `unsupported`) until repository analysis exists.
+  - Without a prompt and without a usable document it is `422` (`loc ["body","prompt"]`, type `missing_input`).
+  - `include_repository: true` (P5) reads the project's current commit into the AppModel (15 §6) with the static Laravel and ASP.NET Core extractors and stores it as the run's `source_analysis` report (§2.24); documents and a prompt are then optional. Without an imported source it is `422` (`loc ["body","include_repository"]`, type `missing_input`). The outcome is `summary.analysis.repository`: `{status: completed|unsupported|failed, stack, source_stack, commit, files, detected, coverage, modules, artifact_id}` or a `problem`; a stack without an extractor ends the run `failed` when nothing else was analysed.
   - The run stores the prompt as a document, ingests the selected documents (all when `document_ids` is null), extracts and unifies requirements, and completes. The project is `analyzing` meanwhile.
   - The outcome is `summary.analysis`: `{status, documents, analysed, prompt_document_id, created, linked, failures: [{document_id, error}], unify, requirements, open_conflicts, ambiguities, problems}`. The event `run.analysis_ready` carries `status`, `requirements`, `open_conflicts` and `ambiguities`.
   - It fails (`failure_reason: internal_error`, `summary.analysis.problems`) only when nothing could be analysed.
