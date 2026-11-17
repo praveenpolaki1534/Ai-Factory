@@ -23,6 +23,8 @@ import { tabId, tabPanelId } from "@/components/ui/tab-ids";
 import {
   ANALYSIS_OPS,
   type AppModel,
+  type Compatibility,
+  type CompatibilityRow,
   type InstructionFile,
   type Endpoint,
   type Entity,
@@ -33,7 +35,7 @@ import {
 import { formatDateTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
-type View = "use_cases" | "endpoints" | "data" | "gaps";
+type View = "use_cases" | "endpoints" | "data" | "migration" | "gaps";
 
 const STACKS: Record<string, string> = { laravel: "Laravel", aspnetcore: "ASP.NET Core" };
 
@@ -254,6 +256,114 @@ function Data({ model }: { model: AppModel }) {
   );
 }
 
+const STATUS_ORDER: CompatibilityRow["mapping_status"][] = [
+  "unsupported",
+  "manual",
+  "adapted",
+  "direct",
+];
+const STATUS_TONE: Record<CompatibilityRow["mapping_status"], string> = {
+  direct: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
+  adapted: "bg-sky-500/10 text-sky-700 dark:text-sky-300",
+  manual: "bg-amber-500/10 text-amber-700 dark:text-amber-300",
+  unsupported: "bg-rose-500/10 text-rose-700 dark:text-rose-300",
+};
+const STATUS_TEXT: Record<CompatibilityRow["mapping_status"], string> = {
+  direct: "Direct",
+  adapted: "Adapted",
+  manual: "Needs a decision",
+  unsupported: "Unsupported",
+};
+
+function pairLabel(pair: string): string {
+  const [source] = pair.split("->");
+  return `${STACKS[source ?? ""] ?? source ?? pair} → FastAPI + React`;
+}
+
+/** Stage 3 of a migration (15 §5.3): how each element of the application maps to the target,
+ * with what needs a decision first. */
+function Migration({ compatibility }: { compatibility: Compatibility | null | undefined }) {
+  if (!compatibility) {
+    return (
+      <EmptyState title="No mapping for this stack yet">
+        Mappings exist for Laravel and ASP.NET Core applications.
+      </EmptyState>
+    );
+  }
+  const { summary } = compatibility;
+  const ordered = [...compatibility.rows].sort(
+    (a, b) =>
+      STATUS_ORDER.indexOf(a.mapping_status) - STATUS_ORDER.indexOf(b.mapping_status) ||
+      a.kind.localeCompare(b.kind),
+  );
+  return (
+    <div className="space-y-4">
+      <Card className="space-y-2">
+        <h3 className="font-semibold">{pairLabel(compatibility.pair)}</h3>
+        <p className="flex flex-wrap gap-1.5">
+          {STATUS_ORDER.map((status) => (
+            <span
+              key={status}
+              className={cn("rounded-full px-2 py-0.5 text-xs font-medium", STATUS_TONE[status])}
+            >
+              {summary[status]} {STATUS_TEXT[status].toLowerCase()}
+            </span>
+          ))}
+          {summary.high_risk > 0 ? <Chip>{summary.high_risk} high risk</Chip> : null}
+        </p>
+        <p className="text-sm text-muted-foreground">
+          {summary.complete
+            ? `Every one of the ${String(summary.elements)} elements has a mapping rule. Adapted elements carry a known difference that the migration tests and reports.`
+            : `${String(summary.unclassified.length)} elements have no mapping rule yet: ${summary.unclassified.join(", ")}.`}
+        </p>
+      </Card>
+      <Card className="overflow-x-auto p-0">
+        <table className="w-full min-w-[48rem] text-sm">
+          <thead className="border-b border-border text-left text-xs text-muted-foreground">
+            <tr>
+              <th className="px-4 py-2 font-medium">Element</th>
+              <th className="px-4 py-2 font-medium">Mapping</th>
+              <th className="px-4 py-2 font-medium">Becomes</th>
+            </tr>
+          </thead>
+          <tbody>
+            {ordered.map((row) => (
+              <tr key={row.element_id} className="border-b border-border align-top last:border-0">
+                <td className="px-4 py-2">
+                  <span className="block font-mono text-xs">{row.name}</span>
+                  <span className="text-xs text-muted-foreground">
+                    {row.kind.replace("_", " ")}
+                  </span>
+                </td>
+                <td className="px-4 py-2">
+                  <span
+                    className={cn(
+                      "inline-flex rounded-full px-2 py-0.5 text-xs font-medium",
+                      STATUS_TONE[row.mapping_status],
+                    )}
+                  >
+                    {STATUS_TEXT[row.mapping_status]}
+                  </span>
+                  <span className="mt-1 block font-mono text-[11px] text-muted-foreground">
+                    {row.rule_id} · {row.risk} risk
+                  </span>
+                </td>
+                <td className="px-4 py-2 text-xs">
+                  <p>{row.target_construct}</p>
+                  {row.notes ? <p className="mt-1 text-muted-foreground">{row.notes}</p> : null}
+                  {row.test_hint ? (
+                    <p className="mt-1 text-muted-foreground">Proven by: {row.test_hint}</p>
+                  ) : null}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </Card>
+    </div>
+  );
+}
+
 function Gaps({ model }: { model: AppModel }) {
   const items = [
     ...model.known_gaps.map((g) => ({ ref: g.element_ref, reason: g.reason })),
@@ -365,6 +475,14 @@ function Result({ analysis, at }: { analysis: SourceAnalysis; at: string }) {
           { id: "use_cases", label: "Use cases" },
           { id: "endpoints", label: "Endpoints" },
           { id: "data", label: "Data" },
+          {
+            id: "migration",
+            label: "Migration",
+            badge:
+              analysis.compatibility && analysis.compatibility.summary.manual > 0
+                ? analysis.compatibility.summary.manual
+                : undefined,
+          },
           { id: "gaps", label: "Gaps", badge: gaps > 0 ? gaps : undefined },
         ]}
       />
@@ -376,6 +494,7 @@ function Result({ analysis, at }: { analysis: SourceAnalysis; at: string }) {
         {view === "use_cases" ? <UseCases model={model} /> : null}
         {view === "endpoints" ? <Endpoints endpoints={model.endpoints} /> : null}
         {view === "data" ? <Data model={model} /> : null}
+        {view === "migration" ? <Migration compatibility={analysis.compatibility} /> : null}
         {view === "gaps" ? <Gaps model={model} /> : null}
       </div>
     </div>

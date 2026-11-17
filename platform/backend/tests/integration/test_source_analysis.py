@@ -125,6 +125,10 @@ async def test_an_imported_laravel_app_is_read_into_the_app_model(
     flagged = {f["path"]: f["verdict"] for f in repository["instruction_files"]}
     assert flagged[".cursorrules"] == "clean"
     assert flagged["AGENTS.md"] in {"warning", "critical"}
+    # Stage 3 of a migration: every element has a mapping to FastAPI + React (15 §5.3).
+    fit = repository["compatibility"]
+    assert (fit["pair"], fit["complete"], fit["unclassified"]) == ("laravel->fastapi", True, [])
+    assert fit["direct"] + fit["adapted"] == fit["elements"]
 
     # The report: listed, then read with its AppModel.
     listed = (await user.get(f"{base}/reports", params={"type": "source_analysis"})).json()
@@ -133,6 +137,8 @@ async def test_an_imported_laravel_app_is_read_into_the_app_model(
     assert report["metadata"]["stack"] == "laravel"
     detail = (await user.get(f"{base}/reports/{report['id']}")).json()
     app_model = detail["content"]["app_model"]
+    rules = {r["name"]: r["rule_id"] for r in detail["content"]["compatibility"]["rows"]}
+    assert rules["User.password"] == "LV-FLD-PASSWORD"
     assert {f["path"] for f in detail["content"]["instruction_files"]} == {
         "AGENTS.md",
         ".cursorrules",

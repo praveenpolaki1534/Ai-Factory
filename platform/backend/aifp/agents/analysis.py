@@ -45,6 +45,7 @@ from aifp.documents import service as documents
 from aifp.jobs.queue import Job
 from aifp.jobs.worker import Handler, JobContext, PermanentJobError
 from aifp.llm.gateway import LLMGateway
+from aifp.migration import compat
 from aifp.orchestrator import service as runs
 from aifp.orchestrator.models import ExecutionRun
 from aifp.orchestrator.service import ANALYZE_JOB
@@ -190,6 +191,10 @@ async def _repository(
         # Files written for AI tools, read by the agents as data only (P5 E5.6).
         "instruction_files": instructions,
     }
+    # How each element maps to FastAPI + React (15 §5.3), when the pair has a catalogue.
+    matrix = compat.classify(model, str(result["stack"]))
+    if matrix is not None:
+        summary["compatibility"] = {"pair": matrix["pair"], **matrix["summary"]}
     model["source"]["commit"] = commit
     body = json.dumps(
         {
@@ -197,6 +202,7 @@ async def _repository(
             "stack": result["stack"],
             "commit": commit,
             "instruction_files": instructions,
+            "compatibility": matrix,
             "app_model": model,
         },
         separators=(",", ":"),

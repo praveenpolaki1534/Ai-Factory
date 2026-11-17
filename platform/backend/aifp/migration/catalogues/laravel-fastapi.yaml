@@ -1,0 +1,238 @@
+# Laravel -> FastAPI + React (15 §7.1, the reference pair). One rule per AppModel element: the
+# first rule of the element's kind whose `when` holds. Every kind ends with a catch-all, so a new
+# construct is classified (as the catch-all says) instead of silently dropped.
+# status: direct | adapted | manual | unsupported   risk: low | medium | high
+pair: laravel->fastapi
+source: laravel
+target: fastapi+react
+rules:
+  # --- endpoints ---------------------------------------------------------------------------
+  - rule_id: LV-EP-VIEW
+    kind: endpoint
+    when: {handler_kind: view}
+    status: adapted
+    risk: medium
+    target: A React screen; the Blade view is rebuilt as part of the single-page app
+    notes: Server-rendered page; the screen keeps its path as a client route.
+    test_hint: The screen renders the same fields and links.
+  - rule_id: LV-EP-REDIRECT
+    kind: endpoint
+    when: {handler_kind: redirect}
+    status: direct
+    risk: low
+    target: A RedirectResponse with the same status and location
+    test_hint: Status and Location header match.
+  - rule_id: LV-EP-CLOSURE
+    kind: endpoint
+    when: {handler_kind: closure}
+    status: adapted
+    risk: medium
+    target: A route handler in the module's APIRouter; the closure body ported to a service
+    notes: The closure's logic is read from the route file.
+    test_hint: Golden case per response the closure can give.
+  - rule_id: LV-EP-WEB
+    kind: endpoint
+    when: {route_file: routes/web.php}
+    status: adapted
+    risk: medium
+    target: A JSON endpoint under the same path plus the React screen that calls it
+    notes: >-
+      A web route answers HTML and redirects in Laravel; the target serves JSON to the React
+      app. Session login keeps its cookie semantics.
+    test_hint: Contract test on the JSON endpoint; the screen flow in an end-to-end test.
+  - rule_id: LV-EP-BOUND
+    kind: endpoint
+    when: {path_has_param: true}
+    status: adapted
+    risk: low
+    target: >-
+      APIRouter route with a path parameter and a get_<model>_or_404 dependency (route model
+      binding)
+    notes: A missing model answers 404 with Laravel's body under strict preservation.
+    test_hint: Golden cases for an existing and a missing id.
+  - rule_id: LV-EP-ROUTE
+    kind: endpoint
+    when: {}
+    status: direct
+    risk: low
+    target: APIRouter route in the module's router; path, method and status codes kept
+    notes: Route table diff = 0 under strict preservation.
+    test_hint: Contract test per endpoint.
+
+  # --- entities and special fields ---------------------------------------------------------
+  - rule_id: LV-ENT-POLYMORPHIC
+    kind: entity
+    when: {relation_kind_prefix: polymorphic_}
+    status: manual
+    risk: high
+    target: SQLAlchemy model; the polymorphic relation needs a design decision (generic FK or one table per type)
+    test_hint: Golden cases over every related type.
+  - rule_id: LV-ENT-MODEL
+    kind: entity
+    when: {has_model: true}
+    status: adapted
+    risk: low
+    target: SQLAlchemy 2 typed model and an Alembic revision; casts become column types
+    notes: Lazy loading becomes explicit selectinload (the review checks N+1 queries).
+    test_hint: Schema diff = 0 against the converted source schema.
+  - rule_id: LV-ENT-TABLE
+    kind: entity
+    when: {}
+    status: adapted
+    risk: medium
+    target: SQLAlchemy model for a table that has no Eloquent model (accessed through the query builder)
+    test_hint: Schema diff = 0.
+  - rule_id: LV-FLD-SOFT-DELETE
+    kind: field
+    when: {semantic: soft_delete}
+    status: adapted
+    risk: medium
+    target: A soft-delete mixin with a default filter (with_loader_criteria); deletes set deleted_at
+    test_hint: Golden cases for reading and deleting a soft-deleted row.
+  - rule_id: LV-FLD-PASSWORD
+    kind: field
+    when: {semantic: password_hash}
+    status: adapted
+    risk: high
+    target: The bcrypt hash kept as it is and verified with $2y$ read as $2b$ (the same algorithm)
+    notes: Users log in with their existing passwords; optional rehash on login.
+    test_hint: A seeded Laravel hash logs in on the target.
+  - rule_id: LV-FLD-DECIMAL
+    kind: field
+    when: {type: decimal}
+    status: adapted
+    risk: medium
+    target: Numeric(precision, scale) column and Decimal values with explicit rounding
+    test_hint: Money golden cases.
+  - rule_id: LV-FLD-JSON
+    kind: field
+    when: {type: json}
+    status: adapted
+    risk: low
+    target: JSONB column (PostgreSQL); array casts become typed Pydantic fields
+  - rule_id: LV-FLD-ENUM
+    kind: field
+    when: {has_enum: true}
+    status: adapted
+    risk: low
+    target: A string column with a CHECK constraint and a Python Enum in the schemas
+
+  # --- request validation ------------------------------------------------------------------
+  - rule_id: LV-SCH-CUSTOM
+    kind: schema
+    when: {has_unexpressed_rules: true}
+    status: adapted
+    risk: medium
+    target: Pydantic model; the rules a JSON schema cannot express become field or model validators
+    notes: unique/exists rules query the database in a validator.
+    test_hint: A validation golden case per rule.
+  - rule_id: LV-SCH-FORM
+    kind: schema
+    when: {}
+    status: adapted
+    risk: low
+    target: Pydantic request model; validation errors in Laravel's {message, errors} shape under strict preservation
+    test_hint: A validation golden case per required field.
+
+  # --- authentication and authorization ----------------------------------------------------
+  - rule_id: LV-AUTH-SANCTUM
+    kind: auth_scheme
+    when: {auth_kind: token_and_session}
+    status: adapted
+    risk: medium
+    target: Session cookie auth for the SPA plus hashed personal access tokens (SHA-256, as Sanctum)
+    notes: Existing tokens keep working when personal_access_tokens is migrated.
+    test_hint: A token issued on the source authenticates on the target.
+  - rule_id: LV-AUTH-SESSION
+    kind: auth_scheme
+    when: {auth_kind: session}
+    status: adapted
+    risk: medium
+    target: Server-side session cookie with CSRF protection
+    notes: Existing sessions do not survive the cut-over.
+  - rule_id: LV-AUTH-OTHER
+    kind: auth_scheme
+    when: {}
+    status: manual
+    risk: high
+    target: An authentication design decision (for example Passport OAuth2 needs an OAuth server choice)
+  - rule_id: LV-POL-POLICY
+    kind: policy
+    when: {}
+    status: direct
+    risk: low
+    target: A named authorization function used as a dependency (Depends(require_<policy>))
+    test_hint: An allow and a deny test per policy.
+  - rule_id: LV-ROLE
+    kind: role
+    when: {}
+    status: direct
+    risk: low
+    target: A role in the users' role column or a roles table, checked by the authorization functions
+
+  # --- background work, configuration, framework tables ------------------------------------
+  - rule_id: LV-JOB-SCHEDULE
+    kind: job
+    when: {job_trigger: schedule}
+    status: adapted
+    risk: medium
+    target: A worker task run by APScheduler (or compose cron) on the same schedule
+    test_hint: The task runs once in a test with an in-memory runner.
+  - rule_id: LV-JOB-QUEUE
+    kind: job
+    when: {}
+    status: adapted
+    risk: medium
+    target: An ARQ (Redis) or PostgreSQL-backed queue task; dispatch sites enqueue it
+    test_hint: The task runs once in a test with an in-memory runner.
+  - rule_id: LV-CFG-SECRET
+    kind: config
+    when: {secret: true}
+    status: direct
+    risk: low
+    target: A pydantic-settings field with the same variable name; a placeholder in .env.example
+  - rule_id: LV-CFG
+    kind: config
+    when: {}
+    status: direct
+    risk: low
+    target: A pydantic-settings field with the same environment variable name and default
+  - rule_id: LV-FW-SESSIONS
+    kind: framework_table
+    when: {table: [sessions, cache, cache_locks]}
+    status: adapted
+    risk: low
+    target: Replaced by the target's session store (not migrated)
+  - rule_id: LV-FW-QUEUE
+    kind: framework_table
+    when: {table: [jobs, job_batches, failed_jobs]}
+    status: adapted
+    risk: low
+    target: Replaced by the worker queue's own tables (not migrated)
+  - rule_id: LV-FW-TOKENS
+    kind: framework_table
+    when: {table: [personal_access_tokens]}
+    status: adapted
+    risk: medium
+    target: A tokens table with the same SHA-256 hashes, so issued tokens keep working
+  - rule_id: LV-FW-RESETS
+    kind: framework_table
+    when: {table: [password_reset_tokens, password_resets]}
+    status: adapted
+    risk: low
+    target: A password reset tokens table (open reset links expire at the cut-over)
+  - rule_id: LV-FW-OTHER
+    kind: framework_table
+    when: {}
+    status: manual
+    risk: medium
+    target: A framework table without a rule; decide whether the target needs it
+
+  # --- what static analysis could not read --------------------------------------------------
+  - rule_id: LV-GAP
+    kind: gap
+    when: {}
+    status: manual
+    risk: high
+    target: Reviewed by a person before the module is migrated
+    notes: The analysis could not read it; dynamic PHP and unknown route files land here.

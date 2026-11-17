@@ -47,6 +47,55 @@ const INDEX = {
 };
 const CONTENT = {
   stack: "laravel",
+  compatibility: {
+    pair: "laravel->fastapi",
+    target: "fastapi+react",
+    rows: [
+      {
+        element_id: "EP-post-index",
+        kind: "endpoint",
+        name: "GET /api/posts",
+        mapping_status: "direct",
+        rule_id: "LV-EP-ROUTE",
+        target_construct: "APIRouter route",
+        notes: "",
+        test_hint: "Contract test per endpoint.",
+        risk: "low",
+      },
+      {
+        element_id: "ENT-user.password",
+        kind: "field",
+        name: "User.password",
+        mapping_status: "adapted",
+        rule_id: "LV-FLD-PASSWORD",
+        target_construct: "bcrypt verification",
+        notes: "",
+        test_hint: "A seeded Laravel hash logs in on the target.",
+        risk: "high",
+      },
+      {
+        element_id: "GAP-1",
+        kind: "gap",
+        name: "routes/web.php:40",
+        mapping_status: "manual",
+        rule_id: "LV-GAP",
+        target_construct: "Reviewed by a person",
+        notes: "",
+        test_hint: "",
+        risk: "high",
+      },
+    ],
+    summary: {
+      direct: 1,
+      adapted: 1,
+      manual: 1,
+      unsupported: 0,
+      elements: 3,
+      high_risk: 2,
+      unclassified: [],
+      complete: true,
+    },
+  },
   instruction_files: [
     {
       path: "AGENTS.md",
@@ -163,6 +212,18 @@ describe("source analysis", () => {
     expect(screen.getByText("string(255) · unique")).toBeInTheDocument();
     expect(screen.getByText("author: many to one")).toBeInTheDocument();
     expect(screen.getByText(/Framework tables .*sessions/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("tab", { name: /^Migration/ }));
+    expect(screen.getByText("Laravel → FastAPI + React")).toBeInTheDocument();
+    expect(screen.getByText("1 needs a decision")).toBeInTheDocument();
+    const rowsInOrder = screen.getAllByRole("row").slice(1);
+    // What needs a decision comes first.
+    expect(
+      within(rowsInOrder[0] ?? document.body).getByText("Needs a decision"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Proven by: A seeded Laravel hash logs in on the target."),
+    ).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("tab", { name: "Gaps" }));
     expect(screen.getByText("Nothing left unread")).toBeInTheDocument();

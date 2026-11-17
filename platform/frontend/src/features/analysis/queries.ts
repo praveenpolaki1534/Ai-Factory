@@ -101,11 +101,42 @@ export interface InstructionFile {
   findings: string[];
 }
 
+/** How one AppModel element maps to the target stack (15 §5.3). */
+export interface CompatibilityRow {
+  element_id: string;
+  kind: string;
+  name: string;
+  mapping_status: "direct" | "adapted" | "manual" | "unsupported";
+  rule_id: string;
+  target_construct: string;
+  notes: string;
+  test_hint: string;
+  risk: "low" | "medium" | "high";
+}
+
+export interface Compatibility {
+  pair: string;
+  target: string;
+  rows: CompatibilityRow[];
+  summary: {
+    direct: number;
+    adapted: number;
+    manual: number;
+    unsupported: number;
+    elements: number;
+    high_risk: number;
+    unclassified: string[];
+    complete: boolean;
+  };
+}
+
 export interface SourceAnalysis {
   stack: string;
   commit: string;
   /** Absent in analyses made before the field existed. */
   instruction_files?: InstructionFile[];
+  /** How the application maps to FastAPI + React; null when the stack has no catalogue. */
+  compatibility?: Compatibility | null;
   detected: { stack: string; language: string; version: string | null }[];
   app_model: AppModel;
 }

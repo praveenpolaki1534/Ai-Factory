@@ -1,0 +1,156 @@
+# ASP.NET Core -> FastAPI + React (15 §7.3). Same format as laravel-fastapi.yaml: the first rule
+# of the element's kind whose `when` holds; every kind ends with a catch-all.
+pair: aspnetcore->fastapi
+source: aspnetcore
+target: fastapi+react
+rules:
+  # --- endpoints ---------------------------------------------------------------------------
+  - rule_id: AN-EP-CONSTRAINT
+    kind: endpoint
+    when: {path_has_constraint: true}
+    status: adapted
+    risk: low
+    target: APIRouter route; route constraints ({id:int}) become typed path parameters
+    notes: A value the constraint rejects answers 404 in ASP.NET; the target matches it under strict preservation.
+    test_hint: Golden cases for a valid and an invalid parameter.
+  - rule_id: AN-EP-MINIMAL
+    kind: endpoint
+    when: {handler_kind: lambda}
+    status: direct
+    risk: low
+    target: APIRouter route in the module's router; the lambda body ported to a service
+    test_hint: Contract test per endpoint.
+  - rule_id: AN-EP-CONTROLLER
+    kind: endpoint
+    when: {}
+    status: direct
+    risk: low
+    target: APIRouter route; the action's logic in a service, status codes kept (IActionResult semantics)
+    test_hint: Golden case per status the action returns.
+
+  # --- entities and special fields ---------------------------------------------------------
+  - rule_id: AN-ENT-IDENTITY
+    kind: entity
+    when: {table: [AspNetUsers]}
+    status: adapted
+    risk: high
+    target: The users table with the Identity columns kept, read by the auth module
+    notes: PasswordHash keeps the Identity format; see AN-FLD-PASSWORD.
+    test_hint: A seeded Identity user logs in on the target.
+  - rule_id: AN-ENT-EF
+    kind: entity
+    when: {}
+    status: adapted
+    risk: low
+    target: SQLAlchemy 2 model and an Alembic revision; Fluent API constraints become __table_args__
+    notes: Table names are the DbSet names, as EF Core named them.
+    test_hint: Schema diff = 0 against the source schema.
+  - rule_id: AN-FLD-PASSWORD
+    kind: field
+    when: {semantic: password_hash}
+    status: adapted
+    risk: high
+    target: >-
+      A PBKDF2 verifier for the Identity formats (v3: 0x01, PRF, iterations, salt; v2: 0x00,
+      PBKDF2-HMAC-SHA1 1000 iterations) with hashlib.pbkdf2_hmac
+    notes: Users log in with their existing passwords; optional rehash on login.
+    test_hint: A v3 hash from the source verifies on the target.
+  - rule_id: AN-FLD-DECIMAL
+    kind: field
+    when: {type: decimal}
+    status: adapted
+    risk: medium
+    target: Numeric(precision, scale) column; Decimal with ROUND_HALF_EVEN (.NET's default rounding)
+    test_hint: Money golden cases.
+  - rule_id: AN-FLD-OFFSET
+    kind: field
+    when: {timezone: offset}
+    status: adapted
+    risk: low
+    target: A timezone-aware timestamp (DateTimeOffset)
+
+  # --- request validation ------------------------------------------------------------------
+  - rule_id: AN-SCH-DTO
+    kind: schema
+    when: {}
+    status: adapted
+    risk: low
+    target: Pydantic request model from the DataAnnotations; errors as ProblemDetails under strict preservation
+    test_hint: A validation golden case per annotated field.
+
+  # --- authentication and authorization ----------------------------------------------------
+  - rule_id: AN-AUTH-IDENTITY-API
+    kind: auth_scheme
+    when: {provided_endpoints: true}
+    status: adapted
+    risk: high
+    target: >-
+      The Identity API endpoints (/register, /login, /refresh, /manage/info, ...) rebuilt with the
+      same request and response shapes, bearer tokens and cookies
+    notes: Tokens issued by the source do not carry over; users sign in again after the cut-over.
+    test_hint: Register, log in and refresh end to end.
+  - rule_id: AN-AUTH-IDENTITY
+    kind: auth_scheme
+    when: {password_algorithm: pbkdf2}
+    status: adapted
+    risk: medium
+    target: Cookie or bearer auth over the Identity users table
+  - rule_id: AN-AUTH-JWT
+    kind: auth_scheme
+    when: {auth_kind: bearer_jwt}
+    status: adapted
+    risk: medium
+    target: A JWT dependency with the same claims and issuer settings
+  - rule_id: AN-AUTH-OTHER
+    kind: auth_scheme
+    when: {}
+    status: manual
+    risk: high
+    target: An authentication design decision
+  - rule_id: AN-POL-POLICY
+    kind: policy
+    when: {}
+    status: direct
+    risk: low
+    target: A named authorization dependency per policy (RequireRole becomes a role check)
+    test_hint: An allow and a deny test per policy.
+  - rule_id: AN-ROLE
+    kind: role
+    when: {}
+    status: direct
+    risk: low
+    target: A role in the roles table, assigned as in AspNetUserRoles
+
+  # --- background work, configuration, framework tables ------------------------------------
+  - rule_id: AN-JOB-HOSTED
+    kind: job
+    when: {}
+    status: adapted
+    risk: medium
+    target: A worker process task (ARQ or a PostgreSQL queue) or a lifespan task
+  - rule_id: AN-CFG
+    kind: config
+    when: {}
+    status: direct
+    risk: low
+    target: pydantic-settings with nested keys (Section__Key) preserved
+  - rule_id: AN-FW-IDENTITY
+    kind: framework_table
+    when: {table_prefix: AspNet}
+    status: adapted
+    risk: low
+    target: The Identity tables kept (roles, claims, logins, tokens) for the auth module
+  - rule_id: AN-FW-OTHER
+    kind: framework_table
+    when: {}
+    status: manual
+    risk: medium
+    target: A framework table without a rule; decide whether the target needs it
+
+  # --- what static analysis could not read --------------------------------------------------
+  - rule_id: AN-GAP
+    kind: gap
+    when: {}
+    status: manual
+    risk: high
+    target: Reviewed by a person before the module is migrated
