@@ -9,6 +9,35 @@ export interface Source {
   kind: string;
   status: string;
   repo_url?: string | null;
+  file_count?: number | null;
+  error?: string | null;
+}
+
+/** The source once its import has ended (`imported`, `rejected` or `failed`), or as it is
+ * when `timeoutMs` passes. A ZIP is unpacked by a worker after the upload is accepted. */
+export async function waitForImport(
+  projectId: string,
+  source: Source,
+  { timeoutMs = 180_000, intervalMs = 2_000 }: { timeoutMs?: number; intervalMs?: number } = {},
+): Promise<Source> {
+  let current = source;
+  const deadline = Date.now() + timeoutMs;
+  while (current.status === "importing" && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+    current = await request<Source>(
+      "GET",
+      projectPath(projectId, `/sources/${encodeURIComponent(source.id)}`),
+    );
+  }
+  return current;
+}
+
+/** An `analyze` run that reads the imported source into its AppModel (P5). */
+export function startSourceAnalysis(projectId: string): Promise<Run> {
+  return request<Run>("POST", projectPath(projectId, "/analyze"), {
+    idempotencyKey: newIdempotencyKey(),
+    body: { include_repository: true },
+  });
 }
 
 export function importGitRepository(

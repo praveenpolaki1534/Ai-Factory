@@ -129,4 +129,55 @@ describe("project creation workspace", () => {
       (await screen.findAllByText("Only https repository URLs are accepted")).length,
     ).toBeGreaterThan(0);
   });
+
+  it("imports a ZIP for modernization, analyses its source and opens the analysis", async () => {
+    let checks = 0;
+    const requests = stubApi({
+      ...catalogRoute([
+        "POST /api/v1/projects",
+        "POST /api/v1/projects/{project_id}/repository/upload",
+        "POST /api/v1/projects/{project_id}/analyze",
+      ]),
+      "GET /api/v1/auth/me": { status: 200, body: ME },
+      "GET /api/v1/projects": { status: 200, body: { items: [], next_cursor: null } },
+      "POST /api/v1/projects": { status: 201, body: { id: PROJECT, name: "Legacy" } },
+      [`POST /api/v1/projects/${PROJECT}/repository/upload`]: {
+        status: 202,
+        body: { id: "s1", kind: "zip", status: "importing" },
+      },
+      // The worker unpacks the archive after the upload is accepted.
+      [`GET /api/v1/projects/${PROJECT}/sources/s1`]: () => {
+        checks += 1;
+        return {
+          status: 200,
+          body: { id: "s1", kind: "zip", status: "imported", file_count: 42, error: null },
+        };
+      },
+      [`POST /api/v1/projects/${PROJECT}/analyze`]: {
+        status: 202,
+        body: { id: "r1", run_no: 1, kind: "analyze", status: "queued" },
+      },
+      [`GET /api/v1/projects/${PROJECT}`]: { status: 404, body: null },
+      [`GET /api/v1/projects/${PROJECT}/usage`]: { status: 404, body: null },
+    });
+    const router = renderNew();
+    fireEvent.click(await screen.findByLabelText(/Modernize existing project/));
+    fireEvent.change(screen.getByLabelText("Project name"), { target: { value: "Legacy" } });
+    fireEvent.click(screen.getByRole("radio", { name: "ZIP upload" }));
+    const zip = new File(["PK"], "legacy.zip", { type: "application/zip" });
+    fireEvent.change(screen.getByLabelText("Source ZIP"), { target: { files: [zip] } });
+    fireEvent.click(screen.getByRole("button", { name: "Create project" }));
+
+    await waitFor(
+      () => {
+        expect(router.state.location.pathname).toBe(`/projects/${PROJECT}/analysis`);
+      },
+      { timeout: 8000 },
+    );
+    expect(checks).toBe(1);
+    const analyze = requests.find(
+      (r) => r.method === "POST" && r.path === `/api/v1/projects/${PROJECT}/analyze`,
+    );
+    expect(JSON.parse(analyze?.body ?? "{}")).toEqual({ include_repository: true });
+  }, 15_000);
 });

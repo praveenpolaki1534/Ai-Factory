@@ -26,7 +26,9 @@ import {
   startExecute,
   startMigrate,
   startModernize,
+  startSourceAnalysis,
   uploadRepositoryZip,
+  waitForImport,
 } from "@/features/projects/creation/requests";
 import {
   BACKENDS,
@@ -125,6 +127,7 @@ export function CreateProjectPage() {
     upload: "POST /api/v1/projects/{project_id}/repository/upload",
     modernize: "POST /api/v1/projects/{project_id}/modernize",
     migrate: "POST /api/v1/projects/{project_id}/migrate",
+    analyze: "POST /api/v1/projects/{project_id}/analyze",
   });
 
   const [mode, setMode] = useState<Mode>("build");
@@ -215,6 +218,13 @@ export function CreateProjectPage() {
         status: "skipped",
         detail: null,
       });
+    if (mode !== "build")
+      plan.push({
+        id: "analyze",
+        label: "Analyse the source code",
+        status: "skipped",
+        detail: null,
+      });
     plan.push({
       id: "start",
       label:
@@ -287,6 +297,8 @@ export function CreateProjectPage() {
       }
     }
 
+    // Modernize and migrate start from what the application does: its source, analysed.
+    let analysisStarted = false;
     if (mode !== "build") {
       const op = repoKind === "git" ? served.repository : served.upload;
       if (op === "missing") {
@@ -302,7 +314,46 @@ export function CreateProjectPage() {
             repoKind === "git" || !zip
               ? await importGitRepository(created.id, gitUrl, gitRef, token)
               : await uploadRepositoryZip(created.id, zip);
-          update("import", { status: "done", detail: `Import ${imported.status}` });
+          update("import", { status: "running", detail: "Unpacking the archive…" });
+          const finished = await waitForImport(created.id, imported);
+          if (finished.status === "imported") {
+            update("import", {
+              status: "done",
+              detail:
+                finished.file_count != null
+                  ? `${String(finished.file_count)} files imported`
+                  : "Imported",
+            });
+            if (served.analyze === "missing") {
+              update("analyze", {
+                status: "waiting",
+                detail: "Source analysis arrives in P5 (POST …/analyze)",
+              });
+            } else {
+              update("analyze", { status: "running" });
+              try {
+                const run = await startSourceAnalysis(created.id);
+                analysisStarted = true;
+                update("analyze", {
+                  status: "done",
+                  detail: `Run #${String(run.run_no)} reads the endpoints, data and use cases`,
+                });
+              } catch (error) {
+                update("analyze", { status: "failed", detail: problemText(error) });
+              }
+            }
+          } else if (finished.status === "importing") {
+            update("import", {
+              status: "done",
+              detail: "Still importing: analyse it from Source Analysis when it is done",
+            });
+          } else {
+            update("import", {
+              status: "failed",
+              detail: finished.error ?? `Import ${finished.status}`,
+            });
+            ok = false;
+          }
         } catch (error) {
           update("import", { status: "failed", detail: problemText(error) });
           ok = false;
@@ -351,7 +402,9 @@ export function CreateProjectPage() {
       });
     }
 
-    if (ok) void navigate(projectUrl(created.id, "office"));
+    // Modernize and migrate runs arrive in P6; until then the analysis is where to look.
+    if (analysisStarted) void navigate(projectUrl(created.id, "analysis"));
+    else if (ok) void navigate(projectUrl(created.id, "office"));
   };
 
   if (steps) {
