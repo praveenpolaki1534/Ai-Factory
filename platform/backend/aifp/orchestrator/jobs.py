@@ -21,15 +21,25 @@ from uuid import UUID
 
 from aifp.core.db import tenant_transaction
 from aifp.core.logging import get_logger
+from aifp.core.settings import get_settings
 from aifp.events.broker import EventBroker
 from aifp.jobs.queue import Job
 from aifp.jobs.worker import Handler, JobContext, PermanentJobError
 from aifp.orchestrator.service import ORCHESTRATE_JOB
-from aifp.orchestrator.tick import tick
+from aifp.orchestrator.tick import Limits, tick
 
 log = get_logger(__name__)
 DEFAULT_POLL_S = 2.0
 MIN_INTERVAL_S = 0.05  # notifications in a burst are handled by one tick
+
+
+def _limits() -> Limits:
+    """The running-task limits from the settings (08 §A6.2)."""
+    settings = get_settings()
+    return Limits(
+        running_per_project=settings.run_max_parallel_tasks,
+        running_per_org=settings.org_max_parallel_tasks,
+    )
 
 
 async def run_orchestrate(job: Job, ctx: JobContext) -> None:
@@ -56,7 +66,7 @@ async def run_orchestrate(job: Job, ctx: JobContext) -> None:
                 ctx.app_sessions() as session,
                 tenant_transaction(session, user_id=None, org_id=job.organization_id),
             ):
-                result = await tick(session, run_id)
+                result = await tick(session, run_id, limits=_limits())
             ticks += 1
             if result.dispatched:
                 bound.info("orchestrator.dispatched", count=len(result.dispatched))

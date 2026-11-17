@@ -77,7 +77,7 @@ from aifp.core.db import tenant_transaction
 from aifp.core.ids import uuid7
 from aifp.core.logging import get_logger
 from aifp.events import service as events
-from aifp.gates import review
+from aifp.gates import contract, review
 from aifp.gates.runner import GateRunner
 from aifp.indexing import jobs as indexing_jobs
 from aifp.jobs.queue import Job
@@ -1098,6 +1098,7 @@ class TaskExecutor:
             if head is not None and head != worktree.base_commit:
                 commit = head
         gates_passed: tuple[str, ...] = ()
+        gaps: list[dict[str, Any]] = []  # api_contract blockers: follow-ups once landed
         if self.gates is not None and ctx.gates:
             # The task's own gates run on the attempt commit before the merge (08 §A15.2 step 5).
             outcomes = await self.gates.run(
@@ -1124,6 +1125,11 @@ class TaskExecutor:
                 )
                 return commit
             failed = [o for o in outcomes if o.status == "fail"]
+            # Routes the frontend calls but the backend lacks are not this task's fault: its
+            # work lands, and the routes go to the backend modules' owners as follow-ups.
+            gaps = [b for o in failed if o.gate_type == "api_contract" for b in o.blockers]
+            if failed and all(o.gate_type == "api_contract" for o in failed):
+                failed = []
             if failed:
                 first = failed[0]
                 summaries = [b.get("summary", "") for o in failed for b in o.blockers]
@@ -1149,7 +1155,40 @@ class TaskExecutor:
         # stored report and commit instead of running the model again.
         await self._write_receipt(org, ctx.execution_id, result.report or {}, commit)
         await self._land(org, ctx, result, worktree, commit, gates_passed)
+        if gaps:
+            await self._contract_followups(org, ctx, gaps)
         return commit
+
+    async def _contract_followups(
+        self, org: UUID, ctx: AttemptContext, gaps: list[dict[str, Any]]
+    ) -> None:
+        """The backend routes the frontend calls but nobody built, as follow-up tasks for the
+        modules' owners (:mod:`aifp.gates.contract`). The task itself has landed."""
+        request = contract.change_request_from_blockers(gaps)
+        async with (
+            self.sessions() as session,
+            tenant_transaction(session, user_id=None, org_id=org),
+        ):
+            run = await session.scalar(
+                select(ExecutionRun).where(ExecutionRun.id == ctx.run_id).with_for_update()
+            )
+            task = await session.scalar(
+                select(ExecutionTask).where(ExecutionTask.id == ctx.task_id).with_for_update()
+            )
+            if run is None or task is None:
+                return
+            try:
+                created = await followups.request_change(session, run, task, request)
+            except followups.ChangeRequestError as exc:
+                log.warning("executor.contract_followups_skipped", task=ctx.task_key, why=str(exc))
+                return
+            await service.wake(session, run.id)
+        log.info(
+            "executor.contract_followups",
+            task=ctx.task_key,
+            missing=len(gaps),
+            follow_ups=[t.task_key for t in created],
+        )
 
     async def _land(
         self,

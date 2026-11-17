@@ -68,6 +68,7 @@ GATE_TYPES = (
     "security",
     "code_review",
     "build",
+    "api_contract",
     "runtime",
     "equivalence",
 )

@@ -66,7 +66,7 @@ from aifp.adapters.config_env import example_env
 from aifp.core.db import tenant_transaction
 from aifp.core.ids import uuid7
 from aifp.exports import rules
-from aifp.gates import logscan, markers, security
+from aifp.gates import contract, logscan, markers, security
 from aifp.requirements import coverage
 from aifp.sandbox.client import ExecResult, SandboxUnavailableError, ServiceHandle
 from aifp.sandbox.service import SandboxRef, SandboxService
@@ -83,6 +83,7 @@ ORDER = (
     "frontend_start",
     "build",
     "runtime",
+    "api_contract",
     "security",
 )
 FRONTEND_GATES = frozenset({"frontend_start", "build"})
@@ -96,6 +97,7 @@ NEEDS_COMPILE = frozenset(
         "frontend_start",
         "build",
         "runtime",
+        "api_contract",
     }
 )
 # test gate -> the suite it runs (test_runs.suite_kind)
@@ -116,6 +118,7 @@ TIMEOUTS = {
     "build": 900,
     "runtime": 300,
     "security": 600,
+    "api_contract": 300,
 }
 MIGRATION_STEPS = ("upgrade", "downgrade", "reapply")
 START_PROBE_S = 90.0
@@ -198,6 +201,15 @@ def _tracked_files(workdir: Path) -> dict[str, bytes]:
         except OSError:
             continue
     return files
+
+
+def _read_json(path: Path) -> dict[str, Any] | None:
+    """A JSON object a gate's sandbox command wrote into the workspace; None when it is not."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def _free_port() -> int:
@@ -442,6 +454,8 @@ class GateRunner:
             return await self._migration(ref, adapter, scope)
         if gate == "runtime":
             return await self._runtime(ref, adapter, scope)
+        if gate == "api_contract":
+            return await self._contract(ref, adapter, front, scope)
         return GateOutcome(gate, "not_run", reason=f"the {gate} gate is not implemented yet")
 
     async def _command(
@@ -737,6 +751,125 @@ class GateRunner:
                 ],
             )
         outcome.exec_ids = [*migrated, server_id, *outcome.exec_ids]
+        return outcome
+
+    async def _contract(
+        self, ref: SandboxRef, adapter: TechnologyAdapter, front: Stack | None, scope: str
+    ) -> GateOutcome:
+        """Every API call the frontend makes has a backend route (:mod:`aifp.gates.contract`).
+
+        The routes come from the started backend's OpenAPI document, read by a short script in
+        the sandbox; a backend that publishes none, or a non-Python one, is ``not_run``."""
+        assert self.sandboxes is not None
+        gate = "api_contract"
+        if front is None:
+            return GateOutcome(gate, "not_run", reason="the project has no frontend")
+        if not adapter.image.startswith("python"):
+            return GateOutcome(gate, "not_run", reason="routes are read from Python backends only")
+        env, migrated, failed = await self._migrated(ref, adapter, scope, gate)
+        if failed is not None:
+            return failed
+        port = _free_port()
+        argv = adapter.dev_cmd(port)
+        server_id = await self.sandboxes.record_start(
+            ref, argv, origin="gate", timeout_s=TIMEOUTS[gate], gate_type=gate, gate_scope=scope
+        )
+        client = self.sandboxes.client
+        handle = await client.start_service(
+            ref.workdir,
+            "backend",
+            argv,
+            port=port,
+            env={**env, **adapter.service_env(port, "dev")} or None,
+            config_env=await asyncio.to_thread(example_env, ref.workdir),
+        )
+        started = time.perf_counter()
+        name = f".aifp-routes-{uuid7().hex}.json"
+        listed: dict[str, Any] | None = None
+        exec_ids: list[UUID] = [*migrated, server_id]
+        last_error, status_code = "", None
+        try:
+            status_code, last_error = await self._healthy(handle, adapter)
+            if status_code == 200:
+                script = ["python", "-c", contract.ROUTES_SCRIPT, f"http://127.0.0.1:{port}", name]
+                exec_id, _ = await self.sandboxes.exec(
+                    ref,
+                    script,
+                    origin="gate",
+                    timeout_s=60,
+                    gate_type=gate,
+                    gate_scope=scope,
+                    image=adapter.image,
+                )
+                exec_ids.append(exec_id)
+                listed = await asyncio.to_thread(_read_json, ref.workdir / name)
+        finally:
+            await asyncio.to_thread((ref.workdir / name).unlink, missing_ok=True)
+            output = await client.stop_service(handle)
+            await self._drop_sqlite(ref, env)
+            await self.sandboxes.record_end(
+                ref,
+                server_id,
+                ExecResult(
+                    status="killed",
+                    exit_code=None,
+                    stdout="",
+                    stderr=output[-8000:],
+                    duration_ms=round((time.perf_counter() - started) * 1000),
+                ),
+            )
+        if listed is None:
+            detail = last_error or f"{adapter.health_path} answered {status_code}"
+            return GateOutcome(
+                gate,
+                "fail",
+                exec_ids=exec_ids,
+                command=argv,
+                blockers=[
+                    {
+                        "id": "contract-start",
+                        "severity": "error",
+                        "summary": f"the backend did not become healthy: {detail}",
+                        "excerpt": output[-2000:],
+                    }
+                ],
+            )
+        if not listed.get("found"):
+            return GateOutcome(
+                gate, "not_run", exec_ids=exec_ids, reason="the backend publishes no OpenAPI"
+            )
+        routes = [
+            contract.Route(str(m), str(p))
+            for m, p in listed.get("routes") or []
+            if isinstance(m, str) and isinstance(p, str)
+        ]
+        prefix = "" if front.root in {"", "."} else f"{front.root}/"
+        gaps, checked = await asyncio.to_thread(
+            contract.check,
+            front.path(ref.workdir),
+            routes,
+            repo_root=ref.workdir,
+            front_prefix=prefix,
+        )
+        outcome = GateOutcome(
+            gate,
+            "fail" if gaps else "pass",
+            exec_ids=exec_ids,
+            command=argv,
+            duration_ms=round((time.perf_counter() - started) * 1000),
+            metrics={"calls_checked": checked, "routes": len(routes), "missing": len(gaps)},
+        )
+        outcome.blockers = [
+            {
+                "id": f"contract-{i + 1}",
+                "severity": "error",
+                "file": g.call.file,
+                "line": g.call.line,
+                "summary": f"{g.label} has no backend route",
+                "target": g.target,
+            }
+            for i, g in enumerate(gaps)
+        ]
         return outcome
 
     async def _tests(
