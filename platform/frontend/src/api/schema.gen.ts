@@ -1761,6 +1761,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/repository": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Import Repository */
+        post: operations["import_repository_api_v1_projects__project_id__repository_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/repository/upload": {
         parameters: {
             query?: never;
@@ -4056,6 +4073,30 @@ export interface components {
             task_id: string | null;
             /** Test Run Id */
             test_run_id: string | null;
+        };
+        /** GitAuthIn */
+        GitAuthIn: {
+            /**
+             * Kind
+             * @default token_transient
+             * @constant
+             */
+            kind: "token_transient";
+            /**
+             * Token
+             * Format: password
+             */
+            token: string;
+            /** Username */
+            username?: string | null;
+        };
+        /** GitImportIn */
+        GitImportIn: {
+            auth?: components["schemas"]["GitAuthIn"] | null;
+            /** Ref */
+            ref?: string | null;
+            /** Url */
+            url: string;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -10938,6 +10979,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ReportDetailOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    import_repository_api_v1_projects__project_id__repository_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GitImportIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceOut"];
                 };
             };
             /** @description Validation Error */

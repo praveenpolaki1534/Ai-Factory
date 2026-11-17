@@ -31,6 +31,9 @@ def render() -> str:
         # The terminal ticket is served where a sandbox-runner is configured; nothing is called.
         sandbox_runner_url="http://sandbox-runner.invalid",
         sandbox_runner_key=SecretStr("export:" + "0" * 32),
+        # Git import is served where the worker clones through the runner's egress proxy.
+        sandbox_backend="runner",
+        sandbox_egress=True,
     )
     document = create_app(settings, readiness_checks={}).openapi()
     return json.dumps(document, indent=2, sort_keys=True, ensure_ascii=False) + "\n"

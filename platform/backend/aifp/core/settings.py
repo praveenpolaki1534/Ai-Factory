@@ -163,6 +163,13 @@ class Settings(BaseSettings):
     # True when the runner has the allowlisting egress proxy (08 §C8): the install gate runs.
     sandbox_egress: bool = False
 
+    # --- Git import (09 SC-29, SC-30; P5) ---
+    # Hosts a repository may be cloned from; the egress proxy's git port must allow the same.
+    git_allowed_hosts: list[str] = ["github.com", "gitlab.com", "bitbucket.org"]
+    git_clone_depth: int = Field(default=50, ge=1, le=100_000)
+    git_clone_timeout_s: int = Field(default=600, ge=30, le=3600)
+    git_max_repo_mb: int = Field(default=2048, ge=1, le=20_480)
+
     # --- object store (ADR-014, 12 §8) ---
     object_store: ObjectStoreKind = ObjectStoreKind.LOCAL
     object_store_local_root: str = "/srv/aifp/objects"

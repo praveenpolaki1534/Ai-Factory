@@ -286,3 +286,39 @@ async def test_a_sandbox_the_runner_lost_is_created_again(tmp_path: Path) -> Non
     result = await sandbox.exec(work, ["true"])
     assert result.status == "exited"
     assert len([c for c in runner.calls if c[:2] == ("POST", "/v1/sandboxes")]) == 3
+
+
+async def test_a_clone_runs_in_a_one_off_import_sandbox(tmp_path: Path) -> None:
+    runner = FakeRunner()
+    sandbox = RunnerSandbox(
+        "http://runner:8100",
+        key_id="worker",
+        secret=SECRET,
+        workspace_root=tmp_path,
+        egress=True,
+        transport=httpx.MockTransport(runner),
+    )
+    work = tmp_path / ORG / PROJECT / "imports" / "s1"
+    work.mkdir(parents=True)
+    result = await sandbox.import_exec(
+        work, ["sh", "-c", "clone"], stdin="user\ntoken\n", timeout_s=600
+    )
+    assert result.status == "exited"
+    create = next(c for c in runner.calls if c[1] == "/v1/sandboxes")
+    assert (create[2]["kind"], create[2]["workspace_path"]) == (
+        "import",
+        f"{ORG}/{PROJECT}/imports/s1",
+    )
+    run = next(c for c in runner.calls if c[0] == "POST" and c[1].endswith("/exec"))
+    assert (run[2]["egress_profile"], run[2]["stdin"]) == ("git-import", "user\ntoken\n")
+    assert "token" not in json.dumps(run[2]["argv"])
+    assert runner.calls[-1][0] == "DELETE"  # the sandbox goes, whatever happened
+
+    # A failure still removes the sandbox; without egress there is no clone at all.
+    runner.calls.clear()
+    runner.polls = 0
+    runner.fail = None
+    no_egress = client(runner, tmp_path)
+    with pytest.raises(SandboxUnavailableError, match="egress"):
+        await no_egress.import_exec(work, ["sh"], stdin=None, timeout_s=60)
+    assert runner.calls == []

@@ -9,8 +9,13 @@
   commit and its baseline version, or why it failed. ``secret_scan`` reports credentials found
   in the imported files (paths and rule names only); they do not stop the import.
 
-Not served yet: ``POST /repository`` (Git import), which needs a sandbox with the
-``git-import`` egress profile (08 §C8).
+- ``POST /repository`` (``project:manage_sources``, P5): ``{url, ref?, auth?}`` → ``202`` with the
+  source, ``importing``. The URL is checked (09 SC-29: https, no credentials, an allowed host
+  name); ``422 git_url_rejected`` otherwise. A token (``auth.kind = token_transient``) is used
+  for this clone only: sealed for the worker into the import job and deleted from it once used,
+  never stored on the source (SC-31). Served only when the worker clones through the
+  sandbox-runner with its egress proxy (``AIFP_SANDBOX_BACKEND=runner``,
+  ``AIFP_SANDBOX_EGRESS=true``): the clone never runs on a worker host (SC-30).
 """
 
 from __future__ import annotations
@@ -22,10 +27,11 @@ from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Request, Response, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, SecretStr
 
 from aifp.api.deps import DbDep, MetaDep, PrincipalDep, SettingsDep
 from aifp.api.uploads import receive_multipart
+from aifp.api.v1.schemas import RequestModel
 from aifp.core.db import tenant_transaction
 from aifp.core.errors import ProblemCode, not_found, problem
 from aifp.core.objectstore import ObjectStore
@@ -35,6 +41,7 @@ from aifp.projects.service import load_access, require
 from aifp.sources import service
 
 router = APIRouter(tags=["sources"])
+git_router = APIRouter(tags=["sources"])
 
 SourceKind = Literal["git", "zip", "upload", "generated"]
 SourceStatus = Literal["pending", "importing", "imported", "failed", "rejected"]
@@ -130,6 +137,52 @@ async def upload_repository(
             )
     response.headers["Location"] = f"/api/v1/projects/{project_id}/sources/{source.id}"
     return _out(source)
+
+
+class GitAuthIn(RequestModel):
+    kind: Literal["token_transient"] = "token_transient"
+    token: SecretStr = Field(min_length=1, max_length=1000)
+    # Bitbucket app passwords need the account name; GitHub and GitLab tokens take any.
+    username: str | None = Field(default=None, min_length=1, max_length=200)
+
+
+class GitImportIn(RequestModel):
+    url: str = Field(min_length=1, max_length=2000)
+    ref: str | None = Field(default=None, max_length=200)
+    auth: GitAuthIn | None = None
+
+
+@git_router.post(
+    "/projects/{project_id}/repository",
+    response_model=SourceOut,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def import_repository(
+    project_id: UUID,
+    body: GitImportIn,
+    request: Request,
+    response: Response,
+    db: DbDep,
+    principal: PrincipalDep,
+    settings: SettingsDep,
+    meta: MetaDep,
+) -> SourceOut:
+    async with tenant_transaction(db, user_id=principal.user_id):
+        access = await load_access(db, user_id=principal.user_id, project_id=project_id)
+        created = await service.create_git_import(
+            db,
+            access,
+            user_id=principal.user_id,
+            url=body.url,
+            ref=body.ref,
+            username=body.auth.username if body.auth else None,
+            token=body.auth.token.get_secret_value() if body.auth else None,
+            sealer=request.app.state.sealer,
+            allowed_hosts=settings.git_allowed_hosts,
+            meta=meta,
+        )
+    response.headers["Location"] = f"/api/v1/projects/{project_id}/sources/{created.id}"
+    return _out(created)
 
 
 @router.get("/projects/{project_id}/sources", response_model=SourceListOut)

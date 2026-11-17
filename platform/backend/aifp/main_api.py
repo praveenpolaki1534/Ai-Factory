@@ -201,6 +201,8 @@ def create_app(
     v1.include_router(versions.router)
     v1.include_router(logs.router)
     v1.include_router(sources.router)
+    if settings.sandbox_backend == "runner" and settings.sandbox_egress:
+        v1.include_router(sources.git_router)  # 09 SC-30: clones run only in import sandboxes
     v1.include_router(reports.router)
     v1.include_router(preview.router)
     if app.state.terminal_backend is not None:

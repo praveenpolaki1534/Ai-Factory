@@ -24,6 +24,7 @@ no capabilities and a read-only root, so agents get ``exec.*`` on it.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import hmac
 import json
@@ -163,6 +164,72 @@ class RunnerSandbox:
                     if self._sandboxes.get(key) == sandbox_id:
                         del self._sandboxes[key]
         raise AssertionError("unreachable")
+
+    async def import_exec(
+        self, workdir: Path, argv: list[str], *, stdin: str | None, timeout_s: int
+    ) -> ExecResult:
+        """Run a clone (09 SC-30) in a one-off ``import`` sandbox mounted on ``workdir``, whose
+        only way out is the egress proxy's git port (profile ``git-import``). The sandbox is
+        destroyed afterwards, whatever happened. ``stdin`` carries a token, never argv."""
+        if not self.egress:
+            raise SandboxUnavailableError("Git import needs the sandbox-runner's egress proxy")
+        relative = self._relative(workdir)
+        parts = relative.split("/")
+        sandbox_id = uuid7()
+        await self._call(
+            "POST",
+            "/v1/sandboxes",
+            {
+                "sandbox_id": str(sandbox_id),
+                "org_id": parts[0],
+                "project_id": parts[1],
+                "kind": "import",
+                "image": self.image,
+                "workspace_path": relative,
+                "ttl_s": timeout_s + KILL_MARGIN_S * 2,
+            },
+        )
+        try:
+            exec_id = uuid7()
+            body: dict[str, Any] = {
+                "exec_id": str(exec_id),
+                "argv": argv,
+                "cwd": ".",
+                "env": {},
+                "timeout_s": timeout_s,
+                "egress_profile": "git-import",
+            }
+            if stdin is not None:
+                body["stdin"] = stdin
+            started = time.perf_counter()
+            await self._call("POST", f"/v1/sandboxes/{sandbox_id}/exec", body)
+            return await self._wait(sandbox_id, exec_id, started, timeout_s)
+        finally:
+            # When the runner cannot be reached, its reaper removes the sandbox at its TTL.
+            with contextlib.suppress(SandboxUnavailableError, RuntimeError):
+                await self._call("DELETE", f"/v1/sandboxes/{sandbox_id}")
+
+    async def _wait(
+        self, sandbox_id: UUID, exec_id: UUID, started: float, timeout_s: int
+    ) -> ExecResult:
+        base = f"/v1/sandboxes/{sandbox_id}/exec"
+        state: dict[str, Any] = {"status": "running"}
+        while state["status"] == "running":
+            if time.perf_counter() - started > timeout_s + KILL_MARGIN_S:
+                state = await self._call("POST", f"{base}/{exec_id}/kill")
+                break
+            state = await self._call("GET", f"{base}/{exec_id}?wait_s={WAIT_S}")
+        status: ExecStatus = state["status"] if state["status"] != "running" else "lost"
+        return ExecResult(
+            status=status,
+            exit_code=state.get("exit_code"),
+            stdout=state.get("stdout") or "",
+            stderr=state.get("stderr") or "",
+            duration_ms=state.get("duration_ms") or round((time.perf_counter() - started) * 1000),
+            stdout_bytes=state.get("stdout_bytes") or 0,
+            stderr_bytes=state.get("stderr_bytes") or 0,
+            output_truncated=bool(state.get("output_truncated")),
+        )
 
     async def _sandbox(self, workdir: Path, image: str | None = None) -> UUID:
         image = image or self.image

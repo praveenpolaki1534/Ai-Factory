@@ -22,13 +22,18 @@ directory; agents treat it as instructions, so it is never taken from an upload)
 top-level folder, the usual shape of a downloaded repository, is unwrapped. Files the
 repository's own ``.gitignore`` excludes are not committed.
 
-Git import (``POST /repository``) is not built: it needs a sandbox with the ``git-import``
-egress profile (08 §C8).
+**Git import** (P5, :mod:`aifp.sources.git`): :func:`create_git_import` (the api) checks the
+URL (09 SC-29) and seals a token for the worker into the job; :func:`git_import` (the worker)
+checks the host's addresses, clones in a one-off ``import`` sandbox through the egress proxy's
+git port (SC-30), deletes the sealed token from the job (SC-31) and commits the clone, without
+``.git/``, ``.ai-factory/`` and symbolic links, as the baseline. The source's
+``resolved_commit_sha`` is the upstream commit that was cloned.
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import shutil
 import tempfile
@@ -36,13 +41,14 @@ import zipfile
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, Protocol
 from uuid import UUID
 
 import structlog
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from aifp.core import sealing
 from aifp.core.db import tenant_transaction
 from aifp.core.errors import ProblemCode, conflict, problem
 from aifp.core.ids import uuid7
@@ -59,6 +65,8 @@ from aifp.indexing import jobs as indexing_jobs
 from aifp.jobs.queue import Job, enqueue
 from aifp.jobs.worker import Handler, JobContext, PermanentJobError
 from aifp.projects.service import ProjectAccess, require
+from aifp.sandbox.client import ExecResult, SandboxUnavailableError
+from aifp.sources import git
 from aifp.workspace.service import PROTECTED_TAG, WorkspaceError, WorkspaceService
 
 log = structlog.get_logger(__name__)
@@ -379,8 +387,13 @@ async def source_import(job: Job, ctx: JobContext) -> None:
     )
     async with ctx.app_sessions() as s, tenant_transaction(s, user_id=None, org_id=org):
         source = await get_source(s, project_id, source_id)
-    if source is None or source.status != "importing" or source.object_key is None:
+    if source is None or source.status != "importing":
         return  # deleted with its project, or finished by an earlier delivery
+    if source.kind == "git":
+        await git_import(job, ctx, org, project_id, source, workspace, settings)
+        return
+    if source.object_key is None:
+        return
 
     skipped = 0
 
@@ -403,6 +416,26 @@ async def source_import(job: Job, ctx: JobContext) -> None:
             await _fail(ctx, org, project_id, source_id, "failed", str(exc))
             return
 
+    await _finish(
+        ctx, workspace, org, project_id, source_id, commit, files, skipped, resolved=commit
+    )
+
+
+async def _finish(
+    ctx: JobContext,
+    workspace: WorkspaceService,
+    org: UUID,
+    project_id: UUID,
+    source_id: UUID,
+    commit: str,
+    files: int,
+    skipped: int,
+    resolved: str,
+    extra: dict[str, Any] | None = None,
+) -> None:
+    """The imported tree is the baseline: scanned for credentials, recorded as version 1 of
+    kind ``baseline`` (the project's current version), the source marked imported, and the
+    code index queued. Shared by ZIP and Git imports."""
     try:
         scan = await scan_baseline(workspace, org, project_id, commit)
     except WorkspaceError as exc:  # the import stands; the scan is reported as not done
@@ -440,11 +473,11 @@ async def source_import(job: Job, ctx: JobContext) -> None:
         )
         await s.execute(
             text(
-                "UPDATE project_sources SET status = 'imported', resolved_commit_sha = :sha, "
+                "UPDATE project_sources SET status = 'imported', resolved_commit_sha = :resolved, "
                 "file_count = :files, baseline_version_id = :v, imported_at = now(), "
                 "error = NULL, updated_at = now() WHERE id = :id"
             ),
-            {"id": source_id, "sha": commit, "files": files, "v": version_id},
+            {"id": source_id, "resolved": resolved, "files": files, "v": version_id},
         )
         await emit(
             s,
@@ -459,6 +492,7 @@ async def source_import(job: Job, ctx: JobContext) -> None:
                 "skipped": skipped,
                 "secret_findings": scan["findings_count"] if scan else None,
                 "secret_files": len(scan["secret_files"]) if scan else None,
+                **(extra or {}),
             },
         )
         await emit(
@@ -476,6 +510,288 @@ async def source_import(job: Job, ctx: JobContext) -> None:
         await indexing_jobs.request_update(  # 14 §7.3: the imported code is searchable
             s, organization_id=org, project_id=project_id, ref="main"
         )
+
+
+# --- Git import (P5, 09 SC-29..SC-31) ----------------------------------------------------------
+
+TOKEN_PURPOSE = "git_import_token"  # noqa: S105 - an AAD label, not a secret
+
+
+def _token_aad(org: UUID, source_id: UUID) -> bytes:
+    return sealing.aad(
+        organization_id=org, table="project_sources", record_id=source_id, purpose=TOKEN_PURPOSE
+    )
+
+
+async def create_git_import(
+    session: AsyncSession,
+    access: ProjectAccess,
+    *,
+    user_id: UUID,
+    url: str,
+    ref: str | None,
+    username: str | None,
+    token: str | None,
+    sealer: sealing.Sealer | None,
+    allowed_hosts: list[str],
+    meta: RequestMeta,
+) -> SourceRow:
+    """Record a Git source and queue its clone. A token is sealed for the worker (only it holds
+    the private key) into the job, never into the source row; the job deletes it once used."""
+    require(access, ProjectPermission.MANAGE_SOURCES)
+    project = access.project
+    reason = await _occupied(session, project.id)
+    if reason is not None:
+        raise conflict(reason)
+    try:
+        repo = git.validate_url(url, allowed_hosts)
+        branch = git.validate_ref(ref)
+    except git.GitUrlRejectedError as exc:
+        raise problem(ProblemCode.GIT_URL_REJECTED, 422, str(exc)) from exc
+    source_id = uuid7()
+    payload: dict[str, Any] = {"source_id": str(source_id), "project_id": str(project.id)}
+    if token:
+        if sealer is None:
+            raise problem(
+                ProblemCode.GIT_URL_REJECTED,
+                422,
+                "Private repositories need credential sealing, which this platform has not "
+                "configured (AIFP_MASTER_PUBLIC_KEY)",
+            )
+        secret = json.dumps({"user": (username or "x-access-token").strip(), "token": token})
+        sealed = sealer.seal(secret, _token_aad(project.organization_id, source_id))
+        payload["token"] = {
+            "ciphertext": base64.b64encode(sealed.ciphertext).decode(),
+            "nonce": base64.b64encode(sealed.nonce).decode(),
+            "wrapped_dek": base64.b64encode(sealed.wrapped_dek).decode(),
+            "kek_id": sealed.kek_id,
+        }
+        del secret
+    await session.execute(
+        text(
+            "INSERT INTO project_sources (id, organization_id, project_id, kind, provider, "
+            "repo_url, requested_ref, auth_kind, status, created_by) VALUES (:id, :org, :p, "
+            "'git', :provider, :url, :ref, :auth, 'importing', :u)"
+        ),
+        {
+            "id": source_id,
+            "org": project.organization_id,
+            "p": project.id,
+            "provider": repo.provider,
+            "url": repo.url,
+            "ref": branch,
+            "auth": "token_transient" if token else "none",
+            "u": user_id,
+        },
+    )
+    await enqueue(
+        session,
+        job_type=IMPORT_JOB,
+        payload=payload,
+        organization_id=project.organization_id,
+        queue="ingestion",
+        dedupe_key=str(source_id),
+        max_attempts=3,
+    )
+    await emit(
+        session,
+        organization_id=project.organization_id,
+        project_id=project.id,
+        type="project.source_importing",
+        data={"source_id": str(source_id), "kind": "git", "host": repo.host},
+    )
+    await audit.record(
+        session,
+        action="source.git_import",
+        meta=meta,
+        actor_id=user_id,
+        organization_id=project.organization_id,
+        project_id=project.id,
+        target_type="project_source",
+        target_id=source_id,
+        # The URL and ref only: whether a token was given, never the token.
+        details={"repo_url": repo.url, "ref": branch, "auth_kind": "token_transient" if token
+                 else "none"},
+    )  # fmt: skip
+    created = await get_source(session, project.id, source_id)
+    assert created is not None
+    return created
+
+
+class GitImporter(Protocol):
+    async def import_exec(
+        self, workdir: Path, argv: list[str], *, stdin: str | None, timeout_s: int
+    ) -> ExecResult: ...
+
+
+def _clone_error(result: ExecResult, timeout_s: int, max_mb: int) -> tuple[str, str]:
+    """(status, message) for a clone that did not succeed: what the tenant can act on, from git's
+    own words, never more than its last line."""
+    if result.status == "timed_out":
+        return "failed", f"The clone took longer than {timeout_s} s"
+    if result.exit_code == 90:
+        return "rejected", f"The repository is larger than {max_mb} MB"
+    said = (result.stderr or "").strip().splitlines()
+    last = said[-1].strip() if said else ""
+    lowered = (result.stderr or "").lower()
+    if "not found" in lowered and "remote branch" in lowered:
+        return "rejected", "The branch or tag was not found in the repository"
+    if any(k in lowered for k in ("repository not found", "authentication failed",
+                                  "could not read username", "403", "401")):  # fmt: skip
+        return "rejected", (
+            "The repository was not found, or it is private and the token cannot read it"
+        )
+    if "proxy" in lowered or "could not resolve" in lowered or "connect" in lowered:
+        return "failed", "The Git host could not be reached through the platform's egress proxy"
+    return "failed", f"git clone failed: {last[:300]}" if last else "git clone failed"
+
+
+def _copy_clone(clone: Path, target: Path) -> tuple[int, int]:
+    """The clone's files into the repository, without ``.git/`` and ``.ai-factory/``; symbolic
+    links are left out (counted as skipped) so nothing can point outside the project."""
+    written = skipped = 0
+    for path in sorted(clone.rglob("*")):
+        rel = path.relative_to(clone)
+        if rel.parts and rel.parts[0] in SKIPPED_ROOTS:
+            continue
+        if path.is_symlink():
+            skipped += 1
+            continue
+        if path.is_dir():
+            continue
+        if not path.is_file():
+            skipped += 1
+            continue
+        destination = target.joinpath(*rel.parts)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, destination)
+        written += 1
+    return written, skipped
+
+
+async def _forget_token(ctx: JobContext, job: Job) -> None:
+    """Delete the sealed token from the job's payload once it is no longer needed (SC-31)."""
+    if "token" not in job.payload or ctx.system_sessions is None:
+        return
+    async with ctx.system_sessions() as s, s.begin():
+        await s.execute(
+            text(
+                "UPDATE jobs SET payload = payload - 'token' WHERE id = :id "
+                "AND organization_id = :org"
+            ),
+            {"id": job.id, "org": job.organization_id},
+        )
+
+
+async def git_import(
+    job: Job,
+    ctx: JobContext,
+    org: UUID,
+    project_id: UUID,
+    source: SourceRow,
+    workspace: WorkspaceService,
+    settings: Any,
+) -> None:
+    """Clone a Git source in an import sandbox (09 SC-30) and commit it as the baseline."""
+    source_id = source.id
+    last_attempt = job.attempts + 1 >= job.max_attempts
+    allowed = list(getattr(settings, "git_allowed_hosts", git.DEFAULT_HOSTS))
+    depth = int(getattr(settings, "git_clone_depth", 50))
+    timeout_s = int(getattr(settings, "git_clone_timeout_s", 600))
+    max_mb = int(getattr(settings, "git_max_repo_mb", 2048))
+
+    async def fail(status: str, message: str) -> None:
+        await _forget_token(ctx, job)
+        await _fail(ctx, org, project_id, source_id, status, message)
+
+    # Only the sandbox-runner can clone: an import sandbox behind the egress proxy's git port.
+    client = getattr(ctx.services.get("sandboxes"), "client", None)
+    if client is None or not hasattr(client, "import_exec") or not getattr(client, "egress", False):
+        await fail("failed", "Git import needs the sandbox-runner with its egress proxy")
+        return
+    importer: GitImporter = client
+    try:
+        repo = git.validate_url(source.repo_url or "", allowed)
+        ref = git.validate_ref(source.requested_ref)
+        await git.check_resolution(repo.host)
+    except git.GitUrlRejectedError as exc:
+        await fail("rejected", str(exc))
+        return
+
+    stdin = None
+    sealed = job.payload.get("token")
+    if sealed:
+        keyring: sealing.KeyRing | None = ctx.services.get("keyring")
+        if keyring is None:
+            await fail("failed", "This worker cannot read the token (no master key)")
+            return
+        try:
+            secret = json.loads(
+                keyring.unseal(
+                    ciphertext=base64.b64decode(sealed["ciphertext"]),
+                    nonce=base64.b64decode(sealed["nonce"]),
+                    wrapped_dek=base64.b64decode(sealed["wrapped_dek"]),
+                    kek_id=int(sealed["kek_id"]),
+                    associated_data=_token_aad(org, source_id),
+                )
+            )
+        except (sealing.UnsealError, ValueError, KeyError):
+            await fail("failed", "The token could not be read")
+            return
+        stdin = f"{secret['user']}\n{secret['token']}\n"
+        del secret
+    elif source.auth_kind == "token_transient":
+        # A token was given but is gone: a retry after it was used. Ask for a new import.
+        await fail("failed", "The token was already used; start the import again with a token")
+        return
+
+    work = workspace.project_dir(org, project_id) / "imports" / str(source_id)
+    await asyncio.to_thread(shutil.rmtree, work, True)
+    await asyncio.to_thread(work.mkdir, 0o755, True, True)
+    argv = ["sh", "-c", git.CLONE_SCRIPT, "aifp-import", "token" if stdin else "none",
+            str(depth), str(max_mb), repo.url, *([ref] if ref else [])]  # fmt: skip
+    try:
+        result = await importer.import_exec(work, argv, stdin=stdin, timeout_s=timeout_s)
+    except SandboxUnavailableError as exc:
+        log.warning("source_import.git_sandbox", source_id=str(source_id), error=str(exc))
+        if last_attempt:
+            await fail("failed", "No sandbox was available for the clone; try again later")
+            await asyncio.to_thread(shutil.rmtree, work, True)
+            return
+        raise  # the queue retries; the token stays sealed in the job until then
+    finally:
+        stdin = None
+    await _forget_token(ctx, job)
+    try:
+        if result.status != "exited" or result.exit_code != 0:
+            status, message = _clone_error(result, timeout_s, max_mb)
+            log.info("source_import.git_failed", source_id=str(source_id), status=status,
+                     exit_code=result.exit_code)  # fmt: skip
+            await _fail(ctx, org, project_id, source_id, status, message)
+            return
+        upstream = (result.stdout or "").strip().splitlines()[-1:] or [""]
+        upstream_sha = upstream[0].strip()
+        if len(upstream_sha) != 40:
+            await _fail(ctx, org, project_id, source_id, "failed", "The clone has no commit")
+            return
+        clone = work / "import"
+        skipped = 0
+
+        def unpack(target: Path) -> int:
+            nonlocal skipped
+            written, skipped = _copy_clone(clone, target)
+            return written
+
+        try:
+            commit, files = await workspace.import_baseline(org, project_id, unpack)
+        except WorkspaceError as exc:
+            await _fail(ctx, org, project_id, source_id, "failed", str(exc))
+            return
+        await _finish(ctx, workspace, org, project_id, source_id, commit, files, skipped,
+                      resolved=upstream_sha,
+                      extra={"repo_url": repo.url, "upstream_commit": upstream_sha})  # fmt: skip
+    finally:
+        await asyncio.to_thread(shutil.rmtree, work, True)
 
 
 HANDLERS: dict[str, Handler] = {IMPORT_JOB: source_import}
