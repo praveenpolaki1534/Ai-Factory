@@ -43,8 +43,13 @@ def test_every_requirement_has_a_task_and_the_plan_validates(fixture: str) -> No
         assert f"review-migrate-{key}" in by_key  # migrated modules are reviewed (V9)
     [final] = [c for c in validated.checkpoints if c.name == "final"]
     assert set(final.gates) == set(plan.FINAL_GATES)
-    assert "requirements_coverage" in final.gates
+    assert {"requirements_coverage", "equivalence"} <= set(final.gates)
     assert "api_contract" in by_key["frontend-integrate"].gates
+    # Each module's migration and tests know the golden cases the final gate replays.
+    for module in model["modules"]:
+        key = plan.module_key(module)
+        assert "golden_cases.jsonl" in by_key[f"migrate-{key}"].spec
+        assert "golden_cases.jsonl" in by_key[f"tests-{key}"].spec
     # Nothing writes into the source application.
     assert not any(p.startswith("source/") for t in validated.tasks for p in t.owned_paths)
 
@@ -67,7 +72,9 @@ def test_laravel_requirements_name_their_element_and_source() -> None:
     assert keys["EP-post-store"] in by_key["migrate-post"].requirements
     assert keys["EP-post-store"] in by_key["tests-post"].requirements
     assert keys["POL-post-update"] in by_key["auth"].requirements
-    assert "Laravel's 422 body" in by_key["target-scaffold"].spec
+    scaffold = by_key["target-scaffold"].spec
+    assert '{"message": "..."} for 401, 403 and 404' in scaffold
+    assert "422" in scaffold
     assert "jobs" in by_key
     assert stack == "laravel"
 

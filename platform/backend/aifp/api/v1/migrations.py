@@ -12,6 +12,8 @@
   (``project:view``): the jobs with their stage, source stack, mapping summary and modules.
 - ``GET …/migrations/{migration_job_id}/app-model``: the AppModel the migration was planned
   from (15 §6), from the run's ``source_analysis`` report.
+- ``GET …/migrations/{migration_job_id}/golden-cases``: the golden cases the final
+  ``equivalence`` gate replays (15 §5.8), each with the latest replay's verdict.
 """
 
 from __future__ import annotations
@@ -34,6 +36,7 @@ from aifp.core.ids import uuid7
 from aifp.core.objectstore import ObjectStore
 from aifp.iam import audit
 from aifp.iam.policy import ProjectPermission
+from aifp.migration import golden
 from aifp.orchestrator import budgets, service
 from aifp.projects.service import load_access, require
 
@@ -80,6 +83,9 @@ class MigrationJobOut(BaseModel):
     modules_total: int
     modules_done: int
     app_model_report_id: str | None
+    # The golden cases planned (`golden`) and, once the final checkpoint replayed them, the
+    # latest result: status, reason and the 15 §5.9 counts.
+    equivalence_summary: dict[str, Any]
     error: dict[str, Any] | None
     created_at: datetime
     completed_at: datetime | None
@@ -87,6 +93,42 @@ class MigrationJobOut(BaseModel):
 
 class MigrationJobListOut(BaseModel):
     items: list[MigrationJobOut]
+
+
+class GoldenVerdictOut(BaseModel):
+    equal: bool | None
+    status: int | None
+    difference: str | None
+
+
+class GoldenCaseOut(BaseModel):
+    case_id: str
+    endpoint_id: str
+    kind: str
+    class_: str = Field(alias="class", serialization_alias="class")
+    origin: str
+    module: str | None
+    statement: str
+    request: dict[str, Any]
+    expected: dict[str, Any]
+    source_refs: list[str]
+    # The latest replay's verdict on this case; None before the equivalence gate ran.
+    verdict: GoldenVerdictOut | None
+
+    model_config = {"populate_by_name": True}
+
+
+class GoldenReplayOut(BaseModel):
+    status: str
+    reason: str | None
+    commit_sha: str
+    checked_at: datetime
+
+
+class GoldenCasesOut(BaseModel):
+    summary: dict[str, Any]
+    replay: GoldenReplayOut | None
+    items: list[GoldenCaseOut]
 
 
 def _framework(stack: dict[str, Any] | None, part: str) -> str | None:
@@ -216,7 +258,8 @@ async def start_migration(
 _JOB_COLUMNS = (
     "j.id, j.run_id, r.run_no, r.status AS run_status, j.source_stack, j.target_stack, "
     "j.strategy, j.preservation, j.data_migration, j.stage, j.mapping_summary, j.modules_total, "
-    "j.modules_done, j.app_model_artifact_id, j.error, j.created_at, j.completed_at"
+    "j.modules_done, j.app_model_artifact_id, j.equivalence_summary, j.error, j.created_at, "
+    "j.completed_at"
 )
 
 
@@ -238,6 +281,7 @@ def _job(row: Any) -> MigrationJobOut:
         app_model_report_id=f"ta_{row.app_model_artifact_id}"
         if row.app_model_artifact_id
         else None,
+        equivalence_summary=row.equivalence_summary or {},
         error=row.error,
         created_at=row.created_at,
         completed_at=row.completed_at,
@@ -319,3 +363,81 @@ async def get_app_model(
         body = (await store.read_head(artifact.object_key, MAX_CONTENT_BYTES)).decode("utf-8")
     model: dict[str, Any] = json.loads(body)["app_model"]
     return model
+
+
+@router.get(
+    "/projects/{project_id}/migrations/{migration_job_id}/golden-cases",
+    response_model=GoldenCasesOut,
+    response_model_by_alias=True,
+)
+async def get_golden_cases(
+    project_id: UUID, migration_job_id: UUID, request: Request, db: DbDep, principal: PrincipalDep
+) -> GoldenCasesOut:
+    """The migration's golden cases (15 §5.8), each with the latest replay's verdict (15 §5.9)."""
+    async with tenant_transaction(db, user_id=principal.user_id):
+        access = await load_access(db, user_id=principal.user_id, project_id=project_id)
+        require(access, ProjectPermission.VIEW)
+        job = await _get(db, project_id, migration_job_id)
+        artifact = (
+            await db.execute(
+                text(
+                    "SELECT inline_content, object_key, size_bytes, metadata FROM task_artifacts "
+                    "WHERE run_id = :r AND project_id = :p AND type = 'golden_cases' "
+                    "ORDER BY created_at DESC LIMIT 1"
+                ),
+                {"r": job.run_id, "p": project_id},
+            )
+        ).one_or_none()
+        if artifact is None:
+            raise conflict("The migration has not planned its golden cases yet",
+                           ProblemCode.INVALID_STATE_TRANSITION)  # fmt: skip
+        gate = (
+            await db.execute(
+                text(
+                    "SELECT status, result, commit_sha, created_at FROM quality_gate_results "
+                    "WHERE run_id = :r AND gate_type = 'equivalence' "
+                    "ORDER BY created_at DESC LIMIT 1"
+                ),
+                {"r": job.run_id},
+            )
+        ).one_or_none()
+    if artifact.inline_content is not None:
+        content = str(artifact.inline_content)
+    else:
+        if artifact.size_bytes > MAX_CONTENT_BYTES:
+            raise problem(ProblemCode.PAYLOAD_TOO_LARGE, 413, "The golden cases are too large")
+        store: ObjectStore = request.app.state.object_store
+        content = (await store.read_head(artifact.object_key, MAX_CONTENT_BYTES)).decode("utf-8")
+    verdicts: dict[str, GoldenVerdictOut] = {}
+    replay = None
+    if gate is not None:
+        result = gate.result or {}
+        for entry in (result.get("metrics") or {}).get("cases") or []:
+            verdicts[str(entry.get("case_id"))] = GoldenVerdictOut(
+                equal=entry.get("equal"),
+                status=entry.get("status"),
+                difference=entry.get("difference"),
+            )
+        replay = GoldenReplayOut(
+            status=gate.status,
+            reason=result.get("reason"),
+            commit_sha=gate.commit_sha,
+            checked_at=gate.created_at,
+        )
+    items = [
+        GoldenCaseOut(
+            case_id=c["case_id"],
+            endpoint_id=c["endpoint_id"],
+            kind=c["kind"],
+            class_=c["class"],
+            origin=c.get("origin", "static"),
+            module=c.get("module"),
+            statement=c["statement"],
+            request=c["request"],
+            expected=c["expected"],
+            source_refs=c.get("source_refs") or [],
+            verdict=verdicts.get(c["case_id"]),
+        )
+        for c in golden.from_jsonl(content)
+    ]
+    return GoldenCasesOut(summary=artifact.metadata or {}, replay=replay, items=items)

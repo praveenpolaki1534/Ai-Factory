@@ -220,6 +220,7 @@ def build_worker(
     )
     system_sessions = create_sessionmaker(system_engine)
     app_sessions = create_sessionmaker(app_engine)
+    object_store = create_object_store(settings)
     services: dict[str, object] = {
         "settings": settings,
         # The orchestrator's wake-ups (08 §A6.3); started and stopped by run().
@@ -230,7 +231,7 @@ def build_worker(
         "job_wakeups": EventBroker(
             asyncpg_dsn(settings.database_url.get_secret_value()), channel=JOB_WAKEUP_CHANNEL
         ),
-        "object_store": create_object_store(settings),
+        "object_store": object_store,
         "keyring": keyring,
         "allow_private_provider_urls": settings.allow_private_provider_urls,
         "workspace": WorkspaceService(settings.workspace_root),
@@ -241,7 +242,7 @@ def build_worker(
     sandboxes = SandboxService(app_sessions, sandbox) if sandbox is not None else None
     # Gates and agent exec.* share one service; agents get exec.* only when it is isolated.
     services["sandboxes"] = sandboxes
-    services["gates"] = GateRunner(app_sessions, sandboxes)
+    services["gates"] = GateRunner(app_sessions, sandboxes, store=object_store)
     if sandboxes is not None:  # previews run in the same sandbox backend as the gates
         services["previews"] = preview_service.PreviewManager(
             sessions=app_sessions,

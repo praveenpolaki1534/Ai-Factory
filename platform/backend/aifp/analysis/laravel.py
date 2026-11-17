@@ -899,6 +899,62 @@ def _config(root: Path, model: AppModel) -> None:
         model.config.append(entry)
 
 
+_JSON_RESPONSE = re.compile(r"\bresponse\(\s*\)\s*->\s*json\s*\(")
+_ABORT = re.compile(r"\babort(_if|_unless)?\s*\(")
+_PAGINATE = re.compile(r"->\s*paginate\s*\(\s*(\d*)")
+
+
+def _responses(
+    body: str,
+    params: str,
+    *,
+    entities: dict[str, str],
+    validated: bool,
+    signed_in: bool,
+    authorized: bool,
+) -> list[dict[str, Any]]:
+    """The answers an action gives (15 §6.1 ``responses``), read from its body: the status of
+    each ``response()->json(...)`` (with Laravel's paginator and its page size when the action
+    paginates), pages, redirects, ``noContent`` and ``abort``; then the framework's own answers:
+    401 without sign-in, 403 when a policy denies, 404 for a bound model that does not exist and
+    422 for invalid input."""
+    out: list[dict[str, Any]] = []
+    page = _PAGINATE.search(body)
+    for m in _JSON_RESPONSE.finditer(body):
+        args = split_top(body[m.end() : close_of(body, m.end() - 1)])
+        entry: dict[str, Any] = {"status": int(args[1]) if len(args) > 1 and args[1].isdigit()
+                                 else 200}  # fmt: skip
+        if args and args[0].lower() == "null":
+            entry["shape"] = "empty"
+        elif page is not None and args and re.fullmatch(r"\$\w+", args[0]):
+            # Model::$perPage defaults to 15 in Laravel.
+            entry.update(shape="paginator", per_page=int(page.group(1) or 15))
+        out.append(entry)
+    if re.search(r"\breturn\s+view\s*\(", body):
+        out.append({"status": 200, "shape": "html"})
+    if re.search(r"\b(?:redirect|back)\s*\(", body):
+        out.append({"status": 302, "shape": "redirect"})
+    if re.search(r"->\s*noContent\s*\(", body):
+        out.append({"status": 204, "shape": "empty"})
+    for m in _ABORT.finditer(body):
+        args = split_top(body[m.end() : close_of(body, m.end() - 1)])
+        code = (args[1] if len(args) > 1 else "") if m.group(1) else (args[0] if args else "")
+        if code.isdigit():
+            out.append({"status": int(code)})
+    if signed_in:
+        out.append({"status": 401, "when": "anonymous"})
+    if authorized:
+        out.append({"status": 403, "when": "denied"})
+    if any(t in entities for t in re.findall(r"(\w+)\s+\$\w+", params)):
+        out.append({"status": 404, "when": "not_found"})  # route model binding
+    if validated:
+        out.append({"status": 422, "when": "invalid"})
+    unique: dict[str, dict[str, Any]] = {}
+    for entry in out:
+        unique.setdefault(json.dumps(entry, sort_keys=True), entry)
+    return list(unique.values())
+
+
 def _endpoint(
     route: _Route,
     model: AppModel,
@@ -912,6 +968,7 @@ def _endpoint(
     authorization: list[str] = []
     side_effects: list[str] = []
     confidence = 0.9
+    action_params, action_body = "", ""
     if route.kind == "controller" and route.controller and route.action:
         fqn = _fqn(route.controller, route.uses, "App\\Http\\Controllers")
         handler = f"{fqn}@{route.action}"
@@ -924,6 +981,7 @@ def _endpoint(
         else:
             referenced.add((rel, route.action))
             start, params, body = method
+            action_params, action_body = params, body
             refs.append(src.ref(start, start + len(params) + len(body)))
             uses = _uses(src)
             namespace = _namespace(src)
@@ -956,6 +1014,19 @@ def _endpoint(
     name = f"{handler.rsplit('@', 1)[0].rsplit(chr(92), 1)[-1].removesuffix('Controller')}-" \
            f"{route.action}" if route.kind == "controller" and handler else \
            f"{route.method}-{route.path}"  # fmt: skip
+    if route.kind == "view":
+        responses: list[dict[str, Any]] = [{"status": 200, "shape": "html"}]
+    elif route.kind == "redirect":
+        responses = [{"status": 302, "shape": "redirect"}]
+    else:
+        responses = _responses(
+            action_body,
+            action_params,
+            entities=entities,
+            validated=request is not None,
+            signed_in=bool(auth_mw),
+            authorized=bool(authorization),
+        )
     endpoint: dict[str, Any] = {
         "id": model.new_id("EP", name),
         "method": route.method,
@@ -965,7 +1036,7 @@ def _endpoint(
         "middleware": list(route.middleware),
         "auth": {"scheme": scheme, "required": bool(auth_mw)},
         "authorization": list(dict.fromkeys(authorization)),
-        "responses": [],
+        "responses": responses,
         "side_effects": side_effects,
         "provenance": provenance(refs, f"{EXTRACTOR}_routes", confidence),
     }

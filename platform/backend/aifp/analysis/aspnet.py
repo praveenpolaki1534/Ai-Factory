@@ -538,6 +538,98 @@ def _auth_from(calls: list[tuple[str, str]]) -> tuple[bool | None, list[str]]:
     return required, policies
 
 
+_RESULTS = re.compile(
+    r"(?:\b(?:Results|TypedResults)\s*\.\s*|(?<![\w.]))(Ok|Created|CreatedAtAction|CreatedAtRoute|"
+    r"Accepted|AcceptedAtAction|NoContent|BadRequest|Unauthorized|Forbid|NotFound|Conflict|"
+    r"UnprocessableEntity|ValidationProblem|View|StatusCode)\s*(?:<[^>()]*>)?\s*\("
+)
+_RESULT_STATUS = {"Ok": 200, "Created": 201, "CreatedAtAction": 201, "CreatedAtRoute": 201,
+                  "Accepted": 202, "AcceptedAtAction": 202, "NoContent": 204, "BadRequest": 400,
+                  "ValidationProblem": 400, "Unauthorized": 401, "Forbid": 403, "NotFound": 404,
+                  "Conflict": 409, "UnprocessableEntity": 422, "View": 200}  # fmt: skip
+_LIST = re.compile(r"\.To(?:List|Array)(?:Async)?\s*\(\s*\)")
+_LIST_TYPE = re.compile(r"\b(?:IEnumerable|IList|List|ICollection|IReadOnlyList)<|\[\]")
+
+
+def _anonymous_literal(text: str) -> dict[str, Any] | None:
+    """``new { status = "ok", count = 1 }`` as JSON (camelCase, as System.Text.Json writes it);
+    None unless every member is a literal."""
+    m = re.fullmatch(r"\s*new\s*\{(.*)\}\s*", text, re.S)
+    if m is None:
+        return None
+    out: dict[str, Any] = {}
+    for member in split_top(m.group(1)):
+        name, sep, value = member.partition("=")
+        name, value = name.strip(), value.strip()
+        if not sep or not re.fullmatch(r"\w+", name):
+            return None
+        key = name[:1].lower() + name[1:]
+        if (string := literal(value)) is not None:
+            out[key] = string
+        elif re.fullmatch(r"-?\d+", value):
+            out[key] = int(value)
+        elif value in {"true", "false"}:
+            out[key] = value == "true"
+        else:
+            return None
+    return out
+
+
+def _member_body(text: str, i: int) -> str:
+    """The body of a member whose parameter list closes at ``i``: a block or ``=> expr;``."""
+    m = re.compile(r"\s*(\{|=>)").match(text, i + 1)
+    if m is None:
+        return ""
+    if m.group(1) == "{":
+        return text[m.end() - 1 : close_of(text, m.end() - 1) + 1]
+    end = text.find(";", m.end())
+    return text[m.end() : end if end != -1 else len(text)]
+
+
+def _cs_responses(
+    body: str, *, returns: str, signed_in: bool, validated: bool, constrained: bool
+) -> list[dict[str, Any]]:
+    """The answers a minimal API handler or a controller action gives (15 §6.1 ``responses``):
+    the result helpers it returns (``Results.NotFound()``, ``CreatedAtAction(...)``), a list it
+    returns (``ToListAsync()``, an ``IEnumerable<T>`` action) and a constant body
+    (``Results.Ok(new { status = "ok" })``); then the framework's answers: 401 without sign-in,
+    400 for invalid input in an ``[ApiController]``, 404 for a value a route constraint rejects."""
+    out: list[dict[str, Any]] = []
+    for m in _RESULTS.finditer(body):
+        name = m.group(1)
+        close = close_of(body, m.end() - 1)
+        args = split_top(body[m.end() : close])
+        if name == "StatusCode":
+            if args and args[0].isdigit():
+                out.append({"status": int(args[0])})
+            continue
+        entry: dict[str, Any] = {"status": _RESULT_STATUS[name]}
+        if name == "NotFound":
+            entry["when"] = "not_found"
+        elif name == "View":
+            entry["shape"] = "html"
+        elif name == "NoContent":
+            entry["shape"] = "empty"
+        elif name == "Ok" and args and (value := _anonymous_literal(args[0])) is not None:
+            entry["literal"] = value
+        out.append(entry)
+    if not any(200 <= e["status"] < 300 for e in out):
+        if _LIST.search(body) or _LIST_TYPE.search(returns):
+            out.append({"status": 200, "shape": "list"})
+        elif "ActionResult<" in returns or (not out and body.strip()):
+            out.append({"status": 200})
+    if signed_in:
+        out.append({"status": 401, "when": "anonymous"})
+    if validated:
+        out.append({"status": 400, "when": "invalid"})
+    if constrained:
+        out.append({"status": 404, "when": "constraint"})
+    unique: dict[str, dict[str, Any]] = {}
+    for entry in out:
+        unique.setdefault(json.dumps(entry, sort_keys=True), entry)
+    return list(unique.values())
+
+
 def _minimal(src: Source, facts: _Facts, model: AppModel, policy_ids: dict[str, str]) -> None:
     groups: dict[str, tuple[str, bool | None, list[str]]] = {}
     for m in re.finditer(r"(?:var|[\w<>]+)\s+(\w+)\s*=\s*(\w+)\s*\.\s*MapGroup\s*\(", src.text):
@@ -580,7 +672,13 @@ def _minimal(src: Source, facts: _Facts, model: AppModel, policy_ids: dict[str, 
                 "required": auth_required,
             },
             "authorization": [policy_ids[n] for n in names if n in policy_ids],
-            "responses": [],
+            "responses": _cs_responses(
+                handler_text[lambda_m.end() :] if lambda_m else "",
+                returns="",
+                signed_in=auth_required,
+                validated=False,  # minimal APIs do not validate data annotations (.NET 8)
+                constrained=bool(re.search(r"\{\w+:\w", full)),
+            ),
             "side_effects": [],
             "provenance": provenance([ref], f"{EXTRACTOR}_minimal_api", 0.9),
         }
@@ -623,6 +721,7 @@ def _controllers(facts: _Facts, model: AppModel, policy_ids: dict[str, str]) -> 
                 continue
             close = close_of(cls.body, m.end() - 1)
             params = cls.body[m.end() : close]
+            action_body = _member_body(cls.body, close)
             for attr, method in verbs:
                 template = attr.arg() or (action_route.arg() if action_route else "") or ""
                 full_template = template.lstrip("~") if template.startswith(("/", "~/")) else (
@@ -662,6 +761,13 @@ def _controllers(facts: _Facts, model: AppModel, policy_ids: dict[str, str]) -> 
                         "content_type": "application/json",
                         "schema_ref": _schema(body, facts, model),
                     }
+                endpoint["responses"] = _cs_responses(
+                    action_body,
+                    returns=m.group(1),
+                    signed_in=required,
+                    validated=body is not None and cls.has("ApiController") is not None,
+                    constrained=bool(re.search(r"\{\w+:\w", path)),
+                )
                 model.endpoints.append(endpoint)
     return unmapped
 

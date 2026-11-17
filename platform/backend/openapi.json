@@ -4876,6 +4876,200 @@
         "title": "GitImportIn",
         "type": "object"
       },
+      "GoldenCaseOut": {
+        "properties": {
+          "case_id": {
+            "title": "Case Id",
+            "type": "string"
+          },
+          "class": {
+            "title": "Class",
+            "type": "string"
+          },
+          "endpoint_id": {
+            "title": "Endpoint Id",
+            "type": "string"
+          },
+          "expected": {
+            "additionalProperties": true,
+            "title": "Expected",
+            "type": "object"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "module": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Module"
+          },
+          "origin": {
+            "title": "Origin",
+            "type": "string"
+          },
+          "request": {
+            "additionalProperties": true,
+            "title": "Request",
+            "type": "object"
+          },
+          "source_refs": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Source Refs",
+            "type": "array"
+          },
+          "statement": {
+            "title": "Statement",
+            "type": "string"
+          },
+          "verdict": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GoldenVerdictOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "case_id",
+          "endpoint_id",
+          "kind",
+          "class",
+          "origin",
+          "module",
+          "statement",
+          "request",
+          "expected",
+          "source_refs",
+          "verdict"
+        ],
+        "title": "GoldenCaseOut",
+        "type": "object"
+      },
+      "GoldenCasesOut": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/GoldenCaseOut"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "replay": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GoldenReplayOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "summary": {
+            "additionalProperties": true,
+            "title": "Summary",
+            "type": "object"
+          }
+        },
+        "required": [
+          "summary",
+          "replay",
+          "items"
+        ],
+        "title": "GoldenCasesOut",
+        "type": "object"
+      },
+      "GoldenReplayOut": {
+        "properties": {
+          "checked_at": {
+            "format": "date-time",
+            "title": "Checked At",
+            "type": "string"
+          },
+          "commit_sha": {
+            "title": "Commit Sha",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "reason",
+          "commit_sha",
+          "checked_at"
+        ],
+        "title": "GoldenReplayOut",
+        "type": "object"
+      },
+      "GoldenVerdictOut": {
+        "properties": {
+          "difference": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Difference"
+          },
+          "equal": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Equal"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          }
+        },
+        "required": [
+          "equal",
+          "status",
+          "difference"
+        ],
+        "title": "GoldenVerdictOut",
+        "type": "object"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -5725,6 +5919,11 @@
             "title": "Data Migration",
             "type": "string"
           },
+          "equivalence_summary": {
+            "additionalProperties": true,
+            "title": "Equivalence Summary",
+            "type": "object"
+          },
           "error": {
             "anyOf": [
               {
@@ -5806,6 +6005,7 @@
           "modules_total",
           "modules_done",
           "app_model_report_id",
+          "equivalence_summary",
           "error",
           "created_at",
           "completed_at"
@@ -21524,6 +21724,60 @@
           }
         },
         "summary": "Get App Model",
+        "tags": [
+          "migrations"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/migrations/{migration_job_id}/golden-cases": {
+      "get": {
+        "description": "The migration's golden cases (15 §5.8), each with the latest replay's verdict (15 §5.9).",
+        "operationId": "get_golden_cases_api_v1_projects__project_id__migrations__migration_job_id__golden_cases_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "migration_job_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Migration Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoldenCasesOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Golden Cases",
         "tags": [
           "migrations"
         ]

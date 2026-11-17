@@ -1,0 +1,418 @@
+"""Golden cases (15 §5.8): requests, and the answers the source application gives to them, that
+the migrated target must reproduce. The ``equivalence`` gate replays them (15 §5.9).
+
+Recorded cases need the source application running in a sandbox (the ``php83-composer`` and
+``dotnet8`` images, P7). Until then the cases come from the AppModel alone (``origin =
+static``): what static analysis states with confidence about the source's answers.
+
+- ``route``: the target serves the endpoint at the source's method and path (a path parameter
+  may have another name). Read from the target's OpenAPI document. Server-rendered pages that
+  become React screens are not backend routes; ASP.NET routes ignore case, Laravel's do not.
+- ``literal``: a public endpoint with a constant answer (a health check's body).
+- ``listing``: a public list endpoint answers 200 with the source's shape: Laravel's paginator
+  with its page size, or a JSON array.
+- ``missing``: a public endpoint that loads a record by its path parameter answers 404 for an id
+  that does not exist (Laravel's route model binding, ``Results.NotFound()``).
+- ``constraint``: an ASP.NET route constraint (``{id:int}``) rejects another value with 404,
+  before any authorization.
+- ``anonymous``: an endpoint that requires sign-in answers 401 to a request without credentials.
+  The request is otherwise valid, so a target that forgot the check would act on it. Laravel web
+  routes are left out: their CSRF check answers first in the source (419).
+
+Laravel answers errors as ``{"message": ...}``, so its cases expect that body (15 §7.1); message
+texts are not compared (15 §5.9, error payloads). ASP.NET's 401 and 404 bodies are not compared.
+
+A static case can fail the ``equivalence`` gate, but never make it pass: with only static cases
+the gate's best result is ``warn``, "runtime equivalence not run" (15 §5.8).
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+from typing import Any
+
+ORIGIN = "static"
+# Replay order: what cannot change data first, then the requests a wrong target would act on.
+KINDS = ("route", "literal", "listing", "missing", "constraint", "anonymous")
+MISSING_ID = "999999"
+VALID_ID = "1"
+INVALID_VALUE = "not-a-number"
+ACCEPT = {"Accept": "application/json"}
+LARAVEL_ERROR = {"message": "<any:string>"}
+# Laravel's LengthAwarePaginator as JSON (Illuminate\Pagination\LengthAwarePaginator::toArray).
+PAGINATOR_KEYS = (
+    "current_page", "data", "first_page_url", "from", "last_page", "last_page_url", "links",
+    "next_page_url", "path", "per_page", "prev_page_url", "to", "total",
+)  # fmt: skip
+# Any path parameter: {post}, {id:int}, Laravel's optional {id?}, ASP.NET's catch-all {*slug}.
+_PARAM = re.compile(r"\{[^{}/]+\}")
+_CONSTRAINED = re.compile(r"\{\*?\w+:\w[^}]*\}")
+# What an OpenAPI document lists, and so what a route case can check.
+ROUTE_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
+_ANY = re.compile(r"^<any(?::(\w+))?>$")
+_TYPES: dict[str, type | tuple[type, ...]] = {
+    "string": str, "integer": int, "number": (int, float), "boolean": bool, "array": list,
+    "object": dict, "null": type(None),
+}  # fmt: skip
+
+
+def stack_of(model: dict[str, Any]) -> str:
+    """``laravel`` from the model's ``laravel@11``."""
+    return str((model.get("source") or {}).get("stack") or "").split("@", 1)[0]
+
+
+def _modules(model: dict[str, Any]) -> dict[str, str]:
+    """Element id -> the key of its module (``MOD-post`` -> ``post``)."""
+    return {
+        str(element): str(module["id"]).removeprefix("MOD-")
+        for module in model.get("modules") or []
+        for element in module.get("element_ids") or []
+    }
+
+
+def _fill(path: str, value: str, constrained: str | None = None) -> str:
+    """The path with every parameter set to ``value``; a constrained one to ``constrained``."""
+
+    def one(m: re.Match[str]) -> str:
+        if constrained is not None and _CONSTRAINED.fullmatch(m.group(0)):
+            return constrained
+        return value
+
+    return _PARAM.sub(one, path)
+
+
+def _sample(schema: dict[str, Any] | None, *, camel: bool = False) -> dict[str, Any]:
+    """A body with every required field set to a plausible value, so the request is valid apart
+    from what the case is about. ``camel``: the names as ASP.NET clients send them (C#
+    ``Name`` is JSON ``name``)."""
+    if not schema:
+        return {}
+    props = schema.get("properties") or {}
+    body: dict[str, Any] = {}
+    for field_name in schema.get("required") or []:
+        prop = props.get(field_name) or {}
+        name = field_name[:1].lower() + field_name[1:] if camel else field_name
+        kind = prop.get("type")
+        kind = next((k for k in kind if k != "null"), "string") if isinstance(kind, list) else kind
+        if prop.get("enum"):
+            body[name] = prop["enum"][0]
+        elif prop.get("format") == "email":
+            body[name] = "golden.case@example.test"
+        elif prop.get("format") == "date-time":
+            body[name] = "2026-01-15T10:00:00Z"
+        elif kind in {"integer", "number"}:
+            body[name] = max(1, int(prop.get("minimum") or 1))
+        elif kind == "boolean":
+            body[name] = True
+        elif kind == "array":
+            body[name] = []
+        elif kind == "object":
+            body[name] = {}
+        else:
+            text = "Golden case"
+            body[name] = text[: int(prop["maxLength"])] if prop.get("maxLength") else text
+    return body
+
+
+def _web(endpoint: dict[str, Any]) -> bool:
+    refs = (endpoint.get("provenance") or {}).get("source_refs") or []
+    return bool(refs) and str(refs[0]).startswith("routes/web.php")
+
+
+def _page(endpoint: dict[str, Any]) -> bool:
+    """A server-rendered page: it becomes a React screen, not a backend route."""
+    return endpoint["method"] == "GET" and any(
+        r.get("shape") == "html" for r in endpoint.get("responses") or []
+    )
+
+
+def _response(endpoint: dict[str, Any], **wanted: Any) -> dict[str, Any] | None:
+    return next(
+        (
+            r
+            for r in endpoint.get("responses") or []
+            if all(r.get(k) == v for k, v in wanted.items())
+        ),
+        None,
+    )
+
+
+def _case(
+    endpoint_id: str,
+    kind: str,
+    statement: str,
+    *,
+    module: str | None,
+    class_: str,
+    request: dict[str, Any],
+    expected: dict[str, Any],
+    refs: list[str],
+    requirement: str | None = None,
+    name: str | None = None,
+) -> dict[str, Any]:
+    case: dict[str, Any] = {
+        "case_id": f"GC-{name or endpoint_id.split('-', 1)[-1]}-{kind}",
+        "endpoint_id": endpoint_id,
+        "kind": kind,
+        "class": class_,
+        "origin": ORIGIN,
+        "module": module,
+        "statement": statement,
+        "request": request,
+        "expected": expected,
+        "source_refs": refs[:3],
+    }
+    if requirement:
+        case["requirement_element"] = requirement
+    return case
+
+
+def cases(model: dict[str, Any]) -> list[dict[str, Any]]:
+    """The static golden cases of an application, in replay order (:data:`KINDS`)."""
+    stack = stack_of(model)
+    laravel = stack == "laravel"
+    error = LARAVEL_ERROR if laravel else None
+    modules = _modules(model)
+    schemas = {s["id"]: s.get("json_schema") or s.get("schema") or s for s in
+               model.get("schemas") or []}  # fmt: skip
+    out: list[dict[str, Any]] = []
+    for ep in model.get("endpoints") or []:
+        if _page(ep) or str(ep["method"]).upper() not in ROUTE_METHODS:
+            continue
+        eid, method, path = str(ep["id"]), str(ep["method"]).upper(), str(ep["path"])
+        label = f"{method} {path}"
+        refs = [str(r) for r in (ep.get("provenance") or {}).get("source_refs") or []]
+        module = modules.get(eid)
+        signed_in = bool((ep.get("auth") or {}).get("required"))
+        has_param = bool(_PARAM.search(path))
+
+        def add(kind: str, statement: str, class_: str, request: dict[str, Any],
+                expected: dict[str, Any], *, eid: str = eid, refs: list[str] = refs,
+                module: str | None = module) -> None:  # fmt: skip
+            out.append(_case(eid, kind, statement, module=module, class_=class_,
+                             request=request, expected=expected, refs=refs,
+                             requirement=eid))  # fmt: skip
+
+        route: dict[str, Any] = {"route": True}
+        if not laravel:
+            route["ignore_case"] = True  # ASP.NET Core routing ignores case
+        add("route", f"{label} exists on the target", "critical",
+            {"method": method, "path": path}, route)  # fmt: skip
+        if signed_in or method != "GET":
+            pass
+        elif (literal := _response(ep, status=200)) is not None and "literal" in literal:
+            add("literal", f"{label} answers 200 with {json.dumps(literal['literal'])}",
+                "standard", {"method": method, "path": path, "headers": ACCEPT},
+                {"status": 200, "body": literal["literal"]})  # fmt: skip
+        elif not has_param and (page := _response(ep, shape="paginator")) is not None:
+            per_page = int(page.get("per_page") or 15)
+            body: dict[str, Any] = dict.fromkeys(PAGINATOR_KEYS, "<any>")
+            body.update(current_page=1, data="<any:array>", per_page=per_page,
+                        total="<any:integer>", last_page="<any:integer>")  # fmt: skip
+            add("listing", f"{label} answers 200 with Laravel's paginator ({per_page} per page)",
+                "standard", {"method": method, "path": path, "headers": ACCEPT},
+                {"status": 200, "body": body})  # fmt: skip
+        elif not has_param and _response(ep, shape="list") is not None:
+            add("listing", f"{label} answers 200 with a JSON array", "standard",
+                {"method": method, "path": path, "headers": ACCEPT},
+                {"status": 200, "body": "<any:array>"})  # fmt: skip
+        if (
+            not signed_in
+            and method == "GET"
+            and has_param
+            and _response(ep, status=404, when="not_found") is not None
+        ):
+            expected: dict[str, Any] = {"status": 404}
+            if error:
+                expected["body"] = error
+            add("missing", f"{method} {_fill(path, MISSING_ID)} answers 404: no such record",
+                "standard", {"method": method, "path": _fill(path, MISSING_ID),
+                             "headers": ACCEPT}, expected)  # fmt: skip
+        if _CONSTRAINED.search(path) and _response(ep, status=404, when="constraint"):
+            bad = _fill(path, VALID_ID, INVALID_VALUE)
+            add("constraint", f"{method} {bad} answers 404: the route takes another type",
+                "standard", {"method": method, "path": bad, "headers": ACCEPT},
+                {"status": 404})  # fmt: skip
+        if signed_in and not (laravel and _web(ep)):
+            request: dict[str, Any] = {"method": method, "path": _fill(path, VALID_ID),
+                                       "headers": ACCEPT}  # fmt: skip
+            schema_ref = (ep.get("request") or {}).get("schema_ref")
+            if method in {"POST", "PUT", "PATCH"}:
+                request["json"] = _sample(schemas.get(schema_ref) if schema_ref else None,
+                                          camel=not laravel)  # fmt: skip
+            expected = {"status": 401}
+            if error:
+                expected["body"] = error
+            add("anonymous", f"{label} without signing in answers 401", "critical",
+                request, expected)  # fmt: skip
+    for scheme in model.get("auth_schemes") or []:
+        sid = str(scheme["id"])
+        for provided in scheme.get("provided_endpoints") or []:
+            method, _, path = str(provided).partition(" ")
+            slug = re.sub(r"[^a-z0-9]+", "-", path.lower()).strip("-")
+            out.append(_case(sid, "route",
+                             f"{method} {path} (the framework's account endpoint) exists",
+                             module=None, class_="standard",
+                             request={"method": method, "path": path},
+                             expected={"route": True, "ignore_case": True},
+                             refs=[str(r) for r in (scheme.get("provenance") or {})
+                                   .get("source_refs") or []],
+                             requirement=sid,
+                             name=f"{sid.split('-', 1)[-1]}-{method.lower()}-{slug}"))  # fmt: skip
+    order = {k: i for i, k in enumerate(KINDS)}
+    return sorted(out, key=lambda c: order[c["kind"]])
+
+
+def summary(golden: list[dict[str, Any]]) -> dict[str, Any]:
+    """Counts by kind and class, for the migration job and the UI."""
+    by_kind: dict[str, int] = {}
+    for case in golden:
+        by_kind[case["kind"]] = by_kind.get(case["kind"], 0) + 1
+    return {
+        "origin": ORIGIN,
+        "cases": len(golden),
+        "critical": sum(1 for c in golden if c["class"] == "critical"),
+        "by_kind": by_kind,
+        "endpoints": len({c["endpoint_id"] for c in golden}),
+    }
+
+
+def to_jsonl(golden: list[dict[str, Any]]) -> str:
+    return "".join(json.dumps(c, separators=(",", ":")) + "\n" for c in golden)
+
+
+def from_jsonl(text: str) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in text.splitlines() if line.strip()]
+
+
+# --- comparison (15 §5.9) -----------------------------------------------------------------------
+
+
+def _describe(value: Any) -> str:
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "a boolean"
+    if isinstance(value, dict):
+        return "an object"
+    if isinstance(value, list):
+        return "an array"
+    return json.dumps(value)[:60]
+
+
+def matches(expected: Any, actual: Any, at: str = "$") -> list[str]:
+    """The differences between an expected value and an answer: objects must have the expected
+    keys (more keys are allowed), arrays the same length, ``<any:type>`` only checks the type and
+    ``<any>`` nothing; other values must be equal (``true`` is not ``1``)."""
+    if isinstance(expected, str) and (m := _ANY.match(expected)) is not None:
+        kind = m.group(1)
+        if kind is None:
+            return []
+        wanted = _TYPES.get(kind)
+        ok = wanted is not None and isinstance(actual, wanted)
+        if kind in {"integer", "number"} and isinstance(actual, bool):
+            ok = False
+        return [] if ok else [f"{at}: expected {kind}, got {_describe(actual)}"]
+    if isinstance(expected, dict):
+        if not isinstance(actual, dict):
+            return [f"{at}: expected an object, got {_describe(actual)}"]
+        out: list[str] = []
+        for key, value in expected.items():
+            if key not in actual:
+                out.append(f"{at}.{key}: missing")
+            else:
+                out += matches(value, actual[key], f"{at}.{key}")
+        return out
+    if isinstance(expected, list):
+        if not isinstance(actual, list):
+            return [f"{at}: expected an array, got {_describe(actual)}"]
+        if len(expected) != len(actual):
+            return [f"{at}: expected {len(expected)} items, got {len(actual)}"]
+        out = []
+        for i, (e, a) in enumerate(zip(expected, actual, strict=True)):
+            out += matches(e, a, f"{at}[{i}]")
+        return out
+    if isinstance(expected, bool) or isinstance(actual, bool):
+        equal = expected is actual
+    elif isinstance(expected, int | float) and isinstance(actual, int | float):
+        equal = expected == actual
+    else:
+        equal = type(expected) is type(actual) and expected == actual
+    return [] if equal else [f"{at}: expected {json.dumps(expected)}, got {_describe(actual)}"]
+
+
+def _segments(path: str) -> list[str]:
+    return [s for s in path.split("?", 1)[0].strip("/").split("/") if s]
+
+
+def _param(segment: str) -> bool:
+    return segment.startswith("{") and segment.endswith("}")
+
+
+def route_found(
+    method: str, path: str, routes: list[tuple[str, str]], *, ignore_case: bool = False
+) -> bool:
+    """Whether the target serves ``method path``: same literal segments (ignoring case when the
+    source does), a parameter where the source has one."""
+    want = _segments(path)
+    for route_method, route_path in routes:
+        if route_method.upper() != method.upper():
+            continue
+        have = _segments(route_path)
+        if len(have) != len(want):
+            continue
+        if all(
+            (_param(a) and _param(b))
+            or (not _param(a) and not _param(b) and (a.lower() == b.lower() if ignore_case
+                                                      else a == b))
+            for a, b in zip(want, have, strict=True)
+        ):  # fmt: skip
+            return True
+    return False
+
+
+@dataclass
+class Verdict:
+    case: dict[str, Any]
+    equal: bool | None  # None: it could not be checked (the target publishes no OpenAPI)
+    differences: list[str] = field(default_factory=list)
+    actual: dict[str, Any] = field(default_factory=dict)
+
+
+def evaluate(golden: list[dict[str, Any]], replay: dict[str, Any]) -> list[Verdict]:
+    """Each case against what the replay recorded: ``{"openapi": bool, "routes": [[method,
+    path]], "results": [{case_id, status, content_type, body, json, text, error}]}``."""
+    routes = [(str(m), str(p)) for m, p in replay.get("routes") or []]
+    results = {str(r.get("case_id")): r for r in replay.get("results") or []}
+    verdicts: list[Verdict] = []
+    for case in golden:
+        expected, request = case["expected"], case["request"]
+        if case["kind"] == "route":
+            if not replay.get("openapi"):
+                verdicts.append(Verdict(case, None, ["the target publishes no OpenAPI document"]))
+                continue
+            found = route_found(request["method"], request["path"], routes,
+                                ignore_case=bool(expected.get("ignore_case")))  # fmt: skip
+            verdicts.append(Verdict(case, found, [] if found else ["no such route"]))
+            continue
+        result = results.get(case["case_id"])
+        if result is None:
+            verdicts.append(Verdict(case, None, ["the case was not replayed"]))
+            continue
+        if result.get("error"):
+            verdicts.append(Verdict(case, False, [f"no answer: {result['error']}"], result))
+            continue
+        differences: list[str] = []
+        if result.get("status") != expected.get("status"):
+            differences.append(f"status {result.get('status')}, expected {expected['status']}")
+        if "body" in expected:
+            if result.get("json"):
+                differences += matches(expected["body"], result.get("body"))
+            elif result.get("text"):
+                differences.append(f"the body is not JSON: {str(result['text'])[:80]!r}")
+            else:
+                differences.append("the body is empty")
+        verdicts.append(Verdict(case, not differences, differences, result))
+    return verdicts

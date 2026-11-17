@@ -1,0 +1,215 @@
+"""The ``equivalence`` gate (15 §5.9) in the gate runner: a migration's golden cases (from the
+laravel-mini AppModel) replayed on a started FastAPI target by the local process sandbox. A
+target with mistakes fails the gate with one blocker per difference; a faithful one gets
+``warn``, never ``pass``, because only static cases exist (15 §5.8). The result reaches the
+migration job and the golden-cases API. Real PostgreSQL; no model call."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from aifp.agents.analysis import store_report
+from aifp.analysis import laravel
+from aifp.core.ids import uuid7
+from aifp.core.objectstore import LocalObjectStore
+from aifp.gates.runner import GateOutcome, GateRunner
+from aifp.migration import golden
+from aifp.sandbox.client import LocalProcessSandbox
+from aifp.sandbox.service import SandboxService
+from tests.integration.conftest import OBJECT_ROOT, owner_sql
+from tests.integration.test_agent_runtime import (  # noqa: F401 - fixtures
+    World,
+    workspace,
+    world,
+)
+from tests.integration.test_budget_gateway import (  # noqa: F401 - fixtures used by `world`
+    app_sessions,
+    system_sessions,
+)
+
+FIXTURES = Path(__file__).resolve().parents[3] / "fixtures"
+
+COMMON = """from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+
+app = FastAPI()
+
+
+def signed_in(request: Request) -> bool:
+    return request.headers.get("authorization", "").startswith("Bearer ")
+
+
+def unauthenticated() -> JSONResponse:
+    return JSONResponse({"message": "Unauthenticated."}, 401)
+
+
+@app.get("/health")
+def health() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+@app.post("/login")
+def login() -> dict[str, str]:
+    return {}
+
+
+@app.post("/logout")
+def logout(request: Request) -> JSONResponse:
+    return JSONResponse({}) if signed_in(request) else unauthenticated()
+
+
+@app.get("/api/posts/{post_id}")
+def show(post_id: int) -> JSONResponse:
+    return JSONResponse({"message": f"No query results for model [Post] {post_id}"}, 404)
+
+
+@app.post("/api/posts")
+def store(request: Request) -> JSONResponse:
+    return JSONResponse({}, 201) if signed_in(request) else unauthenticated()
+
+
+def page(per_page: int) -> dict[str, object]:
+    return {"current_page": 1, "data": [], "first_page_url": "/api/posts?page=1", "from": None,
+            "last_page": 1, "last_page_url": "/api/posts?page=1", "links": [],
+            "next_page_url": None, "path": "/api/posts", "per_page": per_page,
+            "prev_page_url": None, "to": None, "total": 0}
+"""
+
+# Ten per page, FastAPI's own 401 body on update, no delete, comments without sign-in.
+WRONG = (
+    COMMON
+    + """
+
+@app.get("/api/posts")
+def index() -> dict[str, object]:
+    return page(10)
+
+
+@app.put("/api/posts/{post_id}")
+def update(post_id: int, request: Request) -> JSONResponse:
+    if not signed_in(request):
+        return JSONResponse({"detail": "Not authenticated"}, 401)
+    return JSONResponse({"id": post_id})
+
+
+@app.post("/api/posts/{post_id}/comments")
+def comment(post_id: int) -> JSONResponse:
+    return JSONResponse({"post_id": post_id}, 201)
+"""
+)
+
+RIGHT = (
+    COMMON
+    + """
+
+@app.get("/api/posts")
+def index() -> dict[str, object]:
+    return page(15)
+
+
+@app.put("/api/posts/{post_id}")
+def update(post_id: int, request: Request) -> JSONResponse:
+    return JSONResponse({"id": post_id}) if signed_in(request) else unauthenticated()
+
+
+@app.delete("/api/posts/{post_id}")
+def destroy(post_id: int, request: Request) -> JSONResponse:
+    return JSONResponse(None, 204) if signed_in(request) else unauthenticated()
+
+
+@app.post("/api/posts/{post_id}/comments")
+def comment(post_id: int, request: Request) -> JSONResponse:
+    return JSONResponse({"post_id": post_id}, 201) if signed_in(request) else unauthenticated()
+"""
+)
+
+
+async def test_the_golden_cases_fail_a_wrong_target_and_warn_on_a_faithful_one(
+    world: World,  # noqa: F811 - fixture
+    tmp_path: Path,
+) -> None:
+    w = world
+    assert w.user is not None
+    store = LocalObjectStore(OBJECT_ROOT)
+    cases = golden.cases(laravel.extract(FIXTURES / "laravel-mini"))
+    await store_report(
+        w.sessions, store, w.org, w.project, w.run_id, golden.to_jsonl(cases),
+        golden.summary(cases), kind="golden_cases", name="golden-cases.jsonl",
+        media_type="application/x-ndjson",
+    )  # fmt: skip
+    job_id = uuid7()
+    await owner_sql(
+        w.owner_url,
+        "INSERT INTO migration_jobs (id, organization_id, project_id, run_id, target_stack, "
+        "strategy, equivalence_summary) VALUES (:id, :o, :p, :r, '{}', 'complete', "
+        "CAST(:s AS jsonb))",
+        {"id": job_id, "o": w.org, "p": w.project, "r": w.run_id,
+         "s": '{"status": "planned"}'},
+    )  # fmt: skip
+    base = f"/api/v1/projects/{w.project}/migrations/{job_id}"
+    before = (await w.user.get(f"{base}/golden-cases")).json()
+    assert (len(before["items"]), before["replay"]) == (14, None)
+    assert before["items"][0]["class"] == "critical"
+    assert before["summary"]["cases"] == 14
+
+    head = "5" * 40  # the commit the result is bound to; the target is a plain directory here
+    target = tmp_path / "target"
+    (target / "app").mkdir(parents=True)
+    (target / "app" / "__init__.py").write_text("", encoding="utf-8")
+    runner = GateRunner(
+        w.sessions,
+        SandboxService(w.sessions, LocalProcessSandbox()),
+        probe_timeout_s=60,
+        store=store,
+    )
+
+    async def replay(app: str) -> GateOutcome:
+        (target / "app" / "main.py").write_text(app, encoding="utf-8")
+        [outcome] = await runner.run(
+            organization_id=w.org,
+            project_id=w.project,
+            run_id=w.run_id,
+            task_id=None,
+            gates=["equivalence"],
+            workdir=target,
+            commit_sha=head,
+            scope="final",
+        )
+        return outcome
+
+    wrong = await replay(WRONG)
+    assert wrong.status == "fail", wrong.reason
+    ids = [b["id"] for b in wrong.blockers]
+    assert set(ids) == {
+        "eq-GC-post-destroy-route", "eq-GC-post-destroy-anonymous", "eq-GC-post-index-listing",
+        "eq-GC-post-update-anonymous", "eq-GC-comment-store-anonymous",
+    }  # fmt: skip
+    assert ids[-1] == "eq-GC-post-index-listing"  # the standard case after the critical ones
+    metrics = wrong.metrics
+    assert (metrics["equal"], metrics["different"], metrics["critical_equal"]) == (9, 5, 8)
+    job = (await w.user.get(base)).json()
+    assert (job["equivalence_summary"]["status"], job["equivalence_summary"]["different"]) == (
+        "fail",
+        5,
+    )
+
+    right = await replay(RIGHT)
+    assert right.status == "warn", right.blockers
+    assert (right.reason or "").startswith("runtime equivalence not run")
+    assert right.metrics["equal"] == 14
+
+    stored = await owner_sql(
+        w.owner_url,
+        "SELECT status, blocking, cardinality(evidence_exec_ids) > 1 FROM quality_gate_results "
+        "WHERE run_id = :r AND gate_type = 'equivalence' ORDER BY created_at",
+        {"r": w.run_id},
+    )
+    assert [tuple(r) for r in stored] == [("fail", True, True), ("warn", False, True)]
+    after = (await w.user.get(f"{base}/golden-cases")).json()
+    assert after["replay"]["status"] == "warn"
+    assert {c["verdict"]["equal"] for c in after["items"]} == {True}
+    job = (await w.user.get(base)).json()
+    summary = job["equivalence_summary"]
+    assert (summary["status"], summary["equal"], summary["runtime_cases"]) == ("warn", 14, 0)
+    # Nothing the replay wrote is left in the work directory.
+    assert sorted(p.name for p in target.iterdir()) == ["app"]

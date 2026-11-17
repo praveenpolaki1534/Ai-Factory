@@ -1,0 +1,195 @@
+"""The ``equivalence`` gate (15 §5.9): the migration's golden cases replayed on the target.
+
+The cases are the run's ``golden_cases`` artifact, stored when the migration was planned
+(:mod:`aifp.migration.golden`): the platform's copy, so no task can weaken them by editing the
+copy committed under ``docs/migration/``. The gate starts the target backend on a freshly
+migrated database, as the API contract gate does, and :data:`REPLAY_SCRIPT` (standard library
+only, run in the sandbox) reads the target's OpenAPI document for the ``route`` cases and sends
+every other case's request without following redirects. The worker compares the answers
+(:func:`aifp.migration.golden.evaluate`).
+
+- Any case that differs: ``fail``, one blocker per case (critical cases first), naming the
+  module's files and the files where errors and sign-in are answered, so the debugging task may
+  change them.
+- Only static cases, all equal: ``warn``, "runtime equivalence not run". A static case can never
+  make the gate pass (15 §5.8): recorded cases need the source application running (P7).
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+from aifp.migration.golden import ORIGIN, Verdict
+
+MAX_BLOCKERS = 30
+MAX_LISTED = 300
+NOT_RUN_REASON = (
+    "runtime equivalence not run: the source application cannot run in a sandbox yet, so only "
+    "static cases from the AppModel were replayed"
+)
+
+# Run in the sandbox: python - <base url> <cases file> <out file>
+REPLAY_SCRIPT = r"""
+import json, sys, urllib.error, urllib.request
+base, cases_path, out_path = sys.argv[1], sys.argv[2], sys.argv[3]
+with open(cases_path, encoding="utf-8") as f:
+    cases = json.load(f)
+
+
+class Keep(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+opener = urllib.request.build_opener(Keep)
+spec = None
+for path in ("/openapi.json", "/api/openapi.json", "/api/v1/openapi.json"):
+    try:
+        with opener.open(base + path, timeout=10) as r:
+            spec = json.load(r)
+        break
+    except Exception:
+        spec = None
+routes = [] if not isinstance(spec, dict) else [
+    [m.upper(), p] for p, ops in (spec.get("paths") or {}).items() for m in (ops or {})
+    if m in ("get", "post", "put", "patch", "delete")
+]
+results = []
+for case in cases:
+    if case.get("kind") == "route":
+        continue
+    req = case["request"]
+    headers = dict(req.get("headers") or {})
+    data = None
+    if "json" in req:
+        data = json.dumps(req["json"]).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    request = urllib.request.Request(base + req["path"], data=data, method=req["method"],
+                                     headers=headers)
+    result = {"case_id": case["case_id"]}
+    try:
+        try:
+            response = opener.open(request, timeout=20)
+        except urllib.error.HTTPError as e:
+            response = e
+        with response:
+            raw = response.read(65536)
+            result["status"] = getattr(response, "status", None) or response.code
+            result["content_type"] = response.headers.get("content-type")
+    except Exception as e:
+        result["error"] = (type(e).__name__ + ": " + str(e))[:300]
+        results.append(result)
+        continue
+    text = raw.decode("utf-8", "replace")
+    if text.strip():
+        try:
+            result["body"], result["json"] = json.loads(text), True
+        except ValueError:
+            result["text"] = text[:500]
+    results.append(result)
+with open(out_path, "w", encoding="utf-8") as f:
+    json.dump({"openapi": isinstance(spec, dict), "routes": routes, "results": results}, f)
+"""
+
+
+def _files(workdir: Path, case: dict[str, Any]) -> list[str]:
+    """The target files a difference can come from: the module's router, service and schemas,
+    and where the app answers errors and checks sign-in; only those that exist."""
+    candidates: list[str] = []
+    module = case.get("module")
+    if module:
+        candidates += [f"app/modules/{module}/{n}.py" for n in ("router", "service", "schemas")]
+    if case["kind"] in {"anonymous", "missing", "constraint"} or not module:
+        candidates += sorted(
+            p.relative_to(workdir).as_posix()
+            for directory in ("app/auth", "app/core")
+            for p in (workdir / directory).glob("*.py")
+            if p.name != "__init__.py"
+        )[:6]
+    candidates.append("app/main.py")
+    return [c for c in dict.fromkeys(candidates) if (workdir / c).is_file()]
+
+
+def _shown(result: dict[str, Any]) -> str:
+    if result.get("error"):
+        return str(result["error"])
+    body = result.get("body") if result.get("json") else result.get("text")
+    shown = json.dumps(body)[:300] if result.get("json") else repr(body)[:300]
+    return f"{result.get('status')} {shown if body is not None else '(empty body)'}"
+
+
+def blockers(verdicts: list[Verdict], workdir: Path) -> list[dict[str, Any]]:
+    """One blocker per differing case, critical cases first."""
+    failing = [v for v in verdicts if v.equal is False]
+    failing.sort(key=lambda v: v.case["class"] != "critical")
+    out: list[dict[str, Any]] = []
+    for verdict in failing[:MAX_BLOCKERS]:
+        case = verdict.case
+        request, expected = case["request"], case["expected"]
+        files = _files(workdir, case)
+        lines = [f"Case {case['case_id']} ({case['class']}): {case['statement']}."]
+        if case["kind"] == "route":
+            lines.append(f"The target's OpenAPI has no {request['method']} {request['path']} "
+                         "(path parameters may have other names).")  # fmt: skip
+        else:
+            sent = f"Request: {request['method']} {request['path']}"
+            if "json" in request:
+                sent += f" with {json.dumps(request['json'])[:200]}"
+            lines += [sent, f"Expected: {expected.get('status')} "
+                      f"{json.dumps(expected['body'])[:300] if 'body' in expected else ''}",
+                      f"Answered: {_shown(verdict.actual)}"]  # fmt: skip
+        lines.append("Differences: " + "; ".join(verdict.differences[:5]))
+        if case.get("source_refs"):
+            lines.append("Source: " + ", ".join(f"source/{r}" for r in case["source_refs"]))
+        if files:
+            lines.append("Target files: " + ", ".join(files))
+        blocker: dict[str, Any] = {
+            "id": f"eq-{case['case_id']}",
+            "severity": "error",
+            "summary": f"{case['statement']}: {verdict.differences[0]}"[:300],
+            "excerpt": "\n".join(lines)[:2000],
+            "case_id": case["case_id"],
+            "endpoint_id": case["endpoint_id"],
+        }
+        if files:
+            blocker["file"] = files[0]
+        out.append(blocker)
+    return out
+
+
+def metrics(verdicts: list[Verdict]) -> dict[str, Any]:
+    """Counts (15 §5.9 metrics) and each case's verdict."""
+    static = [v for v in verdicts if v.case.get("origin") == ORIGIN]
+    critical = [v for v in verdicts if v.case["class"] == "critical"]
+    by_kind: dict[str, dict[str, int]] = {}
+    for v in verdicts:
+        entry = by_kind.setdefault(v.case["kind"], {"total": 0, "equal": 0})
+        entry["total"] += 1
+        entry["equal"] += 1 if v.equal else 0
+    checked = [v for v in verdicts if v.equal is not None]
+    equal = sum(1 for v in checked if v.equal)
+    return {
+        "cases_total": len(verdicts),
+        "static_cases": len(static),
+        "runtime_cases": len(verdicts) - len(static),
+        "equal": equal,
+        "different": sum(1 for v in checked if not v.equal),
+        "unverified": len(verdicts) - len(checked),
+        "critical_total": len(critical),
+        "critical_equal": sum(1 for v in critical if v.equal),
+        "equal_pct": round(equal / len(checked), 4) if checked else None,
+        "by_kind": by_kind,
+        "cases": [
+            {
+                "case_id": v.case["case_id"],
+                "kind": v.case["kind"],
+                "class": v.case["class"],
+                "equal": v.equal,
+                "status": v.actual.get("status"),
+                "difference": v.differences[0] if v.differences else None,
+            }
+            for v in verdicts[:MAX_LISTED]
+        ],
+    }

@@ -45,6 +45,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from aifp.core.ids import uuid7
 from aifp.jobs import queue
+from aifp.migration import progress as migration_progress
 from aifp.orchestrator import (
     approvals,
     budgets,
@@ -519,6 +520,14 @@ async def tick(
         await _finish(session, run, R.FAILED, now, "all_blocked")
     else:
         await _advance_phase(session, run, tasks)
+    if run.kind == "migrate":  # the migration job's stage and modules (15 §4)
+        await migration_progress.sync(
+            session,
+            run_id=run.id,
+            tasks=[(t.task_type, t.status) for t in tasks],
+            completed=run.status == R.COMPLETED,
+            summary=run.summary,
+        )
     await session.flush()
     return TickResult(
         run.status,

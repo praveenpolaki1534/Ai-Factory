@@ -121,7 +121,8 @@ agents:
   migration:
     # v3: the playbook says where the source, the module slices and the mapping rules are, and
     # what equivalence means (paths, statuses, fields, logic in services, decisions recorded).
-    version: 3
+    # v4: the golden cases the equivalence gate replays; sign-in before loading; error bodies.
+    version: 4
     name: Migration Engineer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.

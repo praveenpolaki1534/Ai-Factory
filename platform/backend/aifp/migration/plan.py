@@ -16,7 +16,8 @@ it and a requirement that proves it.
   parallel), its contract tests, background jobs → backend integration → React scaffold, UI
   shell, one screen task per module → frontend integration (with ``api_contract``) → deployment
   and documentation. The final checkpoint runs the target's start, tests, build, the API
-  contract and ``requirements_coverage``.
+  contract, ``equivalence`` (the golden cases, :mod:`aifp.migration.golden`) and
+  ``requirements_coverage``.
 """
 
 from __future__ import annotations
@@ -34,13 +35,20 @@ FINAL_GATES = (
     "build",
     "frontend_start",
     "api_contract",
+    "equivalence",
     "requirements_coverage",
 )
 STACK_NAMES = {"laravel": "Laravel", "aspnetcore": "ASP.NET Core"}
-# How validation errors look in the source, kept under strict preservation (15 §7.1, §7.3).
+# How errors look in the source, kept under strict preservation (15 §7.1, §7.3).
 ERROR_SHAPES = {
-    "laravel": 'Laravel\'s 422 body {"message": "...", "errors": {"field": ["..."]}}',
-    "aspnetcore": 'ASP.NET Core\'s 400 ProblemDetails (application/problem+json with "errors")',
+    "laravel": (
+        'Laravel\'s JSON bodies: {"message": "..."} for 401, 403 and 404 (also for unknown '
+        'routes), and 422 {"message": "...", "errors": {"field": ["..."]}} for invalid input'
+    ),
+    "aspnetcore": (
+        'ASP.NET Core\'s answers: 400 ProblemDetails (application/problem+json with "errors") '
+        "for invalid input, and 401 or 404 without a body"
+    ),
 }
 
 
@@ -210,6 +218,9 @@ def documents(model: dict[str, Any], matrix: dict[str, Any], source_stack: str) 
         f"- `{DOCS}/compatibility.json`: how each element maps to the target (15 §5.3).",
         f"- `{DOCS}/modules/<module>.json`: one module's use cases, endpoints, schemas, "
         "entities, policies and mapping rules.",
+        f"- `{DOCS}/golden_cases.jsonl`: requests and the answers the source gives (15 §5.8). "
+        "The final `equivalence` gate replays the platform's copy against the target; changing "
+        "this file changes nothing there.",
         "",
         "Source references (`routes/api.php:14`) are relative to the source application: "
         f"read them under `{SOURCE_DIR}/`.",
@@ -296,8 +307,8 @@ def build(
             "app/main.py with GET /health; app/core/: settings with pydantic-settings using the "
             f"same environment variable names as the source ({', '.join(config[:40]) or 'none'}),"
             " the SQLAlchemy 2 engine and session from DATABASE_URL "
-            "(postgresql+psycopg://...), and an error handler that answers validation errors "
-            f"in {error_shape}"
+            "(postgresql+psycopg://...), and error handlers that answer every error as the "
+            f"source does: {error_shape}"
             f"{' (strict preservation)' if preservation == 'strict' else ''}. requirements.txt "
             "lists every package the migration needs: fastapi, uvicorn, sqlalchemy, alembic, "
             "psycopg[binary], pydantic-settings, bcrypt, httpx, pytest, and what the modules in "
@@ -349,8 +360,11 @@ def build(
                 f"in app/modules/{key}/router.py, the request and response models from its "
                 "schemas in schemas.py, and the logic in service.py, ported from the source "
                 "files each endpoint's provenance names (under source/). Use the auth "
-                "dependencies from app/auth/ for the policies. Each use case of the slice must "
-                "work as in the source.\n" + SHARED_RULES,
+                "dependencies from app/auth/ for the policies; sign-in is checked before the "
+                "record is loaded, as in the source. Each use case of the slice must work as in "
+                f"the source; the final equivalence gate replays the cases of {DOCS}/"
+                f"golden_cases.jsonl whose module is \"{key}\" against this code.\n"
+                + SHARED_RULES,
                 owned=[f"app/modules/{key}/**"], depends_on=["auth", "data-model"],
                 gates=["compile"], requirements=req(ids),
                 complexity="l" if len(ids) > 4 else "m", priority=80,
@@ -364,8 +378,10 @@ def build(
                 f"Write tests/modules/test_{key}.py from {slice_}: for every endpoint a happy "
                 "path, each required field missing, an anonymous call where sign-in is "
                 "required, and an allow and a deny case per policy, with the status codes and "
-                "body fields of the source. Mark each test with @pytest.mark.req(\"<key>\") of "
-                "the requirements it proves (the endpoint's, the policy's, the entity's).",
+                "body fields of the source. Port the source's own tests of these endpoints "
+                f"(under source/) and the cases of {DOCS}/golden_cases.jsonl whose module is "
+                f"\"{key}\". Mark each test with @pytest.mark.req(\"<key>\") of the "
+                "requirements it proves (the endpoint's, the policy's, the entity's).",
                 owned=[f"tests/modules/test_{key}.py"], depends_on=[f"migrate-{key}"],
                 gates=["unit_tests"],
                 requirements=req(ids + module_policies + module_entities), priority=60,

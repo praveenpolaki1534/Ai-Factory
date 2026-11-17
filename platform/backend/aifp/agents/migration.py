@@ -10,13 +10,16 @@ The plan job (:func:`aifp.agents.planner.run_plan`) hands a ``migrate`` run here
 3. **Requirements:** one confirmed requirement per element (:func:`aifp.migration.plan.
    requirements`), marked with the element id in its ``source_refs``; a retried job finds them
    and does not add them twice.
-4. **The run branch:** the application moves to ``source/`` and the migration's documents are
+4. **Golden cases** (:mod:`aifp.migration.golden`, static until the source can run): stored as
+   the run's ``golden_cases`` artifact, which the final ``equivalence`` gate replays, and
+   committed for the tasks to read.
+5. **The run branch:** the application moves to ``source/`` and the migration's documents are
    committed under ``docs/migration/`` (:meth:`WorkspaceService.prepare_migration`).
-5. **The plan** (:func:`aifp.migration.plan.build`), validated with code reviews and the
+6. **The plan** (:func:`aifp.migration.plan.build`), validated with code reviews and the
    roles' write scopes, goes the way of every plan (:func:`aifp.agents.planner.apply_plan`):
    tasks, the final checkpoint, the estimate, and the approval a migration always needs.
-6. The ``migration_jobs`` row records the source stack, the mapping summary, the modules and
-   the analysis report.
+7. The ``migration_jobs`` row records the source stack, the mapping summary, the modules, the
+   analysis report and the golden cases planned.
 """
 
 from __future__ import annotations
@@ -34,7 +37,7 @@ from aifp.core.db import tenant_transaction
 from aifp.core.logging import get_logger
 from aifp.core.objectstore import ObjectStore
 from aifp.jobs.worker import JobContext, PermanentJobError
-from aifp.migration import compat
+from aifp.migration import compat, golden
 from aifp.migration import plan as migration_plan
 from aifp.orchestrator.models import ExecutionRun
 from aifp.orchestrator.plan import PlanRejectedError, ValidatedPlan, validate
@@ -190,7 +193,16 @@ async def plan_migration(ctx: JobContext, org: UUID, run_id: UUID) -> None:
     keys = await _requirement_keys(
         sessions, org, project_id, migration_plan.requirements(model, matrix)
     )
+    # The oracle the `equivalence` gate replays is the platform's copy; the tasks read the one
+    # committed under docs/migration/.
+    cases = golden.cases(model)
+    golden_summary = golden.summary(cases)
+    await analysis_run.store_report(
+        sessions, store, org, project_id, run_id, golden.to_jsonl(cases), golden_summary,
+        kind="golden_cases", name="golden-cases.jsonl", media_type="application/x-ndjson",
+    )  # fmt: skip
     documents = migration_plan.documents(model, matrix, stack)
+    documents[f"{migration_plan.DOCS}/golden_cases.jsonl"] = golden.to_jsonl(cases)
     try:
         await workspace.prepare_migration(
             org, project_id, run_no, {k: v.encode("utf-8") for k, v in documents.items()}
@@ -214,8 +226,8 @@ async def plan_migration(ctx: JobContext, org: UUID, run_id: UUID) -> None:
             text(
                 "UPDATE migration_jobs SET source_stack = CAST(:source AS jsonb), stage = "
                 "'planning', app_model_artifact_id = :artifact, app_model_revision = 1, "
-                "mapping_summary = CAST(:mapping AS jsonb), modules_total = :modules "
-                "WHERE run_id = :r"
+                "mapping_summary = CAST(:mapping AS jsonb), modules_total = :modules, "
+                "equivalence_summary = CAST(:golden AS jsonb) WHERE run_id = :r"
             ),
             {
                 "r": run_id,
@@ -223,6 +235,7 @@ async def plan_migration(ctx: JobContext, org: UUID, run_id: UUID) -> None:
                 "artifact": artifact_id,
                 "mapping": json.dumps({"pair": matrix["pair"], **matrix["summary"]}),
                 "modules": len(model.get("modules") or []),
+                "golden": json.dumps({"status": "planned", "golden": golden_summary}),
             },
         )
     log.info("migration.planned", run_id=str(run_id), requirements=len(keys),

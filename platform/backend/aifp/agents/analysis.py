@@ -219,31 +219,40 @@ async def store_report(
     run_id: UUID,
     body: str,
     summary: dict[str, Any],
+    *,
+    kind: str = "source_analysis",
+    name: str = "source-analysis.json",
+    media_type: str = "application/json",
 ) -> UUID:
-    """A run's ``source_analysis`` report: inline up to :data:`INLINE_MAX`, else in the object
-    store; ``summary`` is its metadata. Used by the analyze run and the migrate run."""
+    """A run's report (by default its ``source_analysis``): inline up to :data:`INLINE_MAX`
+    characters, else in the object store; ``summary`` is its metadata. Used by the analyze run
+    and the migrate run (which also stores its ``golden_cases``)."""
     data = body.encode("utf-8")
     artifact_id = uuid7()
     object_key = None
     if len(body) > INLINE_MAX:
-        object_key = project_key(org, project_id, "analysis", f"{artifact_id}.json")
+        suffix = Path(name).suffix or ".json"
+        object_key = project_key(org, project_id, "analysis", f"{artifact_id}{suffix}")
         with tempfile.TemporaryDirectory(prefix="aifp-analysis-out-") as tmp:
-            path = Path(tmp) / "analysis.json"
+            path = Path(tmp) / f"artifact{suffix}"
             path.write_bytes(data)
-            await store.put_file(object_key, path, content_type="application/json")
+            await store.put_file(object_key, path, content_type=media_type)
     async with sessions() as session, tenant_transaction(session, user_id=None, org_id=org):
         await session.execute(
             text(
                 "INSERT INTO task_artifacts (id, organization_id, project_id, run_id, type, name, "
                 "media_type, inline_content, object_key, size_bytes, sha256, metadata) VALUES "
-                "(:id, :org, :p, :run, 'source_analysis', 'source-analysis.json', "
-                "'application/json', :inline, :key, :size, :sha, CAST(:meta AS jsonb))"
+                "(:id, :org, :p, :run, :kind, :name, :media, :inline, :key, :size, :sha, "
+                "CAST(:meta AS jsonb))"
             ),
             {
                 "id": artifact_id,
                 "org": org,
                 "p": project_id,
                 "run": run_id,
+                "kind": kind,
+                "name": name,
+                "media": media_type,
                 "inline": None if object_key else body,
                 "key": object_key,
                 "size": len(data),

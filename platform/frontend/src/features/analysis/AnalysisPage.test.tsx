@@ -269,6 +269,10 @@ describe("source analysis", () => {
       modules_total: 3,
       modules_done: 0,
       app_model_report_id: REPORT.id,
+      equivalence_summary: {
+        status: "planned",
+        golden: { cases: 14, critical: 12, by_kind: { route: 8, anonymous: 4 } },
+      },
       error: null,
       created_at: "2026-11-17T11:00:00.000Z",
       completed_at: null,
@@ -297,6 +301,9 @@ describe("source analysis", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Start migration/ }));
     expect(await screen.findByText(/waits for your approval in the Inbox/)).toBeInTheDocument();
     expect(screen.getByText("Run #2")).toBeInTheDocument();
+    expect(
+      screen.getByText(/14 golden cases \(12 critical\) read from the source/),
+    ).toBeInTheDocument();
     const post = requests.find((r) => r.method === "POST");
     expect(JSON.parse(post?.body ?? "{}")).toMatchObject({
       strategy: "complete",
@@ -306,5 +313,112 @@ describe("source analysis", () => {
     expect(post?.headers.get("Idempotency-Key")).toBeTruthy();
     // A migration in progress cannot be started twice.
     expect(screen.getByRole("button", { name: /Start migration/ })).toBeDisabled();
+  });
+
+  it("shows the modules migrated and which golden cases answer differently", async () => {
+    const job = {
+      id: "01a1a7f7-4444-7000-8000-000000000004",
+      run_id: "01a1a7f7-5555-7000-8000-000000000005",
+      run_no: 2,
+      run_status: "running",
+      source_stack: { backend: "laravel@11" },
+      target_stack: {},
+      strategy: "complete",
+      preservation: "strict",
+      data_migration: "none",
+      stage: "fix_loop",
+      mapping_summary: { complete: true },
+      modules_total: 3,
+      modules_done: 3,
+      app_model_report_id: REPORT.id,
+      equivalence_summary: {
+        status: "fail",
+        golden: { cases: 3, critical: 2, by_kind: { route: 2, listing: 1 } },
+        cases_total: 3,
+        equal: 2,
+        different: 1,
+        critical_total: 2,
+        critical_equal: 1,
+        runtime_cases: 0,
+      },
+      error: null,
+      created_at: "2026-11-17T11:00:00.000Z",
+      completed_at: null,
+    };
+    const golden = (
+      caseId: string,
+      statement: string,
+      klass: string,
+      verdict: { equal: boolean; status: number | null; difference: string | null },
+    ) => ({
+      case_id: caseId,
+      endpoint_id: "EP-post-store",
+      kind: "anonymous",
+      class: klass,
+      origin: "static",
+      module: "post",
+      statement,
+      request: { method: "POST", path: "/api/posts" },
+      expected: { status: 401 },
+      source_refs: ["routes/api.php:14"],
+      verdict,
+    });
+    stubApi({
+      ...catalogRoute([
+        ...OPS,
+        "GET /api/v1/projects/{project_id}/migrations",
+        "GET /api/v1/projects/{project_id}/migrations/{migration_job_id}/golden-cases",
+      ]),
+      [`GET ${BASE}/reports`]: { status: 200, body: { items: [REPORT] } },
+      [`GET ${BASE}/reports/${REPORT.id}`]: { status: 200, body: { ...REPORT, content: CONTENT } },
+      [`GET ${BASE}/migrations`]: { status: 200, body: { items: [job] } },
+      [`GET ${BASE}/migrations/${job.id}/golden-cases`]: {
+        status: 200,
+        body: {
+          summary: { cases: 3 },
+          replay: {
+            status: "fail",
+            reason: null,
+            commit_sha: "abcdef0123456789abcdef0123456789abcdef01",
+            checked_at: "2026-11-17T12:00:00.000Z",
+          },
+          items: [
+            golden("GC-post-index-route", "GET /api/posts exists on the target", "critical", {
+              equal: true,
+              status: null,
+              difference: null,
+            }),
+            golden(
+              "GC-post-index-listing",
+              "GET /api/posts answers 200 with Laravel's paginator (15 per page)",
+              "standard",
+              { equal: true, status: 200, difference: null },
+            ),
+            golden(
+              "GC-post-store-anonymous",
+              "POST /api/posts without signing in answers 401",
+              "critical",
+              { equal: false, status: 201, difference: "status 201, expected 401" },
+            ),
+          ],
+        },
+      },
+    });
+    renderPage();
+    expect(await screen.findByText("Modules migrated: 3 of 3")).toBeInTheDocument();
+    expect(screen.getByText("Fixing differences")).toBeInTheDocument();
+    expect(
+      screen.getByText(/1 of 3 golden cases answer differently from the source/),
+    ).toBeInTheDocument();
+    // What differs comes first, with what the target answered.
+    const [first, second] = within(
+      await screen.findByRole("list", { name: "Golden cases" }),
+    ).getAllByRole("listitem");
+    if (!first || !second) throw new Error("expected the golden cases to be listed");
+    expect(first).toHaveTextContent("POST /api/posts without signing in answers 401");
+    expect(first).toHaveTextContent("status 201, expected 401");
+    expect(within(first).getByLabelText("Different")).toBeInTheDocument();
+    expect(within(second).getByLabelText("Equal")).toBeInTheDocument();
+    expect(screen.getByText(/Last replay .* on abcdef01/)).toBeInTheDocument();
   });
 });

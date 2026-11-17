@@ -234,6 +234,8 @@ Below threshold → `fail`. Only static cases → `not_run`. A difference listed
   "suggested_next": { "role": "debugging", "reason": "1 critical monetary rounding difference" } }
 ```
 
+**Implementation notes (P6 slice 3).** Until the source can run in a sandbox (P7 images), the cases are static, built from the AppModel's endpoint `responses` (`aifp/migration/golden.py`): `route` (the target's OpenAPI has the source's method and path; parameter names may differ; ASP.NET paths ignore case), `anonymous` (401 without sign-in, the request otherwise valid; not for Laravel web routes, whose CSRF check answers 419 first), `missing` (404 for an id that does not exist), `constraint` (ASP.NET route constraints answer 404), `listing` (Laravel's paginator with its `per_page`, or a JSON array) and `literal` (a constant answer). The run stores them as its `golden_cases` artifact, which the gate reads, so editing the copy under `docs/migration/` changes nothing. Only static cases, all equal: the gate is `warn` with the reason "runtime equivalence not run", not `not_run`, because a mandatory gate that does not run fails the final checkpoint (08 §B6); a static case still never makes the gate `pass`. Any difference: `fail`, one blocker per case. Normalisation is not needed yet (no recorded values); thresholds apply once runtime cases exist.
+
 ### 5.10 Stage 10 — Bounded fix loop
 - Failing cases are grouped by **failure fingerprint** (endpoint + diff path + normalised message), so one root cause makes one debugging task.
 - Limits from [00 §3.5](00_INDEX.md#35-default-operational-limits-admin-configurable): ≤ 3 debug cycles per failing gate; stagnation (same fingerprint on 2 consecutive attempts) stops the group. The stop precedence is reused from the CLI reflex loop (`threshold_reached → no_major_issues → user_stop → stagnation → budget_exceeded → iteration_limit`).
@@ -297,6 +299,8 @@ Stored as a versioned JSON artifact (`task_artifacts`, type `app_model`) referen
   "known_gaps": [ { "element_ref": "routes/web.php:40", "reason": "dynamic route registration via loop over config", "confidence": 0.4 } ]
 }
 ```
+
+Schema 1.2.0 (P6 slice 3) fills `endpoints[].responses` statically: `{status}` with an optional `shape` (`paginator` with `per_page`, `list`, `html`, `redirect`, `empty`), `literal` (a constant JSON body) and `when` (`anonymous`, `denied`, `not_found`, `invalid`, `constraint`: when the framework itself answers with that status).
 
 Every element ID (`ENT-`, `EP-`, `POL-`, `BR-`, `JOB-`, `INT-`, `UI-`, `SCR-`, `FRM-`) gets a `project_requirements` row, so the traceability matrix ([02](02_PRODUCT_REQUIREMENTS.md)) and `requirements_coverage` gate work identically in Modes A and C.
 

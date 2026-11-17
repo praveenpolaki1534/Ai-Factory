@@ -1642,6 +1642,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/migrations/{migration_job_id}/golden-cases": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Golden Cases
+         * @description The migration's golden cases (15 §5.8), each with the latest replay's verdict (15 §5.9).
+         */
+        get: operations["get_golden_cases_api_v1_projects__project_id__migrations__migration_job_id__golden_cases_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/modules": {
         parameters: {
             query?: never;
@@ -4227,6 +4247,67 @@ export interface components {
             /** Url */
             url: string;
         };
+        /** GoldenCaseOut */
+        GoldenCaseOut: {
+            /** Case Id */
+            case_id: string;
+            /** Class */
+            class: string;
+            /** Endpoint Id */
+            endpoint_id: string;
+            /** Expected */
+            expected: {
+                [key: string]: unknown;
+            };
+            /** Kind */
+            kind: string;
+            /** Module */
+            module: string | null;
+            /** Origin */
+            origin: string;
+            /** Request */
+            request: {
+                [key: string]: unknown;
+            };
+            /** Source Refs */
+            source_refs: string[];
+            /** Statement */
+            statement: string;
+            verdict: components["schemas"]["GoldenVerdictOut"] | null;
+        };
+        /** GoldenCasesOut */
+        GoldenCasesOut: {
+            /** Items */
+            items: components["schemas"]["GoldenCaseOut"][];
+            replay: components["schemas"]["GoldenReplayOut"] | null;
+            /** Summary */
+            summary: {
+                [key: string]: unknown;
+            };
+        };
+        /** GoldenReplayOut */
+        GoldenReplayOut: {
+            /**
+             * Checked At
+             * Format: date-time
+             */
+            checked_at: string;
+            /** Commit Sha */
+            commit_sha: string;
+            /** Reason */
+            reason: string | null;
+            /** Status */
+            status: string;
+        };
+        /** GoldenVerdictOut */
+        GoldenVerdictOut: {
+            /** Difference */
+            difference: string | null;
+            /** Equal */
+            equal: boolean | null;
+            /** Status */
+            status: number | null;
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -4523,6 +4604,10 @@ export interface components {
             created_at: string;
             /** Data Migration */
             data_migration: string;
+            /** Equivalence Summary */
+            equivalence_summary: {
+                [key: string]: unknown;
+            };
             /** Error */
             error: {
                 [key: string]: unknown;
@@ -11143,6 +11228,38 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_golden_cases_api_v1_projects__project_id__migrations__migration_job_id__golden_cases_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                migration_job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoldenCasesOut"];
                 };
             };
             /** @description Validation Error */

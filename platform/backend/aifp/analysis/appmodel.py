@@ -7,6 +7,11 @@ Element IDs follow 15 §6.1 (``ENT-``, ``EP-``, ``SCH-``, ``AUTH-``, ``POL-``, `
 Additive to schema 1.0.0 (a minor bump, 15 §6.1): ``framework_tables`` (tables the framework owns,
 such as sessions), ``modules[].use_cases`` (one per endpoint, named by REST convention until the
 ``migration`` role enriches them) and ``coverage`` (what was mapped, and what was not).
+
+1.2.0 fills ``endpoints[].responses``: ``{status}`` with optional ``shape`` (``paginator`` with
+``per_page``, ``list``, ``html``, ``redirect``, ``empty``), ``literal`` (a constant JSON body) and
+``when`` (``anonymous``, ``denied``, ``not_found``, ``invalid``, ``constraint``: the condition
+under which the framework itself answers with that status).
 """
 
 from __future__ import annotations
@@ -17,7 +22,7 @@ from typing import Any
 
 from aifp.analysis.source import singular, slug
 
-SCHEMA_VERSION = "1.1.0"
+SCHEMA_VERSION = "1.2.0"
 
 
 def provenance(refs: list[str], extractor: str, confidence: float) -> dict[str, Any]:

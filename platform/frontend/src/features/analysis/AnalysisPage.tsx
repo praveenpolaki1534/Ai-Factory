@@ -1,6 +1,8 @@
 import {
   AlertTriangle,
   Boxes,
+  CheckCircle2,
+  CircleDashed,
   Clock,
   Database,
   KeyRound,
@@ -9,6 +11,7 @@ import {
   ScanSearch,
   ShieldCheck,
   Users,
+  XCircle,
   type LucideIcon,
 } from "lucide-react";
 import { type ReactNode, useState } from "react";
@@ -24,8 +27,11 @@ import { Tabs } from "@/components/ui/tabs";
 import { tabId, tabPanelId } from "@/components/ui/tab-ids";
 import {
   ANALYSIS_OPS,
+  equivalenceOf,
+  type GoldenCase,
   isActiveMigration,
   type MigrationJob,
+  useGoldenCases,
   useMigrations,
   useStartMigration,
   type AppModel,
@@ -509,17 +515,58 @@ function Result({ analysis, at }: { analysis: SourceAnalysis; at: string }) {
 
 const STAGES: Record<string, string> = {
   analysis: "Reading the source",
+  extraction: "Reading the source",
+  mapping: "Mapping",
   planning: "Planned",
   scaffold: "Building the target",
+  db_conversion: "Converting the data model",
   module_migration: "Migrating modules",
+  test_generation: "Writing tests",
+  reports: "Writing the notes",
+  equivalence: "Checking equivalence",
+  fix_loop: "Fixing differences",
   done: "Done",
 };
+
+/** What the golden cases say: planned, or the latest replay's result (15 §5.8-5.9). */
+function EquivalenceLine({ job }: { job: MigrationJob }) {
+  const summary = equivalenceOf(job);
+  const planned = summary.golden;
+  if (!planned) return null;
+  const total = summary.cases_total ?? planned.cases;
+  if (summary.status === "fail") {
+    return (
+      <p className="text-sm text-destructive">
+        {summary.different ?? 0} of {total} golden cases answer differently from the source (
+        {(summary.critical_total ?? 0) - (summary.critical_equal ?? 0)} critical). Debugging tasks
+        fix them, up to three cycles.
+      </p>
+    );
+  }
+  if (summary.status === "warn" || summary.status === "pass") {
+    return (
+      <p className="text-sm">
+        {summary.equal ?? 0} of {total} golden cases answer as the source does.
+        {summary.status === "warn"
+          ? " Runtime equivalence is not checked yet: the source app cannot run in a sandbox, so these cases come from its code."
+          : ""}
+      </p>
+    );
+  }
+  return (
+    <p className="text-sm text-muted-foreground">
+      {planned.cases} golden cases ({planned.critical} critical) read from the source: the final
+      check replays them on the migrated app.
+    </p>
+  );
+}
 
 /** Where the newest migration is: its run, stage and what the person can do now. */
 function MigrationStatus({ job, projectId }: { job: MigrationJob; projectId: string }) {
   const waiting = job.run_status === "waiting_approval";
   const failed = job.run_status === "failed";
   const problems = (job.error?.problems as string[] | undefined) ?? [];
+  const started = !["analysis", "extraction", "mapping", "planning"].includes(job.stage);
   return (
     <Card
       className={cn(
@@ -540,6 +587,27 @@ function MigrationStatus({ job, projectId }: { job: MigrationJob; projectId: str
           implemented.
         </p>
       ) : null}
+      {started && job.modules_total > 0 ? (
+        <div className="space-y-1">
+          <p className="text-sm">
+            Modules migrated: {job.modules_done} of {job.modules_total}
+          </p>
+          <div
+            className="h-1.5 w-full max-w-sm overflow-hidden rounded-full bg-muted"
+            role="progressbar"
+            aria-label="Modules migrated"
+            aria-valuemin={0}
+            aria-valuemax={job.modules_total}
+            aria-valuenow={job.modules_done}
+          >
+            <div
+              className="h-full bg-accent"
+              style={{ width: `${String((100 * job.modules_done) / job.modules_total)}%` }}
+            />
+          </div>
+        </div>
+      ) : null}
+      <EquivalenceLine job={job} />
       {failed && problems.length > 0 ? (
         <ul className="list-disc pl-5 text-sm text-destructive">
           {problems.map((p) => (
@@ -550,6 +618,87 @@ function MigrationStatus({ job, projectId }: { job: MigrationJob; projectId: str
       <Link to={projectUrl(projectId, "tasks")} className="text-sm text-accent hover:underline">
         Open the task plan
       </Link>
+    </Card>
+  );
+}
+
+const KIND_LABELS: Record<string, string> = {
+  route: "Route",
+  literal: "Answer",
+  listing: "List shape",
+  missing: "Not found",
+  constraint: "Route type",
+  anonymous: "Sign-in",
+};
+
+function verdictRank(c: GoldenCase): number {
+  const different = c.verdict?.equal === false ? 0 : 2;
+  return different + (c.class === "critical" ? 0 : 1);
+}
+
+/** The golden cases and their verdicts: what differs first, then the critical ones. */
+function GoldenCasesPanel({ projectId, job }: { projectId: string; job: MigrationJob }) {
+  const golden = useGoldenCases(projectId, job);
+  const data = golden.query.data;
+  if (golden.served === "missing" || !equivalenceOf(job).golden) return null;
+  if (golden.query.isError) return <ProblemAlert error={golden.query.error} />;
+  if (!data) return <Skeleton className="h-24" />;
+  const items = [...data.items].sort((a, b) => verdictRank(a) - verdictRank(b));
+  return (
+    <Card className="space-y-3">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h3 className="font-semibold">Golden cases</h3>
+        <p className="text-xs text-muted-foreground">
+          {data.replay
+            ? `Last replay ${formatDateTime(data.replay.checked_at)} on ${data.replay.commit_sha.slice(0, 8)}`
+            : "Not replayed yet: the final check runs them on the migrated app"}
+        </p>
+      </div>
+      <ul
+        aria-label="Golden cases"
+        className="max-h-96 divide-y divide-border overflow-y-auto rounded-md border border-border"
+      >
+        {items.map((c) => {
+          const verdict = c.verdict;
+          const Icon =
+            verdict?.equal === true
+              ? CheckCircle2
+              : verdict?.equal === false
+                ? XCircle
+                : CircleDashed;
+          return (
+            <li key={c.case_id} className="flex gap-3 px-3 py-2 text-sm">
+              <Icon
+                aria-label={
+                  verdict?.equal === true
+                    ? "Equal"
+                    : verdict?.equal === false
+                      ? "Different"
+                      : "Not replayed"
+                }
+                className={cn(
+                  "mt-0.5 size-4 shrink-0",
+                  verdict?.equal === true
+                    ? "text-emerald-600 dark:text-emerald-400"
+                    : verdict?.equal === false
+                      ? "text-destructive"
+                      : "text-muted-foreground",
+                )}
+              />
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <p className="flex flex-wrap items-center gap-1.5">
+                  <span>{c.statement}</span>
+                  {c.class === "critical" ? <Chip tone="accent">critical</Chip> : null}
+                  <Chip>{KIND_LABELS[c.kind] ?? c.kind}</Chip>
+                </p>
+                {verdict?.equal === false && verdict.difference ? (
+                  <p className="text-xs text-destructive">{verdict.difference}</p>
+                ) : null}
+              </div>
+            </li>
+          );
+        })}
+      </ul>
     </Card>
   );
 }
@@ -628,7 +777,10 @@ export function AnalysisPage() {
         {start.mutation.isError ? <ProblemAlert error={start.mutation.error} /> : null}
         {migrate.mutation.isError ? <ProblemAlert error={migrate.mutation.error} /> : null}
         {migrations.latest ? (
-          <MigrationStatus job={migrations.latest} projectId={projectId} />
+          <>
+            <MigrationStatus job={migrations.latest} projectId={projectId} />
+            <GoldenCasesPanel job={migrations.latest} projectId={projectId} />
+          </>
         ) : null}
 
         {analysis.served === "missing" ? (

@@ -17,9 +17,31 @@ export const ANALYSIS_OPS = {
   analyze: "POST /api/v1/projects/{project_id}/analyze",
   migrations: "GET /api/v1/projects/{project_id}/migrations",
   migrate: "POST /api/v1/projects/{project_id}/migrate",
+  goldenCases: "GET /api/v1/projects/{project_id}/migrations/{migration_job_id}/golden-cases",
 } as const satisfies Record<string, Operation>;
 
 export type MigrationJob = Schemas["MigrationJobOut"];
+export type GoldenCases = Schemas["GoldenCasesOut"];
+export type GoldenCase = Schemas["GoldenCaseOut"];
+
+/** A migration job's `equivalence_summary`: the golden cases planned and, once the final
+ * checkpoint replayed them, the latest result (15 §5.9). */
+export interface EquivalenceSummary {
+  status?: "planned" | "pass" | "warn" | "fail" | "not_run" | "error";
+  reason?: string | null;
+  golden?: { cases: number; critical: number; by_kind: Record<string, number> };
+  cases_total?: number;
+  equal?: number;
+  different?: number;
+  unverified?: number;
+  critical_total?: number;
+  critical_equal?: number;
+  runtime_cases?: number;
+}
+
+export function equivalenceOf(job: MigrationJob): EquivalenceSummary {
+  return job.equivalence_summary;
+}
 
 /** Runs that have not ended: the migration's plan is being made, waits, or is being built. */
 const ACTIVE_RUN = new Set(["queued", "running", "paused", "waiting_approval", "budget_exhausted"]);
@@ -231,6 +253,25 @@ export function useMigrations(projectId: string) {
     refetchInterval: (state) => (isActiveMigration(state.state.data?.[0]) ? 5000 : false),
   });
   return { served, query, latest: query.data?.[0] ?? null };
+}
+
+/** The migration's golden cases, each with the latest replay's verdict; fetched again when the
+ * job's equivalence result changes. */
+export function useGoldenCases(projectId: string, job: MigrationJob | null) {
+  const served = useServed(ANALYSIS_OPS.goldenCases);
+  const summary = job ? equivalenceOf(job) : null;
+  const query = useQuery({
+    queryKey: [...key(projectId), "golden", job?.id, summary?.status, summary?.equal],
+    queryFn: async ({ signal }) =>
+      call(
+        api.GET("/api/v1/projects/{project_id}/migrations/{migration_job_id}/golden-cases", {
+          params: { path: { project_id: projectId, migration_job_id: job?.id ?? "" } },
+          signal,
+        }),
+      ),
+    enabled: canRequest(served) && projectId !== "" && summary?.golden != null,
+  });
+  return { served, query };
 }
 
 /** POST …/migrate: the whole application to FastAPI + React, keeping its behaviour. */

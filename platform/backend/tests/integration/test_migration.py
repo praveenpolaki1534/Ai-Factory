@@ -109,7 +109,7 @@ async def test_a_laravel_app_is_planned_for_fastapi_and_react(
             "frontend-scaffold", "screens-post", "frontend-integrate",
             "review-migrate-post"} <= keys  # fmt: skip
     [final] = [c for c in planned["checkpoints"] if c["name"] == "final"]
-    assert "requirements_coverage" in final["gates"]
+    assert {"requirements_coverage", "equivalence"} <= set(final["gates"])
     approvals = await owner_sql(
         owner,
         "SELECT kind, status FROM approvals WHERE run_id = :r",
@@ -140,6 +140,16 @@ async def test_a_laravel_app_is_planned_for_fastapi_and_react(
     model = (await user.get(f"{base}/migrations/{job['id']}/app-model")).json()
     assert len(model["endpoints"]) == 9
 
+    # The golden cases the final equivalence gate will replay: stored, summarised on the job,
+    # and committed for the tasks to read. Nothing has replayed them yet.
+    assert job["equivalence_summary"]["status"] == "planned"
+    assert job["equivalence_summary"]["golden"]["cases"] == 14
+    golden_cases = (await user.get(f"{base}/migrations/{job['id']}/golden-cases")).json()
+    assert (len(golden_cases["items"]), golden_cases["replay"]) == (14, None)
+    store_case = next(c for c in golden_cases["items"] if c["case_id"] == "GC-post-store-anonymous")
+    assert (store_case["class"], store_case["expected"]["status"]) == ("critical", 401)
+    assert store_case["verdict"] is None
+
     # The run branch: the application under source/, the migration's documents, main as it was.
     repo = workspace.repo_dir(user.org_id, project)
     _, run_tree, _ = await workspace.git(repo, "ls-tree", "--name-only", f"aif/run/{run_no}")
@@ -153,6 +163,10 @@ async def test_a_laravel_app_is_planned_for_fastapi_and_react(
         repo, "show", f"aif/run/{run_no}:docs/migration/modules/post.json"
     )
     assert '"EP-post-store"' in slice_
+    _, committed, _ = await workspace.git(
+        repo, "show", f"aif/run/{run_no}:docs/migration/golden_cases.jsonl"
+    )
+    assert "GC-post-store-anonymous" in committed
 
     # A second delivery of the plan job changes nothing.
     await plan_job()

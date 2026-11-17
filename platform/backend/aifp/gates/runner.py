@@ -33,7 +33,9 @@ server starts.
 ``api_tests`` runs the adapter's API suite against a started backend: migrations applied to a
 new database, the dev server healthy, and its address in ``APP_BASE_URL``. ``integration_tests``
 runs the integration suite with the migrated database and no server. A project without the suite
-reports ``not_run``.
+reports ``not_run``. ``equivalence`` replays a migration run's golden cases on the started
+backend the same way (:mod:`aifp.gates.equivalence`); a run without golden cases reports
+``not_run``.
 
 A project may have a backend stack at its root and a frontend stack at the root or in a
 conventional directory (:mod:`aifp.adapters`). ``install`` and ``compile`` run for both, each
@@ -65,8 +67,10 @@ from aifp.adapters.base import SuiteKind, TechnologyAdapter, TestReport, parse_j
 from aifp.adapters.config_env import example_env
 from aifp.core.db import tenant_transaction
 from aifp.core.ids import uuid7
+from aifp.core.objectstore import ObjectStore
 from aifp.exports import rules
-from aifp.gates import contract, logscan, markers, security
+from aifp.gates import contract, equivalence, logscan, markers, security
+from aifp.migration import golden
 from aifp.requirements import coverage
 from aifp.sandbox.client import ExecResult, SandboxUnavailableError, ServiceHandle
 from aifp.sandbox.service import SandboxRef, SandboxService
@@ -84,6 +88,7 @@ ORDER = (
     "build",
     "runtime",
     "api_contract",
+    "equivalence",
     "security",
 )
 FRONTEND_GATES = frozenset({"frontend_start", "build"})
@@ -98,8 +103,10 @@ NEEDS_COMPILE = frozenset(
         "build",
         "runtime",
         "api_contract",
+        "equivalence",
     }
 )
+MAX_GOLDEN_BYTES = 32 * 1024 * 1024
 # test gate -> the suite it runs (test_runs.suite_kind)
 SUITES: dict[str, SuiteKind] = {
     "unit_tests": "unit",
@@ -119,6 +126,7 @@ TIMEOUTS = {
     "runtime": 300,
     "security": 600,
     "api_contract": 300,
+    "equivalence": 900,
 }
 MIGRATION_STEPS = ("upgrade", "downgrade", "reapply")
 START_PROBE_S = 90.0
@@ -282,10 +290,12 @@ class GateRunner:
         sandboxes: SandboxService | None,
         *,
         probe_timeout_s: float = START_PROBE_S,
+        store: ObjectStore | None = None,
     ) -> None:
         self.sessions = sessions
         self.sandboxes = sandboxes
         self.probe_timeout_s = probe_timeout_s
+        self.store = store  # large artifacts the gates read (a migration's golden cases)
 
     async def run(
         self,
@@ -340,6 +350,10 @@ class GateRunner:
                         outcome = await self._reviews(organization_id, project_id, run_id)
                     elif gate == "security":
                         outcome = await self._security(workdir, adapter, front, ref, scope)
+                    elif gate == "equivalence":
+                        outcome = await self._equivalence(
+                            organization_id, run_id, adapter, ref, scope, outcomes
+                        )
                     else:
                         outcome = await self._one(gate, adapter, front, ref, outcomes, scope)
                 except SandboxUnavailableError as exc:  # infrastructure, not a verdict (08 §B3)
@@ -871,6 +885,179 @@ class GateRunner:
             for i, g in enumerate(gaps)
         ]
         return outcome
+
+    async def _golden(self, organization_id: UUID, run_id: UUID) -> list[dict[str, Any]] | None:
+        """The run's golden cases: its newest ``golden_cases`` artifact, None when it has none."""
+        async with (
+            self.sessions() as session,
+            tenant_transaction(session, user_id=None, org_id=organization_id),
+        ):
+            row = (
+                await session.execute(
+                    text(
+                        "SELECT inline_content, object_key FROM task_artifacts WHERE run_id = :r "
+                        "AND type = 'golden_cases' ORDER BY created_at DESC LIMIT 1"
+                    ),
+                    {"r": run_id},
+                )
+            ).one_or_none()
+        if row is None:
+            return None
+        content = row.inline_content
+        if content is None:
+            if self.store is None or row.object_key is None:
+                return None
+            content = (await self.store.read_head(row.object_key, MAX_GOLDEN_BYTES)).decode()
+        return golden.from_jsonl(content)
+
+    async def _equivalence(
+        self,
+        organization_id: UUID,
+        run_id: UUID,
+        adapter: TechnologyAdapter | None,
+        ref: SandboxRef | None,
+        scope: str,
+        done: list[GateOutcome],
+    ) -> GateOutcome:
+        """The migration's golden cases replayed on the started target (15 §5.9,
+        :mod:`aifp.gates.equivalence`)."""
+        gate = "equivalence"
+        cases = await self._golden(organization_id, run_id)
+        if not cases:
+            return GateOutcome(gate, "not_run", reason="the run has no golden cases")
+        if self.sandboxes is None or ref is None:
+            return GateOutcome(gate, "not_run", reason="no sandbox backend is configured")
+        if adapter is None:
+            return GateOutcome(gate, "not_run", reason="the project has no backend")
+        if any(o.gate_type == "compile" and o.status == "fail" for o in done):
+            return GateOutcome(gate, "not_run", reason="prerequisite compile failed")
+        if not adapter.image.startswith("python"):
+            return GateOutcome(gate, "not_run", reason="cases are replayed on Python targets only")
+        env, migrated, failed = await self._migrated(ref, adapter, scope, gate)
+        if failed is not None:
+            return failed
+        port = _free_port()
+        argv = adapter.dev_cmd(port)
+        server_id = await self.sandboxes.record_start(
+            ref, argv, origin="gate", timeout_s=TIMEOUTS[gate], gate_type=gate, gate_scope=scope
+        )
+        client = self.sandboxes.client
+        handle = await client.start_service(
+            ref.workdir,
+            "backend",
+            argv,
+            port=port,
+            env={**env, **adapter.service_env(port, "dev")} or None,
+            config_env=await asyncio.to_thread(example_env, ref.workdir),
+        )
+        started = time.perf_counter()
+        token = uuid7().hex
+        cases_name, out_name = f".aifp-cases-{token}.json", f".aifp-eq-{token}.json"
+        replay: dict[str, Any] | None = None
+        exec_ids: list[UUID] = [*migrated, server_id]
+        last_error, status_code, replay_tail = "", None, ""
+        try:
+            await asyncio.to_thread(
+                (ref.workdir / cases_name).write_text, json.dumps(cases), "utf-8"
+            )
+            status_code, last_error = await self._healthy(handle, adapter)
+            if status_code == 200:
+                script = ["python", "-c", equivalence.REPLAY_SCRIPT, f"http://127.0.0.1:{port}",
+                          cases_name, out_name]  # fmt: skip
+                exec_id, result = await self.sandboxes.exec(
+                    ref,
+                    script,
+                    origin="gate",
+                    timeout_s=TIMEOUTS[gate],
+                    gate_type=gate,
+                    gate_scope=scope,
+                    image=adapter.image,
+                )
+                exec_ids.append(exec_id)
+                replay_tail = result.output_tail
+                replay = await asyncio.to_thread(_read_json, ref.workdir / out_name)
+        finally:
+            for name in (cases_name, out_name):
+                await asyncio.to_thread((ref.workdir / name).unlink, missing_ok=True)
+            output = await client.stop_service(handle)
+            await self._drop_sqlite(ref, env)
+            await self.sandboxes.record_end(
+                ref,
+                server_id,
+                ExecResult(
+                    status="killed",
+                    exit_code=None,
+                    stdout="",
+                    stderr=output[-8000:],
+                    duration_ms=round((time.perf_counter() - started) * 1000),
+                ),
+            )
+        duration = round((time.perf_counter() - started) * 1000)
+        if status_code != 200:
+            detail = last_error or f"{adapter.health_path} answered {status_code}"
+            return GateOutcome(
+                gate,
+                "fail",
+                exec_ids=exec_ids,
+                command=argv,
+                duration_ms=duration,
+                blockers=[
+                    {
+                        "id": "equivalence-start",
+                        "severity": "error",
+                        "summary": f"the backend did not become healthy: {detail}",
+                        "excerpt": output[-2000:],
+                    }
+                ],
+            )
+        if replay is None:
+            return GateOutcome(
+                gate,
+                "error",
+                exec_ids=exec_ids,
+                command=argv,
+                duration_ms=duration,
+                reason=f"the replay did not finish: {replay_tail.strip()[-300:]}",
+            )
+        verdicts = golden.evaluate(cases, replay)
+        outcome = GateOutcome(
+            gate,
+            "pass",
+            exec_ids=exec_ids,
+            command=argv,
+            duration_ms=duration,
+            metrics=equivalence.metrics(verdicts),
+            blockers=equivalence.blockers(verdicts, ref.workdir),
+        )
+        if outcome.blockers:
+            outcome.status = "fail"
+        elif outcome.metrics["runtime_cases"] == 0:
+            outcome.status, outcome.reason = "warn", equivalence.NOT_RUN_REASON
+            if outcome.metrics["unverified"]:
+                outcome.reason += (
+                    f"; {outcome.metrics['unverified']} cases could not be checked "
+                    "(the target publishes no OpenAPI document)"
+                )
+        await self._record_equivalence(organization_id, run_id, outcome)
+        return outcome
+
+    async def _record_equivalence(
+        self, organization_id: UUID, run_id: UUID, outcome: GateOutcome
+    ) -> None:
+        """The latest replay's summary on the migration job (13 §2.17, equivalence summary)."""
+        metrics = {k: v for k, v in outcome.metrics.items() if k != "cases"}
+        summary = {"status": outcome.status, "reason": outcome.reason, **metrics}
+        async with (
+            self.sessions() as session,
+            tenant_transaction(session, user_id=None, org_id=organization_id),
+        ):
+            await session.execute(
+                text(
+                    "UPDATE migration_jobs SET equivalence_summary = equivalence_summary "
+                    "|| CAST(:s AS jsonb) WHERE run_id = :r"
+                ),
+                {"r": run_id, "s": json.dumps(summary)},
+            )
 
     async def _tests(
         self,

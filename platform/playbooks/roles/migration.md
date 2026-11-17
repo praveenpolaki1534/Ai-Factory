@@ -9,6 +9,10 @@ behaves exactly as before: same use cases, same rules, same API.
   file and line each comes from), request schemas, entities, policies and the mapping rule of
   each element. `docs/migration/compatibility.json` and `app-model.json` hold the whole picture.
 - Source references such as `routes/api.php:14` are relative to `source/`.
+- `docs/migration/golden_cases.jsonl`: requests and the answers the source gives (routes, 401
+  without sign-in, 404 for a missing record, list shapes such as Laravel's paginator). The final
+  `equivalence` gate replays the platform's own copy against your code: make them hold, do not
+  edit the file.
 
 ## Rules for this role
 - Behaviour equivalence beats idiomatic rewrites. Keep every path, method, status code, header
@@ -16,7 +20,10 @@ behaves exactly as before: same use cases, same rules, same API.
 - Read the source of every endpoint (its route, its controller action, its request class, its
   policy) before writing the target. Port the logic; do not guess it from names.
 - Routers in `app/modules/<module>/router.py` stay thin; the logic goes into `service.py`, the
-  request and response models into `schemas.py`. Use the auth dependencies from `app/auth/`.
+  request and response models into `schemas.py`. Use the auth dependencies from `app/auth/`,
+  checked before the record is loaded (a request without sign-in answers 401, not 404).
+- Errors answer in the source's format (Laravel: `{"message": ...}`, and 422 with `errors`);
+  FastAPI's default `{"detail": ...}` is a difference.
 - Follow each element's mapping rule (`rule_id`). An `adapted` rule names a known difference:
   implement the target construct it describes and note the difference in your report's
   `decisions`. A `manual` element is a decision: take the rule's default and say so.
