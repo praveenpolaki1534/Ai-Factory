@@ -657,6 +657,8 @@ Baseline: aifp/baseline (f00d1e2) → Result: aifp/run-14 (9ab3c4d) · Status: c
 ## Known issues & next steps
 ```
 
+**Implementation notes (P6 slice 6).** The change report is built by `aifp/migration/change_report.py` from what the run recorded, and stored once as the run's `change_report` artifact (JSON with the sections and the Markdown) by a worker job queued when a modernize or feature run completes or fails; it is downloaded from the platform, not rendered into the workspace, because the final checkpoint has already moved `main`. Files carry the task whose commit changed them last (the `Task:` trailer); the API changes and feature inventory sections say that the contract diff and the inventory are not built yet, and the known issues name the checks each chosen operation would need that the platform does not have.
+
 ## 21. Rollout by phase and release
 
 | Capability | Phase | Release |

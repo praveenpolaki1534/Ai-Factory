@@ -45,6 +45,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from aifp.core.ids import uuid7
 from aifp.jobs import queue
+from aifp.migration import change_report
 from aifp.migration import progress as migration_progress
 from aifp.orchestrator import (
     approvals,
@@ -165,6 +166,19 @@ async def _finish(
     # Nobody needs to answer or approve anything for a finished run.
     await questions.close_for_run(session, run.id)
     await approvals.close_for_run(session, run.id)
+    if (
+        run.kind in change_report.RUN_KINDS
+        and status in {R.COMPLETED, R.FAILED}
+        and run.plan_version > 0
+    ):
+        # 15 §20: what a modernize or feature run changed, written once by a worker job.
+        await queue.enqueue(
+            session,
+            job_type=change_report.REPORT_JOB,
+            payload={"run_id": str(run.id)},
+            organization_id=run.organization_id,
+            dedupe_key=f"change-report:{run.id}",
+        )
 
 
 async def _analyze(session: AsyncSession, run: ExecutionRun, now: datetime) -> TickResult:

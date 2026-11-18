@@ -1,6 +1,8 @@
 import { StatusBadge } from "@/components/status";
 import { useExecution } from "@/features/execution/store";
 import { humanize } from "@/features/execution/roles";
+import { CHANGE_REPORT_KINDS } from "@/features/office/change-report";
+import { ChangeReportPanel } from "@/features/office/ChangeReportPanel";
 import { runStatusTone } from "@/features/projects/project-status";
 import { ConnectionBadge } from "@/features/workspace/ProjectWorkspace";
 import { estimateText, forecastText, formatUsd, isEstimate } from "@/features/execution/estimate";
@@ -10,6 +12,7 @@ import { formatDuration, secondsBetween } from "@/lib/format";
 export function RunSummary() {
   const run = useExecution((s) => s.run);
   const tasks = useExecution((s) => s.tasks);
+  const projectId = useExecution((s) => s.projectId);
   const list = Object.values(tasks);
   const stopped = list.filter((t) => t.status === "failed" || t.status === "blocked");
   // A run completes only when its final checkpoint passes: a task still blocked or failed then
@@ -113,6 +116,11 @@ export function RunSummary() {
           </dd>
         </div>
       </dl>
+      {projectId &&
+      CHANGE_REPORT_KINDS.has(run.kind) &&
+      (run.status === "completed" || run.status === "failed") ? (
+        <ChangeReportPanel projectId={projectId} runId={run.id} runNo={run.run_no} />
+      ) : null}
     </section>
   );
 }

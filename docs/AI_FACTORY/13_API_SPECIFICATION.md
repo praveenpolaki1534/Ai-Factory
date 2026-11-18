@@ -1103,6 +1103,8 @@ Implementation notes (P4 slice 21):
 
 Reports are unified over `migration_reports` and `task_artifacts` rows whose `type` is in the report list above. The `report_id` is the underlying row id with a type prefix (`mr_…`, `ta_…`).
 
+Implementation notes (P6 slice 6): a modernize or feature run that completes or fails gets one `change_report` artifact (15 §20), written by a worker job seconds after the run ends. Its `content` is `{body, markdown}`, with `body` holding `kind` (`final`), `summary` (`run_no`, `kind`, `status`, `operations`, task, file and line counts, `cost_usd`, `duration_s`), `commits` (`base`, `head`), `files` (`path`, `status`, `added`, `removed`, `task`), `database`, `regression` (gates before and after, tests), `security`, `code_review` and `known_issues`. The artifact's `metadata` is the summary with `kind`.
+
 ### 2.25 Audit logs [P1 writing, P8 UI]
 
 | Method | Path | Role | Description |

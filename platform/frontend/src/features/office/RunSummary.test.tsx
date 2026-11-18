@@ -1,9 +1,12 @@
-import { render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import type { Run } from "@/api/contract";
 import { createExecutionStore, ExecutionContext } from "@/features/execution/store";
 import { RunSummary } from "@/features/office/RunSummary";
+import { stubApi } from "@/test/api-stub";
+import { catalogRoute } from "@/test/catalog";
 
 const RUN: Run = {
   id: "r1",
@@ -94,5 +97,61 @@ describe("run summary cost", () => {
     const cost = screen.getByText("Cost").nextElementSibling as HTMLElement;
     expect(cost).toHaveTextContent("–");
     expect(cost).not.toHaveAttribute("title");
+  });
+});
+
+const REPORT = {
+  id: "ta_9",
+  run_id: "r1",
+  type: "change_report",
+  name: "change-report-run-3.json",
+  media_type: "application/json",
+  size_bytes: 2048,
+  metadata: { files_changed: 7, lines_added: 312, lines_removed: 145, kind: "final" },
+  created_at: "2026-11-18T10:00:00Z",
+};
+
+describe("change report", () => {
+  it("offers a finished modernize run's report and fetches its Markdown when opened", async () => {
+    const requests = stubApi({
+      ...catalogRoute([
+        "GET /api/v1/projects/{project_id}/reports",
+        "GET /api/v1/projects/{project_id}/reports/{report_id}",
+      ]),
+      "GET /api/v1/projects/p1/reports": { status: 200, body: { items: [REPORT] } },
+      "GET /api/v1/projects/p1/reports/ta_9": {
+        status: 200,
+        body: {
+          ...REPORT,
+          content: { body: {}, markdown: "# Change report: run #3 (modernize)\n\n## Files\n" },
+        },
+      },
+    });
+    const store = createExecutionStore("p1");
+    store.setState({ run: { ...RUN, kind: "modernize", status: "completed" } });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <ExecutionContext.Provider value={store}>
+          <RunSummary />
+        </ExecutionContext.Provider>
+      </QueryClientProvider>,
+    );
+    const region = await screen.findByRole("region", { name: "Change report" });
+    expect(within(region).getByText(/7 files changed, \+312 -145 lines/)).toBeInTheDocument();
+    const list = requests.find((r) => r.path === "/api/v1/projects/p1/reports");
+    expect(new URLSearchParams(list?.search).get("type")).toBe("change_report");
+    // The Markdown is fetched only when the person opens the report.
+    expect(requests.some((r) => r.path.endsWith("/reports/ta_9"))).toBe(false);
+    fireEvent.click(within(region).getByRole("button", { name: /Show report/ }));
+    expect(
+      await within(region).findByRole("heading", { name: "Change report: run #3 (modernize)" }),
+    ).toBeInTheDocument();
+    expect(within(region).getByRole("button", { name: /Download Markdown/ })).toBeInTheDocument();
+  });
+
+  it("is not offered while the run goes on, nor for a build", () => {
+    renderWith({ ...RUN, kind: "modernize", status: "running" });
+    expect(screen.queryByRole("region", { name: "Change report" })).toBeNull();
   });
 });

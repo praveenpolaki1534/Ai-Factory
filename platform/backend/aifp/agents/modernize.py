@@ -20,26 +20,37 @@ what it does.
    failed is not required at the end, unless an operation is there to fix it (``security``).
 4. The plan waits for approval by default (08 §A12); the approval shows the operations and the
    baseline.
+5. **Change report** (15 §20): when a modernize or feature run completes or fails, the tick
+   queues a ``change_report`` job (:func:`write_change_report`) that stores the report built by
+   :mod:`aifp.migration.change_report` once, as a ``change_report`` artifact.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal, get_args
+from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from aifp.adapters import detect, frontend
+from aifp.agents import analysis as analysis_run
 from aifp.core.db import tenant_transaction
 from aifp.core.logging import get_logger
+from aifp.core.objectstore import ObjectStore
 from aifp.gates.runner import BASELINE_CHECKPOINT, GateOutcome, GateRunner
 from aifp.jobs.queue import Job
-from aifp.jobs.worker import JobContext, PermanentJobError
+from aifp.jobs.worker import Handler, JobContext, PermanentJobError
+from aifp.migration import change_report
+from aifp.migration.operations import LABELS as LABELS
+from aifp.migration.operations import OPERATIONS as OPERATIONS
+from aifp.migration.operations import Operation as Operation
 from aifp.orchestrator import service
 from aifp.orchestrator.models import ExecutionRun
 from aifp.orchestrator.plan import ValidatedPlan
@@ -48,38 +59,9 @@ from aifp.workspace.service import WorkspaceError, WorkspaceService
 
 log = get_logger(__name__)
 
-# The allowlist of 13 §2.17 (enum modernize_operation) with what each asks of the plan (15 §16).
-Operation = Literal[
-    "code_refactoring",
-    "framework_upgrade",
-    "dependency_upgrade",
-    "performance_optimization",
-    "ui_modernization",
-    "backend_modernization",
-    "database_optimization",
-    "security_improvements",
-    "architecture_improvements",
-    "add_features",
-    "implement_missing",
-    "improve_testing",
-    "generate_docs",
-]
-OPERATIONS: tuple[str, ...] = get_args(Operation)
-LABELS: dict[str, str] = {
-    "code_refactoring": "Code modernization and refactoring",
-    "framework_upgrade": "Framework upgrade",
-    "dependency_upgrade": "Dependency upgrade",
-    "performance_optimization": "Performance optimization",
-    "ui_modernization": "UI modernization",
-    "backend_modernization": "Backend modernization",
-    "database_optimization": "Database optimization",
-    "security_improvements": "Security improvements",
-    "architecture_improvements": "Architecture improvements",
-    "add_features": "Feature enhancement",
-    "implement_missing": "Implement missing functionality",
-    "improve_testing": "Improve testing",
-    "generate_docs": "Generate documentation",
-}
+# The allowlist of 13 §2.17 and the names people read live with the migration engine
+# (aifp.migration.operations, re-exported above); what each operation asks of the plan (15 §16)
+# is here.
 RULES: dict[str, str] = {
     "code_refactoring": (
         "refactor the hotspots: long functions, duplicated code, unclear names, dead code, "
@@ -483,3 +465,55 @@ async def ensure_baseline(ctx: JobContext, job: Job, run_id: UUID) -> bool:
         )
     log.info("modernize.baseline", run_id=str(run_id), gates=record["gates"])
     return True
+
+
+async def store_change_report(
+    sessions: async_sessionmaker[AsyncSession],
+    store: ObjectStore,
+    workspace: WorkspaceService,
+    org: UUID,
+    run_id: UUID,
+) -> UUID | None:
+    """The final change report of a modernize or feature run (15 §20), stored once as a
+    ``change_report`` artifact: the sections and the Markdown, as JSON. Returns its id; None when
+    it exists already or the run has nothing to report."""
+    async with sessions() as session, tenant_transaction(session, user_id=None, org_id=org):
+        if await session.scalar(
+            text(
+                "SELECT 1 FROM task_artifacts WHERE run_id = :r AND type = 'change_report' LIMIT 1"
+            ),
+            {"r": run_id},
+        ):
+            return None
+    inputs = await change_report.collect(sessions, workspace, org, run_id)
+    if inputs is None:
+        return None
+    body, markdown = change_report.build(inputs)
+    report_id = await analysis_run.store_report(
+        sessions,
+        store,
+        org,
+        inputs.run["project_id"],
+        run_id,
+        json.dumps({"body": body, "markdown": markdown}, default=str),
+        {**body["summary"], "kind": body["kind"]},
+        kind="change_report",
+        name=f"change-report-run-{inputs.run['run_no']}.json",
+    )
+    log.info("modernize.change_report", run_id=str(run_id), files=body["summary"]["files_changed"])
+    return report_id
+
+
+async def write_change_report(job: Job, ctx: JobContext) -> None:
+    """``change_report``: the report of a modernize or feature run that ended (15 §20)."""
+    store: ObjectStore | None = ctx.services.get("object_store")
+    workspace: WorkspaceService | None = ctx.services.get("workspace")
+    if job.organization_id is None or store is None or workspace is None:
+        msg = "change_report jobs are organization-scoped and need the object store and workspace"
+        raise PermanentJobError(msg)
+    await store_change_report(
+        ctx.app_sessions, store, workspace, job.organization_id, UUID(str(job.payload["run_id"]))
+    )
+
+
+HANDLERS: dict[str, Handler] = {change_report.REPORT_JOB: write_change_report}

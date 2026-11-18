@@ -8,17 +8,24 @@ from __future__ import annotations
 
 import json
 import shutil
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from uuid import UUID
 
 import yaml
+from sqlalchemy import select
 
+from aifp.agents import modernize
 from aifp.agents.planner import run_plan
+from aifp.core.db import tenant_transaction
 from aifp.core.objectstore import LocalObjectStore
 from aifp.gates.runner import BASELINE_CHECKPOINT, GateOutcome, GateRunner
 from aifp.jobs.queue import Job
 from aifp.jobs.worker import JobContext
+from aifp.orchestrator import tick as tick_module
+from aifp.orchestrator.models import ExecutionRun
+from aifp.orchestrator.states import RunStatus
 from aifp.sandbox.client import LocalProcessSandbox
 from aifp.sandbox.service import SandboxService
 from aifp.sources.service import IMPORT_JOB, source_import
@@ -374,3 +381,115 @@ async def test_known_failures_are_recorded_and_never_block(
     assert emptied.status == "fail"
     assert emptied.reason == "5 passed before and no longer run"
     assert emptied.metrics["removed_failing"] == 1
+
+
+async def test_a_finished_modernize_run_gets_its_change_report(
+    world: World,  # noqa: F811 - fixture
+    workspace: WorkspaceService,  # noqa: F811 - fixture
+) -> None:
+    """15 §20: the tasks' commits on the run branch, the final gates and the run's end become
+    the change report, written once by the worker and served by the reports API."""
+    w = world
+    org = w.user.org_id
+    w.users.app.state.workspace = workspace
+    store = LocalObjectStore(OBJECT_ROOT)
+    gates = GateRunner(
+        w.sessions, SandboxService(w.sessions, LocalProcessSandbox()), probe_timeout_s=60
+    )
+    ctx = JobContext(
+        app_sessions=w.sessions,
+        services={"planner": w.planner, "workspace": workspace, "gates": gates,
+                  "object_store": store},
+    )  # fmt: skip
+    data = zipped(FIXTURES / "fastapi-mini", "fastapi-mini-main")
+    accepted = await w.user.post(
+        f"{w.base}/repository/upload", files={"file": ("notes.zip", data, "application/zip")}
+    )
+    payload = {"source_id": accepted.json()["id"], "project_id": str(w.project)}
+    await source_import(Job(1, org, "ingestion", IMPORT_JOB, payload, 1, 3, 0), ctx)
+    started = await w.user.post(f"{w.base}/modernize", json={"operations": OPERATIONS})
+    run_id = UUID(started.json()["id"])
+    await w.tick(run_id)
+    w.provider.answers = [json.dumps(modernize_graph())]
+    await run_plan(Job(1, org, "agents", "run_plan", {"run_id": str(run_id)}, 1, 5, 0), ctx)
+    run = await w.run(run_id)
+    task_ids = {
+        str(r[0]): UUID(str(r[1]))
+        for r in await owner_sql(
+            w.owner_url,
+            "SELECT task_key, id FROM execution_tasks WHERE run_id = :r",
+            {"r": run_id},
+        )
+    }
+
+    # Two tasks commit their work the way agents do (08 §A15.2), and it lands on the run branch.
+    for key, role, path, content in (
+        ("refactor-notes", "backend_dev", "app/notes.py", REFACTORED),
+        ("notes-tests", "testing", "tests/test_listing.py", NEW_TEST),
+    ):
+        tree = await workspace.add_worktree(
+            org, w.project, run_no=run.run_no, task_id=task_ids[key], task_key=key, attempt=1
+        )
+        (tree.path / path).write_text(content, encoding="utf-8")
+        commit = await workspace.commit_attempt(
+            tree, role=role, title=key, task_id=task_ids[key], attempt=1
+        )
+        assert commit is not None
+        merged = await workspace.merge_attempt(
+            org, w.project, run_no=run.run_no, branch=tree.branch, title=key
+        )
+        assert merged.merged
+    head = await workspace.ensure_run_branch(org, w.project, run.run_no)
+    await owner_sql(
+        w.owner_url,
+        "UPDATE execution_tasks SET status = 'completed', merged_commit = :head WHERE run_id = :r",
+        {"r": run_id, "head": head},
+    )
+    final = await gates.run(
+        organization_id=org,
+        project_id=w.project,
+        run_id=run_id,
+        task_id=None,
+        gates=["compile", "backend_start", "runtime", "regression_tests"],
+        workdir=workspace.run_worktree(org, w.project, run.run_no),
+        commit_sha=head,
+        scope="final",
+    )
+    assert [o.status for o in final] == ["pass", "pass", "pass", "pass"], [
+        (o.gate_type, o.reason) for o in final
+    ]
+
+    # The run ends: the tick's finish queues the report once.
+    await owner_sql(
+        w.owner_url, "UPDATE execution_runs SET status = 'running' WHERE id = :r", {"r": run_id}
+    )
+    async with w.sessions() as s, tenant_transaction(s, user_id=None, org_id=org):
+        locked = await s.scalar(select(ExecutionRun).where(ExecutionRun.id == run_id))
+        assert locked is not None
+        await tick_module._finish(s, locked, RunStatus.COMPLETED, datetime.now(UTC))
+    jobs = await owner_sql(
+        w.owner_url,
+        "SELECT payload->>'run_id', dedupe_key FROM jobs WHERE job_type = 'change_report'",
+    )
+    assert [tuple(j) for j in jobs] == [(str(run_id), f"change-report:{run_id}")]
+    job = Job(1, org, "default", "change_report", {"run_id": str(run_id)}, 1, 5, 0)
+    await modernize.write_change_report(job, ctx)
+    await modernize.write_change_report(job, ctx)  # a second delivery stores nothing more
+
+    listed = (await w.user.get(f"{w.base}/reports", params={"type": "change_report"})).json()
+    [item] = listed["items"]
+    assert (item["run_id"], item["metadata"]["kind"]) == (str(run_id), "final")
+    assert item["metadata"]["files_changed"] == 2
+    report = (await w.user.get(f"{w.base}/reports/{item['id']}")).json()["content"]
+    body, markdown = report["body"], report["markdown"]
+    assert body["commits"] == {"base": run.summary["baseline"]["commit_sha"], "head": head}
+    assert body["files"] == [
+        {"path": "app/notes.py", "status": "modified", "added": body["files"][0]["added"],
+         "removed": body["files"][0]["removed"], "task": "refactor-notes"},
+        {"path": "tests/test_listing.py", "status": "added", "added": 9, "removed": 0,
+         "task": "notes-tests"},
+    ]  # fmt: skip
+    assert "| `tests/test_listing.py` | added | notes-tests | +9 -0 |" in markdown
+    assert "| regression_tests | pass | pass |" in markdown
+    assert "5 tests passed on the untouched code: 5 still pass, 0 fail now" in markdown
+    assert "1 new tests (0 failing)" in markdown
