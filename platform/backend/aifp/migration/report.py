@@ -36,7 +36,8 @@ TOP_DIFFERENCES = 20
 LOW_CONFIDENCE = 0.7
 IMPL_STATUSES = ("implemented", "partial", "not_implemented", "blocked", "needs_human_input")
 GATE_ORDER = ("install", "compile", "db_migration", "unit_tests", "backend_start", "build",
-              "frontend_start", "api_contract", "equivalence", "requirements_coverage",
+              "frontend_start", "api_contract", "equivalence", "visual_parity",
+              "requirements_coverage",
               "security", "code_review")  # fmt: skip
 STACK_NAMES = {"laravel": "Laravel", "aspnetcore": "ASP.NET Core"}
 ELEMENT_KINDS = {"EP": "endpoint", "ENT": "entity", "POL": "policy", "AUTH": "sign-in scheme",

@@ -28,7 +28,7 @@ import pytest
 from aifp.agents.runtime import Outcome
 from aifp.analysis import aspnet, introspection
 from aifp.analysis.laravel import extract as laravel_extract
-from aifp.gates.runner import GateRunner, SourceRun
+from aifp.gates.runner import GateOutcome, GateRunner, SourceRun
 from aifp.migration import golden, recording
 from aifp.migration import ui as ui_choice
 from aifp.sandbox.runner import RunnerSandbox
@@ -935,3 +935,142 @@ async def test_a_postinstall_script_cannot_leave_its_sandbox(
         assert outcome.startswith("blocked") or outcome in {"000", "403"}, (attempt, outcome)
     assert not (project.parent / "aifp-escape").exists()
     assert not _project_containers(w.project)
+
+
+# A migrated laravel-mini login page in React: the same markup and stylesheet as the Blade
+# layout and page (P6 UI slice 4). HEADER_BACKGROUND is what the wrong rebuild changes.
+LOGIN_CSS = """
+body { font-family: Georgia, serif; margin: 0; background: #faf8f3; color: #222; }
+header { background: HEADER_BACKGROUND; color: #fff; padding: 12px 24px; display: flex; gap: 24px;
+  align-items: center; }
+header a { color: #ecf0f1; text-decoration: none; }
+main { max-width: 720px; margin: 32px auto; padding: 0 16px; }
+footer { text-align: center; color: #888; font-size: 13px; padding: 24px; }
+"""
+LOGIN_APP = {
+    "frontend/package.json": """{
+  "name": "migrated",
+  "private": true,
+  "type": "module",
+  "scripts": { "dev": "vite", "build": "vite build" },
+  "dependencies": { "react": "^18.3.1", "react-dom": "^18.3.1" },
+  "devDependencies": { "@vitejs/plugin-react": "^4.3.4", "vite": "^5.4.11" }
+}
+""",
+    "frontend/vite.config.js": """import react from "@vitejs/plugin-react";
+import { defineConfig } from "vite";
+
+export default defineConfig({ plugins: [react()] });
+""",
+    "frontend/index.html": """<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" /><title>Mini Blog</title>
+    <link rel="stylesheet" href="/src/app.css" />
+  </head>
+  <body><div id="root"></div><script type="module" src="/src/main.jsx"></script></body>
+</html>
+""",
+    "frontend/src/main.jsx": """import { createRoot } from "react-dom/client";
+
+function Login() {
+  return (
+    <>
+      <header>
+        <strong>Mini Blog</strong>
+        <nav>
+          <a href="/">Home</a> <a href="/api/posts">Posts</a>
+        </nav>
+        <a href="/login">Log in</a>
+      </header>
+      <main>
+        <h1>Log in</h1>
+        <form method="POST" action="/login">
+          <div>
+            <label htmlFor="email">Email address</label>{" "}
+            <input id="email" type="email" name="email" required />
+          </div>
+          <div>
+            <label htmlFor="password">Password</label>{" "}
+            <input id="password" type="password" name="password" required />
+          </div>
+          <div>
+            <label>
+              <input type="checkbox" name="remember" /> Remember me
+            </label>
+          </div>
+          <button type="submit">Log in</button>
+        </form>
+      </main>
+      <footer>Mini Blog &middot; a small Laravel application</footer>
+    </>
+  );
+}
+
+createRoot(document.getElementById("root")).render(<Login />);
+""",
+}
+SOURCE_LOGIN = Path(__file__).parent / "data" / "laravel_login_screen.json"
+
+
+async def test_migrated_screens_are_measured_against_the_sources(
+    world: World,  # noqa: F811
+    runner: str,
+    egress_network: str | None,
+) -> None:
+    """P6 UI slice 4, the visual_parity gate: the migrated React app started as in development,
+    its /login opened by the runner's browser companion in the frontend's sandbox and measured,
+    and compared with laravel-mini's login page as the browser measured it. A faithful rebuild
+    passes; one with another header colour fails with that difference and the source's picture."""
+    if egress_network is None:
+        pytest.skip(f"needs the {PROXY_IMAGE} image")
+    inspect = [shutil.which("docker") or "docker", "image", "inspect"]
+    for image in (NODE_IMAGE, PLAYWRIGHT_IMAGE):
+        if subprocess.run([*inspect, image], capture_output=True).returncode:  # noqa: ASYNC221
+            pytest.skip(f"needs the {image} image")
+    w = world
+    root = w.executor.workspace.root
+    project = root / str(w.org) / str(w.project) / "visual-it"
+    screens = project / "docs" / "migration" / "screens"
+    screens.mkdir(parents=True)
+    shutil.copy(SOURCE_LOGIN, screens / "UI-auth-login.json")
+
+    def write(header: str) -> None:
+        for name, content in LOGIN_APP.items():
+            path = project / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+        (project / "frontend" / "src" / "app.css").write_text(
+            LOGIN_CSS.replace("HEADER_BACKGROUND", header), encoding="utf-8"
+        )
+
+    async def parity() -> GateOutcome:
+        client = RunnerSandbox(runner, key_id="worker", secret=SECRET, workspace_root=root,
+                               egress=True)  # fmt: skip
+        gates = GateRunner(w.sessions, SandboxService(w.sessions, client), probe_timeout_s=180)
+        try:
+            outcomes = await gates.run(
+                organization_id=w.org, project_id=w.project, run_id=w.run_id, task_id=None,
+                gates=["install", "visual_parity"], workdir=project, commit_sha="a" * 40,
+                scope="checkpoint", checkpoint_name="final",
+            )  # fmt: skip
+        finally:
+            await client.aclose()
+        by_gate = {o.gate_type: o for o in outcomes}
+        assert by_gate["install"].status == "pass", by_gate["install"].blockers[:1]
+        return by_gate["visual_parity"]
+
+    write("#2c3e50")
+    faithful = await parity()
+    assert faithful.status == "pass", (faithful.reason, faithful.blockers[:1], faithful.metrics)
+    assert (faithful.metrics["screens"], faithful.metrics["equal"]) == (1, 1)
+
+    write("#333333")
+    wrong = await parity()
+    assert wrong.status == "fail", (wrong.reason, wrong.metrics)
+    [blocker] = wrong.blockers
+    assert blocker["id"] == "visual-UI-auth-login"
+    assert "header.background is #333333, the source's #2c3e50" in blocker["summary"]
+    assert "docs/migration/screens/UI-auth-login.png" in blocker["excerpt"]
+    assert not _project_containers(w.project)
+    assert not list((project / "frontend").glob(".aifp-*"))

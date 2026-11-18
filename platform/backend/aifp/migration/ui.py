@@ -19,9 +19,10 @@ costs no tokens. Their ids are part of the API (``ui.layout``).
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 from typing import Any, Literal
+
+from aifp.migration import visual
 
 Mode = Literal["same", "modernize"]
 
@@ -99,15 +100,7 @@ SAME_SCREENS = (
 )
 
 
-_RGB = re.compile(r"rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)")
-
-
-def _hex(colour: str | None) -> str | None:
-    """``rgb(44, 62, 80)`` -> ``#2c3e50``; None for a transparent or unreadable colour."""
-    m = _RGB.fullmatch(str(colour or "").strip())
-    if m is None or (m.group(4) is not None and float(m.group(4)) == 0):
-        return None
-    return "#" + "".join(f"{int(m.group(i)):02x}" for i in (1, 2, 3))
+_hex = visual.hex_colour
 
 
 def measured(outline: list[dict[str, Any]]) -> str:

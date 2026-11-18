@@ -312,6 +312,10 @@ def build(
     """The migration's task graph (raw, for :func:`aifp.orchestrator.plan.validate`). ``ui`` is
     the person's UI choice (:mod:`aifp.migration.ui`): the source's UI as it is by default."""
     ui = ui_choice.choice(ui)
+    final_gates = list(FINAL_GATES)
+    if ui["mode"] == "same" and shots:
+        # The migrated screens measured against the source's (P6 UI slice 4).
+        final_gates.append("visual_parity")
     stack = STACK_NAMES.get(source_stack, source_stack)
     error_shape = ERROR_SHAPES.get(source_stack, "the source's error format")
     config = [c["key"] for c in model.get("config") or []]
@@ -527,5 +531,5 @@ def build(
     return {
         "schema_version": 1,
         "tasks": tasks,
-        "checkpoints": [{"name": "final", "after": leaves, "gates": list(FINAL_GATES)}],
+        "checkpoints": [{"name": "final", "after": leaves, "gates": final_gates}],
     }

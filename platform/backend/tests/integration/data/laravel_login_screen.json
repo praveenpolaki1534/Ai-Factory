@@ -1,0 +1,309 @@
+{
+  "screen_id": "UI-auth-login",
+  "path": "/login",
+  "status": 200,
+  "title": "Log in",
+  "outline": [
+    {
+      "tag": "body",
+      "text": "",
+      "rect": null,
+      "style": {
+        "color": "rgb(34, 34, 34)",
+        "background": "rgb(250, 248, 243)",
+        "font": "Georgia, serif",
+        "size": "16px",
+        "weight": "400",
+        "radius": "0px"
+      }
+    },
+    {
+      "tag": "header",
+      "text": "Mini Blog\nHome Posts\nLog in",
+      "rect": [
+        0,
+        0,
+        1280,
+        42
+      ],
+      "style": {
+        "color": "rgb(255, 255, 255)",
+        "background": "rgb(44, 62, 80)",
+        "font": "Georgia, serif",
+        "size": "16px",
+        "weight": "400",
+        "radius": "0px"
+      }
+    },
+    {
+      "tag": "nav",
+      "text": "Home Posts",
+      "rect": [
+        116,
+        12,
+        77,
+        18
+      ],
+      "style": {
+        "color": "rgb(255, 255, 255)",
+        "background": "rgba(0, 0, 0, 0)",
+        "font": "Georgia, serif",
+        "size": "16px",
+        "weight": "400",
+        "radius": "0px"
+      }
+    },
+    {
+      "tag": "a",
+      "text": "Home",
+      "rect": [
+        116,
+        12,
+        39,
+        17
+      ],
+      "style": {
+        "color": "rgb(236, 240, 241)",
+        "background": "rgba(0, 0, 0, 0)",
+        "font": "Georgia, serif",
+        "size": "16px",
+        "weight": "400",
+        "radius": "0px"
+      }
+    },
+    {
+      "tag": "a",
+      "text": "Posts",
+      "rect": [
+        159,
+        12,
+        34,
+        17
+      ],
+      "style": {
+        "color": "rgb(236, 240, 241)",
+        "background": "rgba(0, 0, 0, 0)",
+        "font": "Georgia, serif",
+        "size": "16px",
+        "weight": "400",
+        "radius": "0px"
+      }
+    },
+    {
+      "tag": "a",
+      "text": "Log in",
+      "rect": [
+        217,
+        12,
+        42,
+        18
+      ],
+      "style": {
+        "color": "rgb(236, 240, 241)",
+        "background": "rgba(0, 0, 0, 0)",
+        "font": "Georgia, serif",
+        "size": "16px",
+        "weight": "400",
+        "radius": "0px"
+      }
+    },
+    {
+      "tag": "main",
+      "text": "Log in\nEmail address \nPassword \n Remember me\nLog in",
+      "rect": [
+        264,
+        74,
+        752,
+        141
+      ],
+      "style": {
+        "color": "rgb(34, 34, 34)",
+        "background": "rgba(0, 0, 0, 0)",
+        "font": "Georgia, serif",
+        "size": "16px",
+        "weight": "400",
+        "radius": "0px"
+      }
+    },
+    {
+      "tag": "h1",
+      "text": "Log in",
+      "rect": [
+        280,
+        74,
+        720,
+        37
+      ],
+      "style": {
+        "color": "rgb(34, 34, 34)",
+        "background": "rgba(0, 0, 0, 0)",
+        "font": "Georgia, serif",
+        "size": "32px",
+        "weight": "700",
+        "radius": "0px"
+      }
+    },
+    {
+      "tag": "form",
+      "text": "Email address \nPassword \n Remember me\nLog in",
+      "rect": [
+        280,
+        132,
+        720,
+        83
+      ],
+      "style": {
+        "color": "rgb(34, 34, 34)",
+        "background": "rgba(0, 0, 0, 0)",
+        "font": "Georgia, serif",
+        "size": "16px",
+        "weight": "400",
+        "radius": "0px"
+      }
+    },
+    {
+      "tag": "label",
+      "text": "Email address",
+      "rect": [
+        280,
+        133,
+        90,
+        17
+      ],
+      "style": {
+        "color": "rgb(34, 34, 34)",
+        "background": "rgba(0, 0, 0, 0)",
+        "font": "Georgia, serif",
+        "size": "16px",
+        "weight": "400",
+        "radius": "0px"
+      }
+    },
+    {
+      "tag": "input",
+      "text": "",
+      "rect": [
+        374,
+        132,
+        185,
+        21
+      ],
+      "style": {
+        "color": "rgb(0, 0, 0)",
+        "background": "rgb(255, 255, 255)",
+        "font": "Arial",
+        "size": "13.3333px",
+        "weight": "400",
+        "radius": "0px"
+      }
+    },
+    {
+      "tag": "label",
+      "text": "Password",
+      "rect": [
+        280,
+        154,
+        61,
+        17
+      ],
+      "style": {
+        "color": "rgb(34, 34, 34)",
+        "background": "rgba(0, 0, 0, 0)",
+        "font": "Georgia, serif",
+        "size": "16px",
+        "weight": "400",
+        "radius": "0px"
+      }
+    },
+    {
+      "tag": "input",
+      "text": "",
+      "rect": [
+        345,
+        153,
+        185,
+        21
+      ],
+      "style": {
+        "color": "rgb(0, 0, 0)",
+        "background": "rgb(255, 255, 255)",
+        "font": "Arial",
+        "size": "13.3333px",
+        "weight": "400",
+        "radius": "0px"
+      }
+    },
+    {
+      "tag": "label",
+      "text": "Remember me",
+      "rect": [
+        280,
+        176,
+        118,
+        17
+      ],
+      "style": {
+        "color": "rgb(34, 34, 34)",
+        "background": "rgba(0, 0, 0, 0)",
+        "font": "Georgia, serif",
+        "size": "16px",
+        "weight": "400",
+        "radius": "0px"
+      }
+    },
+    {
+      "tag": "input",
+      "text": "on",
+      "rect": [
+        284,
+        177,
+        13,
+        13
+      ],
+      "style": {
+        "color": "rgb(0, 0, 0)",
+        "background": "rgba(0, 0, 0, 0)",
+        "font": "Arial",
+        "size": "13.3333px",
+        "weight": "400",
+        "radius": "0px"
+      }
+    },
+    {
+      "tag": "button",
+      "text": "Log in",
+      "rect": [
+        280,
+        194,
+        52,
+        21
+      ],
+      "style": {
+        "color": "rgb(0, 0, 0)",
+        "background": "rgb(239, 239, 239)",
+        "font": "Arial",
+        "size": "13.3333px",
+        "weight": "400",
+        "radius": "0px"
+      }
+    },
+    {
+      "tag": "footer",
+      "text": "Mini Blog \u00b7 a small Laravel application",
+      "rect": [
+        0,
+        247,
+        1280,
+        64
+      ],
+      "style": {
+        "color": "rgb(136, 136, 136)",
+        "background": "rgba(0, 0, 0, 0)",
+        "font": "Georgia, serif",
+        "size": "13px",
+        "weight": "400",
+        "radius": "0px"
+      }
+    }
+  ]
+}

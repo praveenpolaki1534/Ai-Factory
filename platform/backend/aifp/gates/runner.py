@@ -86,7 +86,8 @@ from aifp.core.ids import uuid7
 from aifp.core.objectstore import ObjectStore
 from aifp.exports import rules
 from aifp.gates import contract, equivalence, logscan, markers, regression, security
-from aifp.migration import golden, recording
+from aifp.migration import golden, recording, visual
+from aifp.migration.ui import SCREENS_DIR  # where planning commits the source's pages
 from aifp.requirements import coverage
 from aifp.sandbox.client import ExecResult, SandboxUnavailableError, ServiceHandle
 from aifp.sandbox.service import SandboxRef, SandboxService
@@ -106,6 +107,7 @@ ORDER = (
     "runtime",
     "api_contract",
     "equivalence",
+    "visual_parity",
     "security",
 )
 FRONTEND_GATES = frozenset({"frontend_start", "build"})
@@ -122,6 +124,7 @@ NEEDS_COMPILE = frozenset(
         "runtime",
         "api_contract",
         "equivalence",
+        "visual_parity",
     }
 )
 MAX_GOLDEN_BYTES = 32 * 1024 * 1024
@@ -144,6 +147,7 @@ TIMEOUTS = {
     "runtime": 300,
     "security": 600,
     "api_contract": 300,
+    "visual_parity": 600,
     "equivalence": 900,
 }
 MIGRATION_STEPS = ("upgrade", "downgrade", "reapply")
@@ -502,6 +506,23 @@ def _read_shots(folder: Path) -> list[dict[str, Any]] | None:
     return out
 
 
+def _source_screens(workdir: Path) -> dict[str, dict[str, Any]]:
+    """The source's pages as a browser measured them, committed by migration planning (P6 UI
+    slice 3): ``{screen id: {path, title, outline}}``."""
+    folder = workdir / SCREENS_DIR
+    out: dict[str, dict[str, Any]] = {}
+    for item in sorted(folder.glob("*.json")) if folder.is_dir() else []:
+        try:
+            data = json.loads(item.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        path = str(data.get("path") or "")
+        outline = data.get("outline")
+        if path.startswith("/") and isinstance(outline, list) and outline:
+            out[item.stem] = {"path": path, "title": data.get("title"), "outline": outline}
+    return out
+
+
 def _write_requests(folder: Path, cases: list[dict[str, Any]], base: str, relative: str) -> None:
     """One curl configuration per case (and its JSON body), for :data:`recording.RECORD_SCRIPT`."""
     folder.mkdir(parents=True, exist_ok=True)
@@ -592,6 +613,8 @@ class GateRunner:
                         outcome = await self._reviews(organization_id, project_id, run_id)
                     elif gate == "security":
                         outcome = await self._security(workdir, adapter, front, ref, scope)
+                    elif gate == "visual_parity":
+                        outcome = await self._visual_parity(ref, front, scope, outcomes)
                     elif gate == "equivalence":
                         outcome = await self._equivalence(
                             organization_id, run_id, adapter, ref, scope, outcomes
@@ -1541,6 +1564,107 @@ class GateRunner:
             tail = str(answer.get("output_tail") or "").strip()[-300:]
             return None, f"the browser did not finish: {tail or answer.get('exit_code')}"
         return results, None
+
+    async def _visual_parity(
+        self, ref: SandboxRef | None, front: Stack | None, scope: str, done: list[GateOutcome]
+    ) -> GateOutcome:
+        """The migrated screens against the source's (P6 UI slice 4, :mod:`aifp.migration.visual`):
+        the frontend started as in development, each page the source showed opened at the same
+        path and measured by the browser companion, and the measurements compared."""
+        gate = "visual_parity"
+        if self.sandboxes is None or ref is None:
+            return GateOutcome(gate, "not_run", reason="no sandbox backend is configured")
+        sources = await asyncio.to_thread(_source_screens, ref.workdir)
+        if not sources:
+            return GateOutcome(gate, "not_run", reason="no page of the source was measured")
+        if front is None:
+            return GateOutcome(gate, "not_run", reason="the project has no frontend")
+        if any(o.gate_type == "compile" and o.status == "fail" for o in done):
+            return GateOutcome(gate, "not_run", reason="prerequisite compile failed")
+        adapter = front.adapter
+        port = _free_port()
+        argv = adapter.dev_cmd(port)
+        exec_id = await self.sandboxes.record_start(
+            ref, argv, origin="gate", timeout_s=TIMEOUTS[gate], gate_type=gate, gate_scope=scope,
+            cwd=front.root,
+        )  # fmt: skip
+        client = self.sandboxes.client
+        handle = await client.start_service(
+            ref.workdir,
+            "frontend",
+            argv,
+            port=port,
+            env=adapter.service_env(port, "dev") or None,
+            cwd=front.root,
+            image=adapter.image,
+            config_env=await asyncio.to_thread(example_env, front.path(ref.workdir)),
+        )
+        started = time.perf_counter()
+        folder = f".aifp-shots-{uuid7().hex}"
+        shots: list[dict[str, Any]] | None = None
+        reason: str | None = None
+        try:
+            status_code, last_error = await self._healthy(handle, adapter)
+            if status_code != 200:
+                reason = "the frontend did not start: " + (
+                    last_error or f"{adapter.health_path} answered {status_code}"
+                )
+            else:
+                pages = [{"key": key, "path": src["path"]} for key, src in sources.items()]
+                shots, reason = await self._screenshots(ref, adapter, port, pages, folder)
+        finally:
+            output = await client.stop_service(handle)
+            await asyncio.to_thread(shutil.rmtree, ref.workdir / folder, True)
+            await self.sandboxes.record_end(
+                ref,
+                exec_id,
+                ExecResult(
+                    status="killed", exit_code=None, stdout="", stderr=output[-8000:],
+                    duration_ms=round((time.perf_counter() - started) * 1000),
+                ),
+            )  # fmt: skip
+        duration = round((time.perf_counter() - started) * 1000)
+        if shots is None:
+            # The comparison could not be made: infrastructure, not a verdict on the screens.
+            return GateOutcome(gate, "error", exec_ids=[exec_id], command=argv,
+                               duration_ms=duration, reason=reason)  # fmt: skip
+        outcome = GateOutcome(gate, "pass", exec_ids=[exec_id], command=argv,
+                              duration_ms=duration)  # fmt: skip
+        by_key = {str(s.get("key")): s for s in shots}
+        compared: dict[str, list[str]] = {}
+        for key, source in sources.items():
+            shot = by_key.get(key) or {}
+            if shot.get("error") or (shot.get("status") or 0) >= 400:
+                found = shot.get("error") or f"the page answered {shot.get('status')}"
+                differences = [f"{source['path']} does not open as a page: {found}"]
+            else:
+                differences = [
+                    visual.describe(d)
+                    for d in visual.compare(source["outline"], shot.get("outline") or [])
+                ]
+            compared[key] = differences
+            if differences:
+                outcome.blockers.append({
+                    "id": f"visual-{key}",
+                    "severity": "error",
+                    "summary": f"{source['title'] or key} ({source['path']}) differs from the "
+                               f"source: {'; '.join(differences[:3])}"[:300],
+                    "excerpt": "\n".join([
+                        f"Screen {key} at {source['path']}, as the source shows it: "
+                        f"{SCREENS_DIR}/{key}.png (every element in {SCREENS_DIR}/{key}.json).",
+                        *differences,
+                    ])[:2000],
+                    "file": f"{front.root.rstrip('/')}/src/styles" if front.root != "."
+                    else "src/styles",
+                })  # fmt: skip
+        outcome.metrics = {
+            "screens": len(sources),
+            "equal": sum(1 for d in compared.values() if not d),
+            "differences": {k: v[:10] for k, v in compared.items() if v},
+        }
+        if outcome.blockers:
+            outcome.status = "fail"
+        return outcome
 
     async def _record_equivalence(
         self, organization_id: UUID, run_id: UUID, outcome: GateOutcome

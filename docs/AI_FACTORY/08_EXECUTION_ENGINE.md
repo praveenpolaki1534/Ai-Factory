@@ -571,6 +571,7 @@ Blocking defaults per mode: **B** = build, **M** = modernize/feature, **C** = mi
 | `build` | `adapter.build_cmd()` in production mode (e.g. `npm run build`, `dotnet publish -c Release`) | exit code, artifact sizes | final | ✓ / ✓ / ✓ |
 | `runtime` | Compose db → migrate → backend (prod mode) → frontend (built assets served); smoke probes on health endpoints; `browser.check` on key routes with zero uncaught console errors. **Built (P4 slice 22):** db → migrate → backend in production mode, repeated health probes, and failure lines in the server log; the frontend and browser parts follow in P7 | probe results, console log | final | ✓ / ✓ / ✓ |
 | `equivalence` | Replay characterization (golden-master) requests against the target and diff with normalisation rules; thresholds in 15 | diff report | checkpoint (module), final | — / — / ✓ |
+| `visual_parity` (P6 UI slice 4) | A migration that keeps the source's UI: the frontend started as in development, each page the source showed opened at the same path by the browser companion and measured, and compared with the source's measurement (page background, text colour and font, header colours and height within 4 px, content width within 10%, main heading, buttons, fields, every label); one blocker per differing screen with both values and the source's picture | measured outlines, differences | final | — / — / ✓ (same UI only) |
 
 Mode policy can tighten defaults (e.g. org setting "e2e mandatory"). Loosening a ✓ gate requires an org-admin setting and is recorded on the run.
 
