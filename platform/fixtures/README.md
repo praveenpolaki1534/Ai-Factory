@@ -2,7 +2,7 @@
 
 Small, deterministic repositories, documents and prompts that tests assert against ([11 §5](../../docs/AI_FACTORY/11_TESTING_STRATEGY.md#5-fixtures-catalogue-platformfixtures)).
 
-Fixtures arrive with their first consumer. Present: `laravel-mini` (Laravel 11) and `dotnet-mini` (ASP.NET Core 8), the source applications of the first migrations (P5 analysis, P6 TS-G/TS-H). `laravel-mini` runs in the `php83` sandbox image since P7 (its `composer.lock` is committed); `dotnet-mini` runs in the `dotnet8` image (its solution, test project and SQLite migration are committed). `fastapi-mini` is the Modernize fixture (15 Part B): a FastAPI API in an older style whose baseline runs with the worker's own Python packages.
+Fixtures arrive with their first consumer. Present: `laravel-mini` (Laravel 11) and `dotnet-mini` (ASP.NET Core 8), the source applications of the first migrations (P5 analysis, P6 TS-G/TS-H). `laravel-mini` runs in the `php83` sandbox image since P7 (its `composer.lock` is committed); `dotnet-mini` runs in the `dotnet8` image (its solution, test project and SQLite migration are committed). `express-mini` (Express 4, legacy CommonJS with Knex on SQLite and EJS pages) is the source of the Express analyser (P5 slice 7); its `package-lock.json` is committed. `fastapi-mini` is the Modernize fixture (15 Part B): a FastAPI API in an older style whose baseline runs with the worker's own Python packages.
 
 Rules (11 §5):
 

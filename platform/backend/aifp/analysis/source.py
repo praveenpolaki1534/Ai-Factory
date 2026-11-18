@@ -1,5 +1,5 @@
-"""Reading C-like source text (PHP, C#) without a parser: comments blanked out with line numbers
-kept, string literals, matching brackets and top-level argument lists.
+"""Reading C-like source text (PHP, C#, JavaScript) without a parser: comments blanked out with
+line numbers kept, string literals, matching brackets and top-level argument lists.
 
 It is a lexical reading. It is right for the declarative code the extractors look at (route
 tables, attributes, migrations, property declarations) and conservative elsewhere: a construct
@@ -18,6 +18,9 @@ SKIPPED_DIRS = frozenset(
     {".git", "vendor", "node_modules", "bin", "obj", "storage", ".idea", ".vs", "dist", "build"}
 )
 _OPEN = {"(": ")", "[": "]", "{": "}"}
+# String delimiters. The backtick is for JavaScript's template literals; PHP and C# sources
+# the extractors read have no backtick outside a string.
+QUOTES = "'\"`"
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,7 +96,7 @@ def blank_comments(text: str, *, hash_comments: bool) -> str:
     i, n = 0, len(text)
     while i < n:
         ch = text[i]
-        if ch in "'\"":
+        if ch in QUOTES:
             i = string_end(text, i)
             continue
         if text.startswith("//", i) or (
@@ -125,7 +128,7 @@ def close_of(text: str, i: int) -> int:
     n = len(text)
     while j < n and stack:
         ch = text[j]
-        if ch in "'\"":
+        if ch in QUOTES:
             j = string_end(text, j)
             continue
         if ch in _OPEN:
@@ -147,7 +150,7 @@ def split_top(text: str, sep: str = ",") -> list[str]:
     i, n = 0, len(text)
     while i < n:
         ch = text[i]
-        if ch in "'\"":
+        if ch in QUOTES:
             i = string_end(text, i)
             continue
         if ch in "([{":
@@ -162,7 +165,7 @@ def split_top(text: str, sep: str = ",") -> list[str]:
     return [p for p in parts if p]
 
 
-_SIMPLE_STRING = re.compile(r"""^(['"])(.*)\1$""", re.DOTALL)
+_SIMPLE_STRING = re.compile(r"""^(['"`])(.*)\1$""", re.DOTALL)
 
 
 def literal(text: str) -> str | None:
@@ -173,6 +176,8 @@ def literal(text: str) -> str | None:
     quote, body = m.group(1), m.group(2)
     if quote == '"' and "$" in body:
         return None  # PHP interpolation: not a fixed value (a C# $"..." never matches)
+    if quote == "`" and "${" in body:
+        return None  # a JavaScript template with placeholders
     return body.replace("\\" + quote, quote).replace("\\\\", "\\")
 
 
@@ -200,7 +205,7 @@ def _split_arrow(part: str) -> tuple[str, str] | None:
     depth = 0
     while i < n - 1:
         ch = part[i]
-        if ch in "'\"":
+        if ch in QUOTES:
             i = string_end(part, i)
             continue
         if ch in "([{":
@@ -218,7 +223,7 @@ def strings_in(text: str) -> list[str]:
     found: list[str] = []
     i, n = 0, len(text)
     while i < n:
-        if text[i] in "'\"":
+        if text[i] in QUOTES:
             end = string_end(text, i)
             value = literal(text[i:end])
             if value is not None:

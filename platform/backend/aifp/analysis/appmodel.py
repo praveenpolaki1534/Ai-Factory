@@ -205,8 +205,10 @@ def use_case(endpoint: dict[str, Any]) -> str:
         return _humanize(action) if named else _humanize(resource or "home")
     noun = resource.replace("-", " ").lower()
     one = singular(noun)
-    parent, _ = _resource(str(endpoint["path"]).rsplit("/" + resource, 1)[0])
-    on = f" on {_a(singular(parent.lower()))}" if parent and parent != resource else ""
+    # Nested under one record (/posts/{post}/comments): "on a post". A plain prefix
+    # (/admin/users) is not a record.
+    parent, of_one = _resource(str(endpoint["path"]).rsplit("/" + resource, 1)[0])
+    on = f" on {_a(singular(parent.lower()))}" if parent and of_one and parent != resource else ""
     verbs = {"POST": "Create", "PUT": "Update", "PATCH": "Update", "DELETE": "Delete"}
     if method == "GET":
         return f"Show {_a(one)}{on}" if item else f"List {noun}{on}"
@@ -226,7 +228,9 @@ def _actor(endpoint: dict[str, Any], policy_roles: dict[str, list[str]]) -> str:
 
 
 def _a(noun: str) -> str:
-    return f"{'an' if noun[:1] in 'aeiou' else 'a'} {noun}"
+    # "a user", "a unit": a "u" said as "you" takes "a".
+    vowel = noun[:1] in "aeiou" and not re.match(r"u[^aeiou][aeiou]|eu|one\b", noun)
+    return f"{'an' if vowel else 'a'} {noun}"
 
 
 def _module_name(endpoint: dict[str, Any]) -> str:
@@ -235,6 +239,8 @@ def _module_name(endpoint: dict[str, Any]) -> str:
     controller = handler.rsplit("\\", 1)[-1].split("@", 1)[0].split(".", 1)[0]
     if controller.endswith("Controller") and controller != "Controller":
         return controller[: -len("Controller")]
+    if re.fullmatch(r"[a-z]\w*\.\w+", handler):  # an Express controller module: tasks.list
+        return controller
     resource, _ = _resource(str(endpoint["path"]))
     first = [p for p in str(endpoint["path"]).strip("/").split("/") if p and p != "api"]
     return (first[0] if first else resource or "app").title()

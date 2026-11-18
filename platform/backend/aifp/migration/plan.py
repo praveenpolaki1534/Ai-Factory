@@ -40,7 +40,7 @@ FINAL_GATES = (
     "equivalence",
     "requirements_coverage",
 )
-STACK_NAMES = {"laravel": "Laravel", "aspnetcore": "ASP.NET Core"}
+STACK_NAMES = {"laravel": "Laravel", "aspnetcore": "ASP.NET Core", "express": "Express"}
 # How errors look in the source, kept under strict preservation (15 §7.1, §7.3).
 ERROR_SHAPES = {
     "laravel": (
@@ -50,6 +50,12 @@ ERROR_SHAPES = {
     "aspnetcore": (
         'ASP.NET Core\'s answers: 400 ProblemDetails (application/problem+json with "errors") '
         "for invalid input, and 401 or 404 without a body"
+    ),
+    "express": (
+        "the application's own bodies, as its handlers and middleware write them (for example "
+        '{"error": "..."} for 401, 403 and 404, and the validation middleware\'s status and '
+        '{"errors": [...]} for invalid input); Express itself answers an unknown route with 404 '
+        "and an HTML page"
     ),
 }
 

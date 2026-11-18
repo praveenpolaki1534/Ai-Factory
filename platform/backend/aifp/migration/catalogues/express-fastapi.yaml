@@ -1,0 +1,221 @@
+# Express -> FastAPI + React (15 §7.5). Same format as laravel-fastapi.yaml: the first rule of the
+# element's kind whose `when` holds; every kind ends with a catch-all.
+# status: direct | adapted | manual | unsupported   risk: low | medium | high
+pair: express->fastapi
+source: express
+target: fastapi+react
+rules:
+  # --- endpoints ---------------------------------------------------------------------------
+  - rule_id: EX-EP-CONSTRAINT
+    kind: endpoint
+    when: {path_has_constraint: true}
+    status: adapted
+    risk: low
+    target: APIRouter route; a parameter pattern (:id(\d+)) becomes a typed path parameter
+    notes: A value the pattern rejects falls through to Express's 404; the target answers 404 too under strict preservation.
+    test_hint: Golden cases for a valid and an invalid parameter.
+  - rule_id: EX-EP-CLOSURE
+    kind: endpoint
+    when: {handler_kind: closure}
+    status: adapted
+    risk: medium
+    target: A route handler in the module's APIRouter; the inline function's logic ported to a service
+    notes: >-
+      The handler is written inside the route table. A route that renders a page becomes the
+      React screen (see the screen rows) plus, when it reads data, a JSON endpoint.
+    test_hint: Golden case per response the handler can give.
+  - rule_id: EX-EP-PARAM
+    kind: endpoint
+    when: {path_has_param: true}
+    status: adapted
+    risk: low
+    target: APIRouter route with a path parameter; the controller's lookup and its 404 body kept
+    notes: >-
+      Express passes parameters as strings and the controller decides what a missing record
+      answers; the target keeps that status and body under strict preservation.
+    test_hint: Golden cases for an existing and a missing id.
+  - rule_id: EX-EP-ROUTE
+    kind: endpoint
+    when: {}
+    status: direct
+    risk: low
+    target: APIRouter route in the module's router; path, method, status codes and JSON bodies kept
+    notes: >-
+      The middleware chain becomes dependencies in the same order (sign-in, role check,
+      validation); Express matches paths case-insensitively, and so does the target.
+    test_hint: Contract test per endpoint.
+
+  # --- entities and special fields ---------------------------------------------------------
+  - rule_id: EX-ENT-KNEX
+    kind: entity
+    when: {has_model: false}
+    status: adapted
+    risk: low
+    target: SQLAlchemy 2 model and an Alembic revision from the Knex migrations, applied in order
+    notes: >-
+      Knex has no model classes: the tables are what the migrations leave. Knex columns are
+      nullable unless notNullable(); the target keeps each column's nullability as migrated.
+    test_hint: Schema diff = 0 against the source schema.
+  - rule_id: EX-ENT-MODEL
+    kind: entity
+    when: {}
+    status: manual
+    risk: medium
+    target: An entity read from an ORM the analysis does not read yet; its model is decided by a person
+  - rule_id: EX-FLD-PASSWORD
+    kind: field
+    when: {semantic: password_hash}
+    status: adapted
+    risk: high
+    target: A bcrypt verifier (the bcrypt package) that accepts the $2a$ and $2b$ hashes bcryptjs and bcrypt write
+    notes: Users log in with their existing passwords; the cost factor is kept for new hashes.
+    test_hint: A hash written by the source verifies on the target.
+  - rule_id: EX-FLD-DECIMAL
+    kind: field
+    when: {type: decimal}
+    status: adapted
+    risk: medium
+    target: Numeric(precision, scale) column read as Decimal
+    notes: >-
+      The source returns decimals as JavaScript numbers (and SQLite stores them as REAL); the
+      target serialises them as JSON numbers too under strict preservation.
+    test_hint: Money golden cases, including a value with two decimals.
+  - rule_id: EX-FLD-JSON
+    kind: field
+    when: {type: json}
+    status: adapted
+    risk: low
+    target: A JSON column; the source's driver may return it as text, which the target parses
+  - rule_id: EX-FLD-ENUM
+    kind: field
+    when: {has_enum: true}
+    status: adapted
+    risk: low
+    target: A string column with a CHECK constraint on the values (Knex enu), and a Literal type in the API
+    test_hint: An invalid value is refused by the database.
+  - rule_id: EX-FLD-OFFSET
+    kind: field
+    when: {timezone: offset}
+    status: adapted
+    risk: low
+    target: A timezone-aware timestamp
+  - rule_id: EX-FLD-OTHER
+    kind: field
+    when: {}
+    status: direct
+    risk: low
+    target: The column as migrated
+
+  # --- request validation ------------------------------------------------------------------
+  - rule_id: EX-SCH-CUSTOM
+    kind: schema
+    when: {has_unexpressed_rules: true}
+    status: adapted
+    risk: medium
+    target: Pydantic request model; checks JSON schema cannot say (custom(), nested fields) ported as validators
+    notes: The x-rules on the schema list each check as written in the source.
+    test_hint: A validation golden case per custom check.
+  - rule_id: EX-SCH-VALIDATOR
+    kind: schema
+    when: {}
+    status: adapted
+    risk: low
+    target: >-
+      Pydantic request model from the express-validator chains; sanitizers (trim,
+      normalizeEmail) become before-validators that change the value the same way
+    notes: >-
+      The validation middleware's status and body (express-validator's {errors: [...]}) are
+      kept under strict preservation, instead of FastAPI's default 422 detail.
+    test_hint: A validation golden case per checked field, and one per sanitizer.
+
+  # --- authentication and authorization ----------------------------------------------------
+  - rule_id: EX-AUTH-JWT
+    kind: auth_scheme
+    when: {auth_kind: bearer_jwt}
+    status: adapted
+    risk: medium
+    target: >-
+      A bearer-token dependency (PyJWT) with the same secret variable, algorithm, claims and
+      lifetime; the 401 body of the sign-in middleware kept
+    notes: Tokens the source issued stay valid when the target is given the same secret.
+    test_hint: A token signed by the source is accepted by the target, an expired one is refused.
+  - rule_id: EX-AUTH-SESSION
+    kind: auth_scheme
+    when: {auth_kind: session}
+    status: adapted
+    risk: high
+    target: A server-side session with a signed cookie (Starlette's SessionMiddleware or a session table)
+    notes: Sessions do not carry over; users sign in again after the cut-over.
+  - rule_id: EX-AUTH-OTHER
+    kind: auth_scheme
+    when: {}
+    status: manual
+    risk: high
+    target: An authentication design decision
+  - rule_id: EX-POL-ROLE
+    kind: policy
+    when: {}
+    status: direct
+    risk: low
+    target: A role-check dependency per role middleware, with its 403 body kept
+    test_hint: An allow and a deny test per policy.
+  - rule_id: EX-ROLE
+    kind: role
+    when: {}
+    status: direct
+    risk: low
+    target: The role value kept in the users table
+
+  # --- background work, configuration, framework tables ------------------------------------
+  - rule_id: EX-JOB-CRON
+    kind: job
+    when: {job_trigger: schedule}
+    status: adapted
+    risk: medium
+    target: A scheduled task in the worker process with the same cron expression
+    notes: >-
+      node-cron runs inside every web process, so a source with several instances ran the job
+      several times; the target runs it once.
+    test_hint: The task's effect on a seeded database.
+  - rule_id: EX-JOB-OTHER
+    kind: job
+    when: {}
+    status: manual
+    risk: medium
+    target: Background work the analysis could not classify
+  - rule_id: EX-CFG
+    kind: config
+    when: {}
+    status: direct
+    risk: low
+    target: pydantic-settings with the same environment variable names
+  - rule_id: EX-FW-KNEX
+    kind: framework_table
+    when: {table_prefix: knex_migrations}
+    status: adapted
+    risk: low
+    target: Replaced by Alembic's version table; the Knex history is not carried over
+    notes: The target's first revision stamps the schema the source's migrations left.
+  - rule_id: EX-FW-OTHER
+    kind: framework_table
+    when: {}
+    status: manual
+    risk: medium
+    target: A framework table without a rule; decide whether the target needs it
+
+  # --- server-rendered pages (P6 UI slice 1) ------------------------------------------------
+  - rule_id: EX-SCREEN
+    kind: screen
+    when: {}
+    status: adapted
+    risk: medium
+    target: A React screen with the page's fields, labels and actions, as it is (strict) or in the chosen layout (rewrite_ui)
+    test_hint: The screen renders every field of its template and submits to the same endpoint
+
+  # --- what static analysis could not read --------------------------------------------------
+  - rule_id: EX-GAP
+    kind: gap
+    when: {}
+    status: manual
+    risk: high
+    target: Reviewed by a person before the module is migrated

@@ -10,7 +10,9 @@ the running source come separately.
 
 Blade (Laravel) is read here: ``view('auth.login')`` is ``resources/views/auth/login.blade.php``,
 ``@extends('layouts.app')`` its layout, ``@section('title', '...')`` its title, ``@auth`` a part
-only signed-in users see. The HTML parts are generic, for Razor later.
+only signed-in users see. So is EJS (Express): ``res.render('login')`` is ``views/login.ejs``, the
+partial it includes first (``<%- include('partials/header') %>``) its layout, an ``<% if (user)
+%>`` block a part for signed-in users. The HTML parts are generic, for Razor later.
 """
 
 from __future__ import annotations
@@ -36,6 +38,12 @@ _BLADE_ECHO = re.compile(r"\{\{.*?\}\}|\{!!.*?!!\}", re.S)
 _BLADE_DIRECTIVE = re.compile(r"@\w+(\([^)]*\))?")
 _TEXT_TAGS = ("label", "button", "a", "h1")
 _ROUTE = re.compile(r"""route\(\s*['"]([\w.\-]+)['"]""")
+_HTML_TITLE = re.compile(r"<title>([^<]{1,120})</title>", re.I)
+_EJS_TAG = re.compile(r"<%(?!%).*?%>", re.S)
+_EJS_INCLUDE = re.compile(r"""<%[-=]?\s*include\(?\s*['"]?([\w./\-]+?)(?:\.ejs)?['"]?\s*[,)%]""")
+_EJS_SIGNED_IN = re.compile(
+    r"<%[_\s]*if\s*\(\s*!?\s*(?:locals\.)?(?:user|currentUser|session\.user)\b"
+)
 
 
 def blade_template(root: Path, view: str) -> Path | None:
@@ -43,6 +51,15 @@ def blade_template(root: Path, view: str) -> Path | None:
     if not re.fullmatch(r"[\w\-]+(\.[\w\-]+)*", view):
         return None
     path = root / VIEWS_DIR / (view.replace(".", "/") + ".blade.php")
+    return path if path.is_file() and path.stat().st_size <= MAX_FILE_BYTES else None
+
+
+def ejs_template(root: Path, views_dir: str, view: str) -> Path | None:
+    """The template of an EJS view name (``login``, ``partials/header``), if it exists."""
+    name = view.removesuffix(".ejs").lstrip("/")
+    if not re.fullmatch(r"[\w\-]+(/[\w\-]+)*", name) or not re.fullmatch(r"[\w\-./]+", views_dir):
+        return None
+    path = root / views_dir / f"{name}.ejs"
     return path if path.is_file() and path.stat().st_size <= MAX_FILE_BYTES else None
 
 
@@ -81,9 +98,32 @@ def _target(value: str) -> str | None:
     return value or None
 
 
-def read(template: str) -> dict[str, Any]:
+def read(template: str, *, dialect: str = "blade") -> dict[str, Any]:
     """What a template shows: title, heading, fields, actions, links, and whether part of it is
-    for signed-in users only."""
+    for signed-in users only. ``dialect``: ``blade`` or ``ejs``."""
+    if dialect == "ejs":
+        includes = _EJS_INCLUDE.findall(template)
+        signed_in = bool(_EJS_SIGNED_IN.search(template))
+        # The page as a browser gets it without data: every EJS tag gone, its lines kept.
+        template = _EJS_TAG.sub(lambda m: "\n" * m.group(0).count("\n"), template)
+        found = _read_html(template)
+        title = _HTML_TITLE.search(template)
+        text = re.sub(r"\s+", " ", html.unescape(title.group(1))).strip() if title else ""
+        # A title made only of placeholders ("<%= title %> · Site") is not the page's own.
+        own = text if text and not text.startswith(("·", "-", "|", "\u2013")) else None
+        return {**found, "title": own, "extends": includes[0] if includes else None,
+                "signed_in_parts": signed_in}  # fmt: skip
+    found = _read_html(template)
+    title = _TITLE.search(template) or _YIELD_TITLE.search(template)
+    return {
+        **found,
+        "title": title.group(1) if title else None,
+        "extends": (m.group(1) if (m := _EXTENDS.search(template)) else None),
+        "signed_in_parts": "@auth" in template,
+    }
+
+
+def _read_html(template: str) -> dict[str, Any]:
     labels: dict[str, str] = {}
     fields: list[dict[str, Any]] = []
     actions: list[dict[str, Any]] = []
@@ -126,13 +166,9 @@ def read(template: str) -> dict[str, Any]:
                 links.append({"label": label, "target": target})
     for field in fields:
         field["label"] = labels.get(field.pop("id") or "", labels.get(f"name:{field['name']}"))
-    title = _TITLE.search(template) or _YIELD_TITLE.search(template)
     return {
-        "title": title.group(1) if title else None,
         "heading": heading,
-        "extends": (m.group(1) if (m := _EXTENDS.search(template)) else None),
         "fields": fields[:MAX_FIELDS],
         "actions": actions[:MAX_ACTIONS],
         "links": links[:MAX_LINKS],
-        "signed_in_parts": "@auth" in template,
     }

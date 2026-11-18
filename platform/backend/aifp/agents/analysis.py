@@ -184,7 +184,7 @@ async def _repository(
             "files": result["files"],
             "detected": detected,
             "instruction_files": instructions,
-            "problem": "No stack the analysis reads was found (Laravel, ASP.NET Core).",
+            "problem": "No stack the analysis reads was found (Laravel, ASP.NET Core, Express).",
         }
     summary = {
         "stack": result["stack"],

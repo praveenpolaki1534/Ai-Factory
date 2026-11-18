@@ -1,0 +1,46 @@
+# The expected truth tests assert against (11 §5). Static extraction (P5) reads the source only.
+# A task board in Express 4 written as legacy CommonJS (var, callbacks, promise chains): routers
+# mounted under prefixes with middleware, express-validator, JWT sign-in with bcryptjs, Knex
+# migrations on SQLite, a node-cron job and two EJS pages. package-lock.json is committed,
+# node_modules/ is not.
+name: express-mini
+stack: { language: javascript, framework: express, version: "4", db: sqlite }
+expected_detection: { adapters: [express], package_manager: npm }
+expected_commands: { install: ["npm", "ci"], test: ["npm", "test"], migrate: ["npx", "knex", "migrate:latest"] }
+features:
+  - { id: F-accounts, name: "Register and sign in (JWT, bcryptjs)", evidence: ["routes/auth.js", "controllers/accounts.js"] }
+  - { id: F-projects, name: "Projects a user owns", evidence: ["routes/projects.js", "controllers/projects.js"] }
+  - { id: F-tasks, name: "Tasks of a project", evidence: ["routes/tasks.js", "controllers/tasks.js"] }
+  - { id: F-admin, name: "Admins list and delete users", evidence: ["routes/admin.js", "middleware/auth.js"] }
+endpoints_count: 17
+endpoints:
+  - "GET /health"
+  - "GET /"
+  - "GET /login"
+  - "POST /api/auth/register"
+  - "POST /api/auth/login"
+  - "GET /api/auth/me"
+  - "GET /api/projects"
+  - "POST /api/projects"
+  - "GET /api/projects/{id}"
+  - "PUT /api/projects/{id}"
+  - "DELETE /api/projects/{id}"
+  - "GET /api/projects/{projectId}/tasks"
+  - "POST /api/projects/{projectId}/tasks"
+  - "PATCH /api/projects/{projectId}/tasks/{id}"
+  - "DELETE /api/projects/{projectId}/tasks/{id}"
+  - "GET /api/admin/users"
+  - "DELETE /api/admin/users/{id}"
+authenticated: ["GET /api/auth/me", "GET /api/projects", "POST /api/projects", "GET /api/projects/{id}",
+                "PUT /api/projects/{id}", "DELETE /api/projects/{id}", "GET /api/projects/{projectId}/tasks",
+                "POST /api/projects/{projectId}/tasks", "PATCH /api/projects/{projectId}/tasks/{id}",
+                "DELETE /api/projects/{projectId}/tasks/{id}", "GET /api/admin/users", "DELETE /api/admin/users/{id}"]
+admin_only: ["GET /api/admin/users", "DELETE /api/admin/users/{id}"]
+entities: [User, Project, Task]
+framework_tables: [knex_migrations, knex_migrations_lock]
+schemas: [registerRules, accounts.login.body, projectRules, tasks.create.body, tasks.update.body]
+policies: ["auth.requireRole('admin')"]
+jobs: [purgeDoneTasks]
+screens: [home, login]
+password_hash: bcrypt
+tests: 2

@@ -223,11 +223,13 @@ def cases(model: dict[str, Any]) -> list[dict[str, Any]]:
             not signed_in
             and method == "GET"
             and has_param
-            and _response(ep, status=404, when="not_found") is not None
+            and (missing := _response(ep, status=404, when="not_found")) is not None
         ):
             expected: dict[str, Any] = {"status": 404}
             if error:
                 expected["body"] = error
+            elif "literal" in missing:  # the body the application writes (Express)
+                expected["body"] = missing["literal"]
             add("missing", f"{method} {_fill(path, MISSING_ID)} answers 404: no such record",
                 "standard", {"method": method, "path": _fill(path, MISSING_ID),
                              "headers": ACCEPT}, expected)  # fmt: skip
@@ -242,10 +244,13 @@ def cases(model: dict[str, Any]) -> list[dict[str, Any]]:
             schema_ref = (ep.get("request") or {}).get("schema_ref")
             if method in {"POST", "PUT", "PATCH"}:
                 request["json"] = _sample(schemas.get(schema_ref) if schema_ref else None,
-                                          camel=not laravel)  # fmt: skip
+                                          camel=stack == "aspnetcore")  # fmt: skip
             expected = {"status": 401}
+            anonymous = _response(ep, status=401, when="anonymous") or {}
             if error:
                 expected["body"] = error
+            elif "literal" in anonymous:  # the sign-in middleware's own body (Express)
+                expected["body"] = anonymous["literal"]
             add("anonymous", f"{label} without signing in answers 401", "critical",
                 request, expected)  # fmt: skip
     for scheme in model.get("auth_schemes") or []:

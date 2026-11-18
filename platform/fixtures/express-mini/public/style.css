@@ -1,0 +1,12 @@
+body { margin: 0; background: #f4f6f8; color: #1f2933; font: 15px/1.5 Verdana, sans-serif; }
+.top { display: flex; align-items: center; gap: 24px; height: 48px; padding: 0 20px; background: #0b6e4f; color: #fff; }
+.top a { color: #fff; text-decoration: none; }
+.top .brand { font-weight: bold; }
+.top nav { display: flex; gap: 16px; }
+main { max-width: 640px; margin: 32px auto; padding: 0 16px; }
+h1 { font-size: 26px; font-weight: 700; margin: 0 0 16px; }
+label { display: block; margin-top: 12px; }
+input { width: 100%; padding: 6px 8px; border: 1px solid #9aa5b1; border-radius: 3px; }
+button, .button { display: inline-block; margin-top: 16px; padding: 8px 16px; border: 0; border-radius: 3px; background: #0b6e4f; color: #fff; text-decoration: none; }
+.error { color: #b42318; }
+.bottom { text-align: center; color: #7b8794; padding: 24px; }

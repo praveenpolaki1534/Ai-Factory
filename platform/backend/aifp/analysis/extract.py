@@ -5,10 +5,10 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from aifp.analysis import aspnet, laravel
+from aifp.analysis import aspnet, express, laravel
 
 # Stacks with a static extractor, in detection order.
-EXTRACTORS = {"laravel": laravel, "aspnetcore": aspnet}
+EXTRACTORS = {"laravel": laravel, "aspnetcore": aspnet, "express": express}
 
 
 def analyse(root: Path) -> dict[str, Any]:
