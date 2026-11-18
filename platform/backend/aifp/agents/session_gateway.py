@@ -21,7 +21,7 @@ the provider exactly as before.
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from sqlalchemy import text
@@ -30,9 +30,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from aifp.agents.session import ORG_SETTING, PROVIDER, ClaudeCodeBackend
 from aifp.core.db import tenant_transaction
 from aifp.core.logging import get_logger
-from aifp.llm import ledger, registry
+from aifp.llm import ledger, policies, registry
 from aifp.llm.gateway import CallContext, GatewayResult, LLMGateway
-from aifp.llm.router import RouteDecision
+from aifp.llm.router import AttemptCtx, RouteDecision, TaskCtx, base_route
 from aifp.llm.types import (
     ContentBlock,
     LLMRequest,
@@ -56,6 +56,26 @@ async def uses_session(sessions: async_sessionmaker[AsyncSession], org_id: UUID)
             {"key": ORG_SETTING, "id": org_id},
         )
     return bool(chosen != "api")
+
+
+async def routed_tier(
+    sessions: async_sessionmaker[AsyncSession],
+    org_id: UUID,
+    *,
+    task_type: str,
+    complexity_score: int = 0,
+    attempt_no: int = 1,
+    failure: Literal["quality", "infrastructure"] | None = None,
+) -> tuple[str, str]:
+    """The tier and effort the API router gives this call under the organization's routing
+    policy (06 §6.4-6.6): the task type's route, effort by complexity, one effort level up on a
+    second attempt after a quality failure and one tier up from the third. A session runs that
+    tier's model (:data:`~aifp.agents.session.TIER_MODELS`), so tests, reviews and documents get
+    the balanced model and only the work routed to t3 gets the strongest."""
+    async with sessions() as session, tenant_transaction(session, user_id=None, org_id=org_id):
+        rules = await policies.effective_rules(session, org_id)
+    base = base_route(rules, TaskCtx(task_type, complexity_score), AttemptCtx(attempt_no, failure))
+    return base.tier, base.effort
 
 
 async def record_usage(
@@ -149,11 +169,20 @@ class SessionGateway(LLMGateway):
         ):
             return await super().call(ctx, request)
         schema = request.output_schema
+        tier, effort = await routed_tier(
+            self._sessions,
+            ctx.organization_id,
+            task_type=ctx.task_type,
+            complexity_score=ctx.complexity_score,
+            attempt_no=ctx.attempt_no,
+            failure=ctx.failure,
+        )
         answer = await self.backend.answer(
             system="\n\n".join(b.text or "" for b in request.system),
             prompt=render_prompt(request.messages),
             schema=schema.json_schema,
-            effort=request.effort,
+            effort=request.effort or effort,
+            tier=tier,
         )
         model = answer.model or PROVIDER
         usage = answer.usage or Usage(input_tokens=0, output_tokens=0, source="estimated")
@@ -164,6 +193,7 @@ class SessionGateway(LLMGateway):
             usage=usage,
             status="success",
             latency_ms=answer.latency_ms,
+            preferred_tier=tier,
             project_id=ctx.project_id,
             run_id=ctx.run_id,
             task_id=ctx.task_id,

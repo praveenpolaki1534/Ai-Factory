@@ -4,6 +4,7 @@ import {
   Hammer,
   Loader2,
   Maximize2,
+  MessageSquareText,
   Minimize2,
   Monitor,
   Play,
@@ -23,6 +24,8 @@ import { ProblemAlert, Skeleton, StatusBadge } from "@/components/status";
 import { toast } from "@/components/toast-store";
 import { Button } from "@/components/ui/button";
 import { useExecution } from "@/features/execution/store";
+import { ChangeChat } from "@/features/preview/ChangeChat";
+import { DemoSignIn } from "@/features/preview/DemoSignIn";
 import {
   DEVICES,
   isRunning,
@@ -132,6 +135,9 @@ function PreviewWorkspace({ projectId, sandbox, sessions, canEdit }: WorkspacePr
   const [frame, setFrame] = useState<{ sessionId: string; url: string } | null>(null);
   const [failedFor, setFailedFor] = useState<string | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
+  // The change chat sits beside the application; on a phone it takes the screen while open.
+  const [chatOpen, setChatOpen] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const stage = useRef<HTMLDivElement>(null);
 
   const start = useStartPreview(projectId);
@@ -238,6 +244,26 @@ function PreviewWorkspace({ projectId, sandbox, sessions, canEdit }: WorkspacePr
         toast.error("Could not start the preview", error);
       },
     });
+  };
+
+  // A finished change is in the latest checkpoint: the preview restarts on it.
+  const showNewVersion = () => {
+    setRefreshing(true);
+    const begin = () => {
+      setRefreshing(false);
+      startPreview("head");
+    };
+    if (sessions.length > 0 && stop.available !== "missing") {
+      stop.mutation.mutate(undefined, {
+        onSuccess: begin,
+        onError: (error) => {
+          setRefreshing(false);
+          toast.error("Could not restart the preview", error);
+        },
+      });
+    } else {
+      begin();
+    }
   };
 
   return (
@@ -380,6 +406,20 @@ function PreviewWorkspace({ projectId, sandbox, sessions, canEdit }: WorkspacePr
               <span className="hidden lg:inline">Restart</span>
             </Button>
           ) : null}
+          <DemoSignIn sessions={sessions} />
+          <Button
+            size="sm"
+            variant="outline"
+            className={cn(chatOpen && "bg-muted")}
+            aria-pressed={chatOpen}
+            onClick={() => {
+              setChatOpen((open) => !open);
+            }}
+            title="Describe a change; it is planned, approved and built"
+          >
+            <MessageSquareText aria-hidden="true" className="size-4" />
+            <span className="hidden sm:inline">Ask for changes</span>
+          </Button>
           {sessions.length > 0 ? (
             <Button
               size="sm"
@@ -423,74 +463,93 @@ function PreviewWorkspace({ projectId, sandbox, sessions, canEdit }: WorkspacePr
         </div>
       ) : null}
 
-      <div
-        ref={stage}
-        className={cn(
-          "flex min-h-0 flex-1 justify-center overflow-auto bg-muted/60",
-          device !== "desktop" && "p-4",
-          fullscreen && "bg-background",
-        )}
-      >
-        {activeFrame ? (
-          <div
-            className={cn(
-              "relative flex h-full flex-col overflow-hidden bg-white",
-              device === "desktop" ? "w-full" : "rounded-xl border border-border shadow-lg",
-            )}
-            style={
-              deviceInfo.width
-                ? {
-                    width: deviceInfo.width,
-                    maxWidth: "100%",
-                    maxHeight: deviceInfo.height ?? undefined,
-                  }
-                : undefined
-            }
-          >
-            {fullscreen ? (
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={toggleFullscreen}
-                className="absolute top-2 right-2 z-10 bg-card"
-              >
-                <Minimize2 aria-hidden="true" className="size-4" /> Exit fullscreen
-              </Button>
-            ) : null}
-            {/*
+      <div className="flex min-h-0 flex-1">
+        <div
+          ref={stage}
+          className={cn(
+            "flex min-h-0 flex-1 justify-center overflow-auto bg-muted/60",
+            device !== "desktop" && "p-4",
+            fullscreen && "bg-background",
+            chatOpen && "hidden lg:flex",
+          )}
+        >
+          {activeFrame ? (
+            <div
+              className={cn(
+                "relative flex h-full flex-col overflow-hidden bg-white",
+                device === "desktop" ? "w-full" : "rounded-xl border border-border shadow-lg",
+              )}
+              style={
+                deviceInfo.width
+                  ? {
+                      width: deviceInfo.width,
+                      maxWidth: "100%",
+                      maxHeight: deviceInfo.height ?? undefined,
+                    }
+                  : undefined
+              }
+            >
+              {fullscreen ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={toggleFullscreen}
+                  className="absolute top-2 right-2 z-10 bg-card"
+                >
+                  <Minimize2 aria-hidden="true" className="size-4" /> Exit fullscreen
+                </Button>
+              ) : null}
+              {/*
               The preview runs on its own origin (preview-gateway, ADR-006), never on the app origin,
               so allow-same-origin only lets the app use its own cookies and storage; it cannot reach
               this page. allow-popups lets generated apps open links.
             */}
-            <iframe
-              key={activeFrame.url}
-              src={activeFrame.url}
-              title={`Preview of ${selected?.service_name ?? "the application"}`}
-              sandbox="allow-scripts allow-forms allow-same-origin allow-popups"
-              referrerPolicy="no-referrer"
-              className="h-full w-full flex-1 border-0"
+              <iframe
+                key={activeFrame.url}
+                src={activeFrame.url}
+                title={`Preview of ${selected?.service_name ?? "the application"}`}
+                sandbox="allow-scripts allow-forms allow-same-origin allow-popups"
+                referrerPolicy="no-referrer"
+                className="h-full w-full flex-1 border-0"
+              />
+            </div>
+          ) : (
+            <NotRunning
+              sandbox={sandbox}
+              sessions={sessions}
+              issuing={issuing && running}
+              failed={failedFor !== null && failedFor === selected?.id}
+              onRetry={refresh}
+              urlMissing={issue.available === "missing"}
+              startMissing={start.available === "missing"}
+              starting={start.mutation.isPending}
+              editReason={editReason}
+              onStart={() => {
+                startPreview("head");
+              }}
+              building={building}
+              onStartBuild={() => {
+                startPreview("run");
+              }}
             />
-          </div>
-        ) : (
-          <NotRunning
-            sandbox={sandbox}
-            sessions={sessions}
-            issuing={issuing && running}
-            failed={failedFor !== null && failedFor === selected?.id}
-            onRetry={refresh}
-            urlMissing={issue.available === "missing"}
-            startMissing={start.available === "missing"}
-            starting={start.mutation.isPending}
-            editReason={editReason}
-            onStart={() => {
-              startPreview("head");
-            }}
-            building={building}
-            onStartBuild={() => {
-              startPreview("run");
-            }}
-          />
-        )}
+          )}
+        </div>
+        {chatOpen ? (
+          <aside
+            aria-label="Change chat"
+            className="flex min-h-0 w-full flex-col border-l border-border lg:w-[380px] lg:shrink-0"
+          >
+            <ChangeChat
+              projectId={projectId}
+              canEdit={canEdit}
+              showingNewVersion={refreshing || start.mutation.isPending}
+              onShowNewVersion={showNewVersion}
+              onClose={() => {
+                setChatOpen(false);
+              }}
+            />
+          </aside>
+        ) : null}
       </div>
     </div>
   );

@@ -22,7 +22,19 @@ export interface ReadinessInput {
   mustNotImplemented: number | null;
   openConflicts: number | null;
   failedTasks: number;
+  /** The readiness scorecard of the current version and the backend's target (04 §10.8); null
+   * while there is none. */
+  score?: ReadinessScore | null;
 }
+
+export interface ReadinessScore {
+  score: number;
+  target: number;
+  /** The automatic loop that raises a delivery to the target, when it ran. */
+  loop: { status: string; round: number; max_rounds: number } | null;
+}
+
+const LOOP_WORKING = new Set(["queued", "scoring", "fixing"]);
 
 export interface Readiness {
   ready: boolean;
@@ -78,10 +90,28 @@ export function readiness(input: ReadinessInput): Readiness {
       `${String(n)} task${n === 1 ? "" : "s"} failed or ${n === 1 ? "is" : "are"} blocked.`,
     );
   }
-  // The badge follows the backend's verdict: `completed` already means every blocking gate passed.
-  // The UI never adds conditions of its own; the signals above explain a "not ready" verdict, and
-  // the delivery screen lists them as limitations either way.
-  const ready = input.projectStatus === "completed" && run?.status === "completed";
+  // Before delivery the version must reach the readiness target: the target and the loop that
+  // raises the version to it are the backend's (the scorecard API), not a rule of this screen.
+  const score = input.score ?? null;
+  const fixing = score?.loop != null && LOOP_WORKING.has(score.loop.status);
+  if (score && fixing && score.loop) {
+    reasons.push(
+      score.loop.status === "fixing"
+        ? `Production readiness is being raised to ${score.target.toFixed(1)}: round ${String(score.loop.round)} of ${String(score.loop.max_rounds)}.`
+        : `Production readiness is being scored against the ${score.target.toFixed(1)} target.`,
+    );
+  } else if (score && score.score < score.target) {
+    reasons.push(
+      `Production readiness is ${score.score.toFixed(1)} of 10, under the ${score.target.toFixed(1)} target.`,
+    );
+  }
+  // The badge follows the backend's verdict: `completed` already means every blocking gate passed,
+  // and the scorecard says whether the version reached the target. The signals above explain a
+  // "not ready" verdict, and the delivery screen lists them as limitations either way.
+  const ready =
+    input.projectStatus === "completed" &&
+    run?.status === "completed" &&
+    (score === null || (!fixing && score.score >= score.target));
   if (ready) return { ready, reasons: [] };
   if (reasons.length === 0) {
     reasons.push(`The project is ${humanize(input.projectStatus).toLowerCase()}, not completed.`);

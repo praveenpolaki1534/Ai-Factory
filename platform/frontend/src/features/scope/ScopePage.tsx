@@ -1,14 +1,11 @@
 import {
   Check,
   ChevronDown,
-  FileText,
-  Layers,
+  Columns3,
+  List,
   ListTree,
   Loader2,
-  type LucideIcon,
-  Quote,
   RefreshCw,
-  Rocket,
   Search,
   Sparkles,
   Users,
@@ -19,10 +16,8 @@ import {
   type ReactNode,
   useCallback,
   useDeferredValue,
-  useEffect,
   useId,
   useMemo,
-  useRef,
   useState,
 } from "react";
 import { useNavigate, useParams } from "react-router";
@@ -38,6 +33,14 @@ import { canControlRuns, useStartRun } from "@/features/execution/queries";
 import { activeRun, useExecution } from "@/features/execution/store";
 import { useProject } from "@/features/projects/queries";
 import { PRIORITY_LABEL } from "@/features/requirements/labels";
+import { LookCard } from "@/features/brand/LookCard";
+import { AddFeatureButton, AddFeaturePanel } from "@/features/scope/AddFeature";
+import { SizeBadge, TierBadge } from "@/features/scope/badges";
+import { BuildButton, FeatureDetails } from "@/features/scope/parts";
+import { PhasePanel } from "@/features/scope/PhasePanel";
+import { type ColumnKey, movePatch } from "@/features/scope/scope-board";
+import { ScopeBoard } from "@/features/scope/ScopeBoard";
+import { ACCENT } from "@/features/scope/styles";
 import {
   readableProblem,
   type Scope,
@@ -45,51 +48,55 @@ import {
   type ScopeItem,
   SCOPE_OPS,
   useApproveScope,
+  usePlanReleases,
   useProposeScope,
   useScope,
 } from "@/features/scope/queries";
+import { useFeatureAsking } from "@/features/scope/requests";
 import {
   approvalChoices,
   type Choice,
   type Choices,
   choiceOf,
   count,
-  effort,
   failureText,
   filterItems,
   groupByModule,
   groupByRelease,
   initialChoices,
+  MAX_RELEASE,
   type ModuleGroup,
+  type ModuleInfo,
   NO_FILTER,
   parseModules,
   parseReleases,
   parseRoles,
+  phaseName,
+  phasePatch,
   priorityOptions,
   type ReleaseGroup,
+  type ReleaseTotal,
   releaseLabel,
+  releaseMoves,
   releaseOptions,
   type RoleInfo,
   type ScopeFilter,
   scopeState,
   scopeTotals,
   selectionOf,
-  SIZE_HINT,
   summaryLine,
   TIER_FILTERS,
-  TIER_LABEL,
   type TierFilter,
   tierCounts,
   type Totals,
   withChoice,
   withSelection,
 } from "@/features/scope/scope-totals";
-import { formatDateTime, formatTime, formatUsdNumber } from "@/lib/format";
+import { formatDateTime, formatTime } from "@/lib/format";
 import { formatUsd } from "@/lib/money";
 import { cn } from "@/lib/utils";
 
 const WRITERS_ONLY = "Only project editors and maintainers can change the scope or start builds.";
-const ACCENT = "bg-accent text-accent-foreground hover:bg-accent/90";
 
 /** Starting a (new) proposal, as every state that offers it needs it. */
 interface ProposeControl {
@@ -194,6 +201,7 @@ function ScopeView({ projectId }: { projectId: string }) {
       return (
         <ProposedScope
           key={scope.id ?? ""}
+          projectId={projectId}
           scope={scope}
           control={control}
           note={note}
@@ -236,12 +244,25 @@ function ScopeView({ projectId }: { projectId: string }) {
 
 // ---------------------------------------------------------------- layout
 
+/** A list reads best in a column; a board uses the screen's width. */
+function pageWidth(wide: boolean): string {
+  return wide ? "max-w-[1680px]" : "max-w-6xl";
+}
+
 /** A scrolling page with an optional bar pinned under it. */
-function Frame({ children, footer }: { children: ReactNode; footer?: ReactNode }) {
+function Frame({
+  children,
+  footer,
+  wide = false,
+}: {
+  children: ReactNode;
+  footer?: ReactNode;
+  wide?: boolean;
+}) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto max-w-6xl space-y-5 p-4 md:p-6">{children}</div>
+        <div className={cn("mx-auto space-y-5 p-4 md:p-6", pageWidth(wide))}>{children}</div>
       </div>
       {footer}
     </div>
@@ -286,20 +307,23 @@ function Overview({ scope, roles, status, details, note }: OverviewProps) {
   return (
     <section
       aria-labelledby={headingId}
-      className="space-y-3 rounded-xl border border-border bg-card p-4 shadow-sm md:p-5"
+      // On a wide screen the roles sit beside the summary, so the board starts higher.
+      className="grid gap-x-6 gap-y-3 rounded-xl border border-border bg-card p-4 shadow-sm md:p-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,18rem)]"
     >
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-        <StatusBadge tone={status.tone} label={status.label} />
-        <p className="tabular text-xs text-muted-foreground">{details.join(" · ")}</p>
+      <div className="min-w-0 space-y-3">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+          <StatusBadge tone={status.tone} label={status.label} />
+          <p className="tabular text-xs text-muted-foreground">{details.join(" · ")}</p>
+        </div>
+        <h2 id={headingId} className="text-lg font-semibold">
+          {domain !== "" ? domain : "The proposed product"}
+        </h2>
+        {scope.summary ? (
+          <p className="max-w-4xl text-sm whitespace-pre-wrap">{scope.summary}</p>
+        ) : null}
       </div>
-      <h2 id={headingId} className="text-lg font-semibold">
-        {domain !== "" ? domain : "The proposed product"}
-      </h2>
-      {scope.summary ? (
-        <p className="max-w-4xl text-sm whitespace-pre-wrap">{scope.summary}</p>
-      ) : null}
       {roles.length > 0 ? (
-        <div className="space-y-1.5">
+        <div className="space-y-1.5 lg:border-l lg:border-border lg:pl-6">
           <h3 className="text-xs font-medium text-muted-foreground">User roles</h3>
           <ul className="flex flex-wrap gap-1.5">
             {roles.map((role, index) => (
@@ -315,7 +339,7 @@ function Overview({ scope, roles, status, details, note }: OverviewProps) {
           </ul>
         </div>
       ) : null}
-      {note ? <p className="text-xs text-muted-foreground">{note}</p> : null}
+      {note ? <p className="text-xs text-muted-foreground lg:col-span-2">{note}</p> : null}
     </section>
   );
 }
@@ -467,6 +491,7 @@ function ProposeAgain({
 // ---------------------------------------------------------------- proposed: review and approve
 
 interface ProposedProps {
+  projectId: string;
   scope: Scope;
   control: ProposeControl;
   note: string | null;
@@ -476,6 +501,7 @@ interface ProposedProps {
 }
 
 function ProposedScope({
+  projectId,
   scope,
   control,
   note,
@@ -499,12 +525,38 @@ function ProposedScope({
   const moduleCount = useMemo(() => new Set(items.map((item) => item.module_key)).size, [items]);
   const readOnly = !control.canWrite;
   const filtered = shown.tier !== "all" || shown.q.trim() !== "";
+  const [layout, setLayout] = useLayout();
+  const asking = useFeatureAsking(control.canWrite, setLayout);
+  const moduleNames = useMemo(() => new Map(modules.map((m) => [m.key, m.name])), [modules]);
+  // A request changed this feature on the server: its stored values replace this page's choice.
+  const onChanged = useCallback((itemId: string) => {
+    setChoices((current) =>
+      itemId in current
+        ? Object.fromEntries(Object.entries(current).filter(([key]) => key !== itemId))
+        : current,
+    );
+  }, []);
 
   const onChoice = useCallback((item: ScopeItem, patch: Partial<Choice>) => {
     setChoices((current) => withChoice(current, item, patch));
   }, []);
+  const onMove = useCallback((item: ScopeItem, target: ColumnKey) => {
+    setChoices((current) => withChoice(current, item, movePatch(target)));
+  }, []);
   const onModule = useCallback((moduleItems: readonly ScopeItem[], selected: boolean) => {
     setChoices((current) => withSelection(current, moduleItems, selected));
+  }, []);
+  // Before approval the phase being decided is the MVP, release 1.
+  const onPhase = useCallback((item: ScopeItem, include: boolean) => {
+    setChoices((current) => withChoice(current, item, phasePatch(item, 1, include)));
+  }, []);
+  const onPhaseGroup = useCallback((groupItems: readonly ScopeItem[], include: boolean) => {
+    setChoices((current) =>
+      groupItems.reduce<Record<string, Choice>>(
+        (next, item) => withChoice(next, item, phasePatch(item, 1, include)),
+        { ...current },
+      ),
+    );
   }, []);
 
   const approveReason = readOnly
@@ -518,8 +570,10 @@ function ProposedScope({
 
   return (
     <Frame
+      wide={layout === "board"}
       footer={
         <SummaryBar
+          board={layout === "board"}
           totals={totals}
           unselected={items.length - totals.features}
           disabledReason={approveReason}
@@ -532,11 +586,15 @@ function ProposedScope({
     >
       <Header
         actions={
-          <ProposeAgain
-            control={control}
-            label="Propose again"
-            detail={`The analyst reads the PRD again and writes version ${String(next)}. This version and the choices made on this page are replaced.`}
-          />
+          <>
+            {asking.offered ? <AddFeatureButton onClick={asking.open} /> : null}
+            <LayoutSwitch layout={layout} onChange={setLayout} />
+            <ProposeAgain
+              control={control}
+              label="Propose again"
+              detail={`The analyst reads the PRD again and writes version ${String(next)}. This version and the choices made on this page are replaced.`}
+            />
+          </>
         }
       />
       <Overview
@@ -551,7 +609,102 @@ function ProposedScope({
         )}
         note={note}
       />
-      <Toolbar filter={filter} counts={counts} onChange={setFilter} />
+      {asking.panel ? (
+        <AddFeaturePanel
+          projectId={projectId}
+          scope={scope}
+          moduleNames={moduleNames}
+          onShow={asking.show}
+          onChanged={onChanged}
+          onClose={asking.close}
+        />
+      ) : null}
+      {layout === "board" ? (
+        <>
+          <ScopeBoard
+            items={items}
+            modules={modules}
+            choices={choices}
+            readOnly={readOnly}
+            approved={false}
+            lockedThrough={0}
+            onMove={onMove}
+            onChoice={onChoice}
+            focus={asking.focus}
+          />
+          <LookCard projectId={projectId} />
+        </>
+      ) : (
+        <ProposedList
+          projectId={projectId}
+          items={items}
+          modules={modules}
+          choices={choices}
+          readOnly={readOnly}
+          groups={groups}
+          counts={counts}
+          filter={filter}
+          filtered={filtered}
+          phaseTotal={totals.releases.find((r) => r.release === 1) ?? null}
+          onFilter={setFilter}
+          onPhase={onPhase}
+          onPhaseGroup={onPhaseGroup}
+          onChoice={onChoice}
+          onModule={onModule}
+        />
+      )}
+    </Frame>
+  );
+}
+
+/** The scope as a list by module, with the complex-features panel (the page's List view). */
+function ProposedList({
+  projectId,
+  items,
+  modules,
+  choices,
+  readOnly,
+  groups,
+  counts,
+  filter,
+  filtered,
+  phaseTotal,
+  onFilter,
+  onPhase,
+  onPhaseGroup,
+  onChoice,
+  onModule,
+}: {
+  projectId: string;
+  items: readonly ScopeItem[];
+  modules: readonly ModuleInfo[];
+  choices: Choices;
+  readOnly: boolean;
+  groups: readonly ModuleGroup[];
+  counts: Record<TierFilter, number>;
+  filter: ScopeFilter;
+  filtered: boolean;
+  phaseTotal: ReleaseTotal | null;
+  onFilter: (filter: ScopeFilter) => void;
+  onPhase: (item: ScopeItem, include: boolean) => void;
+  onPhaseGroup: (items: readonly ScopeItem[], include: boolean) => void;
+  onChoice: (item: ScopeItem, patch: Partial<Choice>) => void;
+  onModule: (items: readonly ScopeItem[], selected: boolean) => void;
+}) {
+  return (
+    <>
+      <PhasePanel
+        items={items}
+        modules={modules}
+        choices={choices}
+        phase={1}
+        readOnly={readOnly}
+        onToggle={onPhase}
+        onToggleGroup={onPhaseGroup}
+        phaseTotal={phaseTotal}
+      />
+      <LookCard projectId={projectId} />
+      <Toolbar filter={filter} counts={counts} onChange={onFilter} />
       {groups.length === 0 ? (
         <EmptyState
           title="No features match"
@@ -560,7 +713,7 @@ function ProposedScope({
               size="sm"
               variant="outline"
               onClick={() => {
-                setFilter(NO_FILTER);
+                onFilter(NO_FILTER);
               }}
             >
               Clear filters
@@ -584,7 +737,76 @@ function ProposedScope({
           ))}
         </div>
       )}
-    </Frame>
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- board or list
+
+type Layout = "board" | "list";
+const LAYOUT_KEY = "aifp.scope.layout";
+
+function storedLayout(): Layout {
+  try {
+    return window.localStorage.getItem(LAYOUT_KEY) === "list" ? "list" : "board";
+  } catch {
+    return "board"; // storage blocked: the board, as for everyone
+  }
+}
+
+/** The board or the list, remembered in this browser (a per-viewer convenience). */
+function useLayout(): [Layout, (layout: Layout) => void] {
+  const [layout, setLayout] = useState<Layout>(storedLayout);
+  const change = useCallback((next: Layout) => {
+    setLayout(next);
+    try {
+      window.localStorage.setItem(LAYOUT_KEY, next);
+    } catch {
+      // storage blocked: the choice lasts for this page
+    }
+  }, []);
+  return [layout, change];
+}
+
+function LayoutSwitch({
+  layout,
+  onChange,
+}: {
+  layout: Layout;
+  onChange: (layout: Layout) => void;
+}) {
+  const name = useId();
+  return (
+    <fieldset className="flex w-fit rounded-lg border border-border bg-card p-0.5">
+      <legend className="sr-only">View</legend>
+      {(
+        [
+          ["board", "Board", Columns3],
+          ["list", "List", List],
+        ] as const
+      ).map(([value, label, Icon]) => (
+        <label
+          key={value}
+          className={cn(
+            "relative flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-sm text-muted-foreground hover:text-foreground has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring",
+            layout === value && "bg-muted font-medium text-foreground",
+          )}
+        >
+          <input
+            type="radio"
+            name={name}
+            value={value}
+            checked={layout === value}
+            onChange={() => {
+              onChange(value);
+            }}
+            className="sr-only"
+          />
+          <Icon aria-hidden="true" className="size-4" />
+          {label}
+        </label>
+      ))}
+    </fieldset>
   );
 }
 
@@ -807,34 +1029,58 @@ interface SummaryProps {
   onApprove: () => void;
 }
 
-/** Pinned under the list: what the selection means per release, and approval. */
-function SummaryBar({ totals, unselected, disabledReason, pending, onApprove }: SummaryProps) {
+/**
+ * Pinned under the page, one slim row: the total and approval. The list also shows each release's
+ * share, in one line that scrolls sideways; on the board each column's header already shows it.
+ */
+function SummaryBar({
+  totals,
+  unselected,
+  disabledReason,
+  pending,
+  onApprove,
+  board = false,
+}: SummaryProps & { board?: boolean }) {
   return (
     <section
       aria-label="Selection summary"
-      className="shrink-0 border-t border-border bg-card px-4 py-3 shadow-[0_-2px_8px_rgb(0_0_0/0.05)] md:px-6"
+      className="shrink-0 border-t border-border bg-card px-4 py-2.5 shadow-[0_-2px_8px_rgb(0_0_0/0.05)] md:px-6"
     >
-      <div className="mx-auto flex max-w-6xl flex-col gap-3 lg:flex-row lg:items-center">
-        <ul
-          aria-label="Selected features per release"
-          className="flex min-w-0 flex-1 gap-2 overflow-x-auto [scrollbar-width:thin] sm:flex-wrap sm:overflow-visible"
-        >
-          {totals.releases.length === 0 ? (
-            <li className="py-1.5 text-sm text-muted-foreground">No features selected yet.</li>
-          ) : (
-            totals.releases.map((r) => (
-              <li
-                key={r.release}
-                className="shrink-0 rounded-lg border border-border px-2.5 py-1.5 text-xs"
-              >
-                <span className="block font-medium">{releaseLabel(r.release)}</span>
-                <span className="tabular block text-muted-foreground">{summaryLine(r)}</span>
-              </li>
-            ))
+      <div
+        className={cn(
+          "mx-auto flex flex-col gap-2 lg:flex-row lg:items-center lg:gap-4",
+          pageWidth(board),
+        )}
+      >
+        {board ? null : (
+          <ul
+            aria-label="Selected features per release"
+            // More releases than fit scroll sideways and fade at the edge; the end padding lets
+            // the last one scroll clear of the fade.
+            className="flex min-w-0 flex-1 gap-2 overflow-x-auto pr-8 [mask-image:linear-gradient(to_right,black_calc(100%_-_2rem),transparent)] [scrollbar-width:thin]"
+          >
+            {totals.releases.length === 0 ? (
+              <li className="py-1 text-sm text-muted-foreground">No features selected yet.</li>
+            ) : (
+              totals.releases.map((r) => (
+                <li
+                  key={r.release}
+                  className="flex shrink-0 items-baseline gap-1.5 rounded-full border border-border px-2.5 py-1 text-xs whitespace-nowrap"
+                >
+                  <span className="font-medium">{releaseLabel(r.release)}</span>
+                  <span className="tabular text-muted-foreground">{summaryLine(r)}</span>
+                </li>
+              ))
+            )}
+          </ul>
+        )}
+        <div
+          className={cn(
+            "flex min-w-0 items-center justify-between gap-3",
+            board ? "flex-1" : "lg:shrink-0",
           )}
-        </ul>
-        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 lg:justify-end">
-          <p className="text-sm" aria-live="polite">
+        >
+          <p className="min-w-0 text-sm" aria-live="polite">
             <span className="text-muted-foreground">Total </span>
             <span className="tabular font-semibold">{summaryLine(totals)}</span>
           </p>
@@ -857,7 +1103,7 @@ function ApproveButton({ totals, unselected, disabledReason, pending, onApprove 
       label="Approve scope"
       // The bar sits at the bottom of the screen: open upwards, from the right edge.
       className="top-auto bottom-full mt-0 mb-2 w-96"
-      rootClassName="ml-auto"
+      rootClassName="ml-auto shrink-0"
       trigger={(props) => (
         <Button
           {...props}
@@ -936,6 +1182,13 @@ function ApprovedScope({
     () => groupByRelease(scope.items, modules, parseReleases(scope.releases)),
     [scope.items, modules, scope.releases],
   );
+  const storedPlan = useMemo(
+    () =>
+      scope.items
+        .map((item) => `${item.id}:${item.selected ? "1" : "0"}:${String(item.release_no)}`)
+        .join(","),
+    [scope.items],
+  );
   const start = useStartRun(projectId);
   // One run at a time per project: the API refuses a second while one is going on.
   const run = useExecution(activeRun);
@@ -966,15 +1219,25 @@ function ApprovedScope({
     );
   };
 
+  const [layout, setLayout] = useLayout();
+  const busy = start.mutation.isPending;
+  const pendingRelease = busy ? start.mutation.variables.release : undefined;
+  const asking = useFeatureAsking(control.canWrite, setLayout);
+  const moduleNames = useMemo(() => new Map(modules.map((m) => [m.key, m.name])), [modules]);
+
   return (
-    <Frame>
+    <Frame wide={layout === "board"}>
       <Header
         actions={
-          <ProposeAgain
-            control={control}
-            label="Propose a new version"
-            detail={`The analyst reads the PRD again and proposes version ${String((scope.version ?? 0) + 1)} for you to review. The features approved in this version stay confirmed requirements.`}
-          />
+          <>
+            {asking.offered ? <AddFeatureButton onClick={asking.open} /> : null}
+            <LayoutSwitch layout={layout} onChange={setLayout} />
+            <ProposeAgain
+              control={control}
+              label="Propose a new version"
+              detail={`The analyst reads the PRD again and proposes version ${String((scope.version ?? 0) + 1)} for you to review. The features approved in this version stay confirmed requirements.`}
+            />
+          </>
         }
       />
       <Overview
@@ -991,6 +1254,194 @@ function ApprovedScope({
         )}
         note={note}
       />
+      {asking.panel ? (
+        <AddFeaturePanel
+          projectId={projectId}
+          scope={scope}
+          moduleNames={moduleNames}
+          onShow={asking.show}
+          onChanged={noChoiceToForget}
+          onClose={asking.close}
+        />
+      ) : null}
+      {layout === "board" ? (
+        <>
+          <ApprovedBoard
+            key={storedPlan}
+            projectId={projectId}
+            scope={scope}
+            modules={modules}
+            canWrite={control.canWrite}
+            releases={releases}
+            buildReason={buildReason}
+            busy={busy}
+            pendingRelease={pendingRelease}
+            onBuild={build}
+            focus={asking.focus}
+          />
+          <LookCard projectId={projectId} />
+        </>
+      ) : (
+        <ApprovedList
+          projectId={projectId}
+          scope={scope}
+          modules={modules}
+          canWrite={control.canWrite}
+          storedPlan={storedPlan}
+          releases={releases}
+          buildReason={buildReason}
+          busy={busy}
+          pendingRelease={pendingRelease}
+          onBuild={build}
+        />
+      )}
+    </Frame>
+  );
+}
+
+interface ApprovedViewProps {
+  projectId: string;
+  scope: Scope;
+  modules: readonly ModuleInfo[];
+  canWrite: boolean;
+  releases: readonly ReleaseGroup[];
+  buildReason: string | null;
+  busy: boolean;
+  pendingRelease: number | undefined;
+  onBuild: (release: number) => void;
+  /** Open a feature's details (a feature request's outcome). */
+  focus?: { id: string; at: number } | null;
+}
+
+/** After approval the board's choices follow the stored plan (it remounts when that changes). */
+function noChoiceToForget(): void {
+  // Nothing to forget: see ApprovedBoard's key.
+}
+
+/**
+ * The approved scope as a board: build a release from its column; move features between the
+ * releases no build has started, or bring in one that was left out, then save the plan.
+ */
+function ApprovedBoard({
+  projectId,
+  scope,
+  modules,
+  canWrite,
+  releases,
+  buildReason,
+  busy,
+  pendingRelease,
+  onBuild,
+  focus = null,
+}: ApprovedViewProps) {
+  const [choices, setChoices] = useState<Record<string, Choice>>(() => initialChoices(scope.items));
+  const plan = usePlanReleases(projectId);
+  const moves = useMemo(() => releaseMoves(scope.items, choices), [scope.items, choices]);
+  const pending = plan.mutation.isPending;
+  const readOnly = !canWrite || plan.available === "missing" || pending;
+  const onMove = useCallback((item: ScopeItem, target: ColumnKey) => {
+    setChoices((current) => withChoice(current, item, movePatch(target)));
+  }, []);
+  const save = () => {
+    plan.mutation.mutate(
+      { scopeId: scope.id ?? "", items: moves },
+      {
+        onSuccess: () => {
+          toast.ok(
+            "Release plan saved",
+            "The features are confirmed requirements in their new releases.",
+          );
+        },
+        onError: (error) => {
+          toast.error("Could not save the release plan", readableProblem(error));
+        },
+      },
+    );
+  };
+  return (
+    <div className="space-y-3">
+      {moves.length > 0 ? (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accent/40 bg-accent-soft/40 px-4 py-2.5"
+        >
+          <p className="text-sm">
+            {`${count(moves.length, "change")} to the release plan, not saved yet. Saved changes become confirmed requirements in their new releases.`}
+          </p>
+          <div className="flex gap-2">
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={pending}
+              onClick={() => {
+                setChoices(initialChoices(scope.items));
+              }}
+            >
+              Undo
+            </Button>
+            <Button size="sm" className={ACCENT} disabled={pending} onClick={save}>
+              {pending ? (
+                <Loader2 aria-hidden="true" className="size-4 animate-spin" />
+              ) : (
+                <Check aria-hidden="true" className="size-4" />
+              )}
+              Save the release plan
+            </Button>
+          </div>
+        </div>
+      ) : null}
+      <ScopeBoard
+        items={scope.items}
+        modules={modules}
+        choices={choices}
+        readOnly={readOnly}
+        approved
+        lockedThrough={scope.built_through}
+        onMove={onMove}
+        focus={focus}
+        columnAction={(release) => {
+          const group = releases.find((r) => r.release === release);
+          return group ? (
+            <BuildButton
+              group={group}
+              disabledReason={
+                moves.length > 0 ? "Save or undo the release plan first" : buildReason
+              }
+              busy={busy}
+              pending={pendingRelease === release}
+              onBuild={onBuild}
+            />
+          ) : null;
+        }}
+      />
+    </div>
+  );
+}
+
+/** The approved scope as lists by release, with the next phase's complex features (List view). */
+function ApprovedList({
+  projectId,
+  scope,
+  modules,
+  canWrite,
+  storedPlan,
+  releases,
+  buildReason,
+  busy,
+  pendingRelease,
+  onBuild,
+}: ApprovedViewProps & { storedPlan: string }) {
+  return (
+    <>
+      <ApprovedPhasePlanner
+        // The stored releases changed (saved here or elsewhere): start from them again.
+        key={storedPlan}
+        projectId={projectId}
+        scope={scope}
+        modules={modules}
+        canWrite={canWrite}
+      />
+      <LookCard projectId={projectId} />
       {releases.length === 0 ? (
         <EmptyState title="No features were approved">
           Propose a new version to choose features to build.
@@ -1001,13 +1452,114 @@ function ApprovedScope({
             key={group.release}
             group={group}
             disabledReason={buildReason}
-            busy={start.mutation.isPending}
-            pending={start.mutation.isPending && start.mutation.variables.release === group.release}
-            onBuild={build}
+            busy={busy}
+            pending={pendingRelease === group.release}
+            onBuild={onBuild}
           />
         ))
       )}
-    </Frame>
+    </>
+  );
+}
+
+/**
+ * After approval, the phase panel decides the next release to build: the releases a build has
+ * delivered or is delivering (`built_through`) are fixed. Changes are saved together, since they
+ * change confirmed requirements.
+ */
+function ApprovedPhasePlanner({
+  projectId,
+  scope,
+  modules,
+  canWrite,
+}: {
+  projectId: string;
+  scope: Scope;
+  modules: readonly ModuleInfo[];
+  canWrite: boolean;
+}) {
+  const phase = Math.min(scope.built_through + 1, MAX_RELEASE);
+  const [choices, setChoices] = useState<Record<string, Choice>>(() => initialChoices(scope.items));
+  const plan = usePlanReleases(projectId);
+  const moves = useMemo(() => releaseMoves(scope.items, choices), [scope.items, choices]);
+  const totals = useMemo(() => scopeTotals(scope.items, choices), [scope.items, choices]);
+  const pending = plan.mutation.isPending;
+  const readOnly = !canWrite || plan.available === "missing" || pending;
+
+  const onToggle = useCallback(
+    (item: ScopeItem, include: boolean) => {
+      setChoices((current) => withChoice(current, item, phasePatch(item, phase, include)));
+    },
+    [phase],
+  );
+  const onToggleGroup = useCallback(
+    (groupItems: readonly ScopeItem[], include: boolean) => {
+      setChoices((current) =>
+        groupItems.reduce<Record<string, Choice>>(
+          (next, item) => withChoice(next, item, phasePatch(item, phase, include)),
+          { ...current },
+        ),
+      );
+    },
+    [phase],
+  );
+
+  const save = () => {
+    plan.mutation.mutate(
+      { scopeId: scope.id ?? "", items: moves },
+      {
+        onSuccess: () => {
+          toast.ok(
+            "Phase plan saved",
+            `The features are confirmed requirements in their new releases. Build ${phaseName(phase)} when you are ready.`,
+          );
+        },
+        onError: (error) => {
+          toast.error("Could not save the phase plan", readableProblem(error));
+        },
+      },
+    );
+  };
+
+  return (
+    <PhasePanel
+      items={scope.items}
+      modules={modules}
+      choices={choices}
+      phase={phase}
+      readOnly={readOnly}
+      onToggle={onToggle}
+      onToggleGroup={onToggleGroup}
+      phaseTotal={totals.releases.find((r) => r.release === phase) ?? null}
+    >
+      {moves.length > 0 ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border bg-muted/30 px-4 py-3">
+          <p className="text-sm" aria-live="polite">
+            {`${count(moves.length, "change")} not saved yet.`}
+          </p>
+          <div className="flex gap-2">
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={pending}
+              onClick={() => {
+                setChoices(initialChoices(scope.items));
+              }}
+            >
+              Undo
+            </Button>
+            <Button size="sm" className={ACCENT} disabled={pending} onClick={save}>
+              {pending ? (
+                <Loader2 aria-hidden="true" className="size-4 animate-spin" />
+              ) : (
+                <Check aria-hidden="true" className="size-4" />
+              )}
+              Save the phase plan
+            </Button>
+          </div>
+        </div>
+      ) : null}
+    </PhasePanel>
   );
 }
 
@@ -1058,78 +1610,6 @@ function ReleaseSection({ group, disabledReason, busy, pending, onBuild }: Relea
   );
 }
 
-function BuildButton({ group, disabledReason, busy, pending, onBuild }: ReleaseSectionProps) {
-  const label =
-    group.release === 1 ? "Build MVP (release 1)" : `Build release ${String(group.release)}`;
-  return (
-    <Popover
-      label={label}
-      // Narrower than the screen by the section's own padding, so it stays inside on a phone.
-      className="w-96 max-w-[calc(100vw-3rem)]"
-      // Kept at the right edge when the header wraps, so the right-aligned popover stays on screen.
-      rootClassName="ml-auto"
-      trigger={(props) => (
-        <Button
-          {...props}
-          size="sm"
-          disabled={disabledReason !== null || busy}
-          title={disabledReason ?? label}
-          className={ACCENT}
-        >
-          {pending ? (
-            <Loader2 aria-hidden="true" className="size-4 animate-spin" />
-          ) : (
-            <Rocket aria-hidden="true" className="size-4" />
-          )}
-          {label}
-        </Button>
-      )}
-    >
-      {(close) => (
-        <Reveal>
-          <form
-            className="space-y-3 p-4 text-sm"
-            onSubmit={(event) => {
-              event.preventDefault();
-              close();
-              onBuild(group.release);
-            }}
-          >
-            <p className="font-medium">
-              {group.release === 1 ? "Build the MVP?" : `Build release ${String(group.release)}?`}
-            </p>
-            <p className="text-muted-foreground">
-              A run plans and builds the {count(group.features, "feature")} of{" "}
-              {releaseLabel(group.release)}, roughly {count(group.tasks, "task")} and{" "}
-              {formatUsdNumber(group.costUsd)}. It spends this project&apos;s AI budget; plans pause
-              for your approval when the project is supervised.
-            </p>
-            <div className="flex justify-end gap-2">
-              <Button type="button" variant="ghost" size="sm" onClick={close}>
-                Cancel
-              </Button>
-              <Button type="submit" size="sm" className={ACCENT}>
-                <Rocket aria-hidden="true" className="size-4" /> Start build
-              </Button>
-            </div>
-          </form>
-        </Reveal>
-      )}
-    </Popover>
-  );
-}
-
-/** Scrolls a just-opened panel fully on screen (a build button low on a phone opens below it). */
-function Reveal({ children }: { children: ReactNode }) {
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const element = ref.current;
-    // jsdom has no scrollIntoView; every browser does.
-    if (element && "scrollIntoView" in element) element.scrollIntoView({ block: "nearest" });
-  }, []);
-  return <div ref={ref}>{children}</div>;
-}
-
 function ApprovedRow({ item }: { item: ScopeItem }) {
   const [open, setOpen] = useState(false);
   const id = useId();
@@ -1160,59 +1640,6 @@ function ApprovedRow({ item }: { item: ScopeItem }) {
 
 // ---------------------------------------------------------------- shared feature parts
 
-/**
- * Tier colours that read in the light, dark and system themes alike: `light-dark()` follows the
- * page's `color-scheme`, which index.css sets for all three. Colour is never alone: every badge
- * has its label and icon.
- */
-const TIER_STYLE: Partial<Record<string, { icon: LucideIcon; className: string; hint: string }>> = {
-  prd: {
-    icon: FileText,
-    className: "[color:light-dark(#075985,#7dd3fc)] [background-color:light-dark(#e0f2fe,#0f3354)]",
-    hint: "Stated by the project's documents",
-  },
-  standard: {
-    icon: Layers,
-    className: "[color:light-dark(#115e59,#5eead4)] [background-color:light-dark(#ccfbf1,#0f3a3d)]",
-    hint: "What a production application of this kind normally has",
-  },
-  extra: {
-    icon: Sparkles,
-    className: "[color:light-dark(#5b21b6,#c4b5fd)] [background-color:light-dark(#ede9fe,#2a2457)]",
-    hint: "Optional: AI assistance, integrations and the like",
-  },
-};
-
-function TierBadge({ tier }: { tier: string }) {
-  const style = TIER_STYLE[tier];
-  const Icon = style?.icon ?? Layers;
-  return (
-    <span
-      title={style?.hint}
-      className={cn(
-        "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap",
-        style?.className ?? "bg-muted text-muted-foreground",
-      )}
-    >
-      <Icon aria-hidden="true" className="size-3" />
-      {TIER_LABEL[tier] ?? tier}
-    </span>
-  );
-}
-
-function SizeBadge({ size }: { size: string }) {
-  const hint = SIZE_HINT[size];
-  return (
-    <span
-      title={hint ? `Size ${size}: ${hint}` : `Size ${size}`}
-      className="inline-flex h-5 min-w-5 items-center justify-center rounded border border-border px-1 font-mono text-xs text-muted-foreground"
-    >
-      <span className="sr-only">Size </span>
-      {size}
-    </span>
-  );
-}
-
 function DetailsToggle({
   open,
   controls,
@@ -1239,95 +1666,5 @@ function DetailsToggle({
         className={cn("size-3.5 transition-transform", open && "rotate-180")}
       />
     </button>
-  );
-}
-
-function FeatureDetails({
-  id,
-  item,
-  indent = false,
-}: {
-  id: string;
-  item: ScopeItem;
-  /** Line up with the title, past the row's checkbox. */
-  indent?: boolean;
-}) {
-  const size = effort(item.size);
-  const hint = SIZE_HINT[item.size];
-  return (
-    <dl
-      id={id}
-      className={cn(
-        "mt-3 grid gap-3 rounded-lg border border-border bg-background p-3 text-sm sm:grid-cols-2",
-        indent && "lg:ml-7",
-      )}
-    >
-      {item.story ? (
-        <Detail label="User story" wide>
-          {item.story}
-        </Detail>
-      ) : null}
-      {item.description ? (
-        <Detail label="What it does" wide>
-          <span className="whitespace-pre-wrap">{item.description}</span>
-        </Detail>
-      ) : null}
-      {item.acceptance.length > 0 ? (
-        <Detail label="Acceptance criteria" wide>
-          <ul className="list-disc space-y-0.5 pl-5">
-            {item.acceptance.map((criterion, index) => (
-              <li key={`${String(index)}-${criterion}`}>{criterion}</li>
-            ))}
-          </ul>
-        </Detail>
-      ) : null}
-      {item.roles.length > 0 ? (
-        <Detail label="Roles">
-          <span className="flex flex-wrap gap-1.5">
-            {item.roles.map((role, index) => (
-              <span
-                key={`${String(index)}-${role}`}
-                className="rounded-full bg-muted px-2 py-0.5 text-xs font-medium"
-              >
-                {role}
-              </span>
-            ))}
-          </span>
-        </Detail>
-      ) : null}
-      <Detail label="Size">
-        {`${item.size}${hint ? `, ${hint}` : ""}: about ${count(size.tasks, "task")} and ${formatUsdNumber(size.costUsd)}`}
-      </Detail>
-      {item.rationale ? (
-        <Detail label={item.tier === "prd" ? "What the PRD says" : "Why it is proposed"} wide>
-          {item.rationale}
-        </Detail>
-      ) : null}
-      <Detail label="Sources" wide>
-        <span className="inline-flex items-center gap-1.5">
-          <Quote aria-hidden="true" className="size-3.5 text-muted-foreground" />
-          {item.sources > 0
-            ? `Cites ${count(item.sources, "PRD passage")}`
-            : "Cites no PRD passage"}
-        </span>
-      </Detail>
-    </dl>
-  );
-}
-
-function Detail({
-  label,
-  wide = false,
-  children,
-}: {
-  label: string;
-  wide?: boolean;
-  children: ReactNode;
-}) {
-  return (
-    <div className={cn("space-y-0.5", wide && "sm:col-span-2")}>
-      <dt className="text-xs font-medium text-muted-foreground">{label}</dt>
-      <dd>{children}</dd>
-    </div>
   );
 }

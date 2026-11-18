@@ -3,25 +3,33 @@
 1. **Exclusions**, always applied: secret-bearing files, dependency and build outputs, logs,
    and everything under ``.ai-factory/`` except the CLI-compatible context files (14 §10).
 2. **Secret scan** of the files that remain, with the platform's credential rules (the same ones
-   that redact documents on ingest, SC-38). A finding names the path and the rule, never the
-   value.
+   that redact documents on ingest, SC-38). A finding names the path, the lines and the rules,
+   never the value.
+3. **Verdict** (SC-44 point 3): an issued credential (a private key, a provider's key or token)
+   blocks the export with no override. Any other finding (a password assigned in code, a user and
+   password in a URL, a token-shaped string) blocks it until a maintainer overrides it with a
+   justification: such rules also match development defaults, examples and test data. An
+   override names the file by the SHA-256 of its content, so it holds for that content only.
 
-gitleaks, the hashes of the organization's own credentials and per-finding overrides arrive with
-the full pipeline in P9; until then any finding blocks the export.
+gitleaks and the hashes of the organization's own credentials arrive with the full pipeline in P9.
 """
 
 from __future__ import annotations
 
 import fnmatch
+import hashlib
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import PurePosixPath
 
-from aifp.security.injection_scan import redact
+from aifp.security.injection_scan import ISSUED_RULES, credential_lines
 
 # A text file larger than this is not scanned and therefore not exported.
 MAX_SCANNED_BYTES = 2 * 1024 * 1024
 MAX_REPORTED = 200
+# The lines of one finding a summary lists; the count says how many there are.
+MAX_LINES = 50
 
 _SECRET_NAMES = (
     "*.pem", "*.key", "*.p12", "*.pfx", "*.jks", "*.kdbx", "id_rsa*", "id_ed25519*",
@@ -52,6 +60,30 @@ class Options:
 class Finding:
     path: str
     rules: tuple[str, ...]
+    # ``(line, rule)`` of every match, so a person can check each one; never the value.
+    lines: tuple[tuple[int, str], ...] = ()
+    # The SHA-256 of the file's content: what an override names.
+    sha256: str = ""
+
+    @property
+    def hard(self) -> bool:
+        """An issued credential (a private key, a provider's key or token): never exported."""
+        return any(rule in ISSUED_RULES for rule in self.rules)
+
+    @property
+    def test(self) -> bool:
+        """In a test suite, where credentials are usually fixtures."""
+        return is_test(self.path)
+
+
+@dataclass(frozen=True, slots=True)
+class Override:
+    """A maintainer's override of the findings of a blocked export (09 SC-44 point 3)."""
+
+    justification: str
+    at: datetime
+    # path -> the SHA-256 of the content the maintainer reviewed
+    files: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -60,11 +92,27 @@ class Plan:
 
     included: list[str] = field(default_factory=list)
     excluded: dict[str, str] = field(default_factory=dict)  # path -> reason
+    # What blocks the export: every finding no override covers.
     findings: list[Finding] = field(default_factory=list)
+    # Findings a maintainer overrode: their files are exported.
+    overridden: list[Finding] = field(default_factory=list)
 
     @property
     def blocked(self) -> bool:
         return bool(self.findings)
+
+    @property
+    def hard_block(self) -> bool:
+        """Whether an issued credential blocks the export: no override can lift that."""
+        return any(f.hard for f in self.findings)
+
+
+def is_test(path: str) -> bool:
+    parts = PurePosixPath(path).parts
+    lower = parts[-1].lower() if parts else ""
+    return any(d in _TEST_DIRS for d in parts[:-1]) or any(
+        fnmatch.fnmatchcase(lower, pattern) for pattern in _TEST_NAMES
+    )
 
 
 def exclusion(path: str, options: Options) -> str | None:
@@ -87,10 +135,7 @@ def exclusion(path: str, options: Options) -> str | None:
         return "build_output"
     if lower.endswith(".log"):
         return "log"
-    if not options.include_tests and (
-        any(d in _TEST_DIRS for d in dirs)
-        or any(fnmatch.fnmatchcase(lower, pattern) for pattern in _TEST_NAMES)
-    ):
+    if not options.include_tests and is_test(path):
         return "tests_not_requested"
     return None
 
@@ -102,8 +147,9 @@ def _has_auth_entry(text: str) -> bool:
     )
 
 
-def scan(path: str, content: bytes) -> tuple[str | None, tuple[str, ...]]:
-    """``(exclusion reason, rules that fired)`` for a file that passed the path rules."""
+def _scan(path: str, content: bytes) -> tuple[str | None, tuple[tuple[int, str], ...]]:
+    """``(exclusion reason, (line, rule) of every credential)`` for a file that passed the path
+    rules."""
     if b"\0" in content[:8192]:
         return None, ()  # binary: nothing to scan with text rules
     if len(content) > MAX_SCANNED_BYTES:
@@ -111,15 +157,31 @@ def scan(path: str, content: bytes) -> tuple[str | None, tuple[str, ...]]:
     text = content.decode("utf-8", "replace")
     if PurePosixPath(path).name.lower() in _AUTH_CONFIGS and _has_auth_entry(text):
         return "secret_file", ()
-    _, _, rules = redact(text)
-    return None, tuple(rules)
+    return None, tuple(credential_lines(text))
 
 
-def plan(paths: Iterable[str], contents: Mapping[str, bytes], options: Options) -> Plan:
+def _rules(lines: Iterable[tuple[int, str]]) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(rule for _, rule in lines))
+
+
+def scan(path: str, content: bytes) -> tuple[str | None, tuple[str, ...]]:
+    """``(exclusion reason, rules that fired)`` for a file that passed the path rules."""
+    reason, lines = _scan(path, content)
+    return reason, _rules(lines)
+
+
+def plan(
+    paths: Iterable[str],
+    contents: Mapping[str, bytes],
+    options: Options,
+    overrides: Mapping[str, str] | None = None,
+) -> Plan:
     """Decide for every path of a commit whether it is exported.
 
     ``contents`` holds the bytes of the paths that pass the path rules; a path without content
-    (an unreadable blob) is left out.
+    (an unreadable blob) is left out. ``overrides`` maps a path to the SHA-256 of the content a
+    maintainer overrode: a file whose findings are all overridable is exported when its content
+    still has that hash.
     """
     result = Plan()
     for path in sorted(paths):
@@ -127,9 +189,16 @@ def plan(paths: Iterable[str], contents: Mapping[str, bytes], options: Options) 
         if reason is None and path not in contents:
             reason = "unreadable"
         if reason is None:
-            reason, rules = scan(path, contents[path])
-            if rules:
-                result.findings.append(Finding(path, rules))
+            content = contents[path]
+            reason, lines = _scan(path, content)
+            if lines:
+                digest = hashlib.sha256(content).hexdigest()
+                finding = Finding(path, _rules(lines), lines, digest)
+                if not finding.hard and (overrides or {}).get(path) == digest:
+                    result.overridden.append(finding)
+                    result.included.append(path)
+                else:
+                    result.findings.append(finding)
                 continue
         if reason is not None:
             result.excluded[path] = reason
@@ -138,8 +207,24 @@ def plan(paths: Iterable[str], contents: Mapping[str, bytes], options: Options) 
     return result
 
 
-def security_report(plan_: Plan, *, commit: str, version_no: int) -> str:
-    """``SECURITY_REPORT.md``: what was scanned and what was left out (SC-44 point 4)."""
+def describe(finding: Finding) -> dict[str, object]:
+    """A finding as an export summary keeps it: paths, lines and rules, never a value."""
+    return {
+        "path": finding.path,
+        "rules": list(finding.rules),
+        "lines": [list(entry) for entry in finding.lines[:MAX_LINES]],
+        "count": len(finding.lines),
+        "sha256": finding.sha256,
+        "hard": finding.hard,
+        "test": finding.test,
+    }
+
+
+def security_report(
+    plan_: Plan, *, commit: str, version_no: int, override: Override | None = None
+) -> str:
+    """``SECURITY_REPORT.md``: what was scanned and what was left out or overridden (SC-44
+    point 4)."""
     by_reason: dict[str, int] = {}
     for reason in plan_.excluded.values():
         by_reason[reason] = by_reason.get(reason, 0) + 1
@@ -153,11 +238,31 @@ def security_report(plan_: Plan, *, commit: str, version_no: int) -> str:
         f"- Files scanned and exported: {len(plan_.included)}",
         "- Scanner: AI Factory credential rules (private keys, cloud and provider keys, tokens, "
         "credentials in URLs, credential assignments)",
-        "- Findings: 0 (an export with findings is not produced)",
-        "",
-        "## Files left out",
+        "- Findings that block an export: 0 (an export with one is not produced)",
+        f"- Findings a maintainer reviewed and overrode: {len(plan_.overridden)}",
         "",
     ]
+    if plan_.overridden:
+        reason = " ".join((override.justification if override else "").split())
+        when = override.at.strftime("%Y-%m-%d %H:%M UTC") if override else "before this export"
+        lines += [
+            "## Overridden findings",
+            "",
+            f"A maintainer reviewed these on {when} and overrode them (09 SC-44), saying:",
+            "",
+            f"> {reason or '(no justification recorded)'}",
+            "",
+            "Each override holds for the file's content (its SHA-256) at this checkpoint only. "
+            "Issued credentials (private keys, provider keys and tokens) can never be overridden.",
+            "",
+        ]
+        for finding in plan_.overridden:
+            where = ", ".join(f"line {line} ({rule})" for line, rule in finding.lines[:MAX_LINES])
+            more = len(finding.lines) - MAX_LINES
+            tail = f", and {more} more" if more > 0 else ""
+            lines.append(f"- `{finding.path}` (sha256 `{finding.sha256[:12]}`): {where}{tail}")
+        lines.append("")
+    lines += ["## Files left out", ""]
     if not by_reason:
         lines.append("None.")
     for reason in sorted(by_reason):

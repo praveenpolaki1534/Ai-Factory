@@ -312,6 +312,99 @@ export function groupByRelease(
   });
 }
 
+// ---------------------------------------------------------------- complex features: now or later
+
+/**
+ * The features that take the most work: a workflow across several screens or an integration
+ * (size L), or an optional extra (AI assistance, integrations). The phase panel asks about these.
+ */
+export function isComplex(item: Pick<ScopeItem, "size" | "tier">): boolean {
+  return item.size === "L" || item.tier === "extra";
+}
+
+/** Why a feature counts as complex, in a few words. */
+export function complexityNote(item: Pick<ScopeItem, "size" | "tier">): string {
+  if (item.size === "L" && item.tier === "extra") return "Large optional extra";
+  if (item.size === "L") return "Large: several screens or an integration";
+  return "Optional extra: AI, an integration or the like";
+}
+
+/** "the MVP, release 1", "release 3". */
+export function phaseName(phase: number): string {
+  return phase === 1 ? "the MVP, release 1" : `release ${String(phase)}`;
+}
+
+export function inPhase(choice: Choice, phase: number): boolean {
+  return choice.selected && choice.release === phase;
+}
+
+/**
+ * Tick a feature to build it in this phase. Untick it to leave it for later: back where the
+ * stored scope has it, or to the next release when the stored scope has it in this phase.
+ */
+export function phasePatch(item: ScopeItem, phase: number, include: boolean): Partial<Choice> {
+  if (include) return { selected: true, release: phase };
+  if (!item.selected) return { selected: false, release: item.release_no };
+  if (item.release_no !== phase) return { selected: true, release: item.release_no };
+  return { selected: true, release: Math.min(phase + 1, MAX_RELEASE) };
+}
+
+export interface PhaseGroup {
+  /** `now`, `release-<n>` or `optional`. */
+  key: string;
+  label: string;
+  items: ScopeItem[];
+}
+
+/**
+ * The complex features of the releases not built yet, grouped by where the stored scope puts
+ * them, so a row stays in its group while the person ticks it: this phase, each later release,
+ * then the ones nobody selected. Releases before the phase are built and left out.
+ */
+export function phaseGroups(items: readonly ScopeItem[], phase: number): PhaseGroup[] {
+  const complex = items.filter(isComplex).sort((a, b) => a.position - b.position);
+  const now = complex.filter((item) => item.selected && item.release_no === phase);
+  const later = new Map<number, ScopeItem[]>();
+  for (const item of complex) {
+    if (!item.selected || item.release_no <= phase) continue;
+    later.set(item.release_no, [...(later.get(item.release_no) ?? []), item]);
+  }
+  const optional = complex.filter((item) => !item.selected);
+  const groups: PhaseGroup[] = [];
+  if (now.length > 0) {
+    groups.push({ key: "now", label: `Planned for this phase (${phaseName(phase)})`, items: now });
+  }
+  for (const [release, entries] of [...later.entries()].sort((a, b) => a[0] - b[0])) {
+    groups.push({
+      key: `release-${String(release)}`,
+      label: `Planned for release ${String(release)}`,
+      items: entries,
+    });
+  }
+  if (optional.length > 0) {
+    groups.push({ key: "optional", label: "Optional, not selected", items: optional });
+  }
+  return groups;
+}
+
+/**
+ * After approval: the features whose release the person changed on the page, as the body of
+ * `POST /scope/{id}/releases`. A feature left unselected is not sent.
+ */
+export function releaseMoves(
+  items: readonly ScopeItem[],
+  choices: Choices,
+): { id: string; release_no: number }[] {
+  const moves: { id: string; release_no: number }[] = [];
+  for (const item of items) {
+    const choice = choiceOf(choices, item);
+    if (!choice.selected) continue;
+    if (item.selected && choice.release === item.release_no) continue;
+    moves.push({ id: item.id, release_no: choice.release });
+  }
+  return moves;
+}
+
 // ---------------------------------------------------------------- filters
 
 export type Tier = ScopeItem["tier"];

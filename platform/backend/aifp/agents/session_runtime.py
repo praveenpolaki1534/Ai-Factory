@@ -60,7 +60,7 @@ from aifp.agents.session import (
     served_model,
     session_tool_name,
 )
-from aifp.agents.session_gateway import record_usage
+from aifp.agents.session_gateway import record_usage, routed_tier
 from aifp.agents.store import ExecutionStore
 from aifp.context.builder import build_context
 from aifp.core.logging import get_logger
@@ -91,6 +91,8 @@ class _Attempt:
     result: AttemptResult
     guard: LoopGuard
     max_tool_turns: int
+    tier: str | None = None  # routed like an API attempt; the session runs the tier's model
+    effort: str | None = None
     ended: asyncio.Event = field(default_factory=asyncio.Event)
     usage: dict[str, Usage] = field(default_factory=dict)  # by message id: the latest wins
     tool_messages: set[str] = field(default_factory=set)
@@ -170,10 +172,20 @@ class SessionAgentRuntime(AgentRuntime):
             },
         )
         await store.message("user", {"text": prompt})
+        tier, effort = await routed_tier(
+            self.sessions,
+            ctx.organization_id,
+            task_type=ctx.task_type,
+            complexity_score=ctx.complexity_score,
+            attempt_no=ctx.attempt_no,
+            failure="quality" if ctx.attempt_no > 1 else None,  # as the API runtime routes
+        )
         attempt = _Attempt(
             result=AttemptResult(Outcome.FAILED, manifest=built.manifest),
             guard=LoopGuard(clock=self.clock, task_left_s=ctx.task_time_left_s),
             max_tool_turns=ctx.definition.max_tool_turns,
+            tier=tier,
+            effort=effort,
         )
         lock = asyncio.Lock()  # the session may send a turn's tool calls at once
 
@@ -213,7 +225,8 @@ class SessionAgentRuntime(AgentRuntime):
             ),
             prompt=prompt,
             tools=specs,
-            effort=ctx.definition.effort,
+            effort=effort,
+            tier=tier,
         )
         try:
             async with self.backend.open(spec, call_tool) as live:
@@ -339,11 +352,11 @@ class SessionAgentRuntime(AgentRuntime):
         """The attempt's tokens as one ledger row at no cost; the route on the execution."""
         model = attempt.model
         attempt.result.cost_usd = Decimal(0)
-        attempt.result.effort = ctx.definition.effort
+        attempt.result.effort = attempt.effort
         attempt.result.route = {
             "model": model,
-            "tier": None,
-            "effort": ctx.definition.effort,
+            "tier": attempt.tier,
+            "effort": attempt.effort,
             "reason_codes": [PROVIDER],
             "fallback_chain": [],
         }
@@ -356,7 +369,7 @@ class SessionAgentRuntime(AgentRuntime):
             usage=attempt.total(),
             status="success" if attempt.result.outcome is not Outcome.INFRA else "fatal_error",
             latency_ms=round((time.perf_counter() - attempt.started) * 1000),
-            preferred_tier=ctx.definition.tier,
+            preferred_tier=attempt.tier,
             project_id=ctx.project_id,
             run_id=ctx.run_id,
             task_id=ctx.task_id,

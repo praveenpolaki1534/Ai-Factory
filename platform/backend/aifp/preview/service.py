@@ -10,7 +10,9 @@
   dev servers (the backend, then the frontend) and waits for each health path to answer ``200``.
   The session becomes ``ready`` when every service answered, ``error`` otherwise, with the end
   of the failing service's output.
-- ``preview_restart``: stops and starts the session's services again in the same sandbox.
+- ``preview_restart``: stops and starts the session's services again in the same sandbox, or in
+  a new one with a new database when the runner no longer knows it (the runner restarted).
+  A start or restart that fails unexpectedly ends the session in ``error``: the job runs once.
 - ``preview_stop``: stops the services, closes the sandbox and removes the worktree.
 
 Each started service is a ``sandbox_execs`` row with origin ``preview``; its output goes to the
@@ -30,6 +32,7 @@ import asyncio
 import contextlib
 import hashlib
 import json
+import re
 import secrets
 import socket
 import time
@@ -45,8 +48,8 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from aifp import adapters
-from aifp.adapters.base import TechnologyAdapter
-from aifp.adapters.config_env import example_env
+from aifp.adapters.base import TechnologyAdapter, uses_database_service
+from aifp.adapters.config_env import example_env, sign_in
 from aifp.core.db import tenant_transaction
 from aifp.core.errors import ProblemCode, conflict
 from aifp.core.ids import uuid7
@@ -57,6 +60,7 @@ from aifp.jobs.worker import Handler, JobContext, PermanentJobError
 from aifp.preview import progress as run_progress
 from aifp.projects.service import ProjectAccess, require
 from aifp.sandbox.client import ExecResult, SandboxUnavailableError, ServiceHandle
+from aifp.sandbox.runner import UnknownSandboxError
 from aifp.sandbox.service import SandboxRef, SandboxService
 from aifp.workspace.service import WorkspaceError, WorkspaceService
 
@@ -73,6 +77,8 @@ INSTALL_TIMEOUT_S = 1200
 MIGRATION_TIMEOUT_S = 600
 SQLITE_FILE = ".aifp-preview.sqlite3"  # in the preview worktree; never committed (.aifp-*)
 TAIL_CHARS = 4000
+# A start or restart that failed on something unforeseen; the worker's log has the details.
+UNEXPECTED = "The preview stopped on an unexpected error"
 _BASE32 = "abcdefghijklmnopqrstuvwxyz234567"
 _COLUMNS = (
     "id, public_id, sandbox_id, commit_sha, source_ref, services, routes, status, stop_reason, "
@@ -333,6 +339,19 @@ def _free_port() -> int:
         return int(sock.getsockname()[1])
 
 
+# The loopback host as a host, not as part of another address or name.
+_LOOPBACK = re.compile(r"(?<![\w.])127\.0\.0\.1(?![\w.])")
+
+
+def bind_to(argv: list[str], host: str) -> list[str]:
+    """A server's command listening on ``host`` instead of the loopback address, wherever the
+    stack names it: an argument of its own (``--host 127.0.0.1``), with its port (Laravel's
+    ``php -S 127.0.0.1:8000``) or inside a URL (ASP.NET Core's ``--urls http://127.0.0.1:5000``).
+    In a container a server must listen on every interface, or the preview gateway, in another
+    container, cannot reach it."""
+    return [_LOOPBACK.sub(host, arg) for arg in argv]
+
+
 @dataclass(slots=True)
 class _Running:
     """A started service this process holds: its handle, its exec record and its output."""
@@ -428,6 +447,18 @@ class PreviewManager:
         except SandboxUnavailableError as exc:
             log.warning("preview.sandbox_unavailable", preview_id=str(preview_id), error=str(exc))
             failure = "The sandbox is not available"
+        except Exception:
+            # The job runs once (twice would start the servers twice): the preview must end in
+            # an error a person can act on, not stay starting for ever. The services it did not
+            # reach are recorded, so a restart starts them. The job still fails.
+            reached = {str(s["name"]) for s in services}
+            services += [
+                {"name": name, "root": root, "port": 0, "status": "error", "error": UNEXPECTED}
+                for name, _, root in stacks
+                if name not in reached
+            ]
+            await self._finish(org, project, preview_id, services, ref, UNEXPECTED)
+            raise
         await self._finish(org, project, preview_id, services, ref, failure)
 
     async def restart(self, org: UUID, preview_id: UUID, service: str | None) -> None:
@@ -450,34 +481,52 @@ class PreviewManager:
             found["frontend"] = (front.adapter, front.root)
         services: list[dict[str, Any]] = []
         failure: str | None = None
-        for state in preview.services:
-            name = str(state.get("name"))
-            if (service is not None and name != service) or name not in found:
-                services.append(state)
-            else:
-                await self._stop_service(preview_id, ref, state)
-                adapter, root = found[name]
-                env, problem = (
-                    await self._database(preview_id, ref, adapter, root)
-                    if name == "backend"
-                    else ({}, None)
-                )
-                if name == "frontend":
-                    # The newest state of each service: restarted ones first, then the rest.
-                    restarted = {str(s.get("name")) for s in services}
-                    current = [
-                        *services,
-                        *(s for s in preview.services if s.get("name") not in restarted),
-                    ]
-                    env = self._api_env(preview.public_id, current)
-                state = (
-                    {"name": name, "root": root, "port": 0, "status": "error", "error": problem}
-                    if problem is not None
-                    else await self._start_service(preview_id, ref, name, adapter, root, env)
-                )
-                services.append(state)
-            if services[-1].get("status") != "ready":
-                failure = f"The {name} did not start"
+        restarting: str | None = None
+        try:
+            for state in preview.services:
+                name = str(state.get("name"))
+                if (service is not None and name != service) or name not in found:
+                    services.append(state)
+                else:
+                    restarting = name
+                    await self._stop_service(preview_id, ref, state)
+                    adapter, root = found[name]
+                    env, problem = (
+                        await self._database(preview_id, ref, adapter, root)
+                        if name == "backend"
+                        else ({}, None)
+                    )
+                    if name == "frontend":
+                        # The newest state of each service: restarted ones first, then the rest.
+                        restarted = {str(s.get("name")) for s in services}
+                        current = [
+                            *services,
+                            *(s for s in preview.services if s.get("name") not in restarted),
+                        ]
+                        env = self._api_env(preview.public_id, current)
+                    state = (
+                        {"name": name, "root": root, "port": 0, "status": "error", "error": problem}
+                        if problem is not None
+                        else await self._start_service(preview_id, ref, name, adapter, root, env)
+                    )
+                    services.append(state)
+                    restarting = None
+                if services[-1].get("status") != "ready":
+                    failure = f"The {name} did not start"
+        except Exception:
+            # As in a start: an error, not starting for ever. The service being restarted is in
+            # error; the ones not reached yet still run as they were, so a stop still ends them.
+            kept = [
+                *services,
+                *(
+                    {**s, "status": "error", "error": UNEXPECTED}
+                    if s.get("name") == restarting
+                    else s
+                    for s in preview.services[len(services) :]
+                ),
+            ]
+            await self._finish(org, project, preview_id, kept, ref, UNEXPECTED)
+            raise
         await self._finish(org, project, preview_id, services, ref, failure)
 
     async def stop(self, org: UUID, preview_id: UUID) -> None:
@@ -563,18 +612,28 @@ class PreviewManager:
         (08 §D2): its environment, and the end of the migration's output when it failed.
 
         Where the sandbox has a database service (the container runner), the preview gets its
-        own empty PostgreSQL database. Elsewhere a project with migrations gets a SQLite file in
-        the preview worktree, when its migration tool can use one. A project without migrations
-        on a backend without a database service gets nothing. The same database is kept across
-        restarts of the preview by this worker; it goes with the sandbox and the worktree."""
+        own empty PostgreSQL database, unless the stack cannot use one (.NET: EF Core names its
+        provider in code). Elsewhere, and for such a stack, a project with migrations gets a
+        SQLite file in the preview worktree, when its migration tool can use one. A project
+        without migrations on a backend without a database service gets nothing. The same
+        database is kept across restarts of the preview by this worker; it goes with the
+        sandbox and the worktree, so it needs no cleanup of its own."""
         env = self._databases.get(preview_id)
         if env is None:
-            server = await self.sandboxes.client.database(ref.workdir)
+            # The database joins the network of the stack's own sandbox (its image), where the
+            # backend runs: a Laravel app reaches it as host "db" from the PHP image's sandbox.
+            server = (
+                await self.sandboxes.client.database(ref.workdir, image=adapter.image)
+                if uses_database_service(adapter)
+                else None
+            )
             env = adapter.database_env(server) if server is not None else {}
         directory = ref.workdir if root == "." else ref.workdir / root
         plan = await asyncio.to_thread(adapter.migration, directory)
         if plan is not None and not env and plan.sqlite:
-            env = {plan.env_key: f"sqlite:///./{SQLITE_FILE}"}
+            # In the form the stack names a file: SQLAlchemy's URL, or .NET's connection string
+            # (by its absolute path in the sandbox).
+            env = {plan.env_key: plan.sqlite_url.format(name=SQLITE_FILE)}
         self._databases[preview_id] = env
         if plan is None or not env:
             return env, None
@@ -606,7 +665,7 @@ class PreviewManager:
         # In a container the gateway reaches the service from another container on the
         # sandbox's network, so it listens on every interface there; on the host it stays local.
         bind = "0.0.0.0" if client.isolated else "127.0.0.1"  # noqa: S104 - inside the sandbox
-        argv = [bind if arg == "127.0.0.1" else arg for arg in adapter.dev_cmd(port)]
+        argv = bind_to(adapter.dev_cmd(port), bind)
         env = {
             **(extra_env or {}),
             **{
@@ -617,6 +676,10 @@ class PreviewManager:
         exec_id = await self.sandboxes.record_start(
             ref, argv, origin="preview", timeout_s=int(MAX_LIFETIME.total_seconds()), cwd=root
         )
+        # The app's example settings, e.g. the admin it seeds, so a person can log in.
+        config = await asyncio.to_thread(
+            example_env, ref.workdir if root in {"", "."} else ref.workdir / root
+        )
         handle = await client.start_service(
             ref.workdir,
             name,
@@ -625,10 +688,7 @@ class PreviewManager:
             env=env or None,
             cwd=root,
             image=adapter.image,
-            # The app's example settings, e.g. the admin it seeds, so a person can log in.
-            config_env=await asyncio.to_thread(
-                example_env, ref.workdir if root in {"", "."} else ref.workdir / root
-            ),
+            config_env=config,
         )
         running = _Running(handle, exec_id)
         process = handle.process
@@ -649,6 +709,11 @@ class PreviewManager:
             "status": "starting",
             "error": None,
         }
+        account = sign_in(config)
+        if account is not None:
+            # Shown on the Live Preview page: the account the app seeds from its own example
+            # settings (placeholder values of the repository, not a person's credentials).
+            state["sign_in"] = {"email": account[0], "password": account[1]}
         deadline = time.monotonic() + self.probe_timeout_s
         last = "the service did not answer"
         while time.monotonic() < deadline:
@@ -679,8 +744,15 @@ class PreviewManager:
         if handle is None:
             return ""  # a local process of another worker process: nothing this one can stop
         output = ""
-        with contextlib.suppress(SandboxUnavailableError):
-            output = await self.sandboxes.client.stop_service(handle)
+        try:
+            with contextlib.suppress(SandboxUnavailableError):
+                output = await self.sandboxes.client.stop_service(handle)
+        except UnknownSandboxError:
+            # The runner no longer knows the sandbox: it was restarted, or reaped the container.
+            # The service went with it, and so did the preview's database: the next start asks
+            # for a new one (the runner client creates the sandbox again on its first use).
+            log.info("preview.sandbox_lost", preview_id=str(preview_id), service=name)
+            self._databases.pop(preview_id, None)
         if running is not None:
             if running.drain is not None:
                 running.drain.cancel()

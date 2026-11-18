@@ -142,6 +142,8 @@ async def test_a_session_builds_the_task_through_the_tool_gateway(world: World) 
     assert "fs.read is mcp__aifp__fs__read" in spec.system
     assert "Task: items" in spec.prompt
     assert "task.report" in {t.name for t in spec.tools}
+    # Routed like an API attempt: backend work is t2, so the session runs the balanced model.
+    assert (spec.tier, spec.effort) == ("t2_balanced", "medium")
     assert not w.provider.requests  # no API call was made
     # The lease and the report check held: the model was told, and the session was stopped.
     assert [error for _, error in script.results] == [False, True, True, False]
@@ -173,6 +175,28 @@ async def test_a_session_builds_the_task_through_the_tool_gateway(world: World) 
     assert tuple(usage) == (PROVIDER, 0, "settled", "subscription")
     events = {r[0] for r in await owner_sql(owner, "SELECT type FROM run_events")}
     assert {"agent.step", "agent.tool_call", "task.status_changed"} <= events
+
+
+async def test_retries_escalate_as_the_api_router_does(world: World) -> None:  # noqa: F811
+    """The session escalates like an API attempt (06 §6.6): the second attempt thinks harder on
+    the same tier, the third runs one tier up, on the strongest model."""
+    w = world
+    await plan(
+        w,
+        task("second", owned_paths=["app/second/**"]),
+        task("third", owned_paths=["app/third/**"]),
+    )
+    routes: list[tuple[str | None, str | None]] = []
+    for key, attempt in (("second", 2), ("third", 3)):
+        await owner_sql(
+            w.owner_url,
+            "UPDATE execution_tasks SET attempt_count = :a WHERE task_key = :k",
+            {"a": attempt, "k": key},
+        )
+        script = on_session(w, ScriptedSessions(["Done.", "Done.", "Done."]))
+        await w.execute(key)
+        routes += [(s.tier, s.effort) for s in script.specs]
+    assert routes == [("t2_balanced", "high"), ("t3_reasoning", "medium")]
 
 
 async def test_a_session_that_never_reports_is_nudged_twice(world: World) -> None:  # noqa: F811

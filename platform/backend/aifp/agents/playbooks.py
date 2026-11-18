@@ -161,10 +161,17 @@ class PlaybookLoader:
         if role not in roles:
             msg = f"role {role!r} is not in the playbook manifest"
             raise PlaybookError(msg)
+        # The production standards come right after the role card: always rendered, before any
+        # skill reference, so a role never loses them to the budget.
+        standards = "".join(
+            "\n" + self._platform(f"standards/{name}.md", role)
+            for name in roles[role].get("standards") or []
+        )
         head = (
             self._platform("common/platform-rules.md", role)
             + "\n"
             + self._platform(f"roles/{role}.md", role)
+            + standards
         )
         parts: list[tuple[dict[str, Any], str]] = []
         for source in roles[role].get("sources") or []:

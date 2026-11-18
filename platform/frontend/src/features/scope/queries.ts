@@ -18,6 +18,7 @@ export const SCOPE_OPS = {
   get: "GET /api/v1/projects/{project_id}/scope",
   propose: "POST /api/v1/projects/{project_id}/scope/propose",
   approve: "POST /api/v1/projects/{project_id}/scope/{scope_id}/approve",
+  releases: "POST /api/v1/projects/{project_id}/scope/{scope_id}/releases",
 } as const satisfies Record<string, Operation>;
 
 export const scopeKeys = {
@@ -86,6 +87,38 @@ export function useApproveScope(projectId: string) {
         void client.invalidateQueries({ queryKey: requirementKeys.all(projectId) });
       },
       // Someone may have proposed again meanwhile: show what the scope is now.
+      onError: () => client.invalidateQueries({ queryKey: scopeKeys.scope(projectId) }),
+    }),
+  };
+}
+
+/**
+ * After approval: move features between the releases no build has started, or add features that
+ * were left out (they become confirmed requirements). Built releases stay as they are.
+ */
+export function usePlanReleases(projectId: string) {
+  const client = useQueryClient();
+  const available = useEndpoint(SCOPE_OPS.releases);
+  return {
+    available,
+    mutation: useMutation({
+      mutationFn: ({
+        scopeId,
+        items,
+      }: {
+        scopeId: string;
+        items: { id: string; release_no: number }[];
+      }) =>
+        call(
+          api.POST("/api/v1/projects/{project_id}/scope/{scope_id}/releases", {
+            params: { path: { project_id: projectId, scope_id: scopeId } },
+            body: { items },
+          }),
+        ),
+      onSuccess: (scope) => {
+        client.setQueryData(scopeKeys.scope(projectId), scope);
+        void client.invalidateQueries({ queryKey: requirementKeys.all(projectId) });
+      },
       onError: () => client.invalidateQueries({ queryKey: scopeKeys.scope(projectId) }),
     }),
   };

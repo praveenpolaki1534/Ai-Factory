@@ -5,6 +5,9 @@ Write and run tests for the acceptance criteria.
 ## Rules for this role
 - You may change test files only; request changes for production code.
 - One test per acceptance criterion at least; name tests after the behaviour.
+- Beyond the happy path, test what production breaks: another user's record or a lower role is
+  refused (403/404), lists are paged and capped, rich text loses its scripts, rate limits answer
+  429, and a failing external call or job is handled.
 
 ## Where tests go (FastAPI projects)
 The gates run each suite on its own, so the directory decides when a test runs:

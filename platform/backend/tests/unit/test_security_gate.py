@@ -6,11 +6,72 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from aifp.adapters import kits
 from aifp.adapters.fastapi import FastAPIAdapter
 from aifp.adapters.react_vite import ReactViteAdapter
-from aifp.gates.security import parse_npm_audit, parse_pip_audit, scan_files
+from aifp.gates.security import parse_npm_audit, parse_pip_audit, scan_code, scan_files
 
 FAKE_KEY = "sk-ant-" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4"
+
+
+def test_html_set_from_data_without_a_sanitizer_blocks() -> None:
+    unsafe = {
+        "frontend/src/features/quiz/QuizRunner.tsx": (
+            b"export function Question({ q }: Props) {\n"
+            b"  return <div dangerouslySetInnerHTML={{ __html: q.text }} />;\n}\n"
+        ),
+        "frontend/src/legacy/notes.js": b"const box = el();\nbox.innerHTML = note.body;\n",
+        "web/Lesson.vue": b'<template><div v-html="lesson.content"></div></template>\n',
+    }
+    blockers, _ = scan_code(unsafe)
+    assert {(b["file"], b["line"]) for b in blockers} == {
+        ("frontend/src/features/quiz/QuizRunner.tsx", 2),
+        ("frontend/src/legacy/notes.js", 2),
+        ("web/Lesson.vue", 1),
+    }
+    assert all(b["rules"] == ["html_without_sanitizer"] for b in blockers)
+
+    safe = {
+        # The kit's component: the one place HTML is set, through DOMPurify.
+        "src/components/SafeHtml.tsx": (
+            b"import DOMPurify from 'dompurify';\n"
+            b"export const SafeHtml = ({ html }) => <div dangerouslySetInnerHTML={{ __html: "
+            b"DOMPurify.sanitize(html) }} />;\n"
+        ),
+        "src/clear.ts": b"panel.innerHTML = '';\n",  # clearing an element
+        "eslint.config.js": b"selector: \"JSXAttribute[name.name='dangerouslySetInnerHTML']\",\n",
+        "src/Quiz.test.tsx": b"render(<div dangerouslySetInnerHTML={{ __html: x }} />);\n",
+        "docs/notes.md": b"Never use dangerouslySetInnerHTML={{...}} directly.\n",
+    }
+    assert scan_code(safe) == ([], [])
+
+
+def test_delivery_and_scalability_patterns_are_warnings() -> None:
+    _, warnings = scan_code(
+        {
+            "Dockerfile": (
+                b"FROM python:3.12-slim\n"
+                b'CMD ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0"]\n'
+            ),
+            "app/modules/documents/router.py": (
+                b"from fastapi import BackgroundTasks\n"
+                b"def upload(tasks: BackgroundTasks): tasks.add_task(extract)\n"
+            ),
+        }
+    )
+    assert sorted((w["file"], w["rules"][0]) for w in warnings) == [
+        ("Dockerfile", "migrations_at_start"),
+        ("Dockerfile", "single_process_server"),
+        ("app/modules/documents/router.py", "background_tasks"),
+    ]
+    assert all(w["severity"] == "warning" for w in warnings)
+
+
+def test_the_starter_kit_passes_its_own_code_checks() -> None:
+    kit = kits.load(kits.FASTAPI_REACT)
+    assert kit is not None
+    files = kits.render(kit, kits.variables("Academy LMS", "Courses", ["instructor"]))
+    assert scan_code(files) == ([], [])
 
 
 def test_the_secret_scan_names_paths_and_rules_never_values() -> None:

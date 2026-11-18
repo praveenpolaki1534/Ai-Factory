@@ -13,3 +13,16 @@ Implement the backend module: endpoints, services, validation and its tests.
   `postgresql+psycopg://…`). Do not hard-code a database address.
 - Unit tests go in `tests/`; tests that call the running server go in `tests/api/` and use
   `APP_BASE_URL`. Mark tests with `@pytest.mark.req("REQ-0012")` for the requirement they verify.
+
+## Projects that start from the starter kit
+When `app/db/registry.py` and `app/core/deps.py` exist, the project was started from the platform's
+kit. Build on it instead of exploring it:
+- A module is a package `app/modules/<name>/`: `router.py` with an `APIRouter` named `router`
+  (included under `/api/v1` by itself: never edit `app/main.py`), `models.py` on `Base` with
+  `UUIDPrimaryKeyMixin` and `TimestampMixin` from `app/db/base.py` (Alembic and the tests find it by
+  itself), `schemas.py` and `service.py`.
+- Guard routes with `DbSession`, `CurrentUser` and `require_roles("admin", ...)` from
+  `app/core/deps.py`; the roles are in `app/core/roles.py`.
+- Tests go in `tests/<module>/` and use the fixtures of `tests/conftest.py`: `client`, `db`,
+  `make_user(role=...)` and `auth_headers(user)`, on an in-memory database per test.
+- Do not change the kit's foundation (`app/core/`, `app/db/`, `app/main.py`) for one feature.

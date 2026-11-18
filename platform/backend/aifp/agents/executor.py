@@ -60,6 +60,7 @@ from uuid import UUID
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from aifp.adapters import kits
 from aifp.agents.definitions import (
     AgentDef,
     definition_id,
@@ -67,10 +68,18 @@ from aifp.agents.definitions import (
     seed_agent_definitions,
 )
 from aifp.agents.playbooks import PlaybookLoader
-from aifp.agents.runtime import AgentRuntime, AttemptContext, AttemptResult, Outcome
+from aifp.agents.runtime import (
+    AgentRuntime,
+    AttemptContext,
+    AttemptResult,
+    Outcome,
+    changed_files,
+)
 from aifp.agents.session import ORG_SETTING, SessionBackend
 from aifp.agents.session_runtime import SessionAgentRuntime
 from aifp.agents.store import ExecutionStore
+from aifp.brand import look as brand_look
+from aifp.brand import service as brand_service
 from aifp.context import memory, writers
 from aifp.context.memory import MemoryKind
 from aifp.core.db import tenant_transaction
@@ -102,6 +111,8 @@ from aifp.workspace.service import (
 log = get_logger(__name__)
 LEASE_RENEW_S = 20.0
 FAILED_REPORT = {"partial", "blocked", "failed"}
+# Judges whose findings become a review gate result: blocking ones go to the files' owners.
+REVIEWER_ROLES = frozenset({"code_review", "security"})
 NOT_RETRYABLE = frozenset({"provider_refusal", tasktime.TASK_TIMEOUT})
 FREE_WORKER_LOSSES = 2  # 08 §A14: an attempt's first worker losses continue without counting
 MAX_CONTEXT_CHECKPOINTS = 2  # 07 §5.7: continuations after a full history, per attempt
@@ -416,7 +427,10 @@ class TaskExecutor:
 
         renew = asyncio.create_task(self._renew_leases(org, task_id))
         try:
-            result = await self.runtime.run_attempt(ctx, store, stop)
+            if ctx.task_type == "scaffold" and isinstance(ctx.spec.get("kit"), dict):
+                result = await self._kit_attempt(ctx, store)  # V14: no model runs
+            else:
+                result = await self.runtime.run_attempt(ctx, store, stop)
         finally:
             renew.cancel()
         if not await self._still_current(org, task_id, execution_id):
@@ -447,6 +461,63 @@ class TaskExecutor:
         await self._finish_execution(org, execution_id, result, attempt_commit)
         await self.workspace.remove_worktree(org, project_id, worktree.path)
         return result.outcome
+
+    async def _kit_attempt(self, ctx: AttemptContext, store: ExecutionStore) -> AttemptResult:
+        """A ``starter-kit`` task (plan rule V14): the platform's starter kit, filled in with the
+        project's name and roles, is the attempt's change. No model runs and no tokens are
+        spent; the task's gates check the kit like any other change, and it merges the same
+        way."""
+        spec: dict[str, Any] = ctx.spec["kit"]
+        kit = kits.load(str(spec.get("key") or ""))
+        if kit is None:
+            return AttemptResult(
+                Outcome.FAILED,
+                error_class="tool_error",
+                error_message=f"the platform has no starter kit {spec.get('key')!r}",
+            )
+        given: dict[str, Any] = spec.get("values") or {}
+        # The brand as it is now (Look and feel page): name, tagline, theme and logo, every
+        # default filled in. The kit wears it without a model call.
+        async with (
+            self.sessions() as session,
+            tenant_transaction(session, user_id=None, org_id=ctx.organization_id),
+        ):
+            look = await brand_service.look(
+                session,
+                ctx.project_id,
+                name=str(given.get("app_name") or ""),
+                tagline=str(given.get("tagline") or ""),
+            )
+        values = kits.variables(
+            look.app_name,
+            look.tagline or "",
+            given.get("roles") or (),
+            logo_path=look.logo_path,
+            default_mode=look.theme.default_mode,
+            highlights=look.highlights,
+        )
+        files = brand_look.apply(kits.render(kit, values), look)
+        written = await asyncio.to_thread(kits.write, ctx.worktree.path, files)
+        changed = await changed_files(self.workspace, ctx.worktree)
+        theme = f"the {look.theme.name} theme" + (
+            "" if look.theme_chosen or look.customized else " (suggested)"
+        )
+        logo = {"upload": "the uploaded logo", "ai": "the chosen AI logo"}.get(
+            look.logo_kind, "a monogram logo"
+        )
+        summary = (
+            f"Started the application from the {kit.name} (version {kit.version}): "
+            f"{len(written)} files with authentication, users and the roles "
+            f"{', '.join(values.roles)}, the database and migrations, the layout shell and the "
+            f"design system in {theme} with {logo}, tests and the deployment files. No model "
+            "was used."
+        )
+        await store.message("assistant", [{"type": "text", "text": summary}])
+        log.info("executor.starter_kit", task=ctx.task_key, kit=kit.key, files=len(written))
+        return AttemptResult(
+            Outcome.REPORTED,
+            report={"status": "completed", "summary": summary, "changed_files": changed},
+        )
 
     async def _mark_lost(
         self, session: AsyncSession, task: ExecutionTask, attempt_no: int
@@ -844,7 +915,7 @@ class TaskExecutor:
                 result.error_message = f"report {status}: {blockers}"[:1000]
                 await self._failed(org, ctx, result)
                 return None
-            elif role == "code_review":
+            elif role in REVIEWER_ROLES:
                 return await self._review(org, ctx, result, worktree)
             else:
                 return await self._complete(org, ctx, result, worktree)
@@ -874,9 +945,10 @@ class TaskExecutor:
     async def _review(
         self, org: UUID, ctx: AttemptContext, result: AttemptResult, worktree: Worktree
     ) -> str | None:
-        """A reviewer's report becomes the ``code_review`` gate result (04 §11.5). Blocking
-        findings go to the files' owners as a change request; the review task waits for their
-        fixes and then reviews again."""
+        """A reviewer's report becomes the ``code_review`` gate result (04 §11.5): the code
+        reviewer's, and the security reviewer's, whose findings have the same shape (04 §11.6).
+        Blocking findings go to the files' owners as a change request; the review task waits for
+        their fixes and then reviews again."""
         payload = (result.report or {}).get("role_payload") or {}
         try:
             findings = review.parse(payload)

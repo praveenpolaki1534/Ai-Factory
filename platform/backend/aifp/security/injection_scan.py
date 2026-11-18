@@ -245,8 +245,9 @@ _ASSIGNMENT = re.compile(
     r"(\"[^\"\n]{6,}\"|'[^'\n]{6,}'|[^\s\"'#,;<>{}()\[\]]{8,})"
 )
 _PLACEHOLDER = re.compile(
-    r"(?i)^[\"']?(?:x{3,}|\*{3,}|<[^>]*>|\$\{[^}]*\}|\{\{[^}]*\}\}|change[-_]?me|your[-_a-z0-9]*"
-    r"|example[-_a-z0-9]*|placeholder|redacted|none|null|true|false|todo|secret|password)[\"']?$"
+    r"(?i)^[\"']?(?:x{3,}|\*{3,}|<[^>]*>|\$\{[^}]*\}|\{\{[^}]*\}\}|(?:change|replace)[-_]?me[-_a-z0-9]*"
+    r"|your[-_a-z0-9]*|example[-_a-z0-9]*|placeholder|redacted|none|null|true|false|todo|secret"
+    r"|password)[\"']?$"
 )
 
 
@@ -255,13 +256,14 @@ _DOTTED_NAME = re.compile(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+$")
 
 def _is_expression(match: re.Match[str]) -> bool:
     """Whether an unquoted assignment value is code, not a literal: a call or a subscript
-    (``password_hash=hash_password(…)``, ``api_key = os.environ[…]``) or an attribute
+    (``password_hash=hash_password(…)``, ``api_key = os.environ[…]``), a generic call
+    (``PasswordInput = forwardRef<…>(…)`` in TypeScript) or an attribute
     (``secret=settings.jwt_secret``). Such a line names a credential; it does not contain one."""
     value = match.group(2)
     if value[:1] in {'"', "'"}:
         return False
     following = match.string[match.end() : match.end() + 1]
-    return following in {"(", "["} or _DOTTED_NAME.match(value) is not None
+    return following in {"(", "[", "<"} or _DOTTED_NAME.match(value) is not None
 
 
 def credential_lines(text: str) -> list[tuple[int, str]]:
@@ -283,8 +285,8 @@ REDACTION_MARK = "«redacted:"
 # code (:func:`redact_issued`): the other rules (``credential_assignment``, ``url_credentials``,
 # ``jwt``, ``bearer_token``) also match ordinary code and test fixtures, such as
 # ``api_key = os.environ["API_KEY"]`` or a development database URL, and hiding those would
-# leave the agent unable to read or edit the file.
-_ISSUED_RULES = frozenset(
+# leave the agent unable to read or edit the file. An export never contains one (09 SC-44).
+ISSUED_RULES = frozenset(
     {
         "private_key",
         "aws_access_key",
@@ -300,11 +302,11 @@ _ISSUED_RULES = frozenset(
 
 def redact_issued(text: str) -> tuple[str, int, list[str]]:
     """``text`` without issued credentials (provider keys, tokens, private keys), how many were
-    replaced, and the rules that fired. Narrower than :func:`redact`: see ``_ISSUED_RULES``."""
+    replaced, and the rules that fired. Narrower than :func:`redact`: see ``ISSUED_RULES``."""
     count = 0
     rules: list[str] = []
     for rule, pattern in _SECRET_RULES:
-        if rule not in _ISSUED_RULES:
+        if rule not in ISSUED_RULES:
             continue
         text, found = pattern.subn(f"{REDACTION_MARK}{rule}»", text)
         if found:

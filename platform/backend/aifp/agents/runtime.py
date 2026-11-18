@@ -50,6 +50,7 @@ from aifp.agents.guards import LoopGuard
 from aifp.agents.history import Fit, HistoryManager, clear
 from aifp.agents.playbooks import PlaybookLoader
 from aifp.agents.store import ExecutionStore
+from aifp.brand import service as brand_service
 from aifp.context import memory, writers
 from aifp.context.builder import ContextItem, ContextOverflow, build_context, memory_item
 from aifp.context.memory import MemoryKind
@@ -74,6 +75,7 @@ from aifp.llm.types import (
     RoleTokenLimitReached,
     StopReason,
 )
+from aifp.requirements import features
 from aifp.sandbox.service import SandboxService
 from aifp.tools.exec_tools import ExecAccess
 from aifp.tools.gateway import LeaseHolder, ToolCall, ToolContext, ToolGateway, ToolResult
@@ -127,6 +129,9 @@ class Outcome(StrEnum):
 
 
 log = get_logger(__name__)
+
+# The roles that build screens get the project's design brief (aifp.brand.service).
+DESIGN_ROLES = frozenset({"frontend_dev", "uiux", "integrator"})
 
 
 @dataclass
@@ -315,6 +320,16 @@ class AgentRuntime:
             issues = await memory.current_of_kinds(
                 session, ctx.project_id, (MemoryKind.KNOWN_ISSUE,)
             )
+            # What the task builds, in full: the keys alone left out the acceptance criteria.
+            built = await features.for_task(session, ctx.project_id, ctx.requirement_keys)
+            # The look a person chose on the Look and feel page, for the roles that build
+            # screens. Without a chosen brand, the project's own styling stays the reference.
+            look = None
+            if (
+                ctx.definition.role in DESIGN_ROLES
+                and (await brand_service.get(session, ctx.project_id)).stored
+            ):
+                look = await brand_service.look(session, ctx.project_id)
         items += [memory_item(entry) for entry in entries]
         if note is not None:
             items.append(memory_item(note, priority=0.6))
@@ -332,6 +347,26 @@ class AgentRuntime:
                 )
             )
         items.append(ContextItem.of("L5", f"task:{ctx.task_key}", task_text(ctx), required=True))
+        if built:
+            items.append(
+                ContextItem.of(
+                    "L5",
+                    "task:features",
+                    features.task_brief(built),
+                    source_ref="project_requirements",
+                    required=True,
+                )
+            )
+        if look is not None:
+            items.append(
+                ContextItem.of(
+                    "L5",
+                    "project:design",
+                    brand_service.design_brief(look),
+                    source_ref="project_brands",
+                    required=True,
+                )
+            )
         items += await self._code_items(ctx)
         items += [memory_item(s, priority=0.7) for s in summaries]  # what is already built (§12)
         items += [memory_item(i, priority=0.8) for i in issues if writers.is_open(i.content)]

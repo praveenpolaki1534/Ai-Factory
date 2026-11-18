@@ -54,6 +54,7 @@ from aifp.orchestrator import (
     followups,
     guards,
     questions,
+    readiness,
     recovery,
     replan,
 )
@@ -179,6 +180,8 @@ async def _finish(
             organization_id=run.organization_id,
             dedupe_key=f"change-report:{run.id}",
         )
+    # 04 §10.8: a delivered version is scored, and fixed up to the readiness target.
+    await readiness.after_run(session, run)
 
 
 async def _analyze(session: AsyncSession, run: ExecutionRun, now: datetime) -> TickResult:

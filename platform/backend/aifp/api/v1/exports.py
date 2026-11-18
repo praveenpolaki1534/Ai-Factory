@@ -3,6 +3,10 @@
 - ``POST /exports`` (``project:export``): queue a ``source_zip`` of a checkpoint
   (``version_id``; the project's current checkpoint when null) → ``202``. An identical export
   that is still queued or running is returned instead of a second one (``200``).
+  With ``override`` (``project:override_export_finding``, audited) a maintainer overrides the
+  findings of an export the secret scan blocked, with a justification: the new export is of the
+  same checkpoint and options, and holds the reviewed files while their content is unchanged.
+  ``409`` when an issued credential blocked it (no override), or it was not blocked.
 - ``GET /exports``, ``GET /exports/{id}`` (``project:view``): status, size, SHA-256 and the
   secret-scan summary with paths and rule names, never values.
 - ``GET /exports/{id}/download``: ``302`` to a signed URL, or the bytes from a local store, as an
@@ -43,10 +47,25 @@ class ExportOptions(RequestModel):
     include_tests: bool = True
 
 
+class ExportOverrideIn(RequestModel):
+    export_id: UUID = Field(description="The export the secret scan blocked")
+    justification: str = Field(
+        min_length=10,
+        max_length=500,
+        description="Why the findings are not credentials (examples, development defaults, "
+        "test data); recorded in the audit log and the export's SECURITY_REPORT.md",
+    )
+
+
 class ExportIn(RequestModel):
     kind: ExportKind = "source_zip"
     version_id: UUID | None = None
     options: ExportOptions = Field(default_factory=ExportOptions)
+    override: ExportOverrideIn | None = Field(
+        default=None,
+        description="A maintainer's override of a blocked export's findings (09 SC-44): the "
+        "export is then of that export's checkpoint and options",
+    )
 
 
 class ExportOut(BaseModel):
@@ -123,6 +142,11 @@ async def create_export(
             version_id=body.version_id,
             options=rules.Options(**body.options.model_dump()),
             meta=meta,
+            override=(
+                service.OverrideRequest(body.override.export_id, body.override.justification)
+                if body.override is not None
+                else None
+            ),
         )
     if not created:
         response.status_code = status.HTTP_200_OK

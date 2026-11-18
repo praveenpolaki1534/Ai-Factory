@@ -6,6 +6,12 @@ not offered. The worker reads the commit's tree from the workspace, applies ``ru
 either stores a ZIP (with ``SECURITY_REPORT.md``) or fails the job with the paths that hold
 secrets. Nothing outside the commit is read: no environment secrets, credentials or ledger rows
 (05 §4.8).
+
+A maintainer may override the findings of a blocked export with a justification (09 SC-44
+point 3, ``project:override_export_finding``, audited): a new export of the same checkpoint and
+options, whose ``options.override`` names each file by the SHA-256 of the content reviewed. An
+export blocked by an issued credential (a private key, a provider's key or token) has no
+override.
 """
 
 from __future__ import annotations
@@ -15,10 +21,10 @@ import hashlib
 import json
 import tempfile
 import zipfile
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 from uuid import UUID
 
 import structlog
@@ -45,6 +51,8 @@ EXPORT_JOB = "export_build"
 DOWNLOAD_TTL = timedelta(hours=24)
 MAX_TOTAL_BYTES = 512 * 1024 * 1024
 SUPPORTED_KINDS = frozenset({"source_zip"})
+# The boolean options of an export; ``options.override`` holds a maintainer's override.
+OPTION_KEYS = frozenset(f.name for f in fields(rules.Options))
 _COLUMNS = (
     "e.id, e.kind, e.status, e.version_id, v.version_no, v.commit_sha, e.options, e.object_key, "
     "e.size_bytes, e.sha256, e.secret_scan, e.error, e.download_expires_at, e.requested_by, "
@@ -71,6 +79,14 @@ class ExportRow:
     requested_by: UUID | None
     created_at: datetime
     completed_at: datetime | None
+
+
+@dataclass(frozen=True, slots=True)
+class OverrideRequest:
+    """A maintainer's override of the findings of a blocked export."""
+
+    export_id: UUID
+    justification: str
 
 
 def _row(row: Any) -> ExportRow:
@@ -153,13 +169,39 @@ async def create_export(
     version_id: UUID | None,
     options: rules.Options,
     meta: RequestMeta,
+    override: OverrideRequest | None = None,
 ) -> tuple[ExportRow, bool]:
     """Queue an export; returns the job and whether it is new (an identical one in progress is
-    returned instead of a second one)."""
+    returned instead of a second one).
+
+    With ``override`` a maintainer overrides the findings of a blocked export: the new export is
+    of that export's checkpoint and options, and its files are exported when their content still
+    has the hash the maintainer reviewed."""
     require(access, ProjectPermission.EXPORT)
     if kind not in SUPPORTED_KINDS:
         raise field_error("kind", "Only source_zip exports are available yet", "unsupported")
     project = access.project
+    settings: dict[str, Any] = asdict(options)
+    overridden: dict[str, str] = {}
+    if override is not None:
+        require(access, ProjectPermission.OVERRIDE_EXPORT_FINDING)
+        blocked = await _load(session, project.id, override.export_id)
+        if blocked is None:
+            raise field_error("override.export_id", "Unknown export", "unknown_export")
+        overridden = _overridable(blocked)
+        if version_id is not None and version_id != blocked.version_id:
+            raise field_error(
+                "version_id",
+                "An override applies to the checkpoint whose findings were reviewed",
+                "version_mismatch",
+            )
+        version_id = blocked.version_id
+        settings = {k: bool(v) for k, v in blocked.options.items() if k in OPTION_KEYS}
+        settings["override"] = {
+            "export_id": str(blocked.id),
+            "justification": override.justification,
+            "files": overridden,
+        }
     if version_id is None:
         version_id = await session.scalar(
             text("SELECT current_version_id FROM projects WHERE id = :p"), {"p": project.id}
@@ -176,7 +218,7 @@ async def create_export(
         )
         if known is None:
             raise field_error("version_id", "Unknown checkpoint", "unknown_version")
-    wanted = json.dumps(asdict(options), sort_keys=True)
+    wanted = json.dumps(settings, sort_keys=True)
     active = await session.scalar(
         text(
             "SELECT id FROM export_jobs WHERE project_id = :p AND version_id = :v AND kind = :k "
@@ -226,9 +268,60 @@ async def create_export(
         target_id=export_id,
         details={"kind": kind, "version_id": str(version_id)},
     )
+    if override is not None:
+        await audit.record(
+            session,
+            action="export.override_findings",
+            meta=meta,
+            actor_id=user_id,
+            organization_id=project.organization_id,
+            project_id=project.id,
+            target_type="export_job",
+            target_id=export_id,
+            details={
+                "blocked_export_id": str(override.export_id),
+                "justification": override.justification,
+                "files": sorted(overridden)[: rules.MAX_REPORTED],
+                "count": len(overridden),
+            },
+        )
     created = await _load(session, project.id, export_id)
     assert created is not None
     return created, True
+
+
+def _overridable(blocked: ExportRow) -> dict[str, str]:
+    """The files of a blocked export a maintainer may override, by the SHA-256 of the content
+    the findings were in. Refused when the export was not blocked by the secret scan, when an
+    issued credential blocks it, or when its summary cannot name every finding."""
+    error = blocked.error or {}
+    if blocked.status != "failed" or error.get("code") != ProblemCode.EXPORT_BLOCKED_SECRETS.value:
+        raise conflict(
+            "Only an export the secret scan blocked can be overridden",
+            ProblemCode.INVALID_STATE_TRANSITION,
+        )
+    scan = blocked.secret_scan or {}
+    findings = [f for f in scan.get("findings") or [] if isinstance(f, dict)]
+    if scan.get("hard_block") or any(f.get("hard") for f in findings):
+        raise conflict(
+            "The export holds credentials that are never exported (a private key, or a "
+            "provider's key or token): remove them from the code, then export again",
+            ProblemCode.EXPORT_BLOCKED_SECRETS,
+        )
+    files = {
+        str(f["path"]): str(f["sha256"]) for f in findings if f.get("path") and f.get("sha256")
+    }
+    if (
+        not files
+        or len(files) != len(findings)
+        or int(scan.get("findings_count") or 0) > len(files)
+    ):
+        raise conflict(
+            "The findings of this export cannot be overridden: it was scanned before overrides "
+            "existed, or found too many. Export again, then review the new export's findings",
+            ProblemCode.INVALID_STATE_TRANSITION,
+        )
+    return files
 
 
 async def record_download(
@@ -302,15 +395,29 @@ def _summary(plan: rules.Plan) -> dict[str, Any]:
         "files_exported": len(plan.included),
         "findings_count": len(plan.findings),
         "blocked": plan.blocked,
-        "hard_block": False,
-        # Paths and rule names only; never the matched values.
-        "findings": [
-            {"path": f.path, "rules": list(f.rules)} for f in plan.findings[: rules.MAX_REPORTED]
-        ],
+        # An issued credential: no override (09 SC-44 point 3).
+        "hard_block": plan.hard_block,
+        # Paths, lines, rule names and content hashes only; never the matched values.
+        "findings": [rules.describe(f) for f in plan.findings[: rules.MAX_REPORTED]],
+        "overridden_count": len(plan.overridden),
+        "overridden": [rules.describe(f) for f in plan.overridden[: rules.MAX_REPORTED]],
         "excluded_count": len(excluded),
         "excluded_paths": excluded[: rules.MAX_REPORTED],
         "checks": {"readme": "readme.md" in names, "env_example": ".env.example" in names},
     }
+
+
+def _override_of(export: ExportRow) -> rules.Override | None:
+    """The maintainer's override an export carries (``options.override``), if any."""
+    raw = export.options.get("override")
+    if not isinstance(raw, dict):
+        return None
+    files = raw.get("files")
+    return rules.Override(
+        justification=str(raw.get("justification") or ""),
+        at=export.created_at,
+        files={str(k): str(v) for k, v in files.items()} if isinstance(files, dict) else {},
+    )
 
 
 async def _finish(
@@ -375,7 +482,8 @@ async def export_build(job: Job, ctx: JobContext) -> None:
                 text("UPDATE export_jobs SET status = 'running' WHERE id = :id"), {"id": export_id}
             )
             await _changed(session, org_id, project_id, export_id, export.kind, "queued", "running")
-    options = rules.Options(**{k: bool(v) for k, v in export.options.items()})
+    options = rules.Options(**{k: bool(v) for k, v in export.options.items() if k in OPTION_KEYS})
+    override = _override_of(export)
 
     try:
         tree = await workspace.tree(org_id, project_id, export.commit_sha)
@@ -395,23 +503,41 @@ async def export_build(job: Job, ctx: JobContext) -> None:
         return
     blobs = await workspace.read_blobs(org_id, project_id, [f.blob for f in candidates])
     contents = {f.path: blobs[f.blob] for f in candidates if f.blob in blobs}
-    plan = rules.plan([f.path for f in tree], contents, options)
+    plan = rules.plan(
+        [f.path for f in tree], contents, options, override.files if override else None
+    )
     summary = _summary(plan)
     if plan.blocked:
+        message = (
+            "The secret scan found credentials that are never exported: a private key, or a "
+            "provider's key or token"
+            if plan.hard_block
+            else "The secret scan found possible credentials: a maintainer can review them and "
+            "override, when they are examples, development defaults or test data"
+        )
         await _finish(
             ctx, org_id, project_id, export, status="failed", secret_scan=summary,
             error={
                 "code": ProblemCode.EXPORT_BLOCKED_SECRETS.value,
-                "message": "The secret scan found credentials in files that would be exported",
+                "message": message,
                 "paths": [f.path for f in plan.findings[: rules.MAX_REPORTED]],
             },
         )  # fmt: skip
-        log.info("export.blocked", export_id=str(export_id), findings=len(plan.findings))
+        log.info(
+            "export.blocked",
+            export_id=str(export_id),
+            findings=len(plan.findings),
+            hard=plan.hard_block,
+        )
         return
 
-    report = rules.security_report(plan, commit=export.commit_sha, version_no=export.version_no)
+    report = rules.security_report(
+        plan, commit=export.commit_sha, version_no=export.version_no, override=override
+    )
     files = [(path, contents[path]) for path in plan.included]
     files.append(("SECURITY_REPORT.md", report.encode("utf-8")))
+    if options.include_reports:
+        files += await _readiness_reports(ctx, org_id, project_id, export)
     key = project_key(org_id, project_id, "exports", f"{export_id}.zip")
     with tempfile.TemporaryDirectory(prefix="aifp-export-") as tmp:
         archive = Path(tmp) / "export.zip"
@@ -422,6 +548,63 @@ async def export_build(job: Job, ctx: JobContext) -> None:
         object_key=key, size_bytes=size, sha256=digest,
     )  # fmt: skip
     log.info("export.done", export_id=str(export_id), size_bytes=size, files=len(files))
+
+
+class ReadinessReports(Protocol):
+    """The worker's ``readiness_reports`` service (``aifp.scorecard.service.report_files``):
+    given to this layer so it does not import the scorecard's."""
+
+    async def __call__(
+        self,
+        workspace: WorkspaceService,
+        store: ObjectStore,
+        org_id: UUID,
+        project_id: UUID,
+        commit: str,
+        *,
+        version_no: int | None,
+        target: float,
+    ) -> list[tuple[str, bytes]]: ...
+
+
+# The readiness target a report names when the project sets none (aifp.orchestrator.readiness).
+DEFAULT_READINESS_TARGET = 8.5
+
+
+async def _readiness_reports(
+    ctx: JobContext, org_id: UUID, project_id: UUID, export: ExportRow
+) -> list[tuple[str, bytes]]:
+    """The readiness report and scorecard of the exported commit (04 §10.8). A report that cannot
+    be built leaves the ZIP without it, never fails the export."""
+    reports: ReadinessReports | None = ctx.services.get("readiness_reports")
+    if reports is None:
+        return []
+    async with (
+        ctx.app_sessions() as session,
+        tenant_transaction(session, user_id=None, org_id=org_id),
+    ):
+        settings = await session.scalar(
+            text("SELECT settings FROM projects WHERE id = :p"), {"p": project_id}
+        )
+    raw = ((settings or {}).get("readiness") or {}).get("target")
+    target = (
+        float(raw)
+        if isinstance(raw, int | float) and not isinstance(raw, bool) and 0 < raw <= 10
+        else DEFAULT_READINESS_TARGET
+    )
+    try:
+        return await reports(
+            ctx.services["workspace"],
+            ctx.services["object_store"],
+            org_id,
+            project_id,
+            export.commit_sha,
+            version_no=export.version_no,
+            target=target,
+        )
+    except (WorkspaceError, ValueError, OSError) as exc:
+        log.warning("export.readiness_report_failed", export_id=str(export.id), error=str(exc))
+        return []
 
 
 HANDLERS: dict[str, Handler] = {EXPORT_JOB: export_build}

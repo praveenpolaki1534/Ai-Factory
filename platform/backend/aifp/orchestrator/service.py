@@ -297,7 +297,11 @@ async def insert_plan(
             task_type=planned.task_type,
             inserted_cause="plan",
             title=planned.title,
-            spec={"goal": planned.spec, "seq": seq},
+            spec={
+                "goal": planned.spec,
+                "seq": seq,
+                **({"kit": planned.kit} if planned.kit else {}),
+            },
             requirement_keys=list(planned.requirements),
             owned_paths=list(planned.owned_paths),
             read_paths=list(planned.read_paths),

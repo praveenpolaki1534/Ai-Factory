@@ -142,6 +142,9 @@ export interface ExportOptions {
   includeContext: boolean;
   includeReports: boolean;
   includeTests: boolean;
+  /** A maintainer's override of a blocked export's findings (09 SC-44): the new export is of
+   * that export's checkpoint and options, with the reviewed files. */
+  override?: { exportId: string; justification: string };
 }
 
 export function useCreateExport(projectId: string) {
@@ -161,6 +164,14 @@ export function useCreateExport(projectId: string) {
               include_reports: options.includeReports,
               include_tests: options.includeTests,
             },
+            ...(options.override
+              ? {
+                  override: {
+                    export_id: options.override.exportId,
+                    justification: options.override.justification,
+                  },
+                }
+              : {}),
           },
         }),
       onSettled: () => client.invalidateQueries({ queryKey: versionKeys.exports(projectId) }),

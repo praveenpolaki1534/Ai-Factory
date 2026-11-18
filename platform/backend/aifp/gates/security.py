@@ -1,10 +1,15 @@
-"""The ``security`` gate, basic (08 §B2, 04 §11.6): committed secrets and vulnerable dependencies.
+"""The ``security`` gate, basic (08 §B2, 04 §11.6): committed secrets, unsafe code patterns and
+vulnerable dependencies.
 
 1. **Secret scan** of the commit's tracked files with the platform's credential rules (the ones
    that redact documents and block exports, 09 SC-38/SC-44). A hit, or a secret-bearing file such
    as ``.env`` or a private key in the repository, blocks. Findings name the path and the rule,
    never the value.
-2. **Dependency audit** with the stack's own tool (``pip-audit``, ``npm audit``), where the
+2. **Code checks** (:func:`scan_code`), the production standards' patterns a reader can be sure
+   of (platform/playbooks/standards): HTML set from data with no sanitizer in the file (stored
+   XSS) blocks; migrations in a container's start command, a single-process Python server and
+   FastAPI ``BackgroundTasks`` are warnings.
+3. **Dependency audit** with the stack's own tool (``pip-audit``, ``npm audit``), where the
    sandbox can reach the advisory database. ``critical`` and ``high`` block; lower severities and
    advisories without a severity are warnings. When the audit cannot run, the gate says so and is
    at most ``warn``: it never reports dependencies as checked when they were not.
@@ -15,8 +20,10 @@ gitleaks, SAST and the ``security`` role's own findings join in the full gate (P
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from pathlib import PurePosixPath
 from typing import Any
 
 from aifp.exports import rules
@@ -77,6 +84,111 @@ def scan_files(files: Mapping[str, bytes]) -> list[dict[str, Any]]:
                 }
             )
     return blockers[:MAX_BLOCKERS]
+
+
+# HTML set from data: React's prop, Vue's directive, and the DOM's own sinks (an empty string
+# literal only clears an element).
+_HTML_SINK = re.compile(
+    r"dangerouslySetInnerHTML\s*=\s*\{|\bv-html\s*=|\.(?:inner|outer)HTML\s*\+?=\s*(?!\s*(['\"`])\1)"
+    r"|\binsertAdjacentHTML\s*\(|\bdocument\.write(?:ln)?\s*\("
+)
+_SANITIZED = re.compile(r"DOMPurify|sanitize|SafeHtml", re.IGNORECASE)
+_MARKUP_FILES = frozenset({".js", ".jsx", ".ts", ".tsx", ".mjs", ".vue", ".svelte", ".html"})
+# A start command that also migrates: several replicas race each other at every start.
+_MIGRATE_AT_START = re.compile(
+    r"^\s*(?:CMD|ENTRYPOINT)\b.*(?:alembic\s+upgrade|manage\.py\s+migrate|prisma\s+migrate\s+deploy"
+    r"|artisan\s+migrate|database\s+update)",
+    re.IGNORECASE | re.MULTILINE,
+)
+_START = re.compile(r"^\s*(?:CMD|ENTRYPOINT)\b.*$", re.IGNORECASE | re.MULTILINE)
+_SEVERAL_PROCESSES = re.compile(r"gunicorn|--workers|WEB_CONCURRENCY", re.IGNORECASE)
+# Used, not mentioned: imported from FastAPI or Starlette, or a parameter typed with it.
+_BACKGROUND_TASKS = re.compile(
+    r"^\s*from\s+(?:fastapi|starlette)[\w.]*\s+import\b[^\n]*\bBackgroundTasks\b"
+    r"|:\s*BackgroundTasks\b",
+    re.MULTILINE,
+)
+
+
+def _line_of(text: str, position: int) -> int:
+    return text.count("\n", 0, position) + 1
+
+
+def scan_code(files: Mapping[str, bytes]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """``(blockers, warnings)``: the production standards' patterns a reader can be sure of."""
+    blockers: list[dict[str, Any]] = []
+    warnings: list[dict[str, Any]] = []
+    for path in sorted(files):
+        if rules.exclusion(path, _NOTHING) is not None or rules.is_test(path):
+            continue
+        name = PurePosixPath(path).name
+        suffix = PurePosixPath(path).suffix.lower()
+        is_dockerfile = name.lower().startswith("dockerfile")
+        if suffix not in _MARKUP_FILES and suffix != ".py" and not is_dockerfile:
+            continue
+        text = files[path].decode("utf-8", "replace")
+        if suffix in _MARKUP_FILES and not _SANITIZED.search(text):
+            sink = _HTML_SINK.search(text)
+            if sink is not None:
+                blockers.append(
+                    {
+                        "severity": "error",
+                        "source": "code_check",
+                        "file": path,
+                        "line": _line_of(text, sink.start()),
+                        "summary": f"{path} sets HTML from data without a sanitizer: a script "
+                        "stored in that data runs in every reader's browser (stored XSS). Show "
+                        "rich text with the SafeHtml component (DOMPurify), or as plain text",
+                        "rules": ["html_without_sanitizer"],
+                    }
+                )
+        if is_dockerfile:
+            if (found := _MIGRATE_AT_START.search(text)) is not None:
+                warnings.append(
+                    {
+                        "severity": "warning",
+                        "source": "code_check",
+                        "file": path,
+                        "line": _line_of(text, found.start()),
+                        "summary": "The container migrates the database at every start: replicas "
+                        "race each other. Run migrations as a release step (a one-off job)",
+                        "rules": ["migrations_at_start"],
+                    }
+                )
+            single = next(
+                (
+                    start
+                    for start in _START.finditer(text)
+                    if re.search(r"\buvicorn\b", start.group(0))
+                    and not _SEVERAL_PROCESSES.search(start.group(0))
+                ),
+                None,
+            )
+            if single is not None:
+                warnings.append(
+                    {
+                        "severity": "warning",
+                        "source": "code_check",
+                        "file": path,
+                        "line": _line_of(text, single.start()),
+                        "summary": "The API runs as one process: run several workers (gunicorn "
+                        "with uvicorn workers, or uvicorn --workers)",
+                        "rules": ["single_process_server"],
+                    }
+                )
+        if suffix == ".py" and (found := _BACKGROUND_TASKS.search(text)) is not None:
+            warnings.append(
+                {
+                    "severity": "warning",
+                    "source": "code_check",
+                    "file": path,
+                    "line": _line_of(text, found.start()),
+                    "summary": "FastAPI BackgroundTasks run in the web process and are lost on "
+                    "a restart: slow or external work (AI, email, files) belongs in a job queue",
+                    "rules": ["background_tasks"],
+                }
+            )
+    return blockers[:MAX_BLOCKERS], warnings[:MAX_BLOCKERS]
 
 
 def _vuln(

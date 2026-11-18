@@ -44,6 +44,14 @@ class PreviewSandboxOut(BaseModel):
     image: str | None
 
 
+class SignInOut(BaseModel):
+    """The account the app seeds from its own example settings (``.env.example``): placeholder
+    values of the repository, shown so a person can sign in to the preview."""
+
+    email: str
+    password: str
+
+
 class PreviewSessionOut(BaseModel):
     id: str
     service_name: str
@@ -51,6 +59,7 @@ class PreviewSessionOut(BaseModel):
     container_port: int
     url: str | None
     error: str | None  # why the service did not start, with the end of its output
+    sign_in: SignInOut | None = None
 
 
 class PreviewOut(BaseModel):
@@ -89,6 +98,12 @@ _NONE = PreviewOut(
 )
 
 
+def _sign_in(value: object) -> SignInOut | None:
+    if isinstance(value, dict) and isinstance(value.get("email"), str):
+        return SignInOut(email=value["email"], password=str(value.get("password") or ""))
+    return None
+
+
 async def _out(db: DbDep, row: service.PreviewRow | None) -> PreviewOut:
     if row is None:
         return _NONE
@@ -124,6 +139,7 @@ async def _out(db: DbDep, row: service.PreviewRow | None) -> PreviewOut:
                 container_port=int(s.get("port") or 0),
                 url=None,
                 error=str(s["error"]) if s.get("error") else None,
+                sign_in=_sign_in(s.get("sign_in")),
             )
             for s in row.services
         ],

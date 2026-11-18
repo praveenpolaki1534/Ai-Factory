@@ -10,12 +10,16 @@ import {
   groupByModule,
   groupByRelease,
   initialChoices,
+  isComplex,
   NO_FILTER,
   parseModules,
   parseReleases,
   parseRoles,
+  phaseGroups,
+  phasePatch,
   priorityOptions,
   releaseLabel,
+  releaseMoves,
   releaseOptions,
   scopeState,
   scopeTotals,
@@ -53,6 +57,60 @@ const MODULES = [
   { key: "billing", name: "Billing", purpose: "Invoices and refunds" },
   { key: "reports", name: "Reports", purpose: "" },
 ];
+
+describe("complex features: now or later", () => {
+  const MVP_WORKFLOW = item("a", { position: 1, size: "L", release_no: 1 });
+  const LATER_WORKFLOW = item("b", { position: 2, size: "L", release_no: 2 });
+  const AI_EXTRA = item("c", { position: 3, tier: "extra", selected: false, release_no: 4 });
+  const SMALL = item("d", { position: 4, size: "S", release_no: 2 });
+  const LAST = item("e", { position: 5, size: "L", release_no: 3 });
+
+  it("counts large features and optional extras as complex", () => {
+    expect([MVP_WORKFLOW, LATER_WORKFLOW, AI_EXTRA, SMALL].map(isComplex)).toEqual([
+      true,
+      true,
+      true,
+      false,
+    ]);
+  });
+
+  it("groups them by where the stored scope puts them, leaving built releases out", () => {
+    const items = [LAST, AI_EXTRA, SMALL, LATER_WORKFLOW, MVP_WORKFLOW];
+    expect(phaseGroups(items, 1).map((g) => [g.label, g.items.map((i) => i.id)])).toEqual([
+      ["Planned for this phase (the MVP, release 1)", ["a"]],
+      ["Planned for release 2", ["b"]],
+      ["Planned for release 3", ["e"]],
+      ["Optional, not selected", ["c"]],
+    ]);
+    // Release 1 is built: the next phase is release 2, and release 1's features are left out.
+    expect(phaseGroups(items, 2).map((g) => [g.key, g.items.map((i) => i.id)])).toEqual([
+      ["now", ["b"]],
+      ["release-3", ["e"]],
+      ["optional", ["c"]],
+    ]);
+    expect(phaseGroups([SMALL], 1)).toEqual([]);
+  });
+
+  it("ticks a feature into the phase and unticks it back where it was planned", () => {
+    expect(phasePatch(LATER_WORKFLOW, 1, true)).toEqual({ selected: true, release: 1 });
+    expect(phasePatch(LATER_WORKFLOW, 1, false)).toEqual({ selected: true, release: 2 });
+    expect(phasePatch(AI_EXTRA, 1, false)).toEqual({ selected: false, release: 4 });
+    // Planned for this phase: unticked, it waits for the next release.
+    expect(phasePatch(MVP_WORKFLOW, 1, false)).toEqual({ selected: true, release: 2 });
+  });
+
+  it("sends only the features whose release changed, never an unselected one", () => {
+    const items = [MVP_WORKFLOW, LATER_WORKFLOW, AI_EXTRA];
+    let choices = withChoice(initialChoices(items), LATER_WORKFLOW, { release: 1 });
+    choices = withChoice(choices, AI_EXTRA, { selected: true, release: 2 });
+    choices = withChoice(choices, MVP_WORKFLOW, { priority: "could" });
+    expect(releaseMoves(items, choices)).toEqual([
+      { id: "b", release_no: 1 },
+      { id: "c", release_no: 2 },
+    ]);
+    expect(releaseMoves(items, initialChoices(items))).toEqual([]);
+  });
+});
 
 describe("effort and totals", () => {
   it("uses the API's tasks and dollars per size, an unknown size counting as M", () => {

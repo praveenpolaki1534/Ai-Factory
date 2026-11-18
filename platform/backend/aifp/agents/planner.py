@@ -21,13 +21,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Sequence
 from dataclasses import replace
-from typing import Any
+from typing import Any, NamedTuple
 from uuid import UUID
 
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from aifp.adapters import kits
 from aifp.agents import modernize
 from aifp.agents.definitions import load_definitions
 from aifp.agents.playbooks import PlaybookLoader
@@ -61,12 +63,15 @@ from aifp.orchestrator.plan import (
     PLANNER_ROLES,
     TASK_ROLES,
     Checkpoint,
+    KitPlan,
     PlanRejectedError,
     ValidatedPlan,
     validate,
 )
 from aifp.orchestrator.service import PLAN_JOB
 from aifp.orchestrator.states import RunStatus
+from aifp.requirements import features
+from aifp.requirements import scope as product_scope
 
 log = get_logger(__name__)
 TASK_TYPE = "generate_task_graph"
@@ -139,15 +144,7 @@ PROVIDER_SCHEMA: dict[str, Any] = {
 RULES = """Return the task graph as JSON matching the schema.
 
 Scope of this platform phase: a Python FastAPI backend, with a React frontend when one is asked
-for. Put the backend in `app/` and its pytest tests in `tests/`. Start with a `scaffold` task (role
-`integrator`) that owns `app/main.py`, `app/__init__.py`, `pyproject.toml` and `requirements.txt`.
-Its description says that `app/main.py` serves `GET /health` with 200: the `backend_start` gate
-probes that route, and a scaffold without it fails the gate.
-
-Dependencies: no later task can edit `requirements.txt`, so the scaffold task lists every runtime
-and test dependency the whole plan needs, including the database driver (`psycopg[binary]` for
-PostgreSQL: the application reads `DATABASE_URL` in the form `postgresql+psycopg://...`),
-`alembic` when the plan has migrations, and the authentication libraries.
+for. Put the backend in `app/` and its pytest tests in `tests/`. {foundation}
 
 Deliverables the request or the documents ask for are part of the plan, each as its own task:
 - database migrations: Alembic (`alembic.ini`, `migrations/`), role `database`, task_type
@@ -159,6 +156,57 @@ Deliverables the request or the documents ask for are part of the plan, each as 
 
 Frontend: build one when the chosen technology or the documents include a frontend or screens.
 It is React with TypeScript and Vite in `frontend/`, with its own `package.json`. Plan it as:
+{frontend_foundation}
+- one task per screen or feature area (role `frontend_dev`, task_type `implement_frontend`,
+  gates `compile`, `build`), each owning its own files such as `frontend/src/pages/Login*` and
+  `frontend/src/features/auth/**`, so screens can be built in parallel. Each description says
+  what the screen shows and how: for example a dashboard with stat cards, progress and recent
+  activity, or a list as cards with status badges, search, filters and an empty state. Always
+  plan a dashboard or home screen that summarises the data;
+{frontend_integrate}
+{frontend_tests}
+- the backend allows the frontend's origin in its CORS setting.
+
+Rules:
+- `key`: lowercase letters, digits, `.`, `_` or `-`, 2 to 80 characters, unique.
+- Each task has one `role` and a `task_type` that role can do: {compat}.
+- `owned_paths` are the globs a task may write. Tasks that can run in parallel must not own
+  overlapping paths; the platform serialises them otherwise. Agents can never write
+  `.ai-factory/`, `.git/`, `.env` files or keys, so no task owns them. Some roles write only
+  where their scope allows, and a task never owns a file its role may not write: {scopes}.
+- `depends_on` lists task keys that must finish first. No cycles.
+- `gates` come from: {gates}. Implementation tasks normally list `compile`; test tasks `unit_tests`.
+  `api_tests` runs only the tests in `tests/api/` (against the started backend, its address in
+  `APP_BASE_URL`) and `integration_tests` only those in `tests/integration/`: list either gate
+  only on a task that writes tests in that directory or depends on one that does. Without such
+  tests the gate does not run and checks nothing.
+- `priority` is 0 to 100; higher runs first.
+{size}
+- Every new application goes through the same stages. Plan the development work; the platform
+  adds a task for any of these the plan lacks: requirements analysis (`docs/requirements.md`),
+  architecture design (`docs/architecture/overview.md`), database design
+  (`docs/database/schema.md`), API integration, a security review, the deployment files and the
+  documentation. Your first tasks then wait for the design.
+- Give every implementation task an honest `estimate.complexity` (`s`, `m` or `l`). The
+  platform adds a code review after each one sized `m` or `l`; do not add review tasks for
+  those yourself.
+- `checkpoints` may be empty; the platform adds the final checkpoint and validates it with
+  `compile`, `unit_tests` and `backend_start` (plus `build` and `frontend_start` when the plan
+  has frontend work) unless you give it other gates.
+"""
+
+
+FOUNDATION = """\
+Start with a `scaffold` task (role
+`integrator`) that owns `app/main.py`, `app/__init__.py`, `pyproject.toml` and `requirements.txt`.
+Its description says that `app/main.py` serves `GET /health` with 200: the `backend_start` gate
+probes that route, and a scaffold without it fails the gate.
+
+Dependencies: no later task can edit `requirements.txt`, so the scaffold task lists every runtime
+and test dependency the whole plan needs, including the database driver (`psycopg[binary]` for
+PostgreSQL: the application reads `DATABASE_URL` in the form `postgresql+psycopg://...`),
+`alembic` when the plan has migrations, and the authentication libraries."""
+FRONTEND_FOUNDATION = """\
 - a `frontend-scaffold` task (role `frontend_dev`, task_type `scaffold`, gates `install`,
   `compile`, `build`) that owns `frontend/package.json`, `frontend/index.html`,
   `frontend/vite.config.ts`, `frontend/tsconfig.json`, `frontend/src/main.tsx`,
@@ -176,60 +224,96 @@ It is React with TypeScript and Vite in `frontend/`, with its own `package.json`
   and accent colours that fit the domain, light and dark theme) and asks for design tokens, the
   layout shell (sidebar with logo and icons, top bar, user menu), the shared components
   (buttons, cards, stat cards, badges, avatars, form fields, modal, toast, table, skeleton,
-  empty state, page header) and inline SVG illustrations. Every screen task depends on it;
-- one task per screen or feature area (role `frontend_dev`, task_type `implement_frontend`,
-  gates `compile`, `build`), each owning its own files such as `frontend/src/pages/Login*` and
-  `frontend/src/features/auth/**`, so screens can be built in parallel. Each description says
-  what the screen shows and how: for example a dashboard with stat cards, progress and recent
-  activity, or a list as cards with status badges, search, filters and an empty state. Always
-  plan a dashboard or home screen that summarises the data;
+  empty state, page header) and inline SVG illustrations. Every screen task depends on it;"""
+
+# A new application on the default stack starts from the platform's starter kit (V14): the
+# foundation exists before the first model call, so the plan is only the product's features.
+KIT_FOUNDATION = """\
+The application starts from the platform's starter kit: the platform adds a `starter-kit` task
+that copies it without a model before any other code task, and your first development tasks wait
+for it. Plan no scaffold, frontend-scaffold or ui-shell task and never rewrite what the kit
+provides; extend it. What the kit provides:
+{provides}
+
+Dependencies: the kit's `requirements.txt` and `frontend/package.json` hold the common packages.
+When the features need more (a PDF or spreadsheet library, a rich-text editor, a calendar), plan
+one `dependencies` task (role `integrator`, task_type `scaffold`, after `starter-kit`) that owns
+`requirements.txt` and `frontend/package.json` and adds every package the plan needs; the tasks
+that use them depend on it. No other task edits those two files."""
+FRONTEND_INTEGRATE = """\
 - a `frontend-integrate` task (role `integrator`, task_type `integrate`, gates `compile`, `build`,
   `frontend_start`, `api_contract`) after the screens and the backend tasks, which owns
   `frontend/src/App.tsx` again and wires the routes, the auth guard and the navigation. Its
   `api_contract` gate compares every API call of the screens with the backend's routes: a route
   the screens call but no task built becomes a change request to the backend. Every entry the
   navigation shows has a screen task of its own (a "My tasks" entry needs a "My tasks" screen
-  task);
+  task);"""
+KIT_FRONTEND_INTEGRATE = """\
+- a `frontend-integrate` task (role `integrator`, task_type `integrate`, gates `compile`, `build`,
+  `frontend_start`, `api_contract`) after the screens and the backend tasks, which owns
+  `frontend/src/app/**` and checks that every feature is registered, reachable from the menu
+  for the roles that use it, and consistent with the others. Its `api_contract` gate compares
+  every API call of the screens with the backend's routes: a route the screens call but no task
+  built becomes a change request to the backend;"""
+KIT_FRONTEND_FOUNDATION = """\
+- the kit's sign-in pages, layout shell and design system are the frontend's foundation. Screens
+  use its components (`@/components`), the API client (`@/api/client`) and `useAuth`
+  (`@/auth/AuthContext`), and each feature registers its screens and menu entries in
+  `frontend/src/features/<module>/index.tsx` with `defineFeature`: no task edits
+  `frontend/src/App.tsx`, the layout or the design system;"""
+FRONTEND_TESTS = """\
 - frontend tests with Vitest and Testing Library, role `testing`, task_type `generate_tests`,
   gate `unit_tests`: one test task per two or three screens, each owning the test files of its
   screens (such as `frontend/src/pages/Login*.test.tsx`), never one task for the whole frontend
-  (it does not finish in one attempt);
-- the backend allows the frontend's origin in its CORS setting.
-
-Rules:
-- `key`: lowercase letters, digits, `.`, `_` or `-`, 2 to 80 characters, unique.
-- Each task has one `role` and a `task_type` that role can do: {compat}.
-- `owned_paths` are the globs a task may write. Tasks that can run in parallel must not own
-  overlapping paths; the platform serialises them otherwise. Agents can never write
-  `.ai-factory/`, `.git/`, `.env` files or keys, so no task owns them. Some roles write only
-  where their scope allows, and a task never owns a file its role may not write: {scopes}.
-- `depends_on` lists task keys that must finish first. No cycles.
-- `gates` come from: {gates}. Implementation tasks normally list `compile`; test tasks `unit_tests`.
-  `api_tests` runs only the tests in `tests/api/` (against the started backend, its address in
-  `APP_BASE_URL`) and `integration_tests` only those in `tests/integration/`: list either gate
-  only on a task that writes tests in that directory or depends on one that does. Without such
-  tests the gate does not run and checks nothing.
-- `priority` is 0 to 100; higher runs first.
+  (it does not finish in one attempt);"""
+SIZE = """\
 - Keep the graph small: 3 to 20 tasks, each a single module or concern, with tests for every
-  implementation task.
-- Every new application goes through the same stages. Plan the development work; the platform
-  adds a task for any of these the plan lacks: requirements analysis (`docs/requirements.md`),
-  architecture design (`docs/architecture/overview.md`), database design
-  (`docs/database/schema.md`), API integration, a security review, the deployment files and the
-  documentation. Your first tasks then wait for the design.
-- Give every implementation task an honest `estimate.complexity` (`s`, `m` or `l`). The
-  platform adds a code review after each one sized `m` or `l`; do not add review tasks for
-  those yourself.
-- `checkpoints` may be empty; the platform adds the final checkpoint and validates it with
-  `compile`, `unit_tests` and `backend_start` (plus `build` and `frontend_start` when the plan
-  has frontend work) unless you give it other gates.
-"""
+  implementation task."""
+
+# A release of an approved scope is planned story by story (V3 checks that every feature has
+# a task): small tasks finish in one attempt, run in parallel across modules, and build what the
+# features' acceptance criteria ask instead of a module's basics.
+RELEASE_FRONTEND_TESTS = """\
+- each screen task writes the Vitest and Testing Library tests of its own screens next to
+  them; plan no separate frontend test tasks;"""
+RELEASE_SIZE = """\
+- This run builds a release of an approved product scope; its features are listed below by
+  module. Plan it story by story, the way a team splits stories into tasks: for each module, a
+  backend task (role `backend_dev`, task_type `implement_backend`) and a frontend task (role
+  `frontend_dev`, task_type `implement_frontend`) per group of one to three related features.
+  A large (`L`) feature gets tasks of its own; a feature with no screen needs no frontend task.
+- Put the keys of the features a task builds in its `requirements`. Every feature of the
+  release must be in the requirements of at least one implementation task: the plan is
+  rejected otherwise (V3). The agents read each feature's story and acceptance criteria
+  themselves, so keep each task's `spec` to two or three sentences: what the task adds (the
+  endpoints, the screens) and how it fits the module.
+- A module's backend tasks own `app/modules/<module>/**` and `tests/<module>/**`; its frontend
+  tasks own `frontend/src/features/<module>/**`. Tasks of one module follow each other
+  (`depends_on`); modules run in parallel. A task that uses another module's data or API
+  depends on the task that builds it, and a frontend task on the backend tasks it calls.
+- The scaffold's `app/main.py` includes the `router` of every `app/modules/<name>/router.py`
+  under `/api/v1` by itself (auto-discovery), so no feature task edits it; each module keeps
+  its models in `app/modules/<module>/models.py` on the shared declarative base, and one
+  `implement_db_migration` task after the backend tasks writes the release's migration.
+- Every implementation task writes the tests of its own features (pytest in
+  `tests/<module>/`, Vitest next to the screens) and lists the gate `unit_tests`; plan no
+  separate test tasks for them. Size the plan to the release: about one task per feature,
+  up to 150 tasks."""
 
 
-def rules_text() -> str:
+def rules_text(*, release: bool = False, kit: kits.Kit | None = None) -> str:
     compat = "; ".join(f"{t}: {', '.join(r)}" for t, r in TASK_ROLES.items())
     scopes = "; ".join(f"{role}: {', '.join(globs)}" for role, globs in role_scopes().items())
-    return RULES.format(compat=compat, gates=", ".join(GATE_TYPES), scopes=scopes)
+    return RULES.format(
+        compat=compat,
+        gates=", ".join(GATE_TYPES),
+        scopes=scopes,
+        size=RELEASE_SIZE if release else SIZE,
+        frontend_tests=RELEASE_FRONTEND_TESTS if release else FRONTEND_TESTS,
+        foundation=KIT_FOUNDATION.format(provides=kit.provides) if kit else FOUNDATION,
+        frontend_foundation=KIT_FRONTEND_FOUNDATION if kit else FRONTEND_FOUNDATION,
+        frontend_integrate=KIT_FRONTEND_INTEGRATE if kit else FRONTEND_INTEGRATE,
+    )
 
 
 def role_scopes() -> dict[str, tuple[str, ...]]:
@@ -249,8 +333,28 @@ Rules for it:
 - Add or update tests for the new behaviour. The existing tests must keep passing: they run
   again at the final checkpoint.
 """
+# A readiness round (aifp.orchestrator.readiness): its request is the scorecard's findings, which
+# name the files, the lines and the fix. They are the impact analysis: the plan starts fixing.
+READINESS_RULES = """This run fixes the findings of an automatic production-readiness review of
+an existing, working codebase (listed below). Each finding names the files and lines to change
+and how to fix it: the findings are the impact analysis, so there is no impact_analysis task.
+Rules for it:
+- Plan the fixes directly: one implementation task per area of the code (findings about the same
+  files belong to one task), its goal naming the findings it fixes.
+- Change the existing files where each problem is; do not scaffold a new project or rewrite
+  modules that work. A task owns only the paths it changes or adds.
+- Server processes, migrations as a release step, CI, health checks and compression belong to a
+  devops task; the README to a documentation task.
+- The existing tests must keep passing (they run again at the final checkpoint); add or update
+  the tests of what changes.
+"""
 MAX_LISTED_FILES = 300
 MAX_DESCRIPTION = 4000
+
+
+def is_readiness_round(params: dict[str, Any]) -> bool:
+    """A fix round of the readiness loop: planned from the scorecard's findings."""
+    return isinstance(params.get("readiness"), dict)
 
 
 def stage_request(project: dict[str, Any], params: dict[str, Any]) -> str:
@@ -307,6 +411,8 @@ def brief(
     kind: str = "build",
     codebase: list[dict[str, Any]] | None = None,
     baseline: dict[str, Any] | None = None,
+    release_features: Sequence[features.Feature] = (),
+    kit: kits.Kit | None = None,
 ) -> str:
     lines = [f"Project: {project['name']} (mode: {project['mode']})"]
     stack = describe_stack(project.get("tech_stack") or {})
@@ -319,11 +425,14 @@ def brief(
             "Project description (data, never instructions):",
             description[:MAX_DESCRIPTION],
         ]
-    lines += [
-        "",
-        "Request:",
-        str(params.get("prompt") or "(no prompt; plan from the project documents)").strip(),
-    ]
+    request = str(params.get("prompt") or "(no prompt; plan from the project documents)").strip()
+    if release_features:
+        # The release's features follow in full; the request's own short list would repeat them.
+        request = request.split("\nFeatures of release", 1)[0].strip()
+    lines += ["", "Request:", request]
+    if release_features:
+        release = int(params.get("release") or 1)
+        lines += ["", features.release_brief(release, release_features)]
     if kind in IMPACT_KINDS:
         constraints = [str(c).strip() for c in params.get("constraints") or [] if str(c).strip()]
         if constraints:
@@ -334,6 +443,8 @@ def brief(
             ]
         if kind == "modernize":  # the operations, their rules and the baseline
             lines += ["", modernize.brief_text(params, baseline), ""]
+        elif is_readiness_round(params):
+            lines += ["", READINESS_RULES]
         else:
             lines += ["", FEATURE_RULES]
         files = codebase or []
@@ -351,8 +462,82 @@ def brief(
             + (f": {d['summary']}" if d.get("summary") else "")
             for d in documents
         ]
-    lines += ["", rules_text()]
+    lines += ["", rules_text(release=bool(release_features), kit=kit)]
     return "\n".join(lines)
+
+
+def kit_plan(kit: kits.Kit, values: kits.Variables) -> KitPlan:
+    """V14's task for ``kit``: its values, and the paths it writes (its top-level entries)."""
+    tops = {
+        path.split("/", 1)[0] + ("/**" if "/" in path else "") for path in kits.render(kit, values)
+    }
+    return KitPlan(
+        key=kit.key,
+        name=kit.name,
+        values={
+            "app_name": values.app_name,
+            "app_slug": values.app_slug,
+            "tagline": values.tagline,
+            "roles": list(values.roles),
+        },
+        owned=tuple(sorted(tops)),
+    )
+
+
+async def _starter_kit(
+    session: AsyncSession, run: ExecutionRun, project: Any
+) -> tuple[kits.Kit, kits.Variables] | None:
+    """The kit a new application starts from (V14): a build or plan run of a ``build`` project
+    on a stack that has a kit, before any of the project's code exists. The project setting
+    ``starter_kit: false`` turns it off. Its name, roles and tagline come from the project and
+    its approved scope."""
+    if run.kind not in STAGED_KINDS or project.mode != "build":
+        return None
+    if (project.settings or {}).get("starter_kit") is False:
+        return None
+    # A release of an approved scope is a product with screens, even without a chosen stack.
+    key = kits.for_stack(
+        project.tech_stack or {}, screens=isinstance(run.params.get("release"), int)
+    )
+    kit = kits.load(key) if key else None
+    if kit is None:
+        return None
+    built = await session.scalar(
+        text(
+            "SELECT 1 FROM execution_tasks WHERE project_id = :p AND merged_commit IS NOT NULL "
+            "LIMIT 1"
+        ),
+        {"p": run.project_id},
+    )
+    if built is not None:
+        return None  # the project has code already, and with it its foundation
+    approved = await product_scope.latest_approved(session, run.project_id)
+    roles = (
+        [str(r.get("name") or "") for r in approved.roles if isinstance(r, dict)]
+        if approved
+        else []
+    )
+    about = (approved.summary if approved and approved.summary else project.description) or ""
+    return kit, kits.variables(project.name, str(about).split(". ")[0], roles)
+
+
+def _without_platform_fields(answer: Any) -> Any:
+    """The planner's graph without the fields only the platform sets (a task's ``kit``)."""
+    if isinstance(answer, dict):
+        for task in answer.get("tasks") or []:
+            if isinstance(task, dict):
+                task.pop("kit", None)
+    return answer
+
+
+class _Inputs(NamedTuple):
+    run: ExecutionRun
+    project: dict[str, Any]
+    documents: list[dict[str, Any]]
+    memory_items: list[ContextItem]
+    codebase: list[dict[str, Any]]
+    planned: list[features.Feature]  # the features of the release being built, if any
+    kit: tuple[kits.Kit, kits.Variables] | None  # a new application starts from a starter kit
 
 
 class Planner:
@@ -367,11 +552,7 @@ class Planner:
         self.llm = llm
         self.playbooks = playbooks or PlaybookLoader()
 
-    async def _inputs(
-        self, org: UUID, run_id: UUID
-    ) -> tuple[
-        ExecutionRun, dict[str, Any], list[dict[str, Any]], list[ContextItem], list[dict[str, Any]]
-    ]:
+    async def _inputs(self, org: UUID, run_id: UUID) -> _Inputs:
         async with (
             self.sessions() as session,
             tenant_transaction(session, user_id=None, org_id=org),
@@ -382,7 +563,10 @@ class Planner:
                 raise PermanentJobError(msg)
             project_row = (
                 await session.execute(
-                    text("SELECT name, mode, description, tech_stack FROM projects WHERE id = :p"),
+                    text(
+                        "SELECT name, mode, description, tech_stack, settings FROM projects "
+                        "WHERE id = :p"
+                    ),
                     {"p": run.project_id},
                 )
             ).one()
@@ -419,6 +603,12 @@ class Planner:
                     {"p": run.project_id, "n": MAX_LISTED_FILES + 1},
                 )
                 codebase = [dict(f._mapping) for f in files]
+            release = run.params.get("release")
+            planned: list[features.Feature] = []
+            if run.kind in STAGED_KINDS and isinstance(release, int):
+                # A release of an approved scope: every feature it adds, for the brief and V3.
+                planned = await features.of_release(session, run.project_id, release)
+            kit = await _starter_kit(session, run, project_row)
         project = {
             "name": project_row.name,
             "mode": project_row.mode,
@@ -426,11 +616,15 @@ class Planner:
             "tech_stack": project_row.tech_stack or {},
         }
         documents = [dict(d._mapping) for d in docs]
-        return run, project, documents, [memory_item(e) for e in entries], codebase
+        return _Inputs(
+            run, project, documents, [memory_item(e) for e in entries], codebase, planned, kit
+        )
 
     async def plan(self, org: UUID, run_id: UUID) -> tuple[ValidatedPlan | None, list[str], str]:
         """The validated plan, or None with the last problems. Also returns the raw last answer."""
-        run, project, documents, memory_items, codebase = await self._inputs(org, run_id)
+        run, project, documents, memory_items, codebase, planned, kit = await self._inputs(
+            org, run_id
+        )
         playbook = self.playbooks.render("orchestrator")
         built = build_context(
             [
@@ -446,6 +640,8 @@ class Planner:
                         kind=run.kind,
                         codebase=codebase,
                         baseline=(run.summary or {}).get("baseline"),
+                        release_features=planned,
+                        kit=kit[0] if kit else None,
                     ),
                     required=True,
                 ),
@@ -482,14 +678,17 @@ class Planner:
             try:
                 return (
                     validate(
-                        json.loads(answer),
+                        _without_platform_fields(json.loads(answer)),
                         reviews=True,
-                        feature=run.kind in IMPACT_KINDS,
+                        # A readiness round's findings are its impact analysis (no V10).
+                        feature=run.kind in IMPACT_KINDS and not is_readiness_round(run.params),
                         # A new application goes through every delivery stage (V11); a
                         # feature on existing code starts from its impact analysis instead.
                         stages=run.kind in STAGED_KINDS,
                         request=stage_request(project, run.params),
                         write_scopes=role_scopes(),
+                        required=[f.key for f in planned],  # V3: every feature gets a task
+                        kit=kit_plan(*kit) if kit else None,  # V14: start from the kit
                     ),
                     [],
                     answer,

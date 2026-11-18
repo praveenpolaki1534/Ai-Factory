@@ -10,6 +10,7 @@ export const PROJECT_VIEWS = [
   "analysis",
   "architecture",
   "scope",
+  "brand",
   "requirements",
   "tasks",
   "preview",

@@ -11,11 +11,20 @@ import { Button } from "@/components/ui/button";
 import { buttonVariants } from "@/components/ui/button-variants";
 import { Markdown } from "@/features/architecture/Markdown";
 import { useArchitecture } from "@/features/architecture/queries";
-import { type GateRow, gateFailed, gatePassed, readiness } from "@/features/delivery/readiness";
+import {
+  type GateRow,
+  gateFailed,
+  gatePassed,
+  readiness,
+  type ReadinessScore,
+} from "@/features/delivery/readiness";
+import { ScorecardSection } from "@/features/delivery/ReadinessScorecard";
+import { useScorecard } from "@/features/delivery/scorecard";
 import { humanize } from "@/features/execution/roles";
 import { useExecution } from "@/features/execution/store";
 import { FILE_OPS, useFileContent } from "@/features/files/queries";
 import { useServed } from "@/features/files/served";
+import { canEditProject } from "@/features/preview/queries";
 import { useProject } from "@/features/projects/queries";
 import { projectStatusTone, runStatusTone } from "@/features/projects/project-status";
 import { implStatusTone } from "@/features/requirements/labels";
@@ -27,6 +36,7 @@ import {
   useCreateExport,
   useExports,
 } from "@/features/versions/queries";
+import { isBlocked, isHardBlocked } from "@/features/versions/types";
 import { formatDateTime, formatDuration, secondsBetween } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
@@ -63,6 +73,22 @@ export function DeliveryPage() {
   const failedTasks = Object.values(tasks).filter(
     (t) => t.status === "failed" || t.status === "blocked",
   ).length;
+  // The same query the scorecard section shows (one request).
+  const card = useScorecard(projectId).query.data;
+  const score: ReadinessScore | null =
+    card?.status === "ready" && card.overall != null
+      ? {
+          score: card.overall,
+          target: card.target,
+          loop: card.readiness
+            ? {
+                status: card.readiness.status,
+                round: card.readiness.round,
+                max_rounds: card.readiness.max_rounds,
+              }
+            : null,
+        }
+      : null;
   const rows = trace.query.data?.rows;
   const mustNotImplemented = rows
     ? rows.filter((r) => r.priority === "must" && r.implStatus !== "implemented").length
@@ -84,6 +110,7 @@ export function DeliveryPage() {
     mustNotImplemented,
     openConflicts,
     failedTasks,
+    score,
   });
   const status = projectStatusTone(p.status);
 
@@ -101,6 +128,8 @@ export function DeliveryPage() {
           </div>
           <Verdict ready={verdict.ready} reasons={verdict.reasons} />
         </header>
+
+        <ScorecardSection projectId={projectId} canEdit={canEditProject(p.my_role)} />
 
         <div className="grid gap-5 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
           <div className="space-y-5">
@@ -540,6 +569,27 @@ function Downloads({ projectId }: { projectId: string }) {
           </span>
           {exports.served === "missing" || create.served === "missing" ? (
             <span className="text-xs text-muted-foreground">Arrives in P4 (POST …/exports)</span>
+          ) : latest && isBlocked(latest) ? (
+            // The last ZIP was held back by the secret scan: say why, where to review it.
+            <span className="flex flex-wrap items-center gap-2 text-xs">
+              <span
+                className={cn(
+                  "flex items-center gap-1",
+                  isHardBlocked(latest) ? "text-destructive" : "text-amber-800 dark:text-amber-300",
+                )}
+              >
+                <ShieldAlert aria-hidden="true" className="size-3.5" />
+                {isHardBlocked(latest)
+                  ? "Blocked: credentials in the code"
+                  : "Blocked: possible credentials to review"}
+              </span>
+              <Link
+                to={projectUrl(projectId, "versions")}
+                className={buttonVariants({ size: "sm", variant: "outline" })}
+              >
+                Review
+              </Link>
+            </span>
           ) : latest?.status === "succeeded" ? (
             <a
               href={exportDownloadUrl(projectId, latest.id)}

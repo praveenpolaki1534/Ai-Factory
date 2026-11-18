@@ -36,13 +36,21 @@ class ScriptedAnswers:
     prompts: list[str] = field(default_factory=list)
     systems: list[str] = field(default_factory=list)
     schemas: list[dict[str, Any]] = field(default_factory=list)
+    routes: list[tuple[str | None, str | None]] = field(default_factory=list)  # (tier, effort)
 
     async def answer(
-        self, *, system: str, prompt: str, schema: dict[str, Any], effort: str | None = None
+        self,
+        *,
+        system: str,
+        prompt: str,
+        schema: dict[str, Any],
+        effort: str | None = None,
+        tier: str | None = None,
     ) -> StructuredAnswer:
         self.systems.append(system)
         self.prompts.append(prompt)
         self.schemas.append(schema)
+        self.routes.append((tier, effort))
         step = self.answers.pop(0)
         if isinstance(step, Exception):
             raise step
@@ -87,6 +95,8 @@ async def test_the_planner_plans_on_the_session_with_repair_rounds(world: World)
     # The repair round is one prompt: the request, the rejected answer and what was wrong.
     assert PREVIOUS in script.prompts[1]
     assert "V2 the dependency graph has a cycle" in script.prompts[1]
+    # Routed like an API call: planning is t3 work, and the repair round thinks harder.
+    assert script.routes == [("t3_reasoning", "medium"), ("t3_reasoning", "high")]
 
     usage = await w.owner_sql(
         "SELECT provider, cost_usd, settlement_status, metadata->>'billing', "

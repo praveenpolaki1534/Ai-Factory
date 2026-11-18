@@ -51,3 +51,18 @@ friendly and easy to use. A bare table or a plain form on a white page is a fail
   development, proxy `/api` to the backend in `vite.config.ts` (`server.proxy`).
 - Only the scaffold task changes `frontend/package.json`; if you need a package it lacks, ask for
   it with `task.request_change` instead of working around it.
+
+## Projects that start from the starter kit
+When `frontend/src/app/feature.ts` exists, the project was started from the platform's kit. Build
+on it instead of exploring it:
+- A feature is a folder `frontend/src/features/<name>/` whose `index.tsx` default-exports
+  `defineFeature({ key, routes, nav })` from `@/app/feature`. Its routes and menu entries appear by
+  themselves: never edit `App.tsx` or the layout. Restrict a route or an entry with `roles`.
+- Build screens from the design system in `@/components` (PageHeader, Card, DataTable, Pagination,
+  SearchInput, Field, Input, Select, Textarea, Modal, ConfirmDialog, Badge, StatCard, Tabs,
+  EmptyState, ErrorState, Skeleton, useToast) on the tokens in `src/styles/tokens.css`; never
+  restyle the shared components for one screen.
+- Call the API with `api.get/post/patch/put/delete` from `@/api/client` (paths after `/api/v1`) in
+  TanStack Query hooks in the feature's `api.ts`; `useAuth()` gives the user and `hasRole`.
+- Tests: `mockApi({ 'GET /courses': [...] })` and `renderApp(<App />, { route, token })` from
+  `@/test/utils` render the real application against a mocked API.

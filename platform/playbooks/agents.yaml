@@ -59,7 +59,8 @@ agents:
     tools: ["@read", fs.write_new, fs.apply_patch, "@control"]
     write_scope: ["docs/architecture/**", "docs/adr/**"]
   database:
-    version: 2
+    # v3: production standards (standards/backend.md): indexes, paging and aggregation in SQL.
+    version: 3
     name: Database Engineer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -72,7 +73,8 @@ agents:
     # v2: the playbook asks for a full design system (tokens, shell, component set,
     # illustrations, icons); generated applications looked plain and dated.
     # v3: the sidebar is viewport-tall and sticky; it stopped short on long pages.
-    version: 4
+    # v5: production standards (standards/frontend.md).
+    version: 5
     name: UI/UX Designer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -87,7 +89,9 @@ agents:
     # previews, where the backend is served at /api on the frontend's origin.
     # v4: how the screens must look and feel (shell components, icons, dashboards, states).
     # v5: every navigation item opens a real page; text built from data is a whole sentence.
-    version: 6
+    # v7: the starter kit's conventions (defineFeature, @/components, @/test/utils).
+    # v8: production standards (standards/frontend.md): SafeHtml, no per-item requests, lazy pages.
+    version: 8
     name: Frontend Developer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -97,7 +101,10 @@ agents:
     escalation: {tier: t3_reasoning, effort: high}
     tools: ["@read", "@write", "@exec", http.request, browser.check, "@control"]
   backend_dev:
-    version: 2
+    # v3: the starter kit's conventions (modules found by themselves, deps, test fixtures).
+    # v4: production standards (standards/backend.md): authorization in queries, SafeHtml, rate
+    # limits, paging in SQL, no N+1, jobs for slow work, storage, logging.
+    version: 4
     name: Backend Developer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -109,7 +116,8 @@ agents:
   integrator:
     # v2: a backend scaffold serves GET /health (the backend_start gate probes it).
     # v3: frontend routes: no route that only redirects to fill a menu entry.
-    version: 4
+    # v5: production standards (backend and frontend).
+    version: 5
     name: Integrator
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -122,7 +130,8 @@ agents:
     # v3: the playbook says where the source, the module slices and the mapping rules are, and
     # what equivalence means (paths, statuses, fields, logic in services, decisions recorded).
     # v4: the golden cases the equivalence gate replays; sign-in before loading; error bodies.
-    version: 4
+    # v5: production standards (backend and frontend) for the migrated code.
+    version: 5
     name: Migration Engineer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -132,7 +141,8 @@ agents:
     escalation: {tier: t3_reasoning, effort: xhigh}
     tools: ["@read", "@write", "@exec", "@probe", "@control"]
   testing:
-    version: 2
+    # v3: test what production breaks: authorization, paging, sanitizing, limits, failures.
+    version: 3
     name: Test Engineer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -144,7 +154,8 @@ agents:
     write_scope: ["**/test/**", "**/tests/**", "**/__tests__/**", "**/*.test.*", "**/*.spec.*",
                   "**/test_*.py", "**/*_test.py", "**/*_test.go", "e2e/**"]
   debugging:
-    version: 2
+    # v3: production standards (backend and frontend): a fix must not break them.
+    version: 3
     name: Debugger
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -154,7 +165,8 @@ agents:
     escalation: {tier: t3_reasoning, effort: high}
     tools: ["@read", fs.apply_patch, fs.write_new, "@exec", "@probe", "@control"]
   code_review:
-    version: 1
+    # v2: the production checklist (standards/review.md) with its minimum severities.
+    version: 2
     name: Code Reviewer
     kind: judge
     tier: t2_balanced
@@ -162,7 +174,9 @@ agents:
     escalation: {tier: t3_reasoning, effort: high}
     tools: ["@read", exec.logs, task.report]
   devops:
-    version: 2
+    # v3: production standards (standards/delivery.md): workers, migrations as a release step,
+    # headers, reproducible builds, CI.
+    version: 3
     name: DevOps Engineer
     kind: writer
     tier: t2_balanced
@@ -183,7 +197,8 @@ agents:
     tools: ["@read", "@write", exec.run, "@control"]
     write_scope: ["README.md", "docs/**", "**/*.md"]
   security:
-    version: 1
+    # v2: the production checklist, and findings in the code review's shape.
+    version: 2
     name: Security Reviewer
     kind: judge
     tier: t3_reasoning

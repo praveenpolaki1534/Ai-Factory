@@ -52,6 +52,37 @@ def test_every_role_renders_within_budget_and_deterministically(role: str) -> No
     assert any(s["included"] for s in first.sources) or not first.sources
 
 
+BACKEND, FRONTEND = "Production standards: backend", "Production standards: frontend"
+STANDARDS = {
+    "backend_dev": (BACKEND,),
+    "database": (BACKEND,),
+    "frontend_dev": (FRONTEND,),
+    "uiux": (FRONTEND,),
+    "integrator": (BACKEND, FRONTEND),
+    "debugging": (BACKEND, FRONTEND),
+    "migration": (BACKEND, FRONTEND),
+    "code_review": ("Production checklist",),
+    "security": ("Production checklist",),
+    "devops": ("Production standards: delivery",),
+}
+
+
+@pytest.mark.parametrize(("role", "headings"), sorted(STANDARDS.items()))
+def test_roles_that_write_or_judge_code_carry_the_production_standards(
+    role: str, headings: tuple[str, ...]
+) -> None:
+    text = PlaybookLoader().render(role).text
+    first_reference = text.find("## Reference:")
+    for heading in headings:
+        at = text.find(f"## {heading}")
+        assert at > 0, heading
+        # Ahead of every skill reference: the token budget never drops them.
+        assert first_reference == -1 or at < first_reference
+    if "Production checklist" in headings:
+        for check in ("dangerouslySetInnerHTML", "BackgroundTasks", "N+1", "rate limit", "index"):
+            assert check in text
+
+
 def test_section_selection_includes_nested_headings() -> None:
     text = (
         "# Top\nintro\n## Keep\nkept\n### Inner\ninner\n## Drop\ndropped\n"

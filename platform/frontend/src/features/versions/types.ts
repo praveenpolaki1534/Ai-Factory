@@ -34,3 +34,94 @@ export function blockedPaths(job: ExportJobDetail): string[] {
     : [];
   return [...new Set([...strings(job.error?.paths), ...strings(fromScan)])];
 }
+
+/** One file the secret scan flagged: lines and rules, never the value (09 SC-44). */
+export interface ScanFinding {
+  path: string;
+  rules: string[];
+  /** `[line, rule]` of each match (the first 50; `count` says how many there are). */
+  lines: [number, string][];
+  count: number;
+  /** The SHA-256 of the file's content, which an override names; empty on an older scan. */
+  sha256: string;
+  /** An issued credential (a private key, a provider's key or token): never exported. */
+  hard: boolean;
+  /** In a test suite, where credentials are usually fixtures. */
+  test: boolean;
+}
+
+function finding(value: unknown): ScanFinding | null {
+  if (!isRecord(value) || typeof value.path !== "string") return null;
+  const lines = Array.isArray(value.lines)
+    ? value.lines.flatMap((entry: unknown): [number, string][] =>
+        Array.isArray(entry) && typeof entry[0] === "number" && typeof entry[1] === "string"
+          ? [[entry[0], entry[1]]]
+          : [],
+      )
+    : [];
+  return {
+    path: value.path,
+    rules: Array.isArray(value.rules)
+      ? value.rules.filter((r): r is string => typeof r === "string")
+      : [],
+    lines,
+    count: typeof value.count === "number" ? value.count : lines.length,
+    sha256: typeof value.sha256 === "string" ? value.sha256 : "",
+    hard: value.hard === true,
+    test: value.test === true,
+  };
+}
+
+/** The scan's findings that block the export, or the ones a maintainer overrode. */
+export function scanFindings(
+  job: ExportJobDetail,
+  which: "findings" | "overridden" = "findings",
+): ScanFinding[] {
+  const list = job.secret_scan?.[which];
+  return Array.isArray(list) ? list.flatMap((f: unknown) => finding(f) ?? []) : [];
+}
+
+export function isBlocked(job: ExportJobDetail): boolean {
+  return job.status === "failed" && job.error?.code === "export_blocked_secrets";
+}
+
+/** Blocked by an issued credential: no override (09 SC-44 point 3). */
+export function isHardBlocked(job: ExportJobDetail): boolean {
+  return (
+    isBlocked(job) &&
+    (job.secret_scan?.hard_block === true || scanFindings(job).some((f) => f.hard))
+  );
+}
+
+/** Whether a maintainer can override the findings: none is an issued credential, and the scan
+ * names each file by its content's hash (a scan from before overrides existed does not). */
+export function isOverridable(job: ExportJobDetail): boolean {
+  if (!isBlocked(job) || isHardBlocked(job)) return false;
+  const findings = scanFindings(job);
+  const counted = job.secret_scan?.findings_count;
+  return (
+    findings.length > 0 &&
+    findings.every((f) => f.sha256 !== "") &&
+    (typeof counted !== "number" || counted <= findings.length)
+  );
+}
+
+const RULE_LABEL: Partial<Record<string, string>> = {
+  credential_assignment: "password or key assigned",
+  url_credentials: "user and password in a URL",
+  jwt: "JWT",
+  bearer_token: "bearer token",
+  private_key: "private key",
+  aws_access_key: "AWS access key",
+  anthropic_key: "Anthropic API key",
+  openai_key: "OpenAI API key",
+  github_token: "GitHub token",
+  slack_token: "Slack token",
+  google_api_key: "Google API key",
+  stripe_key: "Stripe live key",
+};
+
+/** What a scan rule found, in words. */
+export function ruleLabel(rule: string): string {
+  return RULE_LABEL[rule] ?? rule.replaceAll("_", " ");
+}

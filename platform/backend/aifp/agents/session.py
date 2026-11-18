@@ -76,6 +76,10 @@ AUTH_HINT = (
 # offers them (AIFP_AGENT_BACKEND=claude_session).
 ORG_SETTING = "agent_backend"
 SESSION = "claude_session"
+# The model a session runs for each routing tier (06 §6.4) when the operator pinned none
+# (AIFP_CLAUDE_SESSION_MODEL), as Claude Code aliases: most roles are t2 work for the balanced
+# model; planning, architecture and security, and the third attempt of a task, get the strongest.
+TIER_MODELS = {"t1_light": "haiku", "t2_balanced": "sonnet", "t3_reasoning": "opus"}
 
 
 def session_tool_name(name: str) -> str:
@@ -89,6 +93,7 @@ class SessionSpec:
     prompt: str
     tools: tuple[ToolSpec, ...]
     effort: str | None = None
+    tier: str | None = None  # the routed tier: picks the model (TIER_MODELS) unless one is pinned
 
 
 @dataclass(frozen=True, slots=True)
@@ -251,9 +256,14 @@ class _Live:
 class ClaudeCodeBackend:
     """Sessions of the ``claude`` CLI through the Claude Agent SDK."""
 
-    model: str | None = None  # None: the account's default model
+    model: str | None = None  # pinned for every session; None: the routed tier's model
     oauth_token: str | None = None  # from `claude setup-token`; None: the host's `claude login`
     cli_path: str | None = None  # None: the SDK's bundled CLI, or `claude` on PATH
+
+    def model_for(self, tier: str | None) -> str | None:
+        """The pinned model, else the tier's (:data:`TIER_MODELS`); ``None`` (the account's
+        default) for a tier the table does not name."""
+        return self.model or TIER_MODELS.get(tier or "")
 
     def _options(self, spec: SessionSpec, call_tool: ToolHandler, cwd: str) -> ClaudeAgentOptions:
         def served(tool: ToolSpec) -> SdkMcpTool[Any]:
@@ -280,7 +290,7 @@ class ClaudeCodeBackend:
             setting_sources=[],
             cwd=cwd,
             cli_path=self.cli_path,
-            model=self.model,
+            model=self.model_for(spec.tier),
             effort=spec.effort if spec.effort in EFFORTS else None,  # type: ignore[arg-type]
             env=self._env(),
         )
@@ -292,7 +302,13 @@ class ClaudeCodeBackend:
         return env
 
     async def answer(
-        self, *, system: str, prompt: str, schema: dict[str, Any], effort: str | None = None
+        self,
+        *,
+        system: str,
+        prompt: str,
+        schema: dict[str, Any],
+        effort: str | None = None,
+        tier: str | None = None,
     ) -> StructuredAnswer:
         """One JSON answer that matches ``schema``, from a session with no tools at all.
 
@@ -310,7 +326,7 @@ class ClaudeCodeBackend:
                 setting_sources=[],
                 cwd=cwd,
                 cli_path=self.cli_path,
-                model=self.model,
+                model=self.model_for(tier),
                 effort=effort if effort in EFFORTS else None,  # type: ignore[arg-type]
                 output_format={"type": "json_schema", "schema": schema},
                 max_turns=STRUCTURED_TURNS,

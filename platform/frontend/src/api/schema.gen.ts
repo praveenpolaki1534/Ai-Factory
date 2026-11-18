@@ -1067,6 +1067,105 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/brand": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Brand */
+        get: operations["get_brand_api_v1_projects__project_id__brand_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Update Brand */
+        patch: operations["update_brand_api_v1_projects__project_id__brand_patch"];
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/brand/logo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Logo
+         * @description The logo the application is built with: the stored one, else the monogram.
+         */
+        get: operations["get_logo_api_v1_projects__project_id__brand_logo_get"];
+        /** Upload Logo */
+        put: operations["upload_logo_api_v1_projects__project_id__brand_logo_put"];
+        post?: never;
+        /** Remove Logo */
+        delete: operations["remove_logo_api_v1_projects__project_id__brand_logo_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/brand/logo/ideas": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Propose Logos
+         * @description The logo designer proposes four logos from the brand and the product (one model call
+         *     in a worker; ``ideas.status`` is ``generating`` until they are in).
+         */
+        post: operations["propose_logos_api_v1_projects__project_id__brand_logo_ideas_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/brand/logo/ideas/{idea_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Use Logo Idea */
+        post: operations["use_logo_idea_api_v1_projects__project_id__brand_logo_ideas__idea_id__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/brand/preview-theme": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview Theme
+         * @description A theme in the person's colours as the platform would build it, without saving: what
+         *     the Look and feel page previews while the colours are being chosen.
+         */
+        post: operations["preview_theme_api_v1_projects__project_id__brand_preview_theme_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/budget": {
         parameters: {
             query?: never;
@@ -1078,6 +1177,23 @@ export interface paths {
         get: operations["get_project_budget_api_v1_projects__project_id__budget_get"];
         /** Put Project Budget */
         put: operations["put_project_budget_api_v1_projects__project_id__budget_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/changes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Changes */
+        get: operations["list_changes_api_v1_projects__project_id__changes_get"];
+        put?: never;
         post?: never;
         delete?: never;
         options?: never;
@@ -1902,6 +2018,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/readiness": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start Readiness
+         * @description Score the current version and fix it up to the target, round by round, without asking
+         *     (``project:start_run``). Refused while a run is going on.
+         */
+        post: operations["start_readiness_api_v1_projects__project_id__readiness_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/reports": {
         parameters: {
             query?: never;
@@ -2312,6 +2449,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/scope/requests/{request_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Feature Request
+         * @description ``checking`` while the analyst works; ``done`` with what it did; ``failed`` with why.
+         */
+        get: operations["get_feature_request_api_v1_projects__project_id__scope_requests__request_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/scope/{scope_id}/approve": {
         parameters: {
             query?: never;
@@ -2323,6 +2480,66 @@ export interface paths {
         put?: never;
         /** Approve Scope */
         post: operations["approve_scope_api_v1_projects__project_id__scope__scope_id__approve_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/scope/{scope_id}/releases": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Plan Releases
+         * @description Move approved features between the releases no build has started, or add features that
+         *     were left out (they become confirmed requirements in the release given).
+         */
+        post: operations["plan_releases_api_v1_projects__project_id__scope__scope_id__releases_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/scope/{scope_id}/requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Request Feature
+         * @description A feature in the person's words, checked against the scope by the analyst in a worker:
+         *     already there, an addition to a related feature, a new feature, or not a feature. Ask for
+         *     the outcome with the returned id.
+         */
+        post: operations["request_feature_api_v1_projects__project_id__scope__scope_id__requests_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/scorecard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Scorecard */
+        get: operations["get_scorecard_api_v1_projects__project_id__scorecard_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -3169,6 +3386,17 @@ export interface components {
             /** Items */
             items: components["schemas"]["ArchitectureVersionOut"][];
         };
+        /** AreaOut */
+        AreaOut: {
+            /** Checks */
+            checks: components["schemas"]["CheckOut"][];
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /** Score */
+            score: number;
+        };
         /** ArtifactContentOut */
         ArtifactContentOut: {
             /** Agent Execution Id */
@@ -3247,6 +3475,74 @@ export interface components {
             /** Type */
             type: string;
         };
+        /**
+         * BrandIn
+         * @description Fields left out stay as they are; null goes back to the default.
+         */
+        BrandIn: {
+            /** App Name */
+            app_name?: string | null;
+            colors?: components["schemas"]["ColorsIn"] | null;
+            /** Highlights */
+            highlights?: string[] | null;
+            /** Tagline */
+            tagline?: string | null;
+            /** Theme Key */
+            theme_key?: string | null;
+        };
+        /** BrandOut */
+        BrandOut: {
+            /** App Name */
+            app_name: string;
+            /**
+             * App Name Set
+             * @description False: the project's name is used.
+             */
+            app_name_set: boolean;
+            /** @description The person's own colours, when set. */
+            colors: components["schemas"]["ColorsOut"] | null;
+            /** Domain */
+            domain: string | null;
+            /** @description The theme the application is built with. */
+            effective: components["schemas"]["ThemeOut"];
+            /** Font Pairings */
+            font_pairings: components["schemas"]["PairingOut"][];
+            /**
+             * Highlights
+             * @description The sign-in page's lines beside the form.
+             */
+            highlights: string[];
+            /**
+             * Highlights Set
+             * @description False: the product's main modules.
+             */
+            highlights_set: boolean;
+            ideas: components["schemas"]["IdeasOut"];
+            logo: components["schemas"]["LogoOut"];
+            /**
+             * Suggested
+             * @description Theme keys that suit the product, best first.
+             */
+            suggested: string[];
+            /** Tagline */
+            tagline: string | null;
+            /**
+             * Tagline Set
+             * @description False: the product summary's first sentence.
+             */
+            tagline_set: boolean;
+            /**
+             * Theme Chosen
+             * @description False: the best suggestion is used.
+             */
+            theme_chosen: boolean;
+            /** Theme Key */
+            theme_key: string;
+            /** Themes */
+            themes: components["schemas"]["ThemeOut"][];
+            /** Updated At */
+            updated_at: string | null;
+        };
         /** BudgetOut */
         BudgetOut: {
             /** Exhausted At */
@@ -3298,6 +3594,86 @@ export interface components {
         CancelIn: {
             /** Reason */
             reason?: string | null;
+        };
+        /** ChangeListOut */
+        ChangeListOut: {
+            /** Items */
+            items: components["schemas"]["ChangeOut"][];
+        };
+        /** ChangeOut */
+        ChangeOut: {
+            /**
+             * Approval Id
+             * @description The plan waiting for approval, if any.
+             */
+            approval_id: string | null;
+            /** Approval Payload Sha256 */
+            approval_payload_sha256: string | null;
+            /** Changed Files */
+            changed_files: string[];
+            /** Completed At */
+            completed_at: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Failure Reason */
+            failure_reason: string | null;
+            /** Phase */
+            phase: string | null;
+            /** Questions Open */
+            questions_open: number;
+            /**
+             * Request
+             * @description What the person asked for, as written.
+             */
+            request: string;
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+            /** Run No */
+            run_no: number;
+            /** Spent Usd */
+            spent_usd: string;
+            /** Status */
+            status: string;
+            /**
+             * Summaries
+             * @description What each completed task reported, in order.
+             */
+            summaries: string[];
+            /** Tasks Done */
+            tasks_done: number;
+            /** Tasks Failed */
+            tasks_failed: number;
+            /** Tasks Total */
+            tasks_total: number;
+        };
+        /** CheckOut */
+        CheckOut: {
+            /** Detail */
+            detail: string;
+            /** Evidence */
+            evidence: components["schemas"]["EvidenceOut"][];
+            /**
+             * Fix
+             * @description How to fix it; empty when the check passed
+             */
+            fix: string;
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "pass" | "warn" | "fail";
+            /** Weight */
+            weight: number;
         };
         /** CheckStatus */
         CheckStatus: {
@@ -3367,6 +3743,42 @@ export interface components {
              * @enum {string}
              */
             scan_verdict: "clean" | "warning" | "critical";
+        };
+        /**
+         * ColorsIn
+         * @description A person's own colours on top of the chosen theme; every text stays readable.
+         */
+        ColorsIn: {
+            /** Accent */
+            accent?: string | null;
+            /** Corners */
+            corners?: ("sharp" | "rounded" | "soft") | null;
+            /** Fonts */
+            fonts?: string | null;
+            /** Primary */
+            primary: string;
+            /**
+             * Sidebar
+             * @default light
+             * @enum {string}
+             */
+            sidebar: "light" | "dark" | "brand";
+        };
+        /** ColorsOut */
+        ColorsOut: {
+            /** Accent */
+            accent: string | null;
+            /** Corners */
+            corners: ("sharp" | "rounded" | "soft") | null;
+            /** Fonts */
+            fonts: string | null;
+            /** Primary */
+            primary: string;
+            /**
+             * Sidebar
+             * @enum {string}
+             */
+            sidebar: "light" | "dark" | "brand";
         };
         /** CommitListOut */
         CommitListOut: {
@@ -3822,6 +4234,13 @@ export interface components {
             /** Zdr Required */
             zdr_required: boolean;
         };
+        /** EvidenceOut */
+        EvidenceOut: {
+            /** File */
+            file: string;
+            /** Line */
+            line?: number | null;
+        };
         /** ExecDetailOut */
         ExecDetailOut: {
             /** Agent Execution Id */
@@ -4000,6 +4419,8 @@ export interface components {
              */
             kind: "source_zip" | "docs_zip" | "test_reports" | "migration_report" | "project_config" | "git_push";
             options?: components["schemas"]["ExportOptions"];
+            /** @description A maintainer's override of a blocked export's findings (09 SC-44): the export is then of that export's checkpoint and options */
+            override?: components["schemas"]["ExportOverrideIn"] | null;
             /** Version Id */
             version_id?: string | null;
         };
@@ -4082,6 +4503,20 @@ export interface components {
             /** Version No */
             version_no: number;
         };
+        /** ExportOverrideIn */
+        ExportOverrideIn: {
+            /**
+             * Export Id
+             * Format: uuid
+             * @description The export the secret scan blocked
+             */
+            export_id: string;
+            /**
+             * Justification
+             * @description Why the findings are not credentials (examples, development defaults, test data); recorded in the audit log and the export's SECURITY_REPORT.md
+             */
+            justification: string;
+        };
         /** ExtractIn */
         ExtractIn: {
             /** Document Ids */
@@ -4130,6 +4565,65 @@ export interface components {
             /** Document Ids */
             document_ids?: string[] | null;
             regression?: components["schemas"]["RegressionIn"];
+        };
+        /** FeatureRequestIn */
+        FeatureRequestIn: {
+            /**
+             * Release No
+             * @description Where to put it; a built release is not offered. None: the platform picks
+             */
+            release_no?: number | null;
+            /**
+             * Text
+             * @description The feature in the person's own words
+             */
+            text: string;
+        };
+        /** FeatureRequestOut */
+        FeatureRequestOut: {
+            /**
+             * Action
+             * @description exists: the scope has it (chosen if it was left out); extended: added to a related feature (or, when that one is built, a change in the next release); added: a new feature; rejected: not a feature of the product
+             */
+            action?: ("exists" | "extended" | "added" | "rejected") | null;
+            /** Added Acceptance */
+            added_acceptance?: string[];
+            /** Error */
+            error?: string | null;
+            /**
+             * Extension Of
+             * @description The built feature this change extends
+             */
+            extension_of?: string | null;
+            /** Extension Of Title */
+            extension_of_title?: string | null;
+            /**
+             * Id
+             * @description The request's id; ask for its outcome with it
+             */
+            id: number;
+            /** Item Id */
+            item_id?: string | null;
+            /** Module Key */
+            module_key?: string | null;
+            /** Reason */
+            reason?: string | null;
+            /** Release No */
+            release_no?: number | null;
+            /**
+             * Selected Now
+             * @default false
+             */
+            selected_now: boolean;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "checking" | "done" | "failed";
+            /** Text */
+            text?: string | null;
+            /** Title */
+            title?: string | null;
         };
         /** FileContentOut */
         FileContentOut: {
@@ -4220,6 +4714,15 @@ export interface components {
             ref: string;
             /** Truncated */
             truncated: boolean;
+        };
+        /** FontOut */
+        FontOut: {
+            /** Family */
+            family: string;
+            /** Label */
+            label: string;
+            /** Serif */
+            serif: boolean;
         };
         /** ForgotIn */
         ForgotIn: {
@@ -4446,6 +4949,31 @@ export interface components {
             /** Version */
             version: string;
         };
+        /** IdeaOut */
+        IdeaOut: {
+            /** Concept */
+            concept: string;
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Svg */
+            svg: string;
+        };
+        /** IdeasOut */
+        IdeasOut: {
+            /** Cost Usd */
+            cost_usd: string | null;
+            /** Error */
+            error: string | null;
+            /** Items */
+            items: components["schemas"]["IdeaOut"][];
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "none" | "generating" | "ready" | "failed";
+        };
         /** ImproveTestingIn */
         ImproveTestingIn: {
             /** Target Line Coverage Pct */
@@ -4570,6 +5098,21 @@ export interface components {
             email: string;
             /** Password */
             password: string;
+        };
+        /** LogoOut */
+        LogoOut: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "monogram" | "upload" | "ai";
+            /** Media Type */
+            media_type: string;
+            /**
+             * Url
+             * @description Where the logo is served; changes when the logo does.
+             */
+            url: string;
         };
         /** MeOut */
         MeOut: {
@@ -5082,6 +5625,16 @@ export interface components {
             /** Items */
             items: components["schemas"]["ModuleOut"][];
         };
+        /** MoveIn */
+        MoveIn: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Release No */
+            release_no: number;
+        };
         /** OrgBudgetIn */
         OrgBudgetIn: {
             /** Limit Usd */
@@ -5354,6 +5907,66 @@ export interface components {
             /** Next Cursor */
             next_cursor?: string | null;
         };
+        /** PairingOut */
+        PairingOut: {
+            body: components["schemas"]["FontOut"];
+            heading: components["schemas"]["FontOut"];
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+        };
+        /** PaletteOut */
+        PaletteOut: {
+            /** Accent */
+            accent: string;
+            /** Bg */
+            bg: string;
+            /** Border */
+            border: string;
+            /** Border Strong */
+            border_strong: string;
+            /** Hero From */
+            hero_from: string;
+            /** Hero To */
+            hero_to: string;
+            /** On Hero */
+            on_hero: string;
+            /** On Primary */
+            on_primary: string;
+            /** Primary */
+            primary: string;
+            /** Primary Hover */
+            primary_hover: string;
+            /** Primary Soft */
+            primary_soft: string;
+            /** Sidebar Active Bg */
+            sidebar_active_bg: string;
+            /** Sidebar Active Text */
+            sidebar_active_text: string;
+            /** Sidebar Bg */
+            sidebar_bg: string;
+            /** Sidebar Border */
+            sidebar_border: string;
+            /** Sidebar Hover Bg */
+            sidebar_hover_bg: string;
+            /** Sidebar Section */
+            sidebar_section: string;
+            /** Sidebar Text */
+            sidebar_text: string;
+            /** Sidebar Text Strong */
+            sidebar_text_strong: string;
+            /** Surface */
+            surface: string;
+            /** Surface 2 */
+            surface_2: string;
+            /** Text */
+            text: string;
+            /** Text Faint */
+            text_faint: string;
+            /** Text Muted */
+            text_muted: string;
+        };
         /** PasswordChangeIn */
         PasswordChangeIn: {
             /** Current Password */
@@ -5463,6 +6076,12 @@ export interface components {
              */
             zdr_required: boolean;
         };
+        /** PreviewIn */
+        PreviewIn: {
+            colors?: components["schemas"]["ColorsIn"] | null;
+            /** Theme Key */
+            theme_key: string;
+        };
         /** PreviewOut */
         PreviewOut: {
             /** Commit Sha */
@@ -5502,6 +6121,7 @@ export interface components {
             id: string;
             /** Service Name */
             service_name: string;
+            sign_in?: components["schemas"]["SignInOut"] | null;
             /** Status */
             status: string;
             /** Url */
@@ -5960,6 +6580,38 @@ export interface components {
             /** Task Key */
             task_key: string | null;
         };
+        /**
+         * ReadinessOut
+         * @description The automatic loop that raises a delivered version to the target (04 §10.8).
+         */
+        ReadinessOut: {
+            /**
+             * Fix Run No
+             * @description The fix run going on, if any
+             */
+            fix_run_no?: number | null;
+            /** Max Rounds */
+            max_rounds: number;
+            /** Reason */
+            reason?: string | null;
+            /**
+             * Round
+             * @description Fix rounds started so far
+             * @default 0
+             */
+            round: number;
+            /** Rounds */
+            rounds?: components["schemas"]["RoundOut"][];
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "queued" | "scoring" | "fixing" | "met" | "exhausted" | "stalled" | "failed" | "budget" | "busy" | "off";
+            /** Target */
+            target: number;
+            /** Updated At */
+            updated_at?: string | null;
+        };
         /** ReadinessResponse */
         ReadinessResponse: {
             /** Checks */
@@ -6040,6 +6692,11 @@ export interface components {
         ReleaseIn: {
             /** Note */
             note: string;
+        };
+        /** ReleasesIn */
+        ReleasesIn: {
+            /** Items */
+            items: components["schemas"]["MoveIn"][];
         };
         /** ReportDetailOut */
         ReportDetailOut: {
@@ -6305,6 +6962,22 @@ export interface components {
         /** RoleIn */
         RoleIn: {
             role: components["schemas"]["OrgRole"];
+        };
+        /** RoundOut */
+        RoundOut: {
+            /**
+             * Round
+             * @description 0: the delivered version; n: after the n-th fix round
+             */
+            round: number;
+            /** Run No */
+            run_no?: number | null;
+            /** Score */
+            score: number;
+            /** Scored At */
+            scored_at?: string | null;
+            /** Version No */
+            version_no?: number | null;
         };
         /** RoutingPolicyIn */
         RoutingPolicyIn: {
@@ -6583,6 +7256,12 @@ export interface components {
         ScopeOut: {
             /** Approved At */
             approved_at: string | null;
+            /**
+             * Built Through
+             * @description Releases 1..n are built or being built (0: none); their features stay where they are. The next phase to build is n + 1.
+             * @default 0
+             */
+            built_through: number;
             /** Cost Usd */
             cost_usd: string | null;
             /** Created At */
@@ -6615,6 +7294,37 @@ export interface components {
             summary: string | null;
             /** Version */
             version: number | null;
+        };
+        /** ScorecardOut */
+        ScorecardOut: {
+            /** Areas */
+            areas?: components["schemas"]["AreaOut"][];
+            /** Commit Sha */
+            commit_sha?: string | null;
+            /** Computed At */
+            computed_at?: string | null;
+            /** Counts */
+            counts?: {
+                [key: string]: number;
+            };
+            /** Overall */
+            overall?: number | null;
+            readiness?: components["schemas"]["ReadinessOut"] | null;
+            /** Reason */
+            reason?: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ready" | "pending" | "unavailable";
+            /**
+             * Target
+             * @description The score a delivery is raised to
+             * @default 8.5
+             */
+            target: number;
+            /** Version No */
+            version_no?: number | null;
         };
         /** SearchHitOut */
         SearchHitOut: {
@@ -6714,6 +7424,17 @@ export interface components {
             /** Organizations */
             organizations: components["schemas"]["OrgWithRole"][];
             user: components["schemas"]["UserOut"];
+        };
+        /**
+         * SignInOut
+         * @description The account the app seeds from its own example settings (``.env.example``): placeholder
+         *     values of the repository, shown so a person can sign in to the preview.
+         */
+        SignInOut: {
+            /** Email */
+            email: string;
+            /** Password */
+            password: string;
         };
         /** SimulateIn */
         SimulateIn: {
@@ -7272,6 +7993,28 @@ export interface components {
             tests_skipped: number | null;
             /** Tests Total */
             tests_total: number | null;
+        };
+        /** ThemeOut */
+        ThemeOut: {
+            /** Best For */
+            best_for: string[];
+            body: components["schemas"]["FontOut"];
+            dark: components["schemas"]["PaletteOut"];
+            /**
+             * Default Mode
+             * @enum {string}
+             */
+            default_mode: "light" | "dark" | "system";
+            heading: components["schemas"]["FontOut"];
+            /** Key */
+            key: string;
+            light: components["schemas"]["PaletteOut"];
+            /** Mood */
+            mood: string;
+            /** Name */
+            name: string;
+            /** Radius */
+            radius: number;
         };
         /** TicketOut */
         TicketOut: {
@@ -10102,6 +10845,264 @@ export interface operations {
             };
         };
     };
+    get_brand_api_v1_projects__project_id__brand_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BrandOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_brand_api_v1_projects__project_id__brand_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BrandIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BrandOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_logo_api_v1_projects__project_id__brand_logo_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/png": unknown;
+                    "image/svg+xml": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    upload_logo_api_v1_projects__project_id__brand_logo_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BrandOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    remove_logo_api_v1_projects__project_id__brand_logo_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BrandOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    propose_logos_api_v1_projects__project_id__brand_logo_ideas_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BrandOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    use_logo_idea_api_v1_projects__project_id__brand_logo_ideas__idea_id__post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                idea_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BrandOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_theme_api_v1_projects__project_id__brand_preview_theme_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PreviewIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ThemeOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_project_budget_api_v1_projects__project_id__budget_get: {
         parameters: {
             query?: never;
@@ -10157,6 +11158,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BudgetOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_changes_api_v1_projects__project_id__changes_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChangeListOut"];
                 };
             };
             /** @description Validation Error */
@@ -11908,6 +12942,37 @@ export interface operations {
             };
         };
     };
+    start_readiness_api_v1_projects__project_id__readiness_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReadinessOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_reports_api_v1_projects__project_id__reports_get: {
         parameters: {
             query?: {
@@ -12758,6 +13823,38 @@ export interface operations {
             };
         };
     };
+    get_feature_request_api_v1_projects__project_id__scope_requests__request_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                request_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FeatureRequestOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     approve_scope_api_v1_projects__project_id__scope__scope_id__approve_post: {
         parameters: {
             query?: never;
@@ -12781,6 +13878,141 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ScopeOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    plan_releases_api_v1_projects__project_id__scope__scope_id__releases_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                scope_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReleasesIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScopeOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    request_feature_api_v1_projects__project_id__scope__scope_id__requests_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                scope_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FeatureRequestIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FeatureRequestOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_scorecard_api_v1_projects__project_id__scorecard_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScorecardOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_screenshot_api_v1_projects__project_id__screenshots__screenshot_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                screenshot_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/png": unknown;
                 };
             };
             /** @description Validation Error */
@@ -13470,38 +14702,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["VersionOut"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_screenshot_api_v1_projects__project_id__screenshots__screenshot_id__get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                project_id: string;
-                screenshot_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "image/png": unknown;
                 };
             };
             /** @description Validation Error */

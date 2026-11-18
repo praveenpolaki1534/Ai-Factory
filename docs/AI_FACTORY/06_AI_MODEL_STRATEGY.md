@@ -453,6 +453,8 @@ Aligned with 00 §3.5 (max 3 attempts; first retry same tier; then one escalatio
 
 Budget can veto an escalation (§6.8).
 
+**Claude Code sessions (`AIFP_AGENT_BACKEND=claude_session`).** A session is routed the same way. The task type's route under the organization's policy gives the tier and effort, attempt 2 raises the effort, and attempt 3 moves up one tier. The session then runs that tier's model as a Claude Code alias: `t1_light` haiku, `t2_balanced` sonnet, `t3_reasoning` opus. One-shot structured answers (planning, triage, extraction) are routed by their task type too. `AIFP_CLAUDE_SESSION_MODEL` still pins one model for every session. Before this, every session ran the account's default model (Opus), including tests, reviews and documentation.
+
 ### 6.7 Selection algorithm
 
 ```python

@@ -20,7 +20,9 @@ from aifp.api.v1 import (
     admin,
     agents,
     auth,
+    brand,
     budgets,
+    changes,
     documents,
     events,
     exports,
@@ -41,6 +43,7 @@ from aifp.api.v1 import (
     run_views,
     runs,
     scope,
+    scorecard,
     sources,
     terminal,
     tokens,
@@ -216,6 +219,9 @@ def create_app(
     v1.include_router(requirements.router)
     v1.include_router(requirements.views_router)
     v1.include_router(scope.router)
+    v1.include_router(brand.router)
+    v1.include_router(changes.router)
+    v1.include_router(scorecard.router)
     app.include_router(v1)
     return app
 

@@ -7,6 +7,8 @@ import {
   Package,
   RotateCcw,
   Save,
+  ShieldAlert,
+  ShieldCheck,
 } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { Link, useParams } from "react-router";
@@ -37,9 +39,19 @@ import {
   VERSION_OPS,
   versionKeys,
 } from "@/features/versions/queries";
-import { blockedPaths, type ExportJobDetail, parseCommitMessage } from "@/features/versions/types";
+import {
+  blockedPaths,
+  type ExportJobDetail,
+  isBlocked,
+  isHardBlocked,
+  isOverridable,
+  parseCommitMessage,
+  ruleLabel,
+  scanFindings,
+} from "@/features/versions/types";
 import { formatBytes } from "@/features/projects/queries";
 import { formatDateTime, formatRelative, shortId } from "@/lib/format";
+import { cn } from "@/lib/utils";
 
 /** Checkpoints, commit history, compare/restore and source ZIP export (FR-UI-06, FR-UI-08). */
 export function VersionsPage() {
@@ -48,6 +60,7 @@ export function VersionsPage() {
   const role = project.data?.my_role ?? null;
   const canEdit = role === "editor" || role === "maintainer";
   const canRestore = role === "maintainer";
+  const canOverride = role === "maintainer"; // project:override_export_finding (09 SC-44)
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto px-4 py-6 md:px-8">
@@ -58,7 +71,7 @@ export function VersionsPage() {
             Checkpoints and commits of the generated code, and the ZIP of the finished application.
           </p>
         </header>
-        <ExportSection projectId={projectId} canEdit={canEdit} />
+        <ExportSection projectId={projectId} canEdit={canEdit} canOverride={canOverride} />
         <div className="grid gap-6 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
           <CheckpointsSection projectId={projectId} canEdit={canEdit} canRestore={canRestore} />
           <CommitsSection projectId={projectId} />
@@ -110,7 +123,15 @@ function isDownloadable(job: ExportJobDetail): boolean {
   return !job.download_expires_at || Date.parse(job.download_expires_at) > Date.now();
 }
 
-function ExportSection({ projectId, canEdit }: { projectId: string; canEdit: boolean }) {
+function ExportSection({
+  projectId,
+  canEdit,
+  canOverride,
+}: {
+  projectId: string;
+  canEdit: boolean;
+  canOverride: boolean;
+}) {
   const client = useQueryClient();
   const exports = useExports(projectId);
   const create = useCreateExport(projectId);
@@ -237,7 +258,7 @@ function ExportSection({ projectId, canEdit }: { projectId: string; canEdit: boo
               className="divide-y divide-border rounded-md border border-border"
             >
               {exports.query.data.map((job) => (
-                <ExportRow key={job.id} projectId={projectId} job={job} />
+                <ExportRow key={job.id} projectId={projectId} job={job} canOverride={canOverride} />
               ))}
             </ul>
           )}
@@ -247,10 +268,18 @@ function ExportSection({ projectId, canEdit }: { projectId: string; canEdit: boo
   );
 }
 
-function ExportRow({ projectId, job }: { projectId: string; job: ExportJobDetail }) {
+function ExportRow({
+  projectId,
+  job,
+  canOverride,
+}: {
+  projectId: string;
+  job: ExportJobDetail;
+  canOverride: boolean;
+}) {
   const status = exportTone(job.status);
-  const blocked = job.error?.code === "export_blocked_secrets";
-  const paths = blocked ? blockedPaths(job) : [];
+  const blocked = isBlocked(job);
+  const overridden = scanFindings(job, "overridden");
   return (
     <li className="space-y-2 px-4 py-3 text-sm">
       <div className="flex flex-wrap items-center gap-3">
@@ -285,27 +314,17 @@ function ExportRow({ projectId, job }: { projectId: string; job: ExportJobDetail
           Download link valid until {formatDateTime(job.download_expires_at)}.
         </p>
       ) : null}
+      {overridden.length > 0 ? (
+        <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <ShieldCheck aria-hidden="true" className="size-3.5" />
+          {overridden.length === 1
+            ? "1 file a maintainer reviewed and overrode is included"
+            : `${String(overridden.length)} files a maintainer reviewed and overrode are included`}
+          ; see SECURITY_REPORT.md in the ZIP.
+        </p>
+      ) : null}
       {blocked ? (
-        <div role="alert" className="rounded-md border border-destructive/40 bg-destructive/5 p-3">
-          <p className="font-medium text-destructive">Export blocked: possible secrets found</p>
-          <p className="mt-1 text-muted-foreground">
-            Remove or move these values to environment variables, then export again.
-          </p>
-          {paths.length > 0 ? (
-            <ul className="mt-2 space-y-0.5 font-mono text-xs">
-              {paths.map((path) => (
-                <li key={path}>
-                  <Link
-                    to={`${projectUrl(projectId, "files")}?open=${encodeURIComponent(path)}`}
-                    className="text-accent hover:underline"
-                  >
-                    {path}
-                  </Link>
-                </li>
-              ))}
-            </ul>
-          ) : null}
-        </div>
+        <BlockedFindings projectId={projectId} job={job} canOverride={canOverride} />
       ) : job.status === "failed" ? (
         <p className="text-destructive">
           {typeof job.error?.message === "string" ? job.error.message : "The export failed."}
@@ -324,6 +343,183 @@ function ExportRow({ projectId, job }: { projectId: string; job: ExportJobDetail
         </details>
       ) : null}
     </li>
+  );
+}
+
+function fileAt(projectId: string, path: string, line: number | undefined): string {
+  const at = line ? `&line=${String(line)}` : "";
+  return `${projectUrl(projectId, "files")}?open=${encodeURIComponent(path)}${at}`;
+}
+
+/**
+ * What the secret scan found, file by file, line by line (never a value). An issued credential
+ * blocks for good; anything else may be an example, a development default or test data, which
+ * a maintainer overrides with a justification (09 SC-44 point 3).
+ */
+function BlockedFindings({
+  projectId,
+  job,
+  canOverride,
+}: {
+  projectId: string;
+  job: ExportJobDetail;
+  canOverride: boolean;
+}) {
+  const findings = scanFindings(job);
+  const hard = isHardBlocked(job);
+  const overridable = isOverridable(job);
+  // A scan from before line numbers and hashes lists paths only.
+  const paths = findings.length > 0 ? [] : blockedPaths(job);
+  return (
+    <div
+      role="alert"
+      className={cn(
+        "rounded-md border p-3",
+        hard ? "border-destructive/40 bg-destructive/5" : "border-amber-500/40 bg-amber-500/5",
+      )}
+    >
+      <p
+        className={cn(
+          "flex items-center gap-1.5 font-medium",
+          hard ? "text-destructive" : "text-amber-800 dark:text-amber-300",
+        )}
+      >
+        <ShieldAlert aria-hidden="true" className="size-4" />
+        {hard
+          ? "Export blocked: credentials in the code"
+          : "Export blocked: possible credentials to review"}
+      </p>
+      <p className="mt-1 text-muted-foreground">
+        {hard
+          ? "Private keys and provider keys or tokens are never exported. Remove them from the code (keep real ones in environment variables), then export again."
+          : "The scan flags anything that looks like a password or a URL with a password. In generated code these are usually examples, development defaults or test data: check each line below."}
+      </p>
+      {findings.length > 0 ? (
+        <ul aria-label="Findings" className="mt-2 space-y-1.5 text-xs">
+          {findings.map((f) => (
+            <li key={f.path} className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+              <Link
+                to={fileAt(projectId, f.path, f.lines[0]?.[0])}
+                className="font-mono text-accent hover:underline"
+              >
+                {f.path}
+              </Link>
+              {f.hard ? (
+                <span className="rounded bg-destructive/10 px-1.5 font-medium text-destructive">
+                  never exported
+                </span>
+              ) : null}
+              {f.test ? <span className="rounded bg-muted px-1.5">test file</span> : null}
+              <span className="text-muted-foreground">
+                {f.lines
+                  .slice(0, 4)
+                  .map(([line, rule]) => `line ${String(line)}: ${ruleLabel(rule)}`)
+                  .join(" · ")}
+                {f.count > 4 ? ` · ${String(f.count - 4)} more` : ""}
+              </span>
+            </li>
+          ))}
+        </ul>
+      ) : paths.length > 0 ? (
+        <ul className="mt-2 space-y-0.5 font-mono text-xs">
+          {paths.map((path) => (
+            <li key={path}>
+              <Link to={fileAt(projectId, path, undefined)} className="text-accent hover:underline">
+                {path}
+              </Link>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {hard ? null : overridable ? (
+        canOverride ? (
+          <OverrideForm projectId={projectId} job={job} />
+        ) : (
+          <p className="mt-2 text-xs text-muted-foreground">
+            A project maintainer can review these and override them.
+          </p>
+        )
+      ) : (
+        <p className="mt-2 text-xs text-muted-foreground">
+          This export was scanned before findings could be reviewed: create a new export to review
+          them line by line.
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** The maintainer's override: a justification, and the confirmation that each line was checked. */
+function OverrideForm({ projectId, job }: { projectId: string; job: ExportJobDetail }) {
+  const create = useCreateExport(projectId);
+  const [justification, setJustification] = useState("");
+  const [checked, setChecked] = useState(false);
+  const reason = justification.trim();
+  const ready = checked && reason.length >= 10;
+  return (
+    <form
+      className="mt-3 space-y-2 border-t border-amber-500/30 pt-3"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!ready) return;
+        create.mutation.mutate(
+          {
+            includeContext: true,
+            includeReports: true,
+            includeTests: true,
+            override: { exportId: job.id, justification: reason },
+          },
+          {
+            onSuccess: () => {
+              toast.ok(
+                "Export started",
+                "The reviewed files are included; the override is in the audit log and the ZIP's security report.",
+              );
+            },
+            onError: (error) => {
+              toast.error("Could not override the findings", error);
+            },
+          },
+        );
+      }}
+    >
+      <Field
+        label="Why these are not credentials"
+        hint="At least 10 characters. Kept in the audit log and in the ZIP's SECURITY_REPORT.md."
+      >
+        {(props) => (
+          <Textarea
+            {...props}
+            rows={2}
+            maxLength={500}
+            value={justification}
+            placeholder="Development defaults and test fixtures; the app reads real values from the environment."
+            onChange={(e) => {
+              setJustification(e.target.value);
+            }}
+          />
+        )}
+      </Field>
+      <label className="flex items-start gap-2 text-sm">
+        <input
+          type="checkbox"
+          className="mt-0.5"
+          checked={checked}
+          onChange={(e) => {
+            setChecked(e.target.checked);
+          }}
+        />
+        I checked every line listed: none is a real credential.
+      </label>
+      <Button
+        type="submit"
+        size="sm"
+        disabled={!ready || create.mutation.isPending}
+        className="bg-accent text-accent-foreground hover:bg-accent/90"
+      >
+        <ShieldCheck aria-hidden="true" className="size-4" /> Override and export
+      </Button>
+    </form>
   );
 }
 

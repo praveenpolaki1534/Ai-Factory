@@ -120,6 +120,43 @@ async def test_a_blocking_finding_is_fixed_and_reviewed_again(world: World) -> N
     assert detail["metrics"]["non_blocking"][0]["id"] == "rev-2"
 
 
+async def test_a_security_reviewer_blocks_like_a_code_reviewer(world: World) -> None:  # noqa: F811
+    """The security role reports findings in the code review's shape (04 §11.6): a blocking one
+    goes to the file's owner as a fix, and the security review waits for it."""
+    w = world
+    security_review = task(
+        "security-review",
+        role="security",
+        task_type="security_review",
+        owned_paths=[],
+        read_paths=["app/**"],
+        depends_on=["api"],
+    )
+    await plan(w, task("api", owned_paths=["app/api/**"]), security_review)
+    w.provider.turns = [
+        [("fs.write_new", {"path": "app/api/routes.py", "content": ROUTES})],
+        [report("Routes.", ["app/api/routes.py"])],
+    ]
+    assert await w.execute("api") is Outcome.REPORTED
+    await w.tick()
+
+    hole = {
+        **BLOCKING,
+        "id": "sec-1",
+        "category": "security",
+        "summary": "Any visitor can list every account: the route has no role check",
+        "suggested_fix": "Require the admin role on the accounts route.",
+    }
+    w.provider.turns = [review("One hole.", [hole])]
+    assert await w.execute("security-review") is Outcome.CHANGE_REQUEST
+    assert await review_gates(w) == [(1, "fail", True, "task", 0, 1)]
+    reviewer = await w.task("security-review")
+    assert (reviewer.status, reviewer.wait_reason) == ("waiting", "change_request")
+    follow = await w.task("cr-security-review-1")
+    assert (follow.role, follow.owned_paths) == ("backend_dev", ["app/api/routes.py"])
+    assert "no role check" in follow.spec["goal"]
+
+
 async def test_a_review_without_findings_is_not_a_verdict(world: World) -> None:  # noqa: F811
     w = world
     await plan(w, task("api", owned_paths=["app/api/**"]), REVIEW)

@@ -35,12 +35,14 @@ from aifp.agents import migration as agent_migration
 from aifp.agents import modernize as agent_modernize
 from aifp.agents import planner as agent_planner
 from aifp.agents import scope as agent_scope
+from aifp.agents import scope_requests
 from aifp.agents import triage as agent_triage
 from aifp.agents.playbooks import PlaybookLoader
 from aifp.agents.session import ClaudeCodeBackend
 from aifp.agents.session_gateway import SessionGateway
 from aifp.agents.session_status import check as session_account_check
 from aifp.analytics.rollup import rollup_token_usage
+from aifp.brand import designer as brand_designer
 from aifp.context import classify
 from aifp.context import ingest as document_ingest
 from aifp.core.db import create_engine, create_sessionmaker
@@ -76,12 +78,14 @@ from aifp.orchestrator import checkpoints as orchestrator_checkpoints
 from aifp.orchestrator import guards as orchestrator_guards
 from aifp.orchestrator import jobs as orchestrator_jobs
 from aifp.orchestrator import quota_resume
+from aifp.orchestrator import readiness as orchestrator_readiness
 from aifp.orchestrator.service import WAKEUP_CHANNEL
 from aifp.preview import service as preview_service
 from aifp.requirements import structured as structured_requirements
 from aifp.requirements import unify as unify_requirements
 from aifp.sandbox.client import create_sandbox_client
 from aifp.sandbox.service import SandboxService
+from aifp.scorecard import service as scorecard_service
 from aifp.sources import service as source_service
 from aifp.workspace import remote as workspace_remote
 from aifp.workspace.service import WorkspaceService
@@ -107,6 +111,8 @@ HANDLERS: dict[str, Handler] = {
     **workspace_remote.HANDLERS,  # workspace_read (13 §2.15: the api's file reads)
     **agent_migration.HANDLERS,  # migration_report: a completed migration's report (15 §12)
     **agent_modernize.HANDLERS,  # change_report: a modernize or feature run's (15 §20)
+    **scorecard_service.HANDLERS,  # scorecard_assess: a checkpoint's production readiness
+    **orchestrator_readiness.HANDLERS,  # readiness_review: score a delivery, fix up to the target
 }
 # Handlers that unseal credentials: registered only when the worker holds a KEK private key, so
 # a worker without one leaves those jobs queued for a worker that has it.
@@ -118,6 +124,8 @@ UNSEAL_HANDLERS: dict[str, Handler] = {
     **agent_triage.HANDLERS,
     **agent_analyst.HANDLERS,  # extract_requirements (14 §6.1 step 3)
     **agent_scope.HANDLERS,  # propose_scope: the whole product, proposed from the PRD
+    **scope_requests.HANDLERS,  # scope_feature_request: a person's feature, checked and applied
+    **brand_designer.HANDLERS,  # brand_logo_ideas: four logos proposed for the application
     **agent_analysis.HANDLERS,  # run_analyze (13 §2.9)
 }
 
@@ -239,6 +247,8 @@ def build_worker(
         "keyring": keyring,
         "allow_private_provider_urls": settings.allow_private_provider_urls,
         "workspace": WorkspaceService(settings.workspace_root),
+        # An export's readiness report (aifp.exports cannot import the scorecard's layer).
+        "readiness_reports": scorecard_service.report_files,
     }
     sandbox = create_sandbox_client(settings.sandbox_backend, settings)
     if sandbox is not None and not sandbox.isolated:

@@ -688,6 +688,8 @@ Approvals expire after 7 days and then count as rejected (08 §A9; `approvals.ex
 4. **Additions:** `SECURITY_REPORT.md` (findings, scanners, versions, overrides) and `.env.example` listing variable *names* only.
 5. Signed download URL, 24 h expiry (03 §9). The ZIP's SHA-256 is recorded on `export_jobs`.
 
+**Implementation status (2026-11-18).** Points 1, 3 and 5 are served, and point 4's report. The scan uses the platform's credential rules (SC-38): each finding names its file, its lines and rules, never a value, and the SHA-256 of the file's content. An issued credential (a private key, a provider's key or token) is a hard block. Every other finding (a password assigned in code, a user and password in a URL, a token-shaped string) blocks until a maintainer overrides it with a justification of 10 to 500 characters (`project:override_export_finding`, audit action `export.override_findings`). Those rules also match development defaults, examples and test data, which every generated application has. The override is a new export of the same checkpoint and options: a file goes in only while its content still has the hash that was reviewed, and `SECURITY_REPORT.md` lists each overridden file with its lines and the justification. Not yet: gitleaks and the check against the organization's credential hashes (P9), choosing findings one by one (an override covers all of an export's findings), and generating `.env.example`.
+
 ### 7.16 Supply chain and scanning
 
 **SC-45 Platform supply chain [P0]**

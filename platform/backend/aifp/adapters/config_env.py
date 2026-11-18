@@ -34,6 +34,33 @@ def example_env(root: Path) -> dict[str, str]:
     return {}
 
 
+SIGN_IN_PREFERENCE = ("SUPERADMIN", "SUPER_ADMIN", "ADMIN", "OWNER", "SEED", "DEMO", "TEST")
+
+
+def sign_in(values: dict[str, str]) -> tuple[str, str] | None:
+    """The account a started app seeds from its example settings (``SUPERADMIN_EMAIL`` with
+    ``SUPERADMIN_PASSWORD``, ``ADMIN_EMAIL`` with ``ADMIN_PASSWORD``...), so a person knows how
+    to sign in to a preview; None when the file names no such pair. These are the repository's
+    own placeholder values, never a person's credentials."""
+    pairs: list[tuple[int, str, str]] = []
+    for key, email in values.items():
+        if not key.endswith("_EMAIL") or "@" not in email:
+            continue
+        prefix = key.removesuffix("_EMAIL")
+        password = values.get(f"{prefix}_PASSWORD")
+        if not password:
+            continue
+        rank = next(
+            (i for i, word in enumerate(SIGN_IN_PREFERENCE) if word in prefix),
+            len(SIGN_IN_PREFERENCE),
+        )
+        pairs.append((rank, email, password))
+    if not pairs:
+        return None
+    _, email, password = min(pairs, key=lambda pair: pair[0])
+    return email, password
+
+
 def usable(value: str) -> bool:
     """Whether an example value makes sense in a sandbox.
 

@@ -5,6 +5,8 @@ Implemented rules:
 - **V1** schema (04 §10.2), unique keys, and ``task_type`` compatible with ``role``;
 - **V2** every ``depends_on`` and checkpoint ``after`` key exists, and the graph is acyclic
   (Kahn's algorithm);
+- **V3** for a release of an approved scope: every feature of the release is in the
+  ``requirements`` of an implementation task;
 - **V4** auto-fix: two tasks that could run concurrently (no path between them) with intersecting
   ``owned_paths`` get an ``order`` edge; the lower-priority task waits (ties: the later one);
 - **V8** auto-fix: a ``final`` checkpoint after every leaf task is added when missing (gates
@@ -13,12 +15,14 @@ Implemented rules:
   security review after the code;
 - **V12** a literal owned path must lie in the write scope of the task's role;
 - **V13** auto-fix: an ``integrate`` task that owns frontend files gets the ``api_contract``
-  gate, so the screens' API calls are checked against the backend wherever they are wired.
+  gate, so the screens' API calls are checked against the backend wherever they are wired;
+- **V14** auto-fix (a new application on a stack with a starter kit): a ``starter-kit`` task
+  copies the kit first, without a model, and the development waits for it.
 
-V3 (requirement coverage), V5 (adapter shared files), V6 (adapter gates), V7 (budget) and V9
-(baseline protection) need requirements, adapters and budgets in the planner context; they arrive
-with the planner (E3.10). ``final_validation`` is inserted by the system and cannot be referenced
-until the gate engine exists.
+V5 (adapter shared files), V6 (adapter gates), V7 (budget) and V9 (baseline protection) need
+adapters and budgets in the planner context; they arrive with the planner (E3.10).
+``final_validation`` is inserted by the system and cannot be referenced until the gate engine
+exists.
 
 Critical path: ``weight(task) + max(critical_path(dependents))`` with weights s = 1, m = 2,
 l = 4 (default m), so tasks that unlock long chains are dispatched first.
@@ -129,6 +133,8 @@ class PlannedTask(BaseModel):
     priority: int = Field(ge=0, le=100)
     estimate: _Estimate | None = None
     condition: dict[str, Any] | None = None
+    # Set by the platform only (V14): the starter kit a scaffold task copies without a model.
+    kit: dict[str, Any] | None = None
 
 
 class Checkpoint(BaseModel):
@@ -443,9 +449,11 @@ def _with_stages(graph: TaskGraph, notes: list[str], request: str | None = None)
             "security_review",
             "Security review",
             "Review the application for security problems: authentication and authorisation "
-            "on every route, input validation, how passwords and tokens are handled, secrets "
-            "in code or configuration, error messages that leak detail, and risky "
-            "dependencies. Report each finding with its file, its severity and how to fix it.",
+            "on every route and query, input validation, rich text shown as HTML, rate limits "
+            "on sign-in and costly endpoints, how passwords and tokens are handled, secrets in "
+            "code or configuration, security headers, error messages that leak detail, and "
+            "risky dependencies. Go through the production checklist. Report each finding with "
+            "its file, line, severity and how to fix it; blocking ones go to the files' owners.",
             depends_on=integrated,
             priority=35,
         )
@@ -458,7 +466,10 @@ def _with_stages(graph: TaskGraph, notes: list[str], request: str | None = None)
             "Deployment preparation",
             "Write the Dockerfile, a docker-compose.yml that runs the application with its "
             "database, and .env.example listing every setting the application reads, without "
-            "real secrets.",
+            "real secrets. When they already exist (the starter kit's), keep their production "
+            "setup (several server workers, migrations as a one-off release step, the worker "
+            "service, health checks) and add only what the application needs: its own settings "
+            "and services.",
             owned=("Dockerfile", "docker-compose.yml", ".env.example"),
             depends_on=integrated,
             priority=30,
@@ -604,6 +615,77 @@ def _bare(glob: str) -> str:
     return glob
 
 
+KIT_TASK = "starter-kit"
+KIT_GATES = ("install", "compile", "build", "unit_tests")
+
+
+@dataclass(frozen=True, slots=True)
+class KitPlan:
+    """The starter kit a new application starts from (V14): which kit, the values its
+    placeholders take, and the paths it writes."""
+
+    key: str
+    name: str
+    values: Mapping[str, Any]
+    owned: tuple[str, ...]
+
+
+def _with_kit(graph: TaskGraph, notes: list[str], kit: KitPlan) -> TaskGraph:
+    """V14: a new application starts from the platform's starter kit. A ``starter-kit`` scaffold
+    task copies it (the executor runs no model for it) and its gates check it; every task that
+    starts the development waits for it. Analysis stages run alongside."""
+    if any(t.key == KIT_TASK for t in graph.tasks):
+        return graph
+    kit_task = PlannedTask(
+        key=KIT_TASK,
+        role="integrator",
+        task_type="scaffold",
+        title=f"Starter kit: {kit.name}"[:160],
+        spec=(
+            f"The platform copies its {kit.name} into the project: authentication, users and "
+            "roles, the database and migrations, the layout shell and the design system, tests "
+            "and the deployment files. The features build on it."
+        ),
+        owned_paths=kit.owned,
+        depends_on=(),
+        gates=KIT_GATES,
+        priority=100,
+        estimate=_Estimate(complexity="s"),
+        kit={"key": kit.key, "values": dict(kit.values)},
+    )
+    development = {t.key for t in graph.tasks if t.task_type not in ANALYSIS_TYPES}
+    tasks = [
+        t.model_copy(update={"depends_on": (*t.depends_on, KIT_TASK)})
+        if t.key in development and not set(t.depends_on) & development
+        else t
+        for t in graph.tasks
+    ]
+    notes.append(f"V14 added {KIT_TASK}: the application starts from the {kit.name}")
+    return graph.model_copy(update={"tasks": (kit_task, *tasks)})
+
+
+BUILD_TYPES = frozenset({"implement_backend", "implement_frontend"})
+MAX_LISTED_MISSING = 40
+
+
+def _coverage_problems(tasks: tuple[PlannedTask, ...], required: Sequence[str]) -> list[str]:
+    """V3: a plan for a release of an approved scope builds every feature of it: each required
+    key is in the ``requirements`` of an implementation task. Review tasks repeat the keys of
+    what they review, so only the tasks that write the feature count."""
+    covered = {key for t in tasks if t.task_type in BUILD_TYPES for key in t.requirements}
+    missing = [key for key in dict.fromkeys(required) if key not in covered]
+    if not missing:
+        return []
+    shown = ", ".join(missing[:MAX_LISTED_MISSING])
+    if len(missing) > MAX_LISTED_MISSING:
+        shown += f" and {len(missing) - MAX_LISTED_MISSING} more"
+    return [
+        f"V3 {len(missing)} features of the release have no implementation task "
+        f"(implement_backend or implement_frontend): {shown}. Put each key in the requirements "
+        "of the tasks that build it, or plan tasks for them"
+    ]
+
+
 def validate(
     raw: object,
     *,
@@ -612,17 +694,24 @@ def validate(
     stages: bool = False,
     request: str | None = None,
     write_scopes: Mapping[str, Sequence[str]] | None = None,
+    required: Sequence[str] = (),
+    kit: KitPlan | None = None,
 ) -> ValidatedPlan:
     """Validate a planner's task graph. With ``stages``, add the delivery stages the plan lacks
     (V11), each analysis stage carrying ``request`` (what the run was asked to build); with
     ``reviews``, add the V9 review tasks; with ``feature``, apply V10 (impact
     analysis first); with ``write_scopes`` (role -> globs), reject owned files a task's role
-    may not write (V12)."""
+    may not write (V12); with ``required`` requirement keys, reject a plan that leaves one of
+    them without an implementation task (V3); with ``kit``, start from the starter kit (V14)."""
     graph = _schema(raw)
     problems: list[str] = []
     notes: list[str] = []
+    if required:
+        problems += _coverage_problems(graph.tasks, required)
     if stages:
         graph = _with_stages(graph, notes, request)
+    if kit is not None:
+        graph = _with_kit(graph, notes, kit)
     if reviews:
         graph = _with_reviews(graph, notes)
     graph = _with_contract(graph, notes)

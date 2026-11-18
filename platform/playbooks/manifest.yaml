@@ -6,6 +6,8 @@
 #
 # `sections` are exact ATX heading texts in the file (the heading and its subtree are selected).
 # A source without `sections` means the whole file. Paths are relative to the repository root.
+# `standards` names platform-written production rules (platform/playbooks/standards/<name>.md),
+# rendered after the role card and before any source, so the budget never drops them.
 #
 # CI: `uv run --no-project python platform/playbooks/check_manifest.py` fails when a file or
 # section is missing, a role is missing or unknown, or a file's sha256 differs from `files:`.
@@ -65,6 +67,7 @@ roles:
         sections: ["Adaptive Artifacts"]
 
   database:
+    standards: [backend]
     sources:
       - path: skills/aif-best-practices/SKILL.md
         sections: ["Naming Conventions"]
@@ -72,11 +75,13 @@ roles:
         sections: ["2.6 Database & Migrations"]
 
   uiux:
+    standards: [frontend]
     sources:
       - path: skills/aif-best-practices/SKILL.md
         sections: ["Code Structure"]
 
   frontend_dev:
+    standards: [frontend]
     sources: &implementer_sources
       - path: skills/aif-implement/references/IMPLEMENT-TASK.md
       - path: skills/aif-implement/references/IMPLEMENTATION-GUIDE.md
@@ -86,15 +91,18 @@ roles:
         priority: optional
 
   backend_dev:
+    standards: [backend]
     sources: *implementer_sources
 
   integrator:
+    standards: [backend, frontend]
     sources:
       - path: skills/aif-implement/references/IMPLEMENT-TASK.md
       - path: skills/aif-verify/SKILL.md
         sections: ["Code and context consistency"]
 
   migration:
+    standards: [backend, frontend]
     sources:
       - path: skills/aif-review/references/API-COMPATIBILITY.md
 
@@ -111,6 +119,7 @@ roles:
         priority: optional
 
   debugging:
+    standards: [backend, frontend]
     sources:
       - path: skills/aif-fix/SKILL.md
         sections: ["Canonical Regression-First Policy"]
@@ -119,6 +128,7 @@ roles:
       - path: skills/aif-fix/references/FIX-LOGGING.md
 
   code_review:
+    standards: [review]
     sources:
       - path: skills/aif-review/SKILL.md
         sections:
@@ -140,6 +150,7 @@ roles:
         sections: ["Step 3: Evaluate Rules"]
 
   devops:
+    standards: [delivery]
     sources:
       - path: skills/aif-dockerize/SKILL.md
         sections: ["Step 2: Deep Project Analysis"]
@@ -176,6 +187,7 @@ roles:
       - path: skills/aif-docs/references/REVIEW-CHECKLISTS.md
 
   security:
+    standards: [review]
     sources:
       - path: skills/aif-security-checklist/SKILL.md
         sections:

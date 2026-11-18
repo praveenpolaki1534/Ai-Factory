@@ -89,6 +89,8 @@ def test_worker_key_checks(pems: tuple[tuple[str, str], tuple[str, str]]) -> Non
         "run_triage",
         "extract_requirements",
         "propose_scope",
+        "scope_feature_request",  # the scope analyst checks a person's feature
+        "brand_logo_ideas",  # the logo designer calls a model
         "run_analyze",
     }
 

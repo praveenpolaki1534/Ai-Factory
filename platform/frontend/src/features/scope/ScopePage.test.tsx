@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { StaticExecutionProvider } from "@/features/execution/ExecutionProvider";
 import { createExecutionStore } from "@/features/execution/store";
@@ -17,6 +17,7 @@ const OPS = [
   "GET /api/v1/projects/{project_id}/scope",
   "POST /api/v1/projects/{project_id}/scope/propose",
   "POST /api/v1/projects/{project_id}/scope/{scope_id}/approve",
+  "POST /api/v1/projects/{project_id}/scope/{scope_id}/releases",
   "POST /api/v1/projects/{project_id}/execute",
 ];
 
@@ -87,6 +88,7 @@ const EMPTY: Scope = {
   created_at: null,
   items: [],
   releases: {},
+  built_through: 0,
 };
 const PROPOSING: Scope = {
   ...EMPTY,
@@ -141,7 +143,8 @@ function routes(extra: Routes, role = "editor"): Routes {
   };
 }
 
-function renderPage() {
+function renderPage(layout: "board" | "list" = "board") {
+  window.localStorage.setItem("aifp.scope.layout", layout);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const router = createMemoryRouter(
     [
@@ -160,6 +163,10 @@ function renderPage() {
 }
 
 describe("product scope", () => {
+  beforeEach(() => {
+    window.localStorage.removeItem("aifp.scope.layout");
+  });
+
   it("starts the analysis from the empty state and shows its progress", async () => {
     let proposing = false;
     const requests = stubApi(
@@ -218,7 +225,7 @@ describe("product scope", () => {
         },
       }),
     );
-    renderPage();
+    renderPage("list");
 
     expect(
       await screen.findByRole("heading", { name: "Online shop for a bakery" }),
@@ -290,7 +297,8 @@ describe("product scope", () => {
     const build = await screen.findByRole("button", { name: "Build MVP (release 1)" });
     expect(screen.getByRole("button", { name: "Build release 3" })).toBeInTheDocument();
     // Release totals come from what the API stored.
-    expect(screen.getByText("2 features · ~3 tasks · ~$3.50")).toBeInTheDocument();
+    const mvp = screen.getByRole("region", { name: "Release 1 (MVP)" });
+    expect(within(mvp).getByText("2 features · ~3 tasks · ~$3.50")).toBeInTheDocument();
     await waitFor(() => {
       expect(build).toBeEnabled();
     });
@@ -308,9 +316,102 @@ describe("product scope", () => {
     });
   });
 
+  it("asks which complex features to build in the MVP and approves the answer", async () => {
+    const requests = stubApi(
+      routes({
+        [`GET ${BASE}/scope`]: { status: 200, body: PROPOSED },
+        [`POST ${BASE}/scope/${SCOPE_ID}/approve`]: { status: 200, body: APPROVED },
+      }),
+    );
+    renderPage("list");
+
+    const panel = await screen.findByRole("region", {
+      name: "Complex features: build now or later?",
+    });
+    // Product reviews (a large extra the proposal left out) is asked about; small features are not.
+    const reviews = within(panel).getByRole("checkbox", {
+      name: "Build Product reviews in this phase",
+    });
+    expect(within(panel).queryByText("Invoices")).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(reviews).toBeEnabled();
+    });
+    expect(reviews).not.toBeChecked();
+
+    fireEvent.click(reviews);
+    expect(reviews).toBeChecked();
+    // The feature list shows the same choice: selected, in release 1.
+    expect(screen.getByRole("checkbox", { name: "Product reviews" })).toBeChecked();
+    expect(screen.getByRole("combobox", { name: "Release of Product reviews" })).toHaveValue("1");
+    // This phase: Browse products (M) and Product reviews (L).
+    expect(within(panel).getByText("2 features · ~6 tasks · ~$8.50")).toBeInTheDocument();
+
+    // Unticked, it goes back where the proposal had it.
+    fireEvent.click(reviews);
+    expect(screen.getByRole("checkbox", { name: "Product reviews" })).not.toBeChecked();
+    expect(screen.getByRole("combobox", { name: "Release of Product reviews" })).toHaveValue("3");
+
+    fireEvent.click(reviews);
+    const summary = screen.getByRole("region", { name: "Selection summary" });
+    fireEvent.click(within(summary).getByRole("button", { name: "Approve scope" }));
+    const dialog = await screen.findByRole("dialog", { name: "Approve scope" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Approve 2 features" }));
+    const isApproval = (r: { method: string; path: string }) =>
+      r.method === "POST" && r.path === `${BASE}/scope/${SCOPE_ID}/approve`;
+    await waitFor(() => {
+      expect(requests.some(isApproval)).toBe(true);
+    });
+    const body = JSON.parse(requests.find(isApproval)?.body ?? "{}") as { items: unknown[] };
+    expect(body.items).toContainEqual({
+      id: "f2",
+      selected: true,
+      priority: "could",
+      release_no: 1,
+    });
+  });
+
+  it("moves a complex feature into the next phase of an approved scope", async () => {
+    const built = { ...APPROVED, built_through: 1 };
+    const requests = stubApi(
+      routes({
+        [`GET ${BASE}/scope`]: { status: 200, body: built },
+        [`POST ${BASE}/scope/${SCOPE_ID}/releases`]: { status: 200, body: built },
+      }),
+    );
+    renderPage("list");
+
+    const panel = await screen.findByRole("region", {
+      name: "Complex features: build now or later?",
+    });
+    // Release 1 is built: the phase being decided is release 2.
+    expect(within(panel).getByText(/build in this phase \(release 2\)/)).toBeInTheDocument();
+    const reviews = within(panel).getByRole("checkbox", {
+      name: "Build Product reviews in this phase",
+    });
+    await waitFor(() => {
+      expect(reviews).toBeEnabled();
+    });
+    expect(
+      within(panel).queryByRole("button", { name: "Save the phase plan" }),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(reviews);
+    expect(within(panel).getByText("1 change not saved yet.")).toBeInTheDocument();
+    fireEvent.click(within(panel).getByRole("button", { name: "Save the phase plan" }));
+
+    const isPlan = (r: { method: string; path: string }) =>
+      r.method === "POST" && r.path === `${BASE}/scope/${SCOPE_ID}/releases`;
+    await waitFor(() => {
+      expect(requests.some(isPlan)).toBe(true);
+    });
+    expect(JSON.parse(requests.find(isPlan)?.body ?? "{}")).toEqual({
+      items: [{ id: "f2", release_no: 2 }],
+    });
+  });
+
   it("filters by tier and search, and shows a feature's details", async () => {
     stubApi(routes({ [`GET ${BASE}/scope`]: { status: 200, body: PROPOSED } }));
-    renderPage();
+    renderPage("list");
 
     fireEvent.click(await screen.findByRole("button", { name: "Details of Browse products" }));
     expect(screen.getByText("Products can be filtered by category")).toBeInTheDocument();
@@ -334,12 +435,236 @@ describe("product scope", () => {
 
   it("shows a viewer the proposal without letting them change it", async () => {
     stubApi(routes({ [`GET ${BASE}/scope`]: { status: 200, body: PROPOSED } }, "viewer"));
-    renderPage();
+    renderPage("list");
 
     expect(await screen.findByText(/Only project editors and maintainers/)).toBeInTheDocument();
     expect(screen.getByRole("checkbox", { name: "Browse products" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Approve scope" })).toBeDisabled();
     expect(screen.queryByRole("button", { name: "Propose again" })).not.toBeInTheDocument();
+  });
+
+  it("plans releases on the board: cards move with their menu and details, then approve", async () => {
+    const requests = stubApi(
+      routes({
+        [`GET ${BASE}/scope`]: { status: 200, body: PROPOSED },
+        [`POST ${BASE}/scope/${SCOPE_ID}/approve`]: { status: 200, body: APPROVED },
+      }),
+    );
+    renderPage();
+
+    const mvp = await screen.findByRole("region", { name: "Release 1 (MVP)" });
+    const notPlanned = screen.getByRole("region", { name: "Not planned" });
+    expect(within(mvp).getByRole("button", { name: "Browse products" })).toBeInTheDocument();
+    expect(within(notPlanned).getByRole("button", { name: "Invoices" })).toBeInTheDocument();
+    expect(within(notPlanned).getByText("Complex")).toBeInTheDocument(); // Product reviews
+
+    // The card's menu: the keyboard and touch way to move a card.
+    fireEvent.click(await within(notPlanned).findByRole("button", { name: "Move Invoices" }));
+    const menu = await screen.findByRole("dialog", { name: "Move Invoices" });
+    fireEvent.click(within(menu).getByRole("button", { name: "Release 1 (MVP)" }));
+    expect(
+      within(screen.getByRole("region", { name: "Release 1 (MVP)" })).getByRole("button", {
+        name: "Invoices",
+      }),
+    ).toBeInTheDocument();
+
+    // A card opens its details, where its release and priority change too.
+    fireEvent.click(within(notPlanned).getByRole("button", { name: "Product reviews" }));
+    const drawer = await screen.findByRole("dialog", { name: "Product reviews" });
+    expect(within(drawer).getByText("Large optional extra")).toBeInTheDocument();
+    fireEvent.change(within(drawer).getByRole("combobox", { name: "Release" }), {
+      target: { value: "2" },
+    });
+    fireEvent.change(within(drawer).getByRole("combobox", { name: "Priority" }), {
+      target: { value: "must" },
+    });
+    fireEvent.click(within(drawer).getByRole("button", { name: "Close" }));
+    expect(
+      within(screen.getByRole("region", { name: "Release 2" })).getByRole("button", {
+        name: "Product reviews",
+      }),
+    ).toBeInTheDocument();
+
+    // The bar under the board is one slim row: each column's header already shows its release.
+    const summary = screen.getByRole("region", { name: "Selection summary" });
+    expect(
+      within(summary).queryByRole("list", { name: "Selected features per release" }),
+    ).not.toBeInTheDocument();
+    expect(within(summary).getByText("3 features · ~7 tasks · ~$9.50")).toBeInTheDocument();
+    fireEvent.click(within(summary).getByRole("button", { name: "Approve scope" }));
+    const dialog = await screen.findByRole("dialog", { name: "Approve scope" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Approve 3 features" }));
+    const isApproval = (r: { method: string; path: string }) =>
+      r.method === "POST" && r.path === `${BASE}/scope/${SCOPE_ID}/approve`;
+    await waitFor(() => {
+      expect(requests.some(isApproval)).toBe(true);
+    });
+    expect(JSON.parse(requests.find(isApproval)?.body ?? "{}")).toEqual({
+      items: [
+        { id: "f1", selected: true, priority: "must", release_no: 1 },
+        { id: "f2", selected: true, priority: "must", release_no: 2 },
+        { id: "f3", selected: true, priority: "must", release_no: 1 },
+        { id: "f4", selected: false, priority: "should", release_no: 3 },
+      ],
+    });
+  });
+
+  it("checks a requested feature against the scope and adds it to the one it belongs to", async () => {
+    let extended = false;
+    const sorted = "Products can be sorted by price";
+    const requests = stubApi({
+      ...routes({
+        [`GET ${BASE}/scope`]: () => ({
+          status: 200,
+          body: extended
+            ? {
+                ...PROPOSED,
+                items: [
+                  { ...BROWSE, acceptance: [...BROWSE.acceptance, sorted] },
+                  REVIEWS,
+                  INVOICES,
+                  REFUNDS,
+                ],
+              }
+            : PROPOSED,
+        }),
+        [`POST ${BASE}/scope/${SCOPE_ID}/requests`]: {
+          status: 202,
+          body: { id: 7, status: "checking", text: "Customers sort products by price" },
+        },
+        [`GET ${BASE}/scope/requests/7`]: () => {
+          extended = true;
+          return {
+            status: 200,
+            body: {
+              id: 7,
+              status: "done",
+              text: "Customers sort products by price",
+              action: "extended",
+              reason: "Sorting belongs to browsing the products.",
+              item_id: "f1",
+              title: "Browse products",
+              module_key: "catalog",
+              release_no: 1,
+              selected_now: false,
+              added_acceptance: [sorted],
+            },
+          };
+        },
+      }),
+      ...catalogRoute([
+        ...OPS,
+        "POST /api/v1/projects/{project_id}/scope/{scope_id}/requests",
+        "GET /api/v1/projects/{project_id}/scope/requests/{request_id}",
+      ]),
+    });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Add a feature" }));
+    const panel = screen.getByRole("region", { name: "Add a feature" });
+    fireEvent.change(within(panel).getByRole("textbox", { name: "What should the product do?" }), {
+      target: { value: "  Customers sort products by price " },
+    });
+    // A built release would not be offered; before approval every release is.
+    expect(
+      within(within(panel).getByRole("combobox", { name: "Release" })).getAllByRole("option"),
+    ).toHaveLength(10);
+    fireEvent.click(within(panel).getByRole("button", { name: "Check and add" }));
+
+    expect(await within(panel).findByText("Added to an existing feature")).toBeInTheDocument();
+    expect(
+      within(panel).getByText("Browse products now also does this (Release 1 (MVP))."),
+    ).toBeInTheDocument();
+    expect(within(panel).getByRole("listitem")).toHaveTextContent(sorted);
+    expect(
+      within(panel).getByText("Sorting belongs to browsing the products."),
+    ).toBeInTheDocument();
+    const sent = requests.find(
+      (r) => r.method === "POST" && r.path === `${BASE}/scope/${SCOPE_ID}/requests`,
+    );
+    expect(JSON.parse(sent?.body ?? "{}")).toEqual({
+      text: "Customers sort products by price",
+      release_no: null,
+    });
+    // The scope is read again, and "Show it" opens the feature with its new criterion.
+    fireEvent.click(within(panel).getByRole("button", { name: "Show it" }));
+    const drawer = await screen.findByRole("dialog", { name: "Browse products" });
+    expect(await within(drawer).findByText(sorted)).toBeInTheDocument();
+
+    fireEvent.click(within(panel).getByRole("button", { name: "Ask for another feature" }));
+    expect(within(panel).getByRole("textbox", { name: "What should the product do?" })).toHaveValue(
+      "",
+    );
+  });
+
+  it("does not offer feature requests to a viewer", async () => {
+    stubApi({
+      ...routes({ [`GET ${BASE}/scope`]: { status: 200, body: PROPOSED } }, "viewer"),
+      ...catalogRoute([...OPS, "POST /api/v1/projects/{project_id}/scope/{scope_id}/requests"]),
+    });
+    renderPage();
+    await screen.findByRole("region", { name: "Release 1 (MVP)" });
+    expect(screen.queryByRole("button", { name: "Add a feature" })).not.toBeInTheDocument();
+  });
+
+  it("moves a card by dragging it onto another release", async () => {
+    stubApi(routes({ [`GET ${BASE}/scope`]: { status: 200, body: PROPOSED } }));
+    renderPage();
+
+    const notPlanned = await screen.findByRole("region", { name: "Not planned" });
+    await within(notPlanned).findByRole("button", { name: "Move Refunds" }); // editable now
+    const card = within(notPlanned).getByRole("button", { name: "Refunds" }).closest("li");
+    if (!card) throw new Error("the card is a list item");
+    const release2 = screen.getByRole("region", { name: "Release 2" });
+    const dataTransfer = { setData: vi.fn(), effectAllowed: "", dropEffect: "" };
+    fireEvent.dragStart(card, { dataTransfer });
+    fireEvent.dragOver(release2, { dataTransfer });
+    fireEvent.drop(release2, { dataTransfer });
+    expect(dataTransfer.setData).toHaveBeenCalledWith("text/plain", "f4");
+    expect(within(release2).getByRole("button", { name: "Refunds" })).toBeInTheDocument();
+    expect(within(notPlanned).queryByRole("button", { name: "Refunds" })).not.toBeInTheDocument();
+  });
+
+  it("plans the open releases of an approved scope on the board, then saves", async () => {
+    const built = { ...APPROVED, built_through: 1 };
+    const requests = stubApi(
+      routes({
+        [`GET ${BASE}/scope`]: { status: 200, body: built },
+        [`POST ${BASE}/scope/${SCOPE_ID}/releases`]: { status: 200, body: built },
+      }),
+    );
+    renderPage();
+
+    const build3 = await screen.findByRole("button", { name: "Build release 3" });
+    await waitFor(() => {
+      expect(build3).toBeEnabled();
+    });
+    const notPlanned = screen.getByRole("region", { name: "Not planned" });
+    fireEvent.click(
+      await within(notPlanned).findByRole("button", { name: "Move Product reviews" }),
+    );
+    // Release 1 is built: its cards stay, and nothing moves into it.
+    const mvp = screen.getByRole("region", { name: "Release 1 (MVP)" });
+    expect(
+      within(mvp).queryByRole("button", { name: "Move Browse products" }),
+    ).not.toBeInTheDocument();
+    const menu = await screen.findByRole("dialog", { name: "Move Product reviews" });
+    expect(within(menu).getByRole("button", { name: "Release 1 (MVP)" })).toBeDisabled();
+    fireEvent.click(within(menu).getByRole("button", { name: "Release 2" }));
+
+    expect(screen.getByText(/1 change to the release plan, not saved yet/)).toBeInTheDocument();
+    // A release builds from the saved plan only.
+    expect(build3).toBeDisabled();
+    expect(build3).toHaveAttribute("title", "Save or undo the release plan first");
+    fireEvent.click(screen.getByRole("button", { name: "Save the release plan" }));
+    const isPlan = (r: { method: string; path: string }) =>
+      r.method === "POST" && r.path === `${BASE}/scope/${SCOPE_ID}/releases`;
+    await waitFor(() => {
+      expect(requests.some(isPlan)).toBe(true);
+    });
+    expect(JSON.parse(requests.find(isPlan)?.body ?? "{}")).toEqual({
+      items: [{ id: "f2", release_no: 2 }],
+    });
   });
 
   it("names the endpoint when the scope is not served", async () => {

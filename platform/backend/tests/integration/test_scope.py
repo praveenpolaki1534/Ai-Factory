@@ -147,3 +147,85 @@ async def test_a_scope_is_proposed_approved_and_built_by_release(
     release, prompt = run[0]
     assert release == "1"
     assert prompt.startswith("Build release 1 of the approved product scope (Learning management)")
+
+
+async def test_releases_no_build_has_started_can_be_planned_after_approval(
+    users: Users,
+    db_urls: tuple[str, str],
+    app_sessions: async_sessionmaker[AsyncSession],  # noqa: F811
+) -> None:
+    user, project = await org_with_project(users, "phases@product.test")
+    base = f"/api/v1/projects/{project}/scope"
+    body = (await user.post(f"{base}/propose")).json()
+    async with app_sessions() as s, tenant_transaction(s, user_id=None, org_id=user.org_id):
+        await scope.store(
+            s,
+            organization_id=user.org_id,
+            project_id=project,
+            scope_id=UUID(body["id"]),
+            proposal=parse(ANSWER, {}),
+            cost_usd=0.1,
+        )
+    by_title = {i["title"]: i for i in (await user.get(base)).json()["items"]}
+    course, audit, ai = (
+        by_title[t]["id"] for t in ("Create a course", "Audit log", "AI course outline")
+    )
+    approved = await user.post(
+        f"{base}/{body['id']}/approve",
+        json={
+            "items": [
+                {"id": course, "selected": True},
+                {"id": audit, "selected": True, "release_no": 2},
+                {"id": ai, "selected": False},
+            ]
+        },
+    )
+    assert approved.json()["built_through"] == 0
+    plan = f"{base}/{body['id']}/releases"
+
+    # The complex feature that was left out joins this phase; the audit log waits for release 3.
+    moved = await user.post(
+        plan, json={"items": [{"id": ai, "release_no": 1}, {"id": audit, "release_no": 3}]}
+    )
+    assert moved.status_code == 200, moved.text
+    result = moved.json()
+    assert [(i["title"], i["selected"], i["release_no"]) for i in result["items"]] == [
+        ("Create a course", True, 1),
+        ("Audit log", True, 3),
+        ("AI course outline", True, 1),
+    ]
+    assert result["releases"] == {
+        "1": {"features": 2, "tasks": 6, "cost_usd": 8.5},
+        "3": {"features": 1, "tasks": 1, "cost_usd": 1.0},
+    }
+    rows = await owner_sql(
+        db_urls[1],
+        "SELECT req_key, title, req_status, release_no FROM project_requirements "
+        "WHERE project_id = :p ORDER BY req_key",
+        {"p": project},
+    )
+    assert [tuple(r) for r in rows] == [
+        ("AC-0001.1", "It is listed", "confirmed", 1),
+        ("AC-0001.2", "It has a slug", "confirmed", 1),
+        ("AC-0002.1", "Every change is recorded", "confirmed", 3),  # moves with its feature
+        ("REQ-0001", "Create a course", "confirmed", 1),
+        ("REQ-0002", "Audit log", "confirmed", 3),
+        ("REQ-0003", "AI course outline", "confirmed", 1),
+    ]
+
+    # Once release 1 is being built, it is fixed: nothing moves into it or out of it.
+    build = await user.post(
+        f"/api/v1/projects/{project}/execute",
+        json={"options": {"release": 1, "skip_plan_approval": True}},
+    )
+    assert build.status_code == 202, build.text
+    assert (await user.get(base)).json()["built_through"] == 1
+    into_built = await user.post(plan, json={"items": [{"id": audit, "release_no": 1}]})
+    assert into_built.status_code == 422
+    assert "Release 1 is built or being built" in into_built.text
+    out_of_built = await user.post(plan, json={"items": [{"id": course, "release_no": 2}]})
+    assert out_of_built.status_code == 422
+    assert "Create a course is in release 1" in out_of_built.text
+    later = await user.post(plan, json={"items": [{"id": audit, "release_no": 2}]})
+    assert later.status_code == 200, later.text
+    assert {i["title"]: i["release_no"] for i in later.json()["items"]}["Audit log"] == 2

@@ -34,9 +34,9 @@ from aifp.jobs.queue import Job
 from aifp.jobs.worker import JobContext
 from aifp.main_api import create_app
 from aifp.preview import tokens
-from aifp.preview.service import HANDLERS, PreviewManager
-from aifp.sandbox.client import LocalProcessSandbox
-from aifp.sandbox.runner import sign
+from aifp.preview.service import HANDLERS, UNEXPECTED, PreviewManager
+from aifp.sandbox.client import LocalProcessSandbox, ServiceHandle
+from aifp.sandbox.runner import UnknownSandboxError, sign
 from aifp.sandbox.service import SandboxService
 from aifp.sources.service import IMPORT_JOB, source_import
 from aifp.workspace.service import WorkspaceService
@@ -261,6 +261,113 @@ async def test_an_application_that_does_not_start_is_reported(harness: Harness) 
         {"p": UUID(h.project)},
     )
     assert [tuple(r) for r in rows] == [("stopped", "error"), ("error", None)]
+
+
+async def test_a_restart_after_the_runner_lost_the_sandbox_starts_again(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A sandbox runner that restarted (or reaped the container) no longer knows the preview's
+    sandbox: its services and its database went with it. A restart starts them again, with a
+    new database, where it used to fail on stopping the old service and leave the preview
+    starting for ever."""
+    h = harness
+    await h.import_zip({"app/__init__.py": "", "app/main.py": APP, "requirements.txt": "fastapi\n"})
+    sandbox_client = h.manager.sandboxes.client
+    database, stop_service = sandbox_client.database, sandbox_client.stop_service
+    asked: list[str | None] = []
+
+    async def recording(workdir: Path, image: str | None = None) -> str | None:
+        asked.append(image)
+        return await database(workdir, image)
+
+    monkeypatch.setattr(sandbox_client, "database", recording)
+    await h.user.post(f"{h.base}/preview/start")
+    assert await h.pump() == ["preview_start"]
+    [old] = (await h.state())["sessions"]
+
+    async def lost(handle: ServiceHandle) -> str:
+        await stop_service(handle)  # as the runner's restart ended the local process
+        msg = "sandbox-runner refused DELETE: 404 no such sandbox"
+        raise UnknownSandboxError(msg)
+
+    monkeypatch.setattr(sandbox_client, "stop_service", lost)
+    assert (await h.user.post(f"{h.base}/preview/restart")).status_code == 202
+    assert await h.pump() == ["preview_restart"]
+    after = await h.state()
+    [backend] = after["sessions"]
+    assert (after["status"], after["error"], backend["status"]) == ("ready", None, "ready")
+    assert await answers(backend["container_port"]) == 200
+    assert await answers(old["container_port"]) is None
+    assert asked == ["python312", "python312"]  # a new database: the old one went too
+
+    # A stop completes too when the runner no longer knows the sandbox: it is already gone.
+    async def gone(workdir: Path) -> None:
+        msg = "sandbox-runner refused DELETE: 404 no such sandbox"
+        raise UnknownSandboxError(msg)
+
+    monkeypatch.setattr(sandbox_client, "release", gone)
+    tree = h.ws.preview_worktree(h.user.org_id, UUID(h.project), str(after["preview_id"]))
+    await h.user.post(f"{h.base}/preview/stop")
+    assert await h.pump() == ["preview_stop"]
+    assert [s["status"] for s in (await h.state())["sessions"]] == ["stopped"]
+    assert await answers(backend["container_port"]) is None
+    assert not tree.exists()
+    [record] = await owner_sql(
+        h.owner_url,
+        "SELECT status FROM sandbox_environments WHERE project_id = :p AND kind = 'preview'",
+        {"p": UUID(h.project)},
+    )
+    assert record[0] == "destroyed"
+
+
+async def test_a_start_that_fails_unexpectedly_ends_in_an_error(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A preview job runs once: starting twice would start the servers twice. When it fails on
+    something unforeseen, the job fails and the preview ends in an error a person can act on,
+    instead of starting for ever; starting it again replaces it."""
+    h = harness
+    await h.import_zip({"app/__init__.py": "", "app/main.py": APP, "requirements.txt": "fastapi\n"})
+    sandbox_client = h.manager.sandboxes.client
+    start_service = sandbox_client.start_service
+
+    async def broken(*args: Any, **kwargs: Any) -> ServiceHandle:
+        msg = "the runner answered nonsense"
+        raise RuntimeError(msg)
+
+    monkeypatch.setattr(sandbox_client, "start_service", broken)
+    await h.user.post(f"{h.base}/preview/start")
+    with pytest.raises(RuntimeError, match="nonsense"):
+        await h.pump()
+    failed = await h.state()
+    assert (failed["status"], failed["error"]) == ("error", UNEXPECTED)
+    [backend] = failed["sessions"]  # recorded although never reached, so a restart starts it
+    assert (backend["service_name"], backend["status"]) == ("backend", "error")
+
+    monkeypatch.setattr(sandbox_client, "start_service", start_service)
+    assert (await h.user.post(f"{h.base}/preview/restart")).status_code == 202
+    assert await h.pump() == ["preview_restart"]
+    ready = await h.state()
+    [backend] = ready["sessions"]
+    assert (ready["status"], backend["status"]) == ("ready", "ready")
+    assert await answers(backend["container_port"]) == 200
+
+    # The same for a restart: the service it was restarting is in error.
+    monkeypatch.setattr(sandbox_client, "start_service", broken)
+    assert (await h.user.post(f"{h.base}/preview/restart")).status_code == 202
+    with pytest.raises(RuntimeError, match="nonsense"):
+        await h.pump()
+    again = await h.state()
+    [backend] = again["sessions"]
+    assert (again["status"], again["error"], backend["status"]) == ("error", UNEXPECTED, "error")
+
+    monkeypatch.setattr(sandbox_client, "start_service", start_service)
+    retry = await h.user.post(f"{h.base}/preview/start")
+    assert retry.json()["preview_id"] != failed["preview_id"]
+    assert sorted(await h.pump()) == ["preview_start", "preview_stop"]
+    assert (await h.state())["status"] == "ready"
+    await h.user.post(f"{h.base}/preview/stop")
+    await h.pump()
 
 
 # --- opening a preview from a browser: the exchange URL and the gateway's route lookup ---------
@@ -500,11 +607,25 @@ async def test_a_browser_reaches_the_application_through_the_gateway(
 # --- a database for the previewed application --------------------------------------------------
 
 
-async def test_a_preview_gets_a_migrated_database(harness: Harness) -> None:
+async def test_a_preview_gets_a_migrated_database(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A project with migrations: they are applied before the server starts, the application
     reads its table, and a restart keeps the data. On the local sandbox the database is a
     SQLite file in the preview worktree; the container runner gives a PostgreSQL database."""
     h = harness
+    # The container runner puts a database on the network of the sandbox of the image it is
+    # asked for: the stack's own, where its backend runs (a Laravel app reaches host "db" only
+    # from the PHP image's sandbox).
+    sandbox_client = h.manager.sandboxes.client
+    database = sandbox_client.database
+    asked: list[str | None] = []
+
+    async def recording(workdir: Path, image: str | None = None) -> str | None:
+        asked.append(image)
+        return await database(workdir, image)
+
+    monkeypatch.setattr(sandbox_client, "database", recording)
     app = APP_SQLITE.replace(
         '@app.get("/health")',
         '@app.post("/items", status_code=201)\n'
@@ -529,6 +650,7 @@ async def test_a_preview_gets_a_migrated_database(harness: Harness) -> None:
     assert await h.pump() == ["preview_start"]
     ready = await h.state()
     assert (ready["status"], ready["error"]) == ("ready", None), ready["sessions"]
+    assert asked == ["python312"]  # the FastAPI adapter's image
     port = ready["sessions"][0]["container_port"]
     async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", timeout=5) as client:
         assert (await client.get("/health")).json() == {"items": 0}  # the table exists

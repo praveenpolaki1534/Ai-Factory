@@ -22,6 +22,7 @@ from aifp.core.ids import uuid7
 from aifp.core.logging import redact_text
 from aifp.events import service as events
 from aifp.sandbox.client import ExecResult, SandboxClient, SandboxUnavailableError
+from aifp.sandbox.runner import UnknownSandboxError
 
 SANDBOX_TTL = timedelta(hours=4)
 EXCERPT_CHARS = 16_000
@@ -84,7 +85,9 @@ class SandboxService:
         return SandboxRef(sandbox_id, organization_id, project_id, run_id, task_id, workdir)
 
     async def close(self, ref: SandboxRef) -> None:
-        with contextlib.suppress(SandboxUnavailableError):  # the runner's reaper removes it
+        # An unreachable runner's reaper removes the sandbox; one the runner no longer knows (it
+        # restarted, or reaped it) is already gone. Either way the record is closed.
+        with contextlib.suppress(SandboxUnavailableError, UnknownSandboxError):
             await self.client.release(ref.workdir)
         async with (
             self.sessions() as session,

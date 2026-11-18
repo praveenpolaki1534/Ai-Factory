@@ -1288,6 +1288,39 @@
         "title": "ArchitectureVersionsOut",
         "type": "object"
       },
+      "AreaOut": {
+        "properties": {
+          "checks": {
+            "items": {
+              "$ref": "#/components/schemas/CheckOut"
+            },
+            "title": "Checks",
+            "type": "array"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "score": {
+            "maximum": 10.0,
+            "minimum": 0.0,
+            "title": "Score",
+            "type": "number"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "score",
+          "checks"
+        ],
+        "title": "AreaOut",
+        "type": "object"
+      },
       "ArtifactContentOut": {
         "properties": {
           "agent_execution_id": {
@@ -1482,6 +1515,214 @@
         "title": "ArtifactOut",
         "type": "object"
       },
+      "BrandIn": {
+        "additionalProperties": false,
+        "description": "Fields left out stay as they are; null goes back to the default.",
+        "properties": {
+          "app_name": {
+            "anyOf": [
+              {
+                "maxLength": 60,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "App Name"
+          },
+          "colors": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ColorsIn"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "highlights": {
+            "anyOf": [
+              {
+                "items": {
+                  "maxLength": 60,
+                  "type": "string"
+                },
+                "maxItems": 3,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Highlights"
+          },
+          "tagline": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tagline"
+          },
+          "theme_key": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Theme Key"
+          }
+        },
+        "title": "BrandIn",
+        "type": "object"
+      },
+      "BrandOut": {
+        "properties": {
+          "app_name": {
+            "title": "App Name",
+            "type": "string"
+          },
+          "app_name_set": {
+            "description": "False: the project's name is used.",
+            "title": "App Name Set",
+            "type": "boolean"
+          },
+          "colors": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ColorsOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The person's own colours, when set."
+          },
+          "domain": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Domain"
+          },
+          "effective": {
+            "$ref": "#/components/schemas/ThemeOut",
+            "description": "The theme the application is built with."
+          },
+          "font_pairings": {
+            "items": {
+              "$ref": "#/components/schemas/PairingOut"
+            },
+            "title": "Font Pairings",
+            "type": "array"
+          },
+          "highlights": {
+            "description": "The sign-in page's lines beside the form.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Highlights",
+            "type": "array"
+          },
+          "highlights_set": {
+            "description": "False: the product's main modules.",
+            "title": "Highlights Set",
+            "type": "boolean"
+          },
+          "ideas": {
+            "$ref": "#/components/schemas/IdeasOut"
+          },
+          "logo": {
+            "$ref": "#/components/schemas/LogoOut"
+          },
+          "suggested": {
+            "description": "Theme keys that suit the product, best first.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Suggested",
+            "type": "array"
+          },
+          "tagline": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tagline"
+          },
+          "tagline_set": {
+            "description": "False: the product summary's first sentence.",
+            "title": "Tagline Set",
+            "type": "boolean"
+          },
+          "theme_chosen": {
+            "description": "False: the best suggestion is used.",
+            "title": "Theme Chosen",
+            "type": "boolean"
+          },
+          "theme_key": {
+            "title": "Theme Key",
+            "type": "string"
+          },
+          "themes": {
+            "items": {
+              "$ref": "#/components/schemas/ThemeOut"
+            },
+            "title": "Themes",
+            "type": "array"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          }
+        },
+        "required": [
+          "app_name",
+          "app_name_set",
+          "tagline",
+          "tagline_set",
+          "theme_key",
+          "theme_chosen",
+          "suggested",
+          "domain",
+          "colors",
+          "effective",
+          "highlights",
+          "highlights_set",
+          "logo",
+          "ideas",
+          "themes",
+          "font_pairings",
+          "updated_at"
+        ],
+        "title": "BrandOut",
+        "type": "object"
+      },
       "BudgetOut": {
         "properties": {
           "exhausted_at": {
@@ -1646,6 +1887,215 @@
           }
         },
         "title": "CancelIn",
+        "type": "object"
+      },
+      "ChangeListOut": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ChangeOut"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "ChangeListOut",
+        "type": "object"
+      },
+      "ChangeOut": {
+        "properties": {
+          "approval_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The plan waiting for approval, if any.",
+            "title": "Approval Id"
+          },
+          "approval_payload_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approval Payload Sha256"
+          },
+          "changed_files": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Changed Files",
+            "type": "array"
+          },
+          "completed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "failure_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failure Reason"
+          },
+          "phase": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Phase"
+          },
+          "questions_open": {
+            "title": "Questions Open",
+            "type": "integer"
+          },
+          "request": {
+            "description": "What the person asked for, as written.",
+            "title": "Request",
+            "type": "string"
+          },
+          "run_id": {
+            "format": "uuid",
+            "title": "Run Id",
+            "type": "string"
+          },
+          "run_no": {
+            "title": "Run No",
+            "type": "integer"
+          },
+          "spent_usd": {
+            "title": "Spent Usd",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "summaries": {
+            "description": "What each completed task reported, in order.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Summaries",
+            "type": "array"
+          },
+          "tasks_done": {
+            "title": "Tasks Done",
+            "type": "integer"
+          },
+          "tasks_failed": {
+            "title": "Tasks Failed",
+            "type": "integer"
+          },
+          "tasks_total": {
+            "title": "Tasks Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "run_id",
+          "run_no",
+          "request",
+          "status",
+          "phase",
+          "failure_reason",
+          "created_at",
+          "completed_at",
+          "tasks_total",
+          "tasks_done",
+          "tasks_failed",
+          "spent_usd",
+          "summaries",
+          "changed_files",
+          "approval_id",
+          "approval_payload_sha256",
+          "questions_open"
+        ],
+        "title": "ChangeOut",
+        "type": "object"
+      },
+      "CheckOut": {
+        "properties": {
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/EvidenceOut"
+            },
+            "title": "Evidence",
+            "type": "array"
+          },
+          "fix": {
+            "description": "How to fix it; empty when the check passed",
+            "title": "Fix",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "pass",
+              "warn",
+              "fail"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "weight": {
+            "title": "Weight",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "weight",
+          "status",
+          "detail",
+          "fix",
+          "evidence"
+        ],
+        "title": "CheckOut",
         "type": "object"
       },
       "CheckStatus": {
@@ -1863,6 +2313,136 @@
           "release_note"
         ],
         "title": "ChunkOut",
+        "type": "object"
+      },
+      "ColorsIn": {
+        "additionalProperties": false,
+        "description": "A person's own colours on top of the chosen theme; every text stays readable.",
+        "properties": {
+          "accent": {
+            "anyOf": [
+              {
+                "pattern": "^#[0-9a-fA-F]{6}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Accent"
+          },
+          "corners": {
+            "anyOf": [
+              {
+                "enum": [
+                  "sharp",
+                  "rounded",
+                  "soft"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Corners"
+          },
+          "fonts": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fonts"
+          },
+          "primary": {
+            "pattern": "^#[0-9a-fA-F]{6}$",
+            "title": "Primary",
+            "type": "string"
+          },
+          "sidebar": {
+            "default": "light",
+            "enum": [
+              "light",
+              "dark",
+              "brand"
+            ],
+            "title": "Sidebar",
+            "type": "string"
+          }
+        },
+        "required": [
+          "primary"
+        ],
+        "title": "ColorsIn",
+        "type": "object"
+      },
+      "ColorsOut": {
+        "properties": {
+          "accent": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Accent"
+          },
+          "corners": {
+            "anyOf": [
+              {
+                "enum": [
+                  "sharp",
+                  "rounded",
+                  "soft"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Corners"
+          },
+          "fonts": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fonts"
+          },
+          "primary": {
+            "title": "Primary",
+            "type": "string"
+          },
+          "sidebar": {
+            "enum": [
+              "light",
+              "dark",
+              "brand"
+            ],
+            "title": "Sidebar",
+            "type": "string"
+          }
+        },
+        "required": [
+          "primary",
+          "accent",
+          "sidebar",
+          "corners",
+          "fonts"
+        ],
+        "title": "ColorsOut",
         "type": "object"
       },
       "CommitListOut": {
@@ -3180,6 +3760,30 @@
         "title": "EffectiveRules",
         "type": "object"
       },
+      "EvidenceOut": {
+        "properties": {
+          "file": {
+            "title": "File",
+            "type": "string"
+          },
+          "line": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line"
+          }
+        },
+        "required": [
+          "file"
+        ],
+        "title": "EvidenceOut",
+        "type": "object"
+      },
       "ExecDetailOut": {
         "properties": {
           "agent_execution_id": {
@@ -3810,6 +4414,17 @@
           "options": {
             "$ref": "#/components/schemas/ExportOptions"
           },
+          "override": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExportOverrideIn"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A maintainer's override of a blocked export's findings (09 SC-44): the export is then of that export's checkpoint and options"
+          },
           "version_id": {
             "anyOf": [
               {
@@ -4028,6 +4643,30 @@
         "title": "ExportOut",
         "type": "object"
       },
+      "ExportOverrideIn": {
+        "additionalProperties": false,
+        "properties": {
+          "export_id": {
+            "description": "The export the secret scan blocked",
+            "format": "uuid",
+            "title": "Export Id",
+            "type": "string"
+          },
+          "justification": {
+            "description": "Why the findings are not credentials (examples, development defaults, test data); recorded in the audit log and the export's SECURITY_REPORT.md",
+            "maxLength": 500,
+            "minLength": 10,
+            "title": "Justification",
+            "type": "string"
+          }
+        },
+        "required": [
+          "export_id",
+          "justification"
+        ],
+        "title": "ExportOverrideIn",
+        "type": "object"
+      },
       "ExtractIn": {
         "additionalProperties": false,
         "properties": {
@@ -4181,6 +4820,193 @@
           "description"
         ],
         "title": "FeatureIn",
+        "type": "object"
+      },
+      "FeatureRequestIn": {
+        "additionalProperties": false,
+        "properties": {
+          "release_no": {
+            "anyOf": [
+              {
+                "maximum": 9.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where to put it; a built release is not offered. None: the platform picks",
+            "title": "Release No"
+          },
+          "text": {
+            "description": "The feature in the person's own words",
+            "maxLength": 2000,
+            "minLength": 3,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "title": "FeatureRequestIn",
+        "type": "object"
+      },
+      "FeatureRequestOut": {
+        "properties": {
+          "action": {
+            "anyOf": [
+              {
+                "enum": [
+                  "exists",
+                  "extended",
+                  "added",
+                  "rejected"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "exists: the scope has it (chosen if it was left out); extended: added to a related feature (or, when that one is built, a change in the next release); added: a new feature; rejected: not a feature of the product",
+            "title": "Action"
+          },
+          "added_acceptance": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Added Acceptance",
+            "type": "array"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "extension_of": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The built feature this change extends",
+            "title": "Extension Of"
+          },
+          "extension_of_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Extension Of Title"
+          },
+          "id": {
+            "description": "The request's id; ask for its outcome with it",
+            "title": "Id",
+            "type": "integer"
+          },
+          "item_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Item Id"
+          },
+          "module_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Module Key"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "release_no": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release No"
+          },
+          "selected_now": {
+            "default": false,
+            "title": "Selected Now",
+            "type": "boolean"
+          },
+          "status": {
+            "enum": [
+              "checking",
+              "done",
+              "failed"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Text"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          }
+        },
+        "required": [
+          "id",
+          "status"
+        ],
+        "title": "FeatureRequestOut",
         "type": "object"
       },
       "FileContentOut": {
@@ -4460,6 +5286,29 @@
           "truncated"
         ],
         "title": "FileTreeOut",
+        "type": "object"
+      },
+      "FontOut": {
+        "properties": {
+          "family": {
+            "title": "Family",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "serif": {
+            "title": "Serif",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "label",
+          "family",
+          "serif"
+        ],
+        "title": "FontOut",
         "type": "object"
       },
       "ForgotIn": {
@@ -5140,6 +5989,85 @@
         "title": "HealthResponse",
         "type": "object"
       },
+      "IdeaOut": {
+        "properties": {
+          "concept": {
+            "title": "Concept",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "svg": {
+            "title": "Svg",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "concept",
+          "svg"
+        ],
+        "title": "IdeaOut",
+        "type": "object"
+      },
+      "IdeasOut": {
+        "properties": {
+          "cost_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Usd"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/IdeaOut"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "status": {
+            "enum": [
+              "none",
+              "generating",
+              "ready",
+              "failed"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "items",
+          "error",
+          "cost_usd"
+        ],
+        "title": "IdeasOut",
+        "type": "object"
+      },
       "ImproveTestingIn": {
         "additionalProperties": false,
         "properties": {
@@ -5495,6 +6423,35 @@
           "password"
         ],
         "title": "LoginIn",
+        "type": "object"
+      },
+      "LogoOut": {
+        "properties": {
+          "kind": {
+            "enum": [
+              "monogram",
+              "upload",
+              "ai"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "media_type": {
+            "title": "Media Type",
+            "type": "string"
+          },
+          "url": {
+            "description": "Where the logo is served; changes when the logo does.",
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "media_type",
+          "url"
+        ],
+        "title": "LogoOut",
         "type": "object"
       },
       "MeOut": {
@@ -7196,6 +8153,28 @@
         "title": "ModulesOut",
         "type": "object"
       },
+      "MoveIn": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "release_no": {
+            "maximum": 9.0,
+            "minimum": 1.0,
+            "title": "Release No",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "release_no"
+        ],
+        "title": "MoveIn",
+        "type": "object"
+      },
       "OrgBudgetIn": {
         "additionalProperties": false,
         "properties": {
@@ -8237,6 +9216,160 @@
         "title": "Page[TimelineEvent]",
         "type": "object"
       },
+      "PairingOut": {
+        "properties": {
+          "body": {
+            "$ref": "#/components/schemas/FontOut"
+          },
+          "heading": {
+            "$ref": "#/components/schemas/FontOut"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "heading",
+          "body"
+        ],
+        "title": "PairingOut",
+        "type": "object"
+      },
+      "PaletteOut": {
+        "properties": {
+          "accent": {
+            "title": "Accent",
+            "type": "string"
+          },
+          "bg": {
+            "title": "Bg",
+            "type": "string"
+          },
+          "border": {
+            "title": "Border",
+            "type": "string"
+          },
+          "border_strong": {
+            "title": "Border Strong",
+            "type": "string"
+          },
+          "hero_from": {
+            "title": "Hero From",
+            "type": "string"
+          },
+          "hero_to": {
+            "title": "Hero To",
+            "type": "string"
+          },
+          "on_hero": {
+            "title": "On Hero",
+            "type": "string"
+          },
+          "on_primary": {
+            "title": "On Primary",
+            "type": "string"
+          },
+          "primary": {
+            "title": "Primary",
+            "type": "string"
+          },
+          "primary_hover": {
+            "title": "Primary Hover",
+            "type": "string"
+          },
+          "primary_soft": {
+            "title": "Primary Soft",
+            "type": "string"
+          },
+          "sidebar_active_bg": {
+            "title": "Sidebar Active Bg",
+            "type": "string"
+          },
+          "sidebar_active_text": {
+            "title": "Sidebar Active Text",
+            "type": "string"
+          },
+          "sidebar_bg": {
+            "title": "Sidebar Bg",
+            "type": "string"
+          },
+          "sidebar_border": {
+            "title": "Sidebar Border",
+            "type": "string"
+          },
+          "sidebar_hover_bg": {
+            "title": "Sidebar Hover Bg",
+            "type": "string"
+          },
+          "sidebar_section": {
+            "title": "Sidebar Section",
+            "type": "string"
+          },
+          "sidebar_text": {
+            "title": "Sidebar Text",
+            "type": "string"
+          },
+          "sidebar_text_strong": {
+            "title": "Sidebar Text Strong",
+            "type": "string"
+          },
+          "surface": {
+            "title": "Surface",
+            "type": "string"
+          },
+          "surface_2": {
+            "title": "Surface 2",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "text_faint": {
+            "title": "Text Faint",
+            "type": "string"
+          },
+          "text_muted": {
+            "title": "Text Muted",
+            "type": "string"
+          }
+        },
+        "required": [
+          "bg",
+          "surface",
+          "surface_2",
+          "border",
+          "border_strong",
+          "text",
+          "text_muted",
+          "text_faint",
+          "primary",
+          "primary_hover",
+          "primary_soft",
+          "on_primary",
+          "accent",
+          "sidebar_bg",
+          "sidebar_border",
+          "sidebar_text",
+          "sidebar_text_strong",
+          "sidebar_section",
+          "sidebar_hover_bg",
+          "sidebar_active_bg",
+          "sidebar_active_text",
+          "hero_from",
+          "hero_to",
+          "on_hero"
+        ],
+        "title": "PaletteOut",
+        "type": "object"
+      },
       "PasswordChangeIn": {
         "additionalProperties": false,
         "properties": {
@@ -8556,6 +9689,31 @@
         "title": "PlatformRules",
         "type": "object"
       },
+      "PreviewIn": {
+        "additionalProperties": false,
+        "properties": {
+          "colors": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ColorsIn"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "theme_key": {
+            "maxLength": 40,
+            "title": "Theme Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "theme_key"
+        ],
+        "title": "PreviewIn",
+        "type": "object"
+      },
       "PreviewOut": {
         "properties": {
           "commit_sha": {
@@ -8738,6 +9896,16 @@
           "service_name": {
             "title": "Service Name",
             "type": "string"
+          },
+          "sign_in": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SignInOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "status": {
             "title": "Status",
@@ -10328,6 +11496,90 @@
         "title": "QuestionOut",
         "type": "object"
       },
+      "ReadinessOut": {
+        "description": "The automatic loop that raises a delivered version to the target (04 §10.8).",
+        "properties": {
+          "fix_run_no": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The fix run going on, if any",
+            "title": "Fix Run No"
+          },
+          "max_rounds": {
+            "title": "Max Rounds",
+            "type": "integer"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "round": {
+            "default": 0,
+            "description": "Fix rounds started so far",
+            "title": "Round",
+            "type": "integer"
+          },
+          "rounds": {
+            "items": {
+              "$ref": "#/components/schemas/RoundOut"
+            },
+            "title": "Rounds",
+            "type": "array"
+          },
+          "status": {
+            "enum": [
+              "queued",
+              "scoring",
+              "fixing",
+              "met",
+              "exhausted",
+              "stalled",
+              "failed",
+              "budget",
+              "busy",
+              "off"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "target": {
+            "title": "Target",
+            "type": "number"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          }
+        },
+        "required": [
+          "status",
+          "target",
+          "max_rounds"
+        ],
+        "title": "ReadinessOut",
+        "type": "object"
+      },
       "ReadinessResponse": {
         "properties": {
           "checks": {
@@ -10541,6 +11793,25 @@
           "note"
         ],
         "title": "ReleaseIn",
+        "type": "object"
+      },
+      "ReleasesIn": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/MoveIn"
+            },
+            "maxItems": 500,
+            "minItems": 1,
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "ReleasesIn",
         "type": "object"
       },
       "ReportDetailOut": {
@@ -11279,6 +12550,59 @@
           "role"
         ],
         "title": "RoleIn",
+        "type": "object"
+      },
+      "RoundOut": {
+        "properties": {
+          "round": {
+            "description": "0: the delivered version; n: after the n-th fix round",
+            "title": "Round",
+            "type": "integer"
+          },
+          "run_no": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run No"
+          },
+          "score": {
+            "title": "Score",
+            "type": "number"
+          },
+          "scored_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scored At"
+          },
+          "version_no": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version No"
+          }
+        },
+        "required": [
+          "round",
+          "score"
+        ],
+        "title": "RoundOut",
         "type": "object"
       },
       "RoutingPolicyIn": {
@@ -12102,6 +13426,12 @@
             ],
             "title": "Approved At"
           },
+          "built_through": {
+            "default": 0,
+            "description": "Releases 1..n are built or being built (0: none); their features stay where they are. The next phase to build is n + 1.",
+            "title": "Built Through",
+            "type": "integer"
+          },
           "cost_usd": {
             "anyOf": [
               {
@@ -12240,6 +13570,112 @@
           "releases"
         ],
         "title": "ScopeOut",
+        "type": "object"
+      },
+      "ScorecardOut": {
+        "properties": {
+          "areas": {
+            "items": {
+              "$ref": "#/components/schemas/AreaOut"
+            },
+            "title": "Areas",
+            "type": "array"
+          },
+          "commit_sha": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Commit Sha"
+          },
+          "computed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Computed At"
+          },
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Counts",
+            "type": "object"
+          },
+          "overall": {
+            "anyOf": [
+              {
+                "maximum": 10.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Overall"
+          },
+          "readiness": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReadinessOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "status": {
+            "enum": [
+              "ready",
+              "pending",
+              "unavailable"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "target": {
+            "default": 8.5,
+            "description": "The score a delivery is raised to",
+            "title": "Target",
+            "type": "number"
+          },
+          "version_no": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version No"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "ScorecardOut",
         "type": "object"
       },
       "SearchHitOut": {
@@ -12544,6 +13980,25 @@
           "csrf_token"
         ],
         "title": "SessionOut",
+        "type": "object"
+      },
+      "SignInOut": {
+        "description": "The account the app seeds from its own example settings (``.env.example``): placeholder\nvalues of the repository, shown so a person can sign in to the preview.",
+        "properties": {
+          "email": {
+            "title": "Email",
+            "type": "string"
+          },
+          "password": {
+            "title": "Password",
+            "type": "string"
+          }
+        },
+        "required": [
+          "email",
+          "password"
+        ],
+        "title": "SignInOut",
         "type": "object"
       },
       "SimulateIn": {
@@ -14290,6 +15745,68 @@
           "created_at"
         ],
         "title": "TestRunOut",
+        "type": "object"
+      },
+      "ThemeOut": {
+        "properties": {
+          "best_for": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Best For",
+            "type": "array"
+          },
+          "body": {
+            "$ref": "#/components/schemas/FontOut"
+          },
+          "dark": {
+            "$ref": "#/components/schemas/PaletteOut"
+          },
+          "default_mode": {
+            "enum": [
+              "light",
+              "dark",
+              "system"
+            ],
+            "title": "Default Mode",
+            "type": "string"
+          },
+          "heading": {
+            "$ref": "#/components/schemas/FontOut"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "light": {
+            "$ref": "#/components/schemas/PaletteOut"
+          },
+          "mood": {
+            "title": "Mood",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "radius": {
+            "title": "Radius",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "key",
+          "name",
+          "mood",
+          "best_for",
+          "heading",
+          "body",
+          "radius",
+          "default_mode",
+          "light",
+          "dark"
+        ],
+        "title": "ThemeOut",
         "type": "object"
       },
       "TicketOut": {
@@ -19253,6 +20770,373 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/brand": {
+      "get": {
+        "operationId": "get_brand_api_v1_projects__project_id__brand_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrandOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Brand",
+        "tags": [
+          "brand"
+        ]
+      },
+      "patch": {
+        "operationId": "update_brand_api_v1_projects__project_id__brand_patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BrandIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrandOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Brand",
+        "tags": [
+          "brand"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/brand/logo": {
+      "delete": {
+        "operationId": "remove_logo_api_v1_projects__project_id__brand_logo_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrandOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Remove Logo",
+        "tags": [
+          "brand"
+        ]
+      },
+      "get": {
+        "description": "The logo the application is built with: the stored one, else the monogram.",
+        "operationId": "get_logo_api_v1_projects__project_id__brand_logo_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "image/png": {},
+              "image/svg+xml": {}
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Logo",
+        "tags": [
+          "brand"
+        ]
+      },
+      "put": {
+        "operationId": "upload_logo_api_v1_projects__project_id__brand_logo_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrandOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Upload Logo",
+        "tags": [
+          "brand"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/brand/logo/ideas": {
+      "post": {
+        "description": "The logo designer proposes four logos from the brand and the product (one model call\nin a worker; ``ideas.status`` is ``generating`` until they are in).",
+        "operationId": "propose_logos_api_v1_projects__project_id__brand_logo_ideas_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrandOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Propose Logos",
+        "tags": [
+          "brand"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/brand/logo/ideas/{idea_id}": {
+      "post": {
+        "operationId": "use_logo_idea_api_v1_projects__project_id__brand_logo_ideas__idea_id__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "idea_id",
+            "required": true,
+            "schema": {
+              "title": "Idea Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrandOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Use Logo Idea",
+        "tags": [
+          "brand"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/brand/preview-theme": {
+      "post": {
+        "description": "A theme in the person's colours as the platform would build it, without saving: what\nthe Look and feel page previews while the colours are being chosen.",
+        "operationId": "preview_theme_api_v1_projects__project_id__brand_preview_theme_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreviewIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThemeOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Preview Theme",
+        "tags": [
+          "brand"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/budget": {
       "get": {
         "operationId": "get_project_budget_api_v1_projects__project_id__budget_get",
@@ -19360,6 +21244,61 @@
         "summary": "Put Project Budget",
         "tags": [
           "budgets"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/changes": {
+      "get": {
+        "operationId": "list_changes_api_v1_projects__project_id__changes_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeListOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Changes",
+        "tags": [
+          "changes"
         ]
       }
     },
@@ -22853,6 +24792,50 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/readiness": {
+      "post": {
+        "description": "Score the current version and fix it up to the target, round by round, without asking\n(``project:start_run``). Refused while a run is going on.",
+        "operationId": "start_readiness_api_v1_projects__project_id__readiness_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadinessOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Start Readiness",
+        "tags": [
+          "scorecard"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/reports": {
       "get": {
         "operationId": "list_reports_api_v1_projects__project_id__reports_get",
@@ -24581,6 +26564,59 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/scope/requests/{request_id}": {
+      "get": {
+        "description": "``checking`` while the analyst works; ``done`` with what it did; ``failed`` with why.",
+        "operationId": "get_feature_request_api_v1_projects__project_id__scope_requests__request_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "request_id",
+            "required": true,
+            "schema": {
+              "title": "Request Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeatureRequestOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Feature Request",
+        "tags": [
+          "scope"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/scope/{scope_id}/approve": {
       "post": {
         "operationId": "approve_scope_api_v1_projects__project_id__scope__scope_id__approve_post",
@@ -24641,6 +26677,177 @@
         "summary": "Approve Scope",
         "tags": [
           "scope"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/scope/{scope_id}/releases": {
+      "post": {
+        "description": "Move approved features between the releases no build has started, or add features that\nwere left out (they become confirmed requirements in the release given).",
+        "operationId": "plan_releases_api_v1_projects__project_id__scope__scope_id__releases_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "scope_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scope Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReleasesIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScopeOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Plan Releases",
+        "tags": [
+          "scope"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/scope/{scope_id}/requests": {
+      "post": {
+        "description": "A feature in the person's words, checked against the scope by the analyst in a worker:\nalready there, an addition to a related feature, a new feature, or not a feature. Ask for\nthe outcome with the returned id.",
+        "operationId": "request_feature_api_v1_projects__project_id__scope__scope_id__requests_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "scope_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scope Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FeatureRequestIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeatureRequestOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Request Feature",
+        "tags": [
+          "scope"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/scorecard": {
+      "get": {
+        "operationId": "get_scorecard_api_v1_projects__project_id__scorecard_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScorecardOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Scorecard",
+        "tags": [
+          "scorecard"
         ]
       }
     },
