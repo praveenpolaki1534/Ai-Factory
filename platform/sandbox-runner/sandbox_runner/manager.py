@@ -118,6 +118,7 @@ class DatabaseState:
     password: str
     names: dict[UUID, str] = field(default_factory=dict)  # database_id -> database name
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    ready: bool = False  # PostgreSQL answers; until then a request waits for the start
 
     def url(self, name: str) -> str:
         return f"postgresql://{POSTGRES_USER}:{self.password}@db:5432/{name}"
@@ -522,6 +523,8 @@ class SandboxManager:
                         await self.engine.network_disconnect("none", sandbox.name)
                     await self.engine.network_connect(state.network, sandbox.name)
                     sandbox.networks.add(state.network)
+                # Known to the sandbox at once (its removal and the reaper need it), but not
+                # ready: see create_database.
                 sandbox.database = state
             ready = ["pg_isready", "-h", "127.0.0.1", "-U", POSTGRES_USER, "-d", POSTGRES_USER]
             for _ in range(self.settings.database_ready_s):
@@ -529,10 +532,12 @@ class SandboxManager:
                     state.container, ready, workdir="/", env={}, timeout_s=10
                 )
                 if done.exit_code == 0:
+                    state.ready = True
                     return state
                 await asyncio.sleep(1)
             raise EngineError("the database did not become ready")
-        except EngineError:
+        except (EngineError, asyncio.CancelledError):
+            # Forgotten and removed, so that the next request starts a new one.
             sandbox.database = None
             with contextlib.suppress(EngineError):
                 await self.engine.remove(state.container)
@@ -544,9 +549,15 @@ class SandboxManager:
         """A new empty database for the sandbox: (sidecar, database name, whether it is new)."""
         sandbox = self._ready(sandbox_id)
         state = sandbox.database
-        if state is None:
+        if state is None or not state.ready:
+            # A request that comes in while the sidecar starts waits for that start here,
+            # instead of creating a database on a server that is not up yet (a 502 to the
+            # worker, whose own call for the start had timed out). Inside the lock the sidecar
+            # is either ready or gone: a failed start forgets it.
             async with sandbox.database_lock:
-                state = sandbox.database or await self._start_database(sandbox)
+                state = sandbox.database
+                if state is None or not state.ready:
+                    state = await self._start_database(sandbox)
         async with state.lock:
             known = state.names.get(request.database_id)
             if known is not None:

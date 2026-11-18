@@ -714,7 +714,7 @@ class GateRunner:
         """A new empty database for one gate, as the adapter's environment; empty when the
         backend has no database service."""
         assert self.sandboxes is not None
-        server = await self.sandboxes.client.database(ref.workdir)
+        server = await self.sandboxes.client.database(ref.workdir, image=adapter.image)
         return adapter.database_env(server) if server is not None else {}
 
     async def _migration(
@@ -760,6 +760,7 @@ class GateRunner:
                     gate_type="db_migration",
                     gate_scope=scope,
                     env=env,
+                    image=adapter.image,  # the stack's own tools (alembic, artisan, prisma)
                 )
                 outcome.exec_ids.append(exec_id)
                 outcome.exit_code = result.exit_code
@@ -806,6 +807,7 @@ class GateRunner:
             gate_type=gate,
             gate_scope=scope,
             env=env,
+            image=adapter.image,
         )
         if result.status == "exited" and result.exit_code == 0:
             return env, [exec_id], None
@@ -903,6 +905,7 @@ class GateRunner:
             argv,
             port=port,
             env={**env, **adapter.service_env(port, "dev")} or None,
+            image=adapter.image,
             config_env=await asyncio.to_thread(example_env, ref.workdir),
         )
         started = time.perf_counter()
@@ -975,6 +978,7 @@ class GateRunner:
             argv,
             port=port,
             env={**env, **adapter.service_env(port, "dev")} or None,
+            image=adapter.image,
             config_env=await asyncio.to_thread(example_env, ref.workdir),
         )
         started = time.perf_counter()
@@ -1128,6 +1132,7 @@ class GateRunner:
             argv,
             port=port,
             env={**env, **adapter.service_env(port, "dev")} or None,
+            image=adapter.image,
             config_env=await asyncio.to_thread(example_env, ref.workdir),
         )
         started = time.perf_counter()

@@ -320,15 +320,14 @@ def with_gate_policy(plan: ValidatedPlan, run: ExecutionRun) -> ValidatedPlan:
 
 # What code the platform cannot build or test yet looks like, for the reason planning fails.
 _LOOKS_LIKE = (
-    ("artisan", "Laravel (PHP)", "php83-composer"),
-    ("composer.json", "PHP", "php83-composer"),
+    ("composer.json", "PHP without Laravel", None),
     ("*.csproj", ".NET", "dotnet8"),
     ("*.sln", ".NET", "dotnet8"),
     ("pom.xml", "Java", "jdk21"),
     ("build.gradle", "Java", "jdk21"),
     ("manage.py", "Django (Python)", None),
 )
-SUPPORTED = "FastAPI, Express, NestJS, Next.js or React with Vite"
+SUPPORTED = "Laravel, FastAPI, Express, NestJS, Next.js or React with Vite"
 
 
 def unsupported_reason(workdir: Path) -> str:

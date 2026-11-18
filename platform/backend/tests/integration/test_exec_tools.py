@@ -163,9 +163,11 @@ async def test_exec_run_and_logs_on_an_isolated_sandbox(
 class IsolatedWithDatabase(IsolatedForTests):
     def __init__(self) -> None:
         self.asked = 0
+        self.images: list[str | None] = []
 
-    async def database(self, workdir: Path) -> str | None:
+    async def database(self, workdir: Path, image: str | None = None) -> str | None:
         self.asked += 1
+        self.images.append(image)
         return f"postgresql://app:pw@db:5432/d_{self.asked}"
 
 
@@ -200,3 +202,5 @@ async def test_exec_run_gets_the_attempts_database(world: World) -> None:  # noq
         "postgresql+psycopg://app:pw@db:5432/d_1",  # one database for the whole attempt
     ]
     assert client.asked == 1
+    # On the network of the image the backend's commands run in (php83 for Laravel, say).
+    assert client.images == ["python312"]

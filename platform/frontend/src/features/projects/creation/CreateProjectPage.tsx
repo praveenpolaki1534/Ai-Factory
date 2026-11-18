@@ -587,8 +587,8 @@ export function CreateProjectPage() {
                   <p className="text-sm text-muted-foreground">
                     The run first builds, starts and tests your code as it is. The changed code must
                     pass what it passed, and every test that passed must still pass. This works for
-                    FastAPI, Express, NestJS, Next.js and React (Vite) code; Laravel and .NET code
-                    needs sandbox images that are not available yet.
+                    Laravel, FastAPI, Express, NestJS, Next.js and React (Vite) code; .NET code
+                    needs a sandbox image that is not available yet.
                   </p>
                   <ul className="grid gap-2 sm:grid-cols-2">
                     {MODERNIZE_OPERATIONS.map((op) => (

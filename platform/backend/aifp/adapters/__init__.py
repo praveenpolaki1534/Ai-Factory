@@ -14,13 +14,20 @@ from pathlib import Path
 from aifp.adapters.base import TechnologyAdapter
 from aifp.adapters.express import ExpressAdapter
 from aifp.adapters.fastapi import FastAPIAdapter
+from aifp.adapters.laravel import LaravelAdapter
 from aifp.adapters.nestjs import NestAdapter
 from aifp.adapters.nextjs import NextAdapter
 from aifp.adapters.react_vite import ReactViteAdapter
 from aifp.workspace.paths import FRONTEND_DIRS
 
-# The first match wins: a NestJS project also depends on express.
-BACKENDS: tuple[TechnologyAdapter, ...] = (FastAPIAdapter(), NestAdapter(), ExpressAdapter())
+# The first match wins: a NestJS project also depends on express. Laravel's detection is strict
+# (``artisan`` and ``laravel/framework``), so it goes first.
+BACKENDS: tuple[TechnologyAdapter, ...] = (
+    LaravelAdapter(),
+    FastAPIAdapter(),
+    NestAdapter(),
+    ExpressAdapter(),
+)
 FRONTENDS: tuple[TechnologyAdapter, ...] = (ReactViteAdapter(), NextAdapter())
 ADAPTERS: tuple[TechnologyAdapter, ...] = (*BACKENDS, *FRONTENDS)
 

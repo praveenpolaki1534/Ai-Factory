@@ -47,6 +47,9 @@ from aifp.sandbox.client import (
 from aifp.workspace.paths import FRONTEND_DIRS
 
 WAIT_S = 25
+# Creating a sandbox's first database starts a PostgreSQL sidecar and waits for it: the runner
+# tries for up to a minute (``database_ready_s``), longer than an ordinary call may take.
+DATABASE_WAIT_S = 180
 KILL_MARGIN_S = 60
 SANDBOX_TTL_S = 2 * 3600
 
@@ -93,7 +96,9 @@ class RunnerSandbox:
 
     # --- transport ------------------------------------------------------------------------------
 
-    async def _call(self, method: str, path: str, body: Any = None) -> dict[str, Any]:
+    async def _call(
+        self, method: str, path: str, body: Any = None, *, wait_s: float | None = None
+    ) -> dict[str, Any]:
         data = json.dumps(body, sort_keys=True).encode("utf-8") if body is not None else b""
         timestamp, nonce = str(int(time.time())), secrets.token_hex(16)
         headers = {
@@ -105,7 +110,17 @@ class RunnerSandbox:
         if body is not None:
             headers["Content-Type"] = "application/json"
         try:
-            response = await self._http.request(method, path, content=data, headers=headers)
+            response = await self._http.request(
+                method,
+                path,
+                content=data,
+                headers=headers,
+                timeout=(
+                    httpx.Timeout(wait_s, connect=5)
+                    if wait_s is not None
+                    else httpx.USE_CLIENT_DEFAULT
+                ),
+            )
         except httpx.HTTPError as exc:
             raise SandboxUnavailableError(
                 f"sandbox-runner unreachable: {type(exc).__name__}"
@@ -347,10 +362,15 @@ class RunnerSandbox:
         assert handle.ref is not None
         return str((await self._call("DELETE", handle.ref)).get("log_tail") or "")
 
-    async def database(self, workdir: Path) -> str | None:
+    async def database(self, workdir: Path, image: str | None = None) -> str | None:
+        # The sidecar joins the network of the sandbox that uses it: the one of ``image``.
         request = {"database_id": str(uuid7())}
         _, answer = await self._in_sandbox(
-            workdir, None, lambda sid: self._call("POST", f"/v1/sandboxes/{sid}/databases", request)
+            workdir,
+            image,
+            lambda sid: self._call(
+                "POST", f"/v1/sandboxes/{sid}/databases", request, wait_s=DATABASE_WAIT_S
+            ),
         )
         return str(answer["url"])
 

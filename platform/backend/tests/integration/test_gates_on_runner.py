@@ -11,6 +11,7 @@ PostgreSQL image or that virtualenv::
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import socket
@@ -48,6 +49,26 @@ RUNNER_DIR = Path(__file__).resolve().parents[3] / "sandbox-runner"
 RUNNER_PYTHON = RUNNER_DIR / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 IMAGES = ("aifp/sbx-python312:latest", "postgres:16-alpine")
 SECRET = "r" * 40
+
+
+def _project_containers(project: object) -> list[str]:
+    """The sandbox and database containers of one project on the engine, running or not. Other
+    projects' containers (the live stack's previews and runs share the engine) do not count."""
+    names = subprocess.run(
+        [
+            shutil.which("docker") or "docker",
+            "ps",
+            "--all",
+            "--filter",
+            f"label=aifp.project={project}",
+            "--format",
+            "{{.Names}}",
+        ],
+        capture_output=True,
+        check=True,
+    ).stdout.decode()
+    return names.split()
+
 
 APP = """import os
 
@@ -133,9 +154,10 @@ PROXY_IMAGE = "ubuntu/squid:6.6-24.04_beta"
 PROXY_CONFIG = Path(__file__).resolve().parents[3] / "deploy" / "egress-proxy"
 
 
-@pytest.fixture
-def egress_network() -> Iterator[str | None]:
-    """The allowlisting proxy on an internal network (08 §C8), when its image is present."""
+@contextlib.contextmanager
+def _egress(conf_dir: Path) -> Iterator[str | None]:
+    """The allowlisting proxy (08 §C8) with ``conf_dir`` as its ``conf.d``, on an internal
+    network; None when Docker or the proxy image is missing."""
     docker = _ready()
     if docker is None:
         yield None
@@ -155,7 +177,7 @@ def egress_network() -> Iterator[str | None]:
             "run", "--detach", "--name", proxy, "--network", network,
             "--network-alias", "egress-proxy",
             "--volume", f"{PROXY_CONFIG / 'squid.conf'}:/etc/squid/squid.conf:ro",
-            "--volume", f"{PROXY_CONFIG / 'conf.d'}:/etc/squid/conf.d:ro",
+            "--volume", f"{conf_dir}:/etc/squid/conf.d:ro",
             PROXY_IMAGE,
         )  # fmt: skip
         run("network", "connect", "bridge", proxy)  # the proxy's way out
@@ -166,9 +188,30 @@ def egress_network() -> Iterator[str | None]:
 
 
 @pytest.fixture
-def runner(workspace: WorkspaceService, egress_network: str | None) -> Iterator[str]:  # noqa: F811
-    if _ready() is None:
-        pytest.skip("needs Docker, the sandbox and PostgreSQL images, and the runner's virtualenv")
+def egress_network() -> Iterator[str | None]:
+    """The allowlisting proxy with the repository's allowlist, when its image is present."""
+    with _egress(PROXY_CONFIG / "conf.d") as network:
+        yield network
+
+
+# The organization opt-in of 09 SC-32: Composer downloads most packages from GitHub.
+GITHUB_DOWNLOADS = "api.github.com codeload.github.com objects.githubusercontent.com"
+
+
+@pytest.fixture
+def github_egress_network(tmp_path: Path) -> Iterator[str | None]:
+    """The proxy with GitHub's download hosts opted in, as an organization would for PHP."""
+    conf = tmp_path / "conf.d"
+    shutil.copytree(PROXY_CONFIG / "conf.d", conf)
+    line = f"acl registries_optional dstdomain {GITHUB_DOWNLOADS}"
+    (conf / "registries-optional.conf").write_text(line + "\n", encoding="utf-8")
+    with _egress(conf) as network:
+        yield network
+
+
+@contextlib.contextmanager
+def _runner_process(workspace_root: Path, network: str | None) -> Iterator[str]:
+    """A sandbox-runner from its own virtualenv on a free port; yields its URL."""
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = int(sock.getsockname()[1])
@@ -176,9 +219,9 @@ def runner(workspace: WorkspaceService, egress_network: str | None) -> Iterator[
         **{k: v for k, v in os.environ.items() if not k.startswith("AIFP_")},
         "AIFP_ENV": "local",
         "AIFP_SANDBOX_RUNTIME": "runc",
-        "AIFP_WORKSPACE_ROOT": str(workspace.root),
+        "AIFP_WORKSPACE_ROOT": str(workspace_root),
         "AIFP_SANDBOX_RUNNER_KEYS": f"worker:{SECRET}",
-        **({"AIFP_EGRESS_NETWORK": egress_network} if egress_network else {}),
+        **({"AIFP_EGRESS_NETWORK": network} if network else {}),
     }
     process = subprocess.Popen(
         [
@@ -219,6 +262,14 @@ def runner(workspace: WorkspaceService, egress_network: str | None) -> Iterator[
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait(15)
+
+
+@pytest.fixture
+def runner(workspace: WorkspaceService, egress_network: str | None) -> Iterator[str]:  # noqa: F811
+    if _ready() is None:
+        pytest.skip("needs Docker, the sandbox and PostgreSQL images, and the runner's virtualenv")
+    with _runner_process(workspace.root, egress_network) as url:
+        yield url
 
 
 def report(files: list[str]) -> list[tuple[str, dict[str, Any]]]:
@@ -276,13 +327,7 @@ async def test_gates_run_in_a_container_with_postgres(world: World, runner: str)
     sandboxes = await owner_sql(w.owner_url, "SELECT runner_host, status FROM sandbox_environments")
     assert [tuple(s) for s in sandboxes] == [("127.0.0.1", "destroyed")]
     # Nothing is left on the engine, and nothing the gates wrote reached the repository.
-    names = subprocess.run(  # noqa: ASYNC221
-        [shutil.which("docker") or "docker", "ps", "--all", "--format", "{{.Names}}"],
-        capture_output=True,
-        check=True,
-    ).stdout.decode()
-    assert "aifp-sbx-" not in names
-    assert "aifp-db-" not in names
+    assert not _project_containers(w.project)
     tree = w.executor.workspace.run_worktree(w.org, w.project, 1)
     assert not list(tree.glob(".aifp-*"))
 
@@ -333,10 +378,7 @@ async def test_frontend_gates_run_in_the_node_image(world: World, runner: str) -
         ("build", "not_run"),
     ], gates
     assert outcome is Outcome.FAILED, app.last_error
-    names = subprocess.run(  # noqa: ASYNC221
-        [docker, "ps", "--all", "--format", "{{.Names}}"], capture_output=True, check=True
-    ).stdout.decode()
-    assert "aifp-sbx-" not in names
+    assert not _project_containers(w.project)
 
 
 async def test_frontend_starts_and_builds_in_the_node_image(world: World, runner: str) -> None:  # noqa: F811
@@ -373,10 +415,7 @@ async def test_frontend_starts_and_builds_in_the_node_image(world: World, runner
     assert gates[1][2]["dist_files"] == 2
     tree = w.executor.workspace.run_worktree(w.org, w.project, 1)
     assert not (tree / "frontend" / "dist").exists()
-    names = subprocess.run(  # noqa: ASYNC221
-        [docker, "ps", "--all", "--format", "{{.Names}}"], capture_output=True, check=True
-    ).stdout.decode()
-    assert "aifp-sbx-" not in names
+    assert not _project_containers(w.project)
 
 
 VITE = {
@@ -516,3 +555,90 @@ async def test_a_real_vite_project_installs_checks_tests_starts_and_builds(
     assert "frontend/src/App.tsx" in tracked
     assert "node_modules" not in tracked
     assert "dist/" not in tracked
+
+
+PHP_IMAGE = "aifp/sbx-php83:latest"
+
+
+LARAVEL = Path(__file__).resolve().parents[3] / "fixtures" / "laravel-mini"
+
+
+@pytest.fixture
+def laravel_runner(
+    workspace: WorkspaceService,  # noqa: F811
+    github_egress_network: str | None,
+) -> Iterator[str]:
+    docker = _ready()
+    if (
+        docker is None
+        or subprocess.run([docker, "image", "inspect", PHP_IMAGE], capture_output=True).returncode
+    ):
+        pytest.skip(f"needs Docker, {PHP_IMAGE}, PostgreSQL and the runner's virtualenv")
+    if github_egress_network is None:
+        pytest.skip(f"needs the egress proxy image {PROXY_IMAGE}")
+    with _runner_process(workspace.root, github_egress_network) as url:
+        yield url
+
+
+async def test_a_laravel_application_runs_its_baseline_in_the_php_image(
+    world: World,  # noqa: F811
+    laravel_runner: str,
+) -> None:
+    """laravel-mini, a Laravel 11 application, through the gates a modernize run's baseline uses
+    (10 E7.8): Composer installs it through the egress proxy with GitHub's download hosts opted
+    in (09 SC-32), PHP checks its syntax, Artisan migrates a PostgreSQL sidecar up, down one and
+    up again, PHPUnit runs its 8 feature tests on PostgreSQL, and PHP's server answers ``/up`` in
+    development and production settings. Needs Internet access for Packagist and GitHub."""
+    w = world
+    root = w.executor.workspace.root
+    # Laid out as the workspace is: <org>/<project>/<directory>.
+    project = root / str(w.org) / str(w.project) / "laravel-it"
+    shutil.copytree(LARAVEL, project, ignore=shutil.ignore_patterns("vendor"))
+    client = RunnerSandbox(
+        laravel_runner, key_id="worker", secret=SECRET, workspace_root=root, egress=True
+    )
+    gates = GateRunner(w.sessions, SandboxService(w.sessions, client), probe_timeout_s=120)
+    wanted = ["install", "compile", "db_migration", "regression_tests", "backend_start", "runtime"]
+    try:
+        outcomes = await gates.run(
+            organization_id=w.org,
+            project_id=w.project,
+            run_id=w.run_id,
+            task_id=None,
+            gates=wanted,
+            workdir=project,
+            commit_sha="7" * 40,
+            scope="checkpoint",
+            checkpoint_name="baseline",
+            baseline=True,
+        )
+    finally:
+        await client.aclose()
+        # vendor/ holds paths longer than Windows' 260 characters; the workspace fixture's own
+        # cleanup cannot remove them without the extended-length prefix.
+        vendor = project / "vendor"
+        long_path = f"\\\\?\\{vendor.resolve()}" if os.name == "nt" else str(vendor)
+        shutil.rmtree(long_path, ignore_errors=True)
+    by_gate = {o.gate_type: o for o in outcomes}
+    assert {g: o.status for g, o in by_gate.items()} == dict.fromkeys(wanted, "pass"), {
+        g: (o.reason, [b.get("summary") for b in o.blockers[:2]])
+        for g, o in by_gate.items()
+        if o.status != "pass"
+    }
+    assert by_gate["db_migration"].metrics["database"] == "postgres"
+    tests = by_gate["regression_tests"].metrics
+    assert (tests["tests_total"], tests["tests_passed"], tests["tests_failed"]) == (8, 8, 0)
+    runs = await owner_sql(
+        w.owner_url,
+        "SELECT suite_kind, is_baseline, framework, tests_total, tests_passed FROM test_runs "
+        "WHERE run_id = :r",
+        {"r": w.run_id},
+    )
+    assert [tuple(r) for r in runs] == [("unit", True, "phpunit", 8, 8)]
+    files = await owner_sql(
+        w.owner_url, "SELECT DISTINCT file_path FROM test_results ORDER BY file_path"
+    )
+    # PHPUnit reports paths inside the sandbox; the platform keeps them repository-relative.
+    assert [f[0] for f in files] == ["tests/Feature/CommentTest.php", "tests/Feature/PostTest.php"]
+    assert not _project_containers(w.project)
+    assert not list(project.glob(".aifp-*"))

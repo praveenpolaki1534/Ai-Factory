@@ -167,7 +167,7 @@ class WithDatabase(LocalProcessSandbox):
     def __init__(self) -> None:
         self.asked = 0
 
-    async def database(self, workdir: Path) -> str | None:
+    async def database(self, workdir: Path, image: str | None = None) -> str | None:
         self.asked += 1
         return f"postgresql://app:pw@db:5432/d_{self.asked}"
 

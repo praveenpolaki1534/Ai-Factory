@@ -24,10 +24,15 @@ class SandboxRuntime(StrEnum):
 DEFAULT_IMAGES = {
     "python312": "aifp/sbx-python312:latest",
     "node22": "aifp/sbx-node22:latest",
+    "php83": "aifp/sbx-php83:latest",  # Laravel (10 E7.8)
 }
 DEFAULT_ENV_KEYS = (
     "CI",
     "DATABASE_URL",
+    # Laravel reads its database from these (its APP_* settings pass by prefix, see filter_env).
+    "DB_CONNECTION",
+    "DB_DATABASE",
+    "DB_URL",
     "HOST",
     "LANG",
     "LC_ALL",

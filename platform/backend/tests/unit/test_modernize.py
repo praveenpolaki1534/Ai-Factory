@@ -164,13 +164,11 @@ def test_test_gates_run_as_the_regression_check_and_gates_that_failed_before_are
 
 
 def test_code_the_platform_cannot_build_is_named(tmp_path: Path) -> None:
-    (tmp_path / "artisan").write_text("#!/usr/bin/env php", encoding="utf-8")
+    # Laravel has an adapter now (P7); PHP without it does not.
+    (tmp_path / "composer.json").write_text("{}", encoding="utf-8")
     reason = modernize.unsupported_reason(tmp_path)
-    assert reason.endswith(
-        "This project looks like Laravel (PHP); its sandbox image (php83-composer) is not "
-        "available yet."
-    )
-    assert "FastAPI, Express, NestJS, Next.js or React with Vite" in reason
+    assert reason.endswith("This project looks like PHP without Laravel, which has no adapter yet.")
+    assert "Laravel, FastAPI, Express, NestJS, Next.js or React with Vite" in reason
     other = tmp_path / "other"
     other.mkdir()
     (other / "Shop.csproj").write_text("<Project />", encoding="utf-8")

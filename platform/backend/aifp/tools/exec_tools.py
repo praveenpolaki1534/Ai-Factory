@@ -79,7 +79,8 @@ class ExecAccess:
         if adapter is None:
             return {}
         if not self.database_asked:
-            self.database = await self.sandboxes.client.database(self.workdir)
+            # The sidecar joins the network of the image the backend's commands run in.
+            self.database = await self.sandboxes.client.database(self.workdir, image=adapter.image)
             self.database_asked = True
         return adapter.database_env(self.database) if self.database is not None else {}
 

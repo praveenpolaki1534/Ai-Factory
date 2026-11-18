@@ -118,9 +118,10 @@ class SandboxClient(Protocol):
         """Stop the service; returns the tail of its output."""
         ...
 
-    async def database(self, workdir: Path) -> str | None:
-        """A new empty PostgreSQL database reachable from this work directory's sandbox, as a
-        ``postgresql://`` URL; None when the backend has no database service (08 §C5)."""
+    async def database(self, workdir: Path, image: str | None = None) -> str | None:
+        """A new empty PostgreSQL database reachable from this work directory's sandbox of
+        ``image`` (the default one when None), as a ``postgresql://`` URL; None when the backend
+        has no database service (08 §C5)."""
         ...
 
     async def release(self, workdir: Path) -> None:
@@ -292,7 +293,7 @@ class LocalProcessSandbox:
         stderr = await process.stderr.read() if process.stderr is not None else b""
         return stderr.decode("utf-8", "replace")
 
-    async def database(self, workdir: Path) -> str | None:
+    async def database(self, workdir: Path, image: str | None = None) -> str | None:
         return None  # the development backend has no database service
 
     async def release(self, workdir: Path) -> None:

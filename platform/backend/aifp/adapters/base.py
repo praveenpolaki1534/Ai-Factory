@@ -12,6 +12,8 @@ from pathlib import Path
 from typing import Literal, Protocol
 
 MAX_REPORT_BYTES = 5 * 1024 * 1024
+# Where a sandbox mounts the project (09 SC-28): absolute paths in reports start with it.
+SANDBOX_ROOT = "/workspace/"
 SuiteKind = Literal["unit", "api", "integration", "e2e", "regression", "frontend"]
 
 
@@ -124,6 +126,10 @@ def parse_junit(path: Path) -> TestReport | None:
         classname = case.get("classname", "")
         name = case.get("name", "")
         file_path = case.get("file") or (classname.replace(".", "/") + ".py" if classname else None)
+        if file_path and file_path.startswith(SANDBOX_ROOT):
+            # PHPUnit and others report absolute paths inside the sandbox: keep them relative
+            # to the repository, as every other path the platform handles is.
+            file_path = file_path.removeprefix(SANDBOX_ROOT)
         status: Literal["passed", "failed", "skipped", "error"] = "passed"
         message: str | None = None
         for child, outcome in (("failure", "failed"), ("error", "error"), ("skipped", "skipped")):

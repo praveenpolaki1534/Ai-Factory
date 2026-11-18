@@ -552,6 +552,43 @@ async def test_database_sidecar_is_started_once_and_removed_with_the_sandbox() -
     assert missing.status_code == 404
 
 
+class SlowDatabaseEngine(FakeEngine):
+    """PostgreSQL that answers ``pg_isready`` only once ``up`` is set."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.up = asyncio.Event()
+        self.waiting = asyncio.Event()  # the start is waiting for PostgreSQL
+
+    async def exec(self, name: str, argv: list[str], **kwargs: Any) -> Completed:
+        if argv[0] == "pg_isready":
+            self.waiting.set()
+            await self.up.wait()
+        return await super().exec(name, argv, **kwargs)
+
+
+async def test_a_database_request_during_the_sidecars_start_waits_for_it() -> None:
+    """The worker gives up on a slow start; its next request must not create a database on a
+    server that is not up yet (that failed as a 502), but wait for the start."""
+    engine = SlowDatabaseEngine()
+    client = Runner(engine)
+    created = spec()
+    assert (await client.call("POST", "/v1/sandboxes", created)).status_code == 201
+    base = f"/v1/sandboxes/{created['sandbox_id']}/databases"
+    sidecar = f"aifp-db-{created['sandbox_id']}"
+    first = asyncio.create_task(client.call("POST", base, {"database_id": str(uuid4())}))
+    await asyncio.wait_for(engine.waiting.wait(), 5)
+    second = asyncio.create_task(client.call("POST", base, {"database_id": str(uuid4())}))
+    await asyncio.sleep(0.2)
+    assert not second.done()
+    assert not [e for e in engine.execs if e[1][0] == "psql"]  # nothing ran on the sidecar yet
+    engine.up.set()
+    answers = await asyncio.gather(first, second)
+    assert [a.status_code for a in answers] == [201, 201]
+    assert len({a.json()["name"] for a in answers}) == 2
+    assert [n for n in engine.created if n.startswith("aifp-db-")] == [sidecar]  # started once
+
+
 async def test_at_capacity_unused_sandboxes_give_way() -> None:
     from sandbox_runner.manager import IDLE_EVICT_S
 

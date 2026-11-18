@@ -1,6 +1,7 @@
-# The expected truth tests assert against (11 §5). Static extraction (P5) reads the source only;
-# the baseline run needs the php83-composer sandbox image (P7) and is not part of this fixture yet,
-# so there is no composer.lock and no vendor/ directory.
+# The expected truth tests assert against (11 §5). Static extraction (P5) reads the source only.
+# Since P7 the application also runs in the php83 sandbox image (the Laravel adapter):
+# composer.lock is committed, vendor/ is not, and the baseline below is what the gates find
+# (tests/integration/test_gates_on_runner.py).
 name: laravel-mini
 stack: { language: php, framework: laravel, version: "11", db: mysql }
 expected_detection: { adapters: [laravel], package_manager: composer }
@@ -28,3 +29,7 @@ jobs: [SendPostDigest]
 password_hash: bcrypt
 seed: database/seeders/DatabaseSeeder.php
 tests: 8
+baseline:
+  gates: { install: pass, compile: pass, db_migration: pass, regression_tests: pass,
+           backend_start: pass, runtime: pass }
+  tests: { total: 8, passed: 8, failed: 0 }
