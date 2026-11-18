@@ -491,6 +491,8 @@ def _read_shots(folder: Path) -> list[dict[str, Any]] | None:
             continue
         shot = {k: entry.get(k) for k in ("key", "path", "status", "title", "error")}
         shot["console_errors"] = [str(e)[:300] for e in entry.get("console_errors") or []][:20]
+        # The page measured: its main elements' boxes and computed styles (P6 UI slice 3).
+        shot["outline"] = [o for o in entry.get("outline") or [] if isinstance(o, dict)][:80]
         name = str(entry.get("file") or "")
         picture = folder / name
         data = picture.read_bytes() if SHOT_NAME.fullmatch(name) and picture.is_file() else b""

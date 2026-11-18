@@ -307,6 +307,7 @@ def build(
     source_stack: str,
     preservation: str = "strict",
     ui: dict[str, Any] | None = None,
+    shots: dict[str, dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     """The migration's task graph (raw, for :func:`aifp.orchestrator.plan.validate`). ``ui`` is
     the person's UI choice (:mod:`aifp.migration.ui`): the source's UI as it is by default."""
@@ -456,7 +457,7 @@ def build(
         ),
         _task(
             "ui-shell", "uiux", "design_ui", "Design system and layout",
-            ui_choice.shell_brief(ui, model, [m["name"] for m in screen_modules]),
+            ui_choice.shell_brief(ui, model, [m["name"] for m in screen_modules], shots),
             owned=["frontend/src/components/**", "frontend/src/styles/**"],
             depends_on=["frontend-scaffold"], gates=["compile", "build"], priority=65,
         ),
@@ -475,7 +476,7 @@ def build(
                 f"{DOCS}/modules/{key}.json: the same fields, validation messages and actions "
                 "as the source, actions shown only to who may perform them, through the API "
                 "client. Screens in frontend/src/pages/" + key + "/. "
-                + ui_choice.screen_brief(ui, pages),
+                + ui_choice.screen_brief(ui, pages, shots),
                 owned=[f"frontend/src/pages/{key}/**"],
                 depends_on=["ui-shell", f"migrate-{key}"], gates=["compile", "build"],
                 requirements=req(ids + [s["id"] for s in pages]), priority=50,

@@ -389,6 +389,27 @@ BROWSE_SCRIPT = r"""
 import json, sys
 from playwright.sync_api import sync_playwright
 port, out, pages = int(sys.argv[1]), sys.argv[2], json.loads(sys.argv[3])
+# What a page shows, measured: its main elements with their box and computed style, so that
+# whoever rebuilds the page can match it without seeing the picture.
+OUTLINE = '''() => {
+  const pick = "header,nav,main,footer,h1,h2,form,label,input,select,textarea,button,a";
+  const style = (el) => {
+    const s = getComputedStyle(el);
+    return {color: s.color, background: s.backgroundColor, font: s.fontFamily,
+            size: s.fontSize, weight: s.fontWeight, radius: s.borderRadius};
+  };
+  const out = [{tag: "body", text: "", rect: null, style: style(document.body)}];
+  for (const el of document.querySelectorAll(pick)) {
+    if (out.length >= 80) break;
+    const r = el.getBoundingClientRect();
+    if (r.width === 0 && r.height === 0) continue;
+    out.push({tag: el.tagName.toLowerCase(),
+              text: ((el.innerText || el.value || "") + "").trim().slice(0, 60),
+              rect: [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)],
+              style: style(el)});
+  }
+  return out;
+}'''
 base = "http://127.0.0.1:%d" % port
 results = []
 with sync_playwright() as p:
@@ -409,6 +430,7 @@ with sync_playwright() as p:
             name = "%04d.png" % n
             page.screenshot(path=out + "/" + name, full_page=True)
             entry["file"] = name
+            entry["outline"] = page.evaluate(OUTLINE)
         except Exception as exc:
             entry["error"] = (type(exc).__name__ + ": " + str(exc))[:300]
         entry["console_errors"] = errors[:20]

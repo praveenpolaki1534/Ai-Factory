@@ -31,6 +31,7 @@ report (15 §12, :mod:`aifp.migration.report`) as Markdown and JSON.
 from __future__ import annotations
 
 import json
+import re
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -51,6 +52,7 @@ from aifp.jobs.worker import Handler, JobContext, PermanentJobError
 from aifp.migration import compat, golden, recording
 from aifp.migration import plan as migration_plan
 from aifp.migration import report as migration_report
+from aifp.migration import ui as ui_choice
 from aifp.orchestrator.models import ExecutionRun
 from aifp.orchestrator.plan import PlanRejectedError, ValidatedPlan, validate
 from aifp.orchestrator.states import TERMINAL_RUN
@@ -125,6 +127,32 @@ async def _requirement_keys(
     return keys
 
 
+def _screen_documents(
+    pictures: list[dict[str, Any]], documents: dict[str, str | bytes]
+) -> dict[str, dict[str, str]]:
+    """The source's pages as a browser showed them, as documents of the run branch: a PNG and
+    its measured outline (JSON) per screen under ``docs/migration/screens/``, and for the plan
+    their paths with the measured summary (:func:`aifp.migration.ui.measured`)."""
+    shots: dict[str, dict[str, str]] = {}
+    for picture in pictures:
+        key = str(picture.get("key") or "")
+        if not re.fullmatch(r"[A-Za-z0-9._-]{1,80}", key):
+            continue
+        png, outline = f"{ui_choice.SCREENS_DIR}/{key}.png", f"{ui_choice.SCREENS_DIR}/{key}.json"
+        documents[png] = picture["png"]
+        documents[outline] = json.dumps(
+            {"screen_id": key, "path": picture.get("path"), "status": picture.get("status"),
+             "title": picture.get("title"), "outline": picture.get("outline") or []},
+            indent=2,
+        )  # fmt: skip
+        shots[key] = {
+            "png": png,
+            "json": outline,
+            "measured": ui_choice.measured(picture.get("outline") or []),
+        }
+    return shots
+
+
 async def _run_source(
     ctx: JobContext,
     workspace: WorkspaceService,
@@ -135,6 +163,7 @@ async def _run_source(
     commit: str,
     model: dict[str, Any],
     cases: list[dict[str, Any]],
+    pictures: list[dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
     """The source application run once in its sandbox (:meth:`GateRunner.run_source`): the
     static cases with what it answered (15 §5.8) and how the recording went, and its framework's
@@ -162,8 +191,11 @@ async def _run_source(
     try:
         ran = await gates.run_source(
             organization_id=org, project_id=project_id, run_id=run_id, workdir=tree,
-            cases=cases, introspect=True,
+            cases=cases, introspect=True, pages=analysis_run.screen_pages(model) or None,
         )  # fmt: skip
+        if pictures is not None:
+            # The source's pages as a browser showed them, for the UI tasks (P6 UI slice 3).
+            pictures.extend(s for s in ran.shots or [] if s.get("png"))
     except Exception as exc:  # see the docstring: running the source never stops planning
         log.warning("migration.source_failed", run_id=str(run_id), error=repr(exc)[:300])
         ran = SourceRun(reason="the source failed unexpectedly",
@@ -247,9 +279,11 @@ async def plan_migration(ctx: JobContext, org: UUID, run_id: UUID) -> None:
         return
     model["source"]["commit"] = commit
     # The source, run once: its answers to the golden cases, and its framework's own routes.
+    pictures: list[dict[str, Any]] = []
     cases, recorded, listing = await _run_source(
-        ctx, workspace, org, project_id, run_id, run_no, commit, model, golden.cases(model)
-    )
+        ctx, workspace, org, project_id, run_id, run_no, commit, model, golden.cases(model),
+        pictures,
+    )  # fmt: skip
     summary = {
         "stack": stack,
         "source_stack": model["source"]["stack"],
@@ -284,18 +318,22 @@ async def plan_migration(ctx: JobContext, org: UUID, run_id: UUID) -> None:
         sessions, store, org, project_id, run_id, golden.to_jsonl(cases), golden_summary,
         kind="golden_cases", name="golden-cases.jsonl", media_type="application/x-ndjson",
     )  # fmt: skip
-    documents = migration_plan.documents(model, matrix, stack)
+    documents: dict[str, str | bytes] = dict(migration_plan.documents(model, matrix, stack))
     documents[f"{migration_plan.DOCS}/golden_cases.jsonl"] = golden.to_jsonl(cases)
+    shots = _screen_documents(pictures, documents)
     try:
         await workspace.prepare_migration(
-            org, project_id, run_no, {k: v.encode("utf-8") for k, v in documents.items()}
+            org,
+            project_id,
+            run_no,
+            {k: v if isinstance(v, bytes) else v.encode("utf-8") for k, v in documents.items()},
         )
     except WorkspaceError as exc:
         log.warning("migration.prepare_failed", run_id=str(run_id), error=str(exc))
         await fail(["The run branch could not be prepared for the migration."])
         return
     raw = migration_plan.build(
-        model, matrix, keys, source_stack=stack, preservation=preservation, ui=ui
+        model, matrix, keys, source_stack=stack, preservation=preservation, ui=ui, shots=shots
     )
     validated: ValidatedPlan | None
     try:

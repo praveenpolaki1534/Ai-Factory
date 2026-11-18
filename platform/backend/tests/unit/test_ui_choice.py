@@ -153,3 +153,61 @@ def test_only_the_browsers_own_pictures_are_read_back(tmp_path: Path) -> None:
     assert shots[0]["png"] == png
     assert shots[0]["console_errors"] == ["boom"]
     assert _read_shots(tmp_path / "missing") is None
+
+
+# laravel-mini's login page as the browser measured it (P6 UI slice 3), trimmed.
+OUTLINE: list[dict[str, Any]] = [
+    {"tag": "body", "text": "", "rect": None,
+     "style": {"color": "rgb(34, 34, 34)", "background": "rgb(250, 248, 243)",
+               "font": "Georgia, serif", "size": "16px", "weight": "400", "radius": "0px"}},
+    {"tag": "header", "text": "Mini Blog", "rect": [0, 0, 1280, 42],
+     "style": {"color": "rgb(255, 255, 255)", "background": "rgb(44, 62, 80)",
+               "font": "Georgia, serif", "size": "16px", "weight": "400", "radius": "0px"}},
+    {"tag": "main", "text": "Log in", "rect": [264, 74, 752, 141],
+     "style": {"color": "rgb(34, 34, 34)", "background": "rgba(0, 0, 0, 0)",
+               "font": "Georgia, serif", "size": "16px", "weight": "400", "radius": "0px"}},
+    {"tag": "h1", "text": "Log in", "rect": [280, 74, 720, 37],
+     "style": {"color": "rgb(34, 34, 34)", "background": "rgba(0, 0, 0, 0)",
+               "font": "Georgia, serif", "size": "32px", "weight": "700", "radius": "0px"}},
+]  # fmt: skip
+
+
+def test_a_measured_page_becomes_the_facts_a_rebuild_matches() -> None:
+    assert ui.measured(OUTLINE) == (
+        "page background #faf8f3, text #222222, font Georgia 16px; a header 42 px tall across "
+        "the top, background #2c3e50, text #ffffff; content in a column 752 px wide starting at "
+        "x 264; the main heading 32px 700"
+    )
+    assert ui.measured([]) == ""
+
+
+def test_the_briefs_point_at_the_pictures(model: dict[str, Any]) -> None:
+    shots = {
+        "UI-auth-login": {
+            "png": "docs/migration/screens/UI-auth-login.png",
+            "json": "docs/migration/screens/UI-auth-login.json",
+            "measured": ui.measured(OUTLINE),
+        }
+    }
+    matrix = compat.classify(model, "laravel")
+    assert matrix is not None
+    keys = {s.element_id: f"REQ-{n}" for n, s in enumerate(plan.requirements(model, matrix))}
+
+    def specs(choice: dict[str, Any] | None) -> dict[str, str]:
+        built = plan.build(model, matrix, keys, source_stack="laravel", ui=choice, shots=shots)
+        return {t["key"]: t["spec"] for t in built["tasks"]}
+
+    same = specs(None)
+    # The same UI: the shell matches the measured look; the page its picture and outline.
+    assert "header 42 px tall across the top, background #2c3e50" in same["ui-shell"]
+    assert "docs/migration/screens/UI-auth-login.json; match them" in same["ui-shell"]
+    assert (
+        "as a browser showed it: docs/migration/screens/UI-auth-login.png" in same["screens-auth"]
+    )
+    modern = specs({"mode": "modernize", "layout": "sidebar"})
+    # A redesign takes what the page holds from the picture, not its look.
+    assert "#2c3e50" not in modern["ui-shell"]
+    assert (
+        "What they hold today (not their look): docs/migration/screens/UI-auth-login.png"
+        in modern["screens-auth"]
+    )

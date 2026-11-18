@@ -366,3 +366,80 @@ async def test_a_modern_layout_redesigns_the_ui_with_the_backend_strict(
     assert "Lay the pages out in the Dashboard layout" in specs["screens-post"]
     # The login page is redesigned but keeps its fields and actions.
     assert "keep their fields and actions: Log in" in specs["screens-auth"]
+
+
+PNG = bytes([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) + b"the login page"
+HEADER = {
+    "tag": "header",
+    "text": "Mini Blog",
+    "rect": [0, 0, 1280, 42],
+    "style": {
+        "color": "rgb(255, 255, 255)",
+        "background": "rgb(44, 62, 80)",
+        "font": "Georgia, serif",
+        "size": "16px",
+        "weight": "400",
+        "radius": "0px",
+    },
+}
+
+
+class PhotographsThePages:
+    """A gate runner whose source session photographs and measures the pages asked for (P6 UI
+    slice 3); nothing is recorded."""
+
+    async def run_source(self, *, pages: list[dict[str, str]] | None = None, **_: Any) -> SourceRun:
+        shots: list[dict[str, Any]] = [
+            {"key": p["key"], "path": p["path"], "status": 200, "title": "Log in",
+             "error": None, "console_errors": [], "png": PNG, "outline": [HEADER]}
+            for p in pages or []
+        ]  # fmt: skip
+        return SourceRun(reason="not recorded in this test", shots=shots)
+
+
+async def test_the_sources_pages_go_to_the_ui_tasks(
+    users: Users,
+    db_urls: tuple[str, str],
+    app_sessions: async_sessionmaker[AsyncSession],  # noqa: F811
+    workspace: WorkspaceService,  # noqa: F811
+) -> None:
+    """P6 UI slice 3: planning photographs and measures the source's pages, commits them under
+    docs/migration/screens/ on the run branch, and briefs the UI tasks with them."""
+    users.app.state.workspace = workspace
+    ctx = JobContext(
+        app_sessions=app_sessions,
+        services={
+            "workspace": workspace,
+            "object_store": LocalObjectStore(OBJECT_ROOT),
+            "gates": PhotographsThePages(),
+        },
+    )
+    user, project = await org_with_project(users, "migrate@screens.test")
+    base = f"/api/v1/projects/{project}"
+    data = zipped(FIXTURES / "laravel-mini", "laravel-mini-main")
+    accepted = await user.post(
+        f"{base}/repository/upload", files={"file": ("app.zip", data, "application/zip")}
+    )
+    payload = {"source_id": accepted.json()["id"], "project_id": str(project)}
+    await source_import(Job(1, user.org_id, "ingestion", IMPORT_JOB, payload, 1, 3, 0), ctx)
+    started = await user.post(f"{base}/migrate", json={})
+    assert started.status_code == 202, started.text
+    run_id, run_no = UUID(started.json()["id"]), started.json()["run_no"]
+    async with app_sessions() as s, tenant_transaction(s, user_id=None, org_id=user.org_id):
+        assert (await tick(s, run_id)).status == "running"
+    await run_plan(Job(1, user.org_id, "agents", "run_plan", {"run_id": str(run_id)}, 1, 5, 0), ctx)
+    tree = workspace.run_worktree(user.org_id, project, run_no)
+    screens = tree / "docs" / "migration" / "screens"
+    assert (screens / "UI-auth-login.png").read_bytes() == PNG
+    measured = json.loads((screens / "UI-auth-login.json").read_text(encoding="utf-8"))
+    assert (measured["path"], measured["status"], measured["outline"]) == ("/login", 200, [HEADER])
+    specs = dict(
+        await owner_sql(
+            db_urls[1],
+            "SELECT task_key, spec::text FROM execution_tasks WHERE run_id = :r "
+            "AND task_key IN ('ui-shell', 'screens-auth')",
+            {"r": run_id},
+        )
+    )
+    assert "header 42 px tall across the top, background #2c3e50" in specs["ui-shell"]
+    assert "docs/migration/screens/UI-auth-login.png" in specs["screens-auth"]

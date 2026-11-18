@@ -19,6 +19,7 @@ costs no tokens. Their ids are part of the API (``ui.layout``).
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -98,6 +99,68 @@ SAME_SCREENS = (
 )
 
 
+_RGB = re.compile(r"rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)")
+
+
+def _hex(colour: str | None) -> str | None:
+    """``rgb(44, 62, 80)`` -> ``#2c3e50``; None for a transparent or unreadable colour."""
+    m = _RGB.fullmatch(str(colour or "").strip())
+    if m is None or (m.group(4) is not None and float(m.group(4)) == 0):
+        return None
+    return "#" + "".join(f"{int(m.group(i)):02x}" for i in (1, 2, 3))
+
+
+def measured(outline: list[dict[str, Any]]) -> str:
+    """The facts a rebuild must match, from a page's measured outline (the browser's boxes and
+    computed styles, P6 UI slice 3): the page's background, text colour and font, the header's
+    colours and height, the content column, the main heading, buttons and fields."""
+
+    def first(tag: str) -> dict[str, Any] | None:
+        return next((o for o in outline if o.get("tag") == tag), None)
+
+    def style(o: dict[str, Any] | None) -> dict[str, Any]:
+        return o.get("style") or {} if o else {}
+
+    parts: list[str] = []
+    body = style(first("body"))
+    font = str(body.get("font") or "").split(",")[0].strip().strip("'\"")
+    if body:
+        parts.append(
+            f"page background {_hex(body.get('background')) or 'white'}, text "
+            f"{_hex(body.get('color')) or 'black'}, font {font or 'the browser default'} "
+            f"{body.get('size') or ''}".rstrip()
+        )
+    header = first("header") or first("nav")
+    if header:
+        rect = header.get("rect") or [0, 0, 0, 0]
+        hs = style(header)
+        parts.append(
+            f"a {header['tag']} {rect[3]} px tall across the top, background "
+            f"{_hex(hs.get('background')) or 'none'}, text {_hex(hs.get('color')) or 'inherited'}"
+        )
+    main = first("main")
+    if main and main.get("rect"):
+        parts.append(
+            f"content in a column {main['rect'][2]} px wide starting at x {main['rect'][0]}"
+        )
+    heading = first("h1")
+    if heading:
+        parts.append(
+            f"the main heading {style(heading).get('size')} {style(heading).get('weight')}"
+        )
+    button = first("button")
+    if button:
+        bs = style(button)
+        parts.append(
+            f"buttons background {_hex(bs.get('background')) or 'none'}, text "
+            f"{_hex(bs.get('color')) or 'inherited'}, corners {bs.get('radius') or '0px'}"
+        )
+    field = first("input")
+    if field:
+        parts.append(f"fields with corners {style(field).get('radius') or '0px'}")
+    return "; ".join(parts)
+
+
 def choice(raw: dict[str, Any] | None) -> dict[str, Any]:
     """The run's UI choice, normalised: ``{"mode": "same"}`` when none was made."""
     if not raw or raw.get("mode") != "modernize":
@@ -114,8 +177,18 @@ def catalog() -> list[dict[str, str]]:
     return [{"id": x.id, "name": x.name, "summary": x.summary} for x in LAYOUTS.values()]
 
 
-def shell_brief(ui: dict[str, Any], model: dict[str, Any], areas: list[str]) -> str:
-    """What the ui-shell task builds."""
+# Where planning commits the source's pages as a browser showed them (P6 UI slice 3).
+SCREENS_DIR = "docs/migration/screens"
+
+
+def shell_brief(
+    ui: dict[str, Any],
+    model: dict[str, Any],
+    areas: list[str],
+    shots: dict[str, dict[str, str]] | None = None,
+) -> str:
+    """What the ui-shell task builds. ``shots`` are the source's pages as a browser showed them,
+    by screen id: ``{png, json, measured}`` (paths in the run branch and the measured summary)."""
     entries = ", ".join(areas)
     if ui["mode"] == "modernize":
         layout = LAYOUTS[ui["layout"]]
@@ -129,17 +202,32 @@ def shell_brief(ui: dict[str, Any], model: dict[str, Any], areas: list[str]) -> 
     brief = SAME_SHELL.format(templates=f" ({', '.join(templates)})" if templates else "")
     if navigation:
         brief += f" The source's navigation: {', '.join(navigation)}."
+    shot = next((x for x in (shots or {}).values() if x.get("measured")), None)
+    if shot:
+        brief += (
+            f" The source's look, measured in a browser on {shot['png']}: {shot['measured']}. "
+            f"Every element's box and style is in {shot['json']}; match them."
+        )
     return f"{brief} Navigation entries for the migrated areas: {entries}."
 
 
-def screen_brief(ui: dict[str, Any], screens: list[dict[str, Any]]) -> str:
-    """How a module's screen task lays out its pages, given that module's source screens."""
+def screen_brief(
+    ui: dict[str, Any],
+    screens: list[dict[str, Any]],
+    shots: dict[str, dict[str, str]] | None = None,
+) -> str:
+    """How a module's screen task lays out its pages, given that module's source screens and
+    their pictures (``shots``, see :func:`shell_brief`)."""
+    shots = shots or {}
     if ui["mode"] == "modernize":
         layout = LAYOUTS[ui["layout"]]
         brief = f"Lay the pages out in the {layout.name} layout: {layout.screens}"
         if screens:
             names = ", ".join(f"{s['name']} (source/{s['template']})" for s in screens)
             brief += f" The source's own pages keep their fields and actions: {names}."
+            pictures = [shots[s["id"]]["png"] for s in screens if s["id"] in shots]
+            if pictures:
+                brief += f" What they hold today (not their look): {', '.join(pictures)}."
         return brief
     if not screens:
         return (
@@ -150,6 +238,9 @@ def screen_brief(ui: dict[str, Any], screens: list[dict[str, Any]]) -> str:
         f"{s['name']}: source/{s['template']}"
         + (f" (fields {', '.join(f.get('label') or f['name'] for f in s['fields'])})"
            if s.get("fields") else "")
+        + (f", as a browser showed it: {shots[s['id']]['png']}, measured "
+           f"{shots[s['id']]['measured']} (every element in {shots[s['id']]['json']})"
+           if s["id"] in shots else "")
         for s in screens
     )  # fmt: skip
     return f"{SAME_SCREENS}. Pages: {pages}."

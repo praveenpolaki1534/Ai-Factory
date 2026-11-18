@@ -30,6 +30,7 @@ from aifp.analysis import aspnet, introspection
 from aifp.analysis.laravel import extract as laravel_extract
 from aifp.gates.runner import GateRunner, SourceRun
 from aifp.migration import golden, recording
+from aifp.migration import ui as ui_choice
 from aifp.sandbox.runner import RunnerSandbox
 from aifp.sandbox.service import SandboxService
 from aifp.workspace.service import WorkspaceService
@@ -841,6 +842,12 @@ async def test_golden_cases_are_recorded_on_the_running_laravel_source(
     assert shot["png"] is not None
     assert shot["png"].startswith(bytes([0x89, 0x50, 0x4E, 0x47]))
     assert shot["console_errors"] == []
+    # P6 UI slice 3: the page measured, as the brief of a rebuild quotes it.
+    header = next(o for o in shot["outline"] if o["tag"] == "header")
+    assert header["style"]["background"] == "rgb(44, 62, 80)"
+    assert "header 42 px tall across the top, background #2c3e50" in ui_choice.measured(
+        shot["outline"]
+    )
     # P5 exit criterion 2: the API inventory matches `php artisan route:list` 100%.
     assert (listing["status"], listing["tool"]) == ("checked", "artisan route:list")
     assert (listing["routes"], listing["covered"], listing["complete"]) == (9, 9, True)
