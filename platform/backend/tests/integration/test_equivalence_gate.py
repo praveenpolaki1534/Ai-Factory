@@ -14,7 +14,7 @@ from aifp.core.db import tenant_transaction
 from aifp.core.ids import uuid7
 from aifp.core.objectstore import LocalObjectStore
 from aifp.gates.runner import GateOutcome, GateRunner
-from aifp.migration import golden
+from aifp.migration import golden, recording
 from aifp.migration import progress as migration_progress
 from aifp.sandbox.client import LocalProcessSandbox
 from aifp.sandbox.service import SandboxService
@@ -223,6 +223,42 @@ async def test_the_golden_cases_fail_a_wrong_target_and_warn_on_a_faithful_one(
         14,
     )
     assert "14 of 14 cases equal; critical 12 of 12; runtime cases 0." in report["markdown"]
+
+    # 15 §5.8: the cases recorded on a running source, then replayed. The faithful app stands in
+    # for the source (the local sandbox has no PHP; the docker tests run Laravel itself): it is
+    # started with its production command, every non-route case's request goes out with curl,
+    # and the answers become the expectations.
+    source = tmp_path / "source"
+    (source / "app").mkdir(parents=True)
+    (source / "app" / "__init__.py").write_text("", encoding="utf-8")
+    (source / "app" / "main.py").write_text(RIGHT, encoding="utf-8")
+    answers, why = await runner.record_source(
+        organization_id=w.org, project_id=w.project, run_id=w.run_id, workdir=source, cases=cases
+    )
+    assert answers is not None, why
+    recorded, recording_summary = recording.merge(cases, answers)
+    assert (recording_summary["recorded"], recording_summary["unanswered"]) == (6, [])
+    assert recording_summary["disagreed"] == []  # the stand-in answers as Laravel does
+    listing = next(c for c in recorded if c["kind"] == "listing")
+    assert listing["origin"] == "recorded"
+    assert listing["expected"]["body"]["per_page"] == 15
+    assert listing["expected"]["body"]["first_page_url"] == "<any:string>"  # framework detail
+    await store_report(
+        w.sessions, store, w.org, w.project, w.run_id, golden.to_jsonl(recorded),
+        golden.summary(recorded), kind="golden_cases", name="golden-cases.jsonl",
+        media_type="application/x-ndjson",
+    )  # fmt: skip
+    assert golden.summary(recorded)["origin"] == "recorded"
+    faithful = await replay(RIGHT)
+    # Recorded cases can pass; here two endpoints (the web routes /login and /logout) have
+    # only static cases, so the gate says so instead of passing.
+    assert faithful.status == "warn", faithful.blockers
+    assert faithful.metrics["runtime_cases"] == 6
+    missing = faithful.metrics["endpoints_total"] - faithful.metrics["endpoints_recorded"]
+    assert (faithful.reason or "").startswith(f"{missing} of ")
+    assert "have no case recorded on the source" in (faithful.reason or "")
+    assert (await replay(WRONG)).status == "fail"
+    assert sorted(p.name for p in source.iterdir()) == ["app"]  # nothing left by the recording
 
     # The run completing moves the job to `done` and queues its final report, once.
     async def finish() -> None:

@@ -134,29 +134,49 @@ describe("inbox", () => {
     expect(within(budget).queryByRole("button", { name: /Raise budget/ })).not.toBeInTheDocument();
   });
 
-  it("tells the approver of a migration plan that runtime equivalence is not proven", async () => {
-    const migrate = approval("plan", {
-      id: "ap-migrate",
-      details: {
-        plan_version: 1,
-        run_kind: "migrate",
-        tasks: [{ key: "migrate-post", role: "migration", title: "Migrate Post" }],
-        notes: [],
-      },
+  it("tells the approver of a migration plan how its golden cases were made", async () => {
+    const migration = (id: string, recording: Record<string, unknown>) =>
+      approval("plan", {
+        id,
+        details: {
+          plan_version: 1,
+          run_kind: "migrate",
+          tasks: [{ key: "migrate-post", role: "migration", title: "Migrate Post" }],
+          notes: [],
+          equivalence: { origin: "static", cases: 14, recording },
+        },
+      });
+    const statik = migration("ap-static", {
+      status: "not_recorded",
+      reason: "installing the source's dependencies needs the egress proxy",
+    });
+    const recorded = migration("ap-recorded", {
+      status: "recorded",
+      recorded: 6,
+      disagreed: [{ case_id: "GC-1", static_status: 404, recorded_status: 401 }],
     });
     stubApi({
       ...catalogRoute(OPS),
-      [`GET ${BASE}/approvals`]: { status: 200, body: { items: [migrate, approval("plan")] } },
+      [`GET ${BASE}/approvals`]: {
+        status: 200,
+        body: { items: [statik, recorded, approval("plan")] },
+      },
       [`GET ${BASE}/questions`]: { status: 200, body: { items: [] } },
     });
     renderInbox("editor");
-    const [first, second] = await screen.findAllByRole("article", {
+    const [first, second, third] = await screen.findAllByRole("article", {
       name: "Approve the plan of run 1",
     });
-    if (!first || !second) throw new Error("expected two plan approvals");
+    if (!first || !second || !third) throw new Error("expected three plan approvals");
+    // Static cases only: the reason, and that approving accepts unproven runtime equivalence.
     expect(within(first).getByText(/Runtime equivalence is not proven/)).toBeInTheDocument();
-    // A build plan has no such note.
+    expect(within(first).getByText(/needs the egress proxy/)).toBeInTheDocument();
+    // Recorded on the running source: no acceptance needed, and the disagreement is named.
+    expect(within(second).getByText(/6 golden cases were recorded/)).toBeInTheDocument();
+    expect(within(second).getByText(/answered 1 case differently/)).toBeInTheDocument();
     expect(within(second).queryByText(/Runtime equivalence is not proven/)).toBeNull();
+    // A build plan has no such note.
+    expect(within(third).queryByText(/golden case/)).toBeNull();
   });
 
   it("shows a modernize plan's goals and what the untouched code passed", async () => {

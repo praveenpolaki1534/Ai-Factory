@@ -10,9 +10,12 @@ The plan job (:func:`aifp.agents.planner.run_plan`) hands a ``migrate`` run here
 3. **Requirements:** one confirmed requirement per element (:func:`aifp.migration.plan.
    requirements`), marked with the element id in its ``source_refs``; a retried job finds them
    and does not add them twice.
-4. **Golden cases** (:mod:`aifp.migration.golden`, static until the source can run): stored as
-   the run's ``golden_cases`` artifact, which the final ``equivalence`` gate replays, and
-   committed for the tasks to read.
+4. **Golden cases** (:mod:`aifp.migration.golden`): built from the AppModel, then sent to the
+   source application running in its sandbox on a checkout of the imported commit, where its
+   stack can run (:meth:`GateRunner.record_source`, :mod:`aifp.migration.recording`); what it
+   answers becomes each case's expectation. Stored as the run's ``golden_cases`` artifact, which
+   the final ``equivalence`` gate replays, and committed for the tasks to read. A recording that
+   cannot happen leaves the static cases, with the reason in the job's equivalence summary.
 5. **The run branch:** the application moves to ``source/`` and the migration's documents are
    committed under ``docs/migration/`` (:meth:`WorkspaceService.prepare_migration`).
 6. **The plan** (:func:`aifp.migration.plan.build`), validated with code reviews and the
@@ -44,7 +47,7 @@ from aifp.core.logging import get_logger
 from aifp.core.objectstore import ObjectStore, project_key
 from aifp.jobs.queue import Job
 from aifp.jobs.worker import Handler, JobContext, PermanentJobError
-from aifp.migration import compat, golden
+from aifp.migration import compat, golden, recording
 from aifp.migration import plan as migration_plan
 from aifp.migration import report as migration_report
 from aifp.orchestrator.models import ExecutionRun
@@ -119,6 +122,45 @@ async def _requirement_keys(
             )
             keys[spec.element_id] = created.req_key
     return keys
+
+
+async def _record_cases(
+    ctx: JobContext,
+    workspace: WorkspaceService,
+    org: UUID,
+    project_id: UUID,
+    run_id: UUID,
+    run_no: int,
+    commit: str,
+    cases: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """The static cases with what the running source answered (15 §5.8), and how the recording
+    went. Recording is evidence, never a reason to stop planning: whatever goes wrong leaves the
+    static cases, with the reason."""
+    gates = ctx.services.get("gates")
+    if gates is None:
+        return cases, {"status": "not_recorded", "reason": "this worker has no gate runner"}
+    try:
+        tree = await workspace.checkout_source(org, project_id, commit, run_no)
+    except WorkspaceError as exc:
+        log.warning("migration.record_checkout_failed", run_id=str(run_id), error=str(exc))
+        return cases, {"status": "not_recorded", "reason": "the source could not be checked out"}
+    try:
+        answers, reason = await gates.record_source(
+            organization_id=org, project_id=project_id, run_id=run_id, workdir=tree, cases=cases
+        )
+    except Exception as exc:  # see the docstring: recording never stops planning
+        log.warning("migration.record_failed", run_id=str(run_id), error=repr(exc)[:300])
+        answers, reason = None, "the recording failed unexpectedly"
+    finally:
+        await workspace.remove_worktree(org, project_id, tree)
+    if answers is None:
+        log.info("migration.not_recorded", run_id=str(run_id), reason=reason)
+        return cases, {"status": "not_recorded", "reason": reason}
+    merged, summary = recording.merge(cases, answers)
+    log.info("migration.recorded", run_id=str(run_id), recorded=summary["recorded"],
+             disagreed=len(summary["disagreed"]))  # fmt: skip
+    return merged, {"status": "recorded", **summary}
 
 
 async def plan_migration(ctx: JobContext, org: UUID, run_id: UUID) -> None:
@@ -203,8 +245,10 @@ async def plan_migration(ctx: JobContext, org: UUID, run_id: UUID) -> None:
     )
     # The oracle the `equivalence` gate replays is the platform's copy; the tasks read the one
     # committed under docs/migration/.
-    cases = golden.cases(model)
-    golden_summary = golden.summary(cases)
+    cases, recorded = await _record_cases(
+        ctx, workspace, org, project_id, run_id, run_no, commit, golden.cases(model)
+    )
+    golden_summary = {**golden.summary(cases), "recording": recorded}
     await analysis_run.store_report(
         sessions, store, org, project_id, run_id, golden.to_jsonl(cases), golden_summary,
         kind="golden_cases", name="golden-cases.jsonl", media_type="application/x-ndjson",
@@ -229,7 +273,7 @@ async def plan_migration(ctx: JobContext, org: UUID, run_id: UUID) -> None:
         run = await _run(session, run_id)
         if run is None:
             return
-        await apply_plan(session, run, validated, problems)
+        # The job first: the plan's approval shows how its golden cases were made.
         await session.execute(
             text(
                 "UPDATE migration_jobs SET source_stack = CAST(:source AS jsonb), stage = "
@@ -246,6 +290,7 @@ async def plan_migration(ctx: JobContext, org: UUID, run_id: UUID) -> None:
                 "golden": json.dumps({"status": "planned", "golden": golden_summary}),
             },
         )
+        await apply_plan(session, run, validated, problems)
     log.info("migration.planned", run_id=str(run_id), requirements=len(keys),
              tasks=len(validated.tasks) if validated else 0)  # fmt: skip
 

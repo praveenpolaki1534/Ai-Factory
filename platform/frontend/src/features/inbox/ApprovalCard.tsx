@@ -220,12 +220,7 @@ function PlanDetails({ details }: { details: Record<string, unknown> }) {
       ) : null}
       {isRecord(details.impact) ? <ImpactDetails impact={details.impact} /> : null}
       {str(details.run_kind) === "migrate" ? (
-        // 15 §13: with static golden cases only, the run completes only with this acceptance.
-        <p className="rounded-md border border-warning/40 bg-warning/10 p-2 text-xs">
-          The source application cannot run in a sandbox yet, so the final equivalence check replays
-          golden cases read from its code: routes, sign-in, missing records and list shapes. Runtime
-          equivalence is not proven. Approving this plan accepts that.
-        </p>
+        <MigrationEquivalence info={isRecord(details.equivalence) ? details.equivalence : {}} />
       ) : null}
       {notes.length > 0 ? (
         <ul className="list-disc space-y-0.5 pl-5 text-muted-foreground">
@@ -248,6 +243,35 @@ function joined(items: string[]): string {
 }
 
 /** A modernize plan (15 Part B): the goals, and what the untouched code passed before planning. */
+/** 15 §13: how the migration's golden cases were made. Recorded on the running source, the final
+ * equivalence check proves runtime behaviour; static only, approving accepts that it does not. */
+function MigrationEquivalence({ info }: { info: Record<string, unknown> }) {
+  const recording = isRecord(info.recording) ? info.recording : {};
+  const recorded = typeof recording.recorded === "number" ? recording.recorded : 0;
+  if (str(recording.status) === "recorded" && recorded > 0) {
+    const disagreed = Array.isArray(recording.disagreed) ? recording.disagreed.length : 0;
+    return (
+      <p className="rounded-md border border-border bg-muted/40 p-2 text-xs">
+        {plural(recorded, "golden case")} {recorded === 1 ? "was" : "were"} recorded on the running
+        source application, on an empty migrated database; the final equivalence check replays them
+        on the target. Route cases are checked against the target&apos;s API description.
+        {disagreed > 0
+          ? ` The source answered ${plural(disagreed, "case")} differently from what its code suggested; the recorded answer is kept.`
+          : ""}
+      </p>
+    );
+  }
+  const reason = str(recording.reason);
+  return (
+    <p className="rounded-md border border-warning/40 bg-warning/10 p-2 text-xs">
+      No golden case could be recorded on the running source application
+      {reason ? ` (${reason})` : ""}, so the final equivalence check replays cases read from its
+      code: routes, sign-in, missing records and list shapes. Runtime equivalence is not proven.
+      Approving this plan accepts that.
+    </p>
+  );
+}
+
 function ModernizeDetails({ info }: { info: Record<string, unknown> }) {
   const labels = new Map<string, string>(MODERNIZE_OPERATIONS.map((op) => [op.value, op.label]));
   const goals = strings(info.operations).map((op) => labels.get(op) ?? humanize(op));

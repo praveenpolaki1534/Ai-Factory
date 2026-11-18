@@ -183,6 +183,18 @@ async def request_plan_approval(session: AsyncSession, run: ExecutionRun) -> UUI
     if run.kind in IMPACT_RUN_KINDS:
         # 15 §17: what the plan may change in the existing code, shown before anyone approves.
         details["impact"] = await impact.plan_impact(session, run.project_id, details["tasks"])
+    if run.kind == "migrate":
+        # 15 §13: whether the golden cases were recorded on the running source, or are static.
+        summary = await session.scalar(
+            text("SELECT equivalence_summary FROM migration_jobs WHERE run_id = :r"),
+            {"r": run.id},
+        )
+        golden = (summary or {}).get("golden") or {}
+        details["equivalence"] = {
+            "origin": golden.get("origin", "static"),
+            "cases": golden.get("cases", 0),
+            "recording": golden.get("recording") or {"status": "not_recorded"},
+        }
     title = f"Approve the plan of run {run.run_no} ({len(details['tasks'])} tasks)"
     return await _create(session, run, kind="plan", title=title, details=details,
                          required_role="editor")  # fmt: skip

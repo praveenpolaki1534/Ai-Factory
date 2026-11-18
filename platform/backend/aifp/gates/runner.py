@@ -86,7 +86,7 @@ from aifp.core.ids import uuid7
 from aifp.core.objectstore import ObjectStore
 from aifp.exports import rules
 from aifp.gates import contract, equivalence, logscan, markers, regression, security
-from aifp.migration import golden
+from aifp.migration import golden, recording
 from aifp.requirements import coverage
 from aifp.sandbox.client import ExecResult, SandboxUnavailableError, ServiceHandle
 from aifp.sandbox.service import SandboxRef, SandboxService
@@ -448,6 +448,22 @@ def _has_js_tests(root: Path) -> bool:
         if directory.count(os.sep) - str(root).count(os.sep) > 8:
             dirs[:] = []
     return False
+
+
+def _why(what: str, outcome: GateOutcome) -> str:
+    """Why a recording step stopped, with the step's first blocker or reason."""
+    detail = outcome.blockers[0].get("summary") if outcome.blockers else outcome.reason
+    return f"{what}: {detail}"[:300] if detail else what
+
+
+def _write_requests(folder: Path, cases: list[dict[str, Any]], base: str, relative: str) -> None:
+    """One curl configuration per case (and its JSON body), for :data:`recording.RECORD_SCRIPT`."""
+    folder.mkdir(parents=True, exist_ok=True)
+    for index, case in enumerate(cases):
+        config, body = recording.curl_config(case, base, relative, index)
+        (folder / f"{index:04d}.cfg").write_text(config, encoding="utf-8")
+        if body is not None:
+            (folder / f"{index:04d}.json").write_bytes(body)
 
 
 def _tail_blocker(gate: str, output: str) -> dict[str, Any]:
@@ -1229,17 +1245,155 @@ class GateRunner:
             metrics=equivalence.metrics(verdicts),
             blockers=equivalence.blockers(verdicts, ref.workdir),
         )
+        missing = outcome.metrics["endpoints_total"] - outcome.metrics["endpoints_recorded"]
         if outcome.blockers:
             outcome.status = "fail"
         elif outcome.metrics["runtime_cases"] == 0:
             outcome.status, outcome.reason = "warn", equivalence.NOT_RUN_REASON
-            if outcome.metrics["unverified"]:
-                outcome.reason += (
-                    f"; {outcome.metrics['unverified']} cases could not be checked "
-                    "(the target publishes no OpenAPI document)"
-                )
+        elif missing:
+            # 15 §5.9: every in-scope endpoint needs a runtime case; the others only have static
+            # ones (a route, or requests the source answered only for a signed-in user).
+            outcome.status = "warn"
+            outcome.reason = (
+                f"{missing} of {outcome.metrics['endpoints_total']} endpoints have no case "
+                "recorded on the source, only static ones"
+            )
+        if outcome.status == "warn" and outcome.metrics["unverified"]:
+            outcome.reason = (outcome.reason or "") + (
+                f"; {outcome.metrics['unverified']} cases could not be checked "
+                "(the target publishes no OpenAPI document)"
+            )
+        if outcome.status == "pass" and outcome.metrics["unverified"]:
+            outcome.status = "warn"
+            outcome.reason = (
+                f"{outcome.metrics['unverified']} cases could not be checked "
+                "(the target publishes no OpenAPI document)"
+            )
         await self._record_equivalence(organization_id, run_id, outcome)
         return outcome
+
+    async def record_source(
+        self,
+        *,
+        organization_id: UUID,
+        project_id: UUID,
+        run_id: UUID,
+        workdir: Path,
+        cases: list[dict[str, Any]],
+    ) -> tuple[dict[str, dict[str, Any]] | None, str | None]:
+        """What the source application in ``workdir`` answers to the golden cases' requests
+        (15 §5.8, :mod:`aifp.migration.recording`): installed, built and started as a deployment
+        runs it, on a freshly migrated empty database, in its own sandbox image. Returns the
+        answers by case id, or None and why nothing was recorded. Nothing it does is a gate
+        result; its commands are the ``equivalence`` gate's evidence."""
+        if self.sandboxes is None:
+            return None, "no sandbox backend is configured"
+        adapter = await asyncio.to_thread(detect, workdir)
+        if adapter is None:
+            return None, "no adapter runs the source application"
+        install = adapter.install_cmd(workdir)
+        if install is not None and not self.sandboxes.client.egress:
+            return None, "installing the source's dependencies needs the egress proxy"
+        wanted = [c for c in cases if recording.recordable(c)]
+        if not wanted:
+            return None, "no case sends a request"
+        gate, scope = "equivalence", "checkpoint"
+        ref = await self.sandboxes.open(
+            organization_id=organization_id,
+            project_id=project_id,
+            workdir=workdir,
+            kind="gate",
+            run_id=run_id,
+            task_id=None,
+        )
+        try:
+            if install is not None:
+                installed = await self._command(
+                    "install", ref, install, scope, egress=adapter.egress_profile,
+                    image=adapter.image,
+                )  # fmt: skip
+                if installed.status != "pass":
+                    return None, _why("the dependencies could not be installed", installed)
+            build = adapter.build_cmd()
+            if build is not None:
+                built = await self._command(gate, ref, build, scope, image=adapter.image)
+                if built.status != "pass":
+                    return None, _why("the production build failed", built)
+            env, _, failed = await self._migrated(ref, adapter, scope, gate)
+            if failed is not None:
+                return None, _why("the migrations failed", failed)
+            return await self._record(ref, adapter, env, wanted, scope)
+        except SandboxUnavailableError as exc:
+            return None, f"the sandbox was unavailable: {exc}"
+        finally:
+            await self.sandboxes.close(ref)
+
+    async def _record(
+        self,
+        ref: SandboxRef,
+        adapter: TechnologyAdapter,
+        env: dict[str, str],
+        cases: list[dict[str, Any]],
+        scope: str,
+    ) -> tuple[dict[str, dict[str, Any]] | None, str | None]:
+        assert self.sandboxes is not None
+        gate = "equivalence"
+        port = _free_port()
+        base = f"http://127.0.0.1:{port}"
+        argv = adapter.prod_cmd(port)
+        client = self.sandboxes.client
+        server_id = await self.sandboxes.record_start(
+            ref, argv, origin="gate", timeout_s=TIMEOUTS[gate], gate_type=gate, gate_scope=scope
+        )
+        handle = await client.start_service(
+            ref.workdir,
+            "backend",
+            argv,
+            port=port,
+            env={**env, **adapter.service_env(port, "prod")},
+            image=adapter.image,
+            config_env=await asyncio.to_thread(example_env, ref.workdir),
+        )
+        started = time.perf_counter()
+        folder = f".aifp-rec-{uuid7().hex}"
+        answers: dict[str, dict[str, Any]] | None = None
+        reason: str | None = None
+        try:
+            status_code, last_error = await self._healthy(handle, adapter)
+            if status_code != 200:
+                reason = "the source did not start: " + (
+                    last_error or f"{adapter.health_path} answered {status_code}"
+                )
+            else:
+                await asyncio.to_thread(_write_requests, ref.workdir / folder, cases, base, folder)
+                _, result = await self.sandboxes.exec(
+                    ref,
+                    ["sh", "-c", recording.RECORD_SCRIPT, "record", folder],
+                    origin="gate",
+                    timeout_s=TIMEOUTS[gate],
+                    gate_type=gate,
+                    gate_scope=scope,
+                    image=adapter.image,
+                )
+                if result.status != "exited":
+                    reason = f"the recording {result.status}"
+                else:
+                    answers = await asyncio.to_thread(
+                        recording.read_answers, ref.workdir / folder, cases, base
+                    )
+        finally:
+            output = await client.stop_service(handle)
+            await asyncio.to_thread(shutil.rmtree, ref.workdir / folder, True)
+            await self._drop_sqlite(ref, env)
+            await self.sandboxes.record_end(
+                ref,
+                server_id,
+                ExecResult(
+                    status="killed", exit_code=None, stdout="", stderr=output[-8000:],
+                    duration_ms=round((time.perf_counter() - started) * 1000),
+                ),
+            )  # fmt: skip
+        return answers, reason
 
     async def _record_equivalence(
         self, organization_id: UUID, run_id: UUID, outcome: GateOutcome

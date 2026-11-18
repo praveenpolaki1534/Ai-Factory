@@ -1,9 +1,10 @@
 """Golden cases (15 §5.8): requests, and the answers the source application gives to them, that
 the migrated target must reproduce. The ``equivalence`` gate replays them (15 §5.9).
 
-Recorded cases need the source application running in a sandbox (the ``php83-composer`` and
-``dotnet8`` images, P7). Until then the cases come from the AppModel alone (``origin =
-static``): what static analysis states with confidence about the source's answers.
+The cases are first built from the AppModel alone (``origin = static``): what static analysis
+states with confidence about the source's answers. Planning then sends their requests to the
+running source application where it can (:mod:`aifp.migration.recording`, P7) and keeps what it
+answered (``origin = recorded``).
 
 - ``route``: the target serves the endpoint at the source's method and path (a path parameter
   may have another name). Read from the target's OpenAPI document. Server-rendered pages that
@@ -268,10 +269,15 @@ def cases(model: dict[str, Any]) -> list[dict[str, Any]]:
 def summary(golden: list[dict[str, Any]]) -> dict[str, Any]:
     """Counts by kind and class, for the migration job and the UI."""
     by_kind: dict[str, int] = {}
+    by_origin: dict[str, int] = {}
     for case in golden:
         by_kind[case["kind"]] = by_kind.get(case["kind"], 0) + 1
+        origin = str(case.get("origin") or ORIGIN)
+        by_origin[origin] = by_origin.get(origin, 0) + 1
     return {
-        "origin": ORIGIN,
+        # "static" while no case was recorded on the running source; "recorded" once one was.
+        "origin": ORIGIN if set(by_origin) <= {ORIGIN} else "recorded",
+        "by_origin": by_origin,
         "cases": len(golden),
         "critical": sum(1 for c in golden if c["class"] == "critical"),
         "by_kind": by_kind,

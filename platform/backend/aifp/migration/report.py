@@ -12,7 +12,7 @@ Built from what the run recorded, without a model call:
 
 :func:`gather` reads; :func:`build` writes the JSON body and the Markdown, sections 1-12 of 15
 §12. A section whose evidence does not exist yet says so instead of being left out: a gate that
-has not run, runtime equivalence (static cases only until the source can run, P7), data that was
+has not run, runtime equivalence (static cases when the source could not be recorded), data that was
 not migrated. Every unmapped or manual construct and every gap is listed (M3 exit criterion 5).
 """
 
@@ -222,6 +222,7 @@ def _equivalence(inputs: ReportInputs) -> dict[str, Any]:
         if case["class"] == "critical":
             entry["critical"] += 1
             entry["critical_equal"] += 1 if verdict.get("equal") else 0
+    recorded = sum(1 for c in inputs.golden if c.get("origin", "static") != "static")
     differences = [
         {"case_id": c["case_id"], "statement": c["statement"],
          "difference": verdicts[c["case_id"]].get("difference"), "class": c["class"]}
@@ -234,13 +235,18 @@ def _equivalence(inputs: ReportInputs) -> dict[str, Any]:
         "status": (gate or {}).get("status", "not_run"),
         "reason": (gate or {}).get("reason")
         or (None if gate else "the final checkpoint has not replayed the cases yet"),
-        "origin": "static" if all(c.get("origin") == "static" for c in inputs.golden) else "mixed",
+        "origin": "static"
+        if not recorded
+        else "recorded"
+        if recorded == len(inputs.golden)
+        else "mixed",
+        "recorded_cases": recorded,
         "cases_total": len(inputs.golden),
         "equal": metrics.get("equal"),
         "different": metrics.get("different"),
         "critical_total": sum(1 for c in inputs.golden if c["class"] == "critical"),
         "critical_equal": metrics.get("critical_equal"),
-        "runtime_cases": metrics.get("runtime_cases", 0),
+        "runtime_cases": metrics.get("runtime_cases", recorded),
         "per_endpoint": list(endpoints.values()),
         "differences": differences[:TOP_DIFFERENCES],
     }
@@ -274,10 +280,10 @@ def _limitations(inputs: ReportInputs, impl: dict[str, str]) -> list[dict[str, A
         out.append({
             "element": "equivalence", "name": "Runtime equivalence",
             "category": "runtime_only",
-            "impact": "The source application does not run in a sandbox yet, so no requests "
-                      "were recorded on it; the golden cases come from its code.",
-            "alternative": "Static golden cases and contract tests; recorded cases once the "
-                           "source's sandbox image exists (P7)",
+            "impact": "No request was recorded on the running source application (the reason "
+                      "is in the migration's equivalence summary); the golden cases come from "
+                      "its code.",
+            "alternative": "Static golden cases and contract tests",
             "impl_status": "partial", "owner": "agent",
         })  # fmt: skip
     for job in (inputs.model or {}).get("jobs") or []:
@@ -340,8 +346,10 @@ def build(inputs: ReportInputs) -> tuple[dict[str, Any], str]:
     if manual:
         next_steps.append(f"{len(manual)} constructs need a person's decision (section 8).")
     if equivalence["runtime_cases"] == 0 and inputs.golden:
-        next_steps.append("Record runtime golden cases on the running source once its sandbox "
-                          "image exists, and replay them (15 §5.8).")  # fmt: skip
+        next_steps.append(
+            "Record golden cases on the running source (15 §5.8): planning does it when the "
+            "source installs, migrates and starts in its sandbox."
+        )
     failed = [g for g, s in verdicts.items() if s == "fail"]
     if failed:
         next_steps.append("Failing gates: " + ", ".join(failed) + ".")

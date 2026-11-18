@@ -12,7 +12,12 @@ every other case's request without following redirects. The worker compares the 
   module's files and the files where errors and sign-in are answered, so the debugging task may
   change them.
 - Only static cases, all equal: ``warn``, "runtime equivalence not run". A static case can never
-  make the gate pass (15 §5.8): recorded cases need the source application running (P7).
+  make the gate pass (15 §5.8).
+- Cases recorded on the running source (:mod:`aifp.migration.recording`), all equal: ``pass``;
+  ``warn`` when some endpoint has no recorded case (15 §5.9: every in-scope endpoint needs one).
+
+The replay removes the target's own address from every string of an answer, as the recording did
+with the source's, so absolute URLs (a paginator's links) compare by path.
 """
 
 from __future__ import annotations
@@ -26,8 +31,8 @@ from aifp.migration.golden import ORIGIN, Verdict
 MAX_BLOCKERS = 30
 MAX_LISTED = 300
 NOT_RUN_REASON = (
-    "runtime equivalence not run: the source application cannot run in a sandbox yet, so only "
-    "static cases from the AppModel were replayed"
+    "runtime equivalence not run: no case was recorded on the running source application, so "
+    "only static cases from the AppModel were replayed"
 )
 
 # Run in the sandbox: python - <base url> <cases file> <out file>
@@ -41,6 +46,17 @@ with open(cases_path, encoding="utf-8") as f:
 class Keep(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
+
+
+def strip(value):
+    # The target's own address out of every string, as the recording did with the source's.
+    if isinstance(value, str):
+        return value.replace(base, "")
+    if isinstance(value, list):
+        return [strip(v) for v in value]
+    if isinstance(value, dict):
+        return {k: strip(v) for k, v in value.items()}
+    return value
 
 
 opener = urllib.request.build_opener(Keep)
@@ -85,7 +101,7 @@ for case in cases:
     text = raw.decode("utf-8", "replace")
     if text.strip():
         try:
-            result["body"], result["json"] = json.loads(text), True
+            result["body"], result["json"] = strip(json.loads(text)), True
         except ValueError:
             result["text"] = text[:500]
     results.append(result)
@@ -163,6 +179,8 @@ def metrics(verdicts: list[Verdict]) -> dict[str, Any]:
     """Counts (15 §5.9 metrics) and each case's verdict."""
     static = [v for v in verdicts if v.case.get("origin") == ORIGIN]
     critical = [v for v in verdicts if v.case["class"] == "critical"]
+    endpoints = {str(v.case["endpoint_id"]) for v in verdicts}
+    recorded = {str(v.case["endpoint_id"]) for v in verdicts if v.case.get("origin") != ORIGIN}
     by_kind: dict[str, dict[str, int]] = {}
     for v in verdicts:
         entry = by_kind.setdefault(v.case["kind"], {"total": 0, "equal": 0})
@@ -180,6 +198,9 @@ def metrics(verdicts: list[Verdict]) -> dict[str, Any]:
         "critical_total": len(critical),
         "critical_equal": sum(1 for v in critical if v.equal),
         "equal_pct": round(equal / len(checked), 4) if checked else None,
+        "endpoints_total": len(endpoints),
+        "endpoints_recorded": len(recorded),
+        "endpoints_without_recording": sorted(endpoints - recorded)[:50],
         "by_kind": by_kind,
         "cases": [
             {

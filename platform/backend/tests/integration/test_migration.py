@@ -14,9 +14,12 @@ from aifp.agents import migration
 from aifp.agents.planner import run_plan
 from aifp.core.db import tenant_transaction
 from aifp.core.objectstore import LocalObjectStore
+from aifp.gates.runner import GateRunner
 from aifp.jobs.queue import Job
 from aifp.jobs.worker import JobContext
 from aifp.orchestrator.tick import tick
+from aifp.sandbox.client import LocalProcessSandbox
+from aifp.sandbox.service import SandboxService
 from aifp.sources.service import IMPORT_JOB, source_import
 from aifp.workspace.service import WorkspaceService
 from tests.integration.conftest import OBJECT_ROOT, Users, owner_sql
@@ -40,7 +43,13 @@ async def test_a_laravel_app_is_planned_for_fastapi_and_react(
     owner = db_urls[1]
     ctx = JobContext(
         app_sessions=app_sessions,
-        services={"workspace": workspace, "object_store": LocalObjectStore(OBJECT_ROOT)},
+        services={
+            "workspace": workspace,
+            "object_store": LocalObjectStore(OBJECT_ROOT),
+            # The local sandbox cannot install Composer packages: planning tries to record the
+            # source's answers, finds it cannot, and keeps the static cases with the reason.
+            "gates": GateRunner(app_sessions, SandboxService(app_sessions, LocalProcessSandbox())),
+        },
     )
     user, project = await org_with_project(users, "migrate@plan.test")
     base = f"/api/v1/projects/{project}"
@@ -145,6 +154,16 @@ async def test_a_laravel_app_is_planned_for_fastapi_and_react(
     # and committed for the tasks to read. Nothing has replayed them yet.
     assert job["equivalence_summary"]["status"] == "planned"
     assert job["equivalence_summary"]["golden"]["cases"] == 14
+    assert job["equivalence_summary"]["golden"]["origin"] == "static"
+    assert job["equivalence_summary"]["golden"]["recording"] == {
+        "status": "not_recorded",
+        "reason": "installing the source's dependencies needs the egress proxy",
+    }
+    [details] = await owner_sql(
+        owner, "SELECT details->'equivalence' FROM approvals WHERE run_id = :r", {"r": run_id}
+    )
+    assert details[0]["recording"]["status"] == "not_recorded"  # the Inbox says so (15 §13)
+    assert not list(workspace.worktrees_dir(user.org_id, project).glob("_record-*"))
     golden_cases = (await user.get(f"{base}/migrations/{job['id']}/golden-cases")).json()
     assert (len(golden_cases["items"]), golden_cases["replay"]) == (14, None)
     store_case = next(c for c in golden_cases["items"] if c["case_id"] == "GC-post-store-anonymous")

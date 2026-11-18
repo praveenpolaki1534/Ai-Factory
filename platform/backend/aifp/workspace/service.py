@@ -363,6 +363,20 @@ class WorkspaceService:
         await self.git(repo, "worktree", "add", "--quiet", "--detach", str(path), commit)
         return path
 
+    async def checkout_source(
+        self, org_id: UUID, project_id: UUID, commit: str, run_no: int
+    ) -> Path:
+        """A detached worktree at ``commit`` where a migration records its source application's
+        answers (15 §5.8): the application as imported, outside the run branch, so nothing the
+        recording installs or builds can reach a commit. Callers remove it afterwards."""
+        repo = await self.ensure_repo(org_id, project_id)
+        path = self.worktrees_dir(org_id, project_id) / f"_record-{run_no}"
+        if await asyncio.to_thread(path.exists):
+            await self.remove_worktree(org_id, project_id, path)
+        await self.git(repo, "worktree", "prune", check=False)
+        await self.git(repo, "worktree", "add", "--quiet", "--detach", str(path), commit)
+        return path
+
     # --- commits and merges ---------------------------------------------------------------------
 
     async def commit_attempt(

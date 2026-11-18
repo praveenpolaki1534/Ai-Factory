@@ -12,6 +12,7 @@ PostgreSQL image or that virtualenv::
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import shutil
 import socket
@@ -25,7 +26,10 @@ from typing import Any
 import pytest
 
 from aifp.agents.runtime import Outcome
+from aifp.analysis import aspnet
+from aifp.analysis.laravel import extract as laravel_extract
 from aifp.gates.runner import GateRunner
+from aifp.migration import golden, recording
 from aifp.sandbox.runner import RunnerSandbox
 from aifp.sandbox.service import SandboxService
 from aifp.workspace.service import WorkspaceService
@@ -560,6 +564,19 @@ async def test_a_real_vite_project_installs_checks_tests_starts_and_builds(
 PHP_IMAGE = "aifp/sbx-php83:latest"
 
 
+def _remove_vendor(project: Path) -> None:
+    """Remove a PHP project's vendor/, whose paths exceed Windows' 260 characters: the workspace
+    fixture's own cleanup cannot remove them without the extended-length prefix. Retried, since
+    the sandbox's container may still hold the mount for a moment after it was released."""
+    vendor = project / "vendor"
+    long_path = f"\\\\?\\{vendor.resolve()}" if os.name == "nt" else str(vendor)
+    for _ in range(10):
+        shutil.rmtree(long_path, ignore_errors=True)
+        if not vendor.exists():
+            return
+        time.sleep(1)
+
+
 LARAVEL = Path(__file__).resolve().parents[3] / "fixtures" / "laravel-mini"
 
 
@@ -614,11 +631,7 @@ async def test_a_laravel_application_runs_its_baseline_in_the_php_image(
         )
     finally:
         await client.aclose()
-        # vendor/ holds paths longer than Windows' 260 characters; the workspace fixture's own
-        # cleanup cannot remove them without the extended-length prefix.
-        vendor = project / "vendor"
-        long_path = f"\\\\?\\{vendor.resolve()}" if os.name == "nt" else str(vendor)
-        shutil.rmtree(long_path, ignore_errors=True)
+        _remove_vendor(project)
     by_gate = {o.gate_type: o for o in outcomes}
     assert {g: o.status for g, o in by_gate.items()} == dict.fromkeys(wanted, "pass"), {
         g: (o.reason, [b.get("summary") for b in o.blockers[:2]])
@@ -736,3 +749,77 @@ async def test_an_aspnet_core_application_runs_its_baseline_in_the_dotnet_image(
     assert not _project_containers(w.project)
     assert not list(project.glob(".aifp-*"))
     assert not (project / "bin" / "Release").exists()
+
+
+async def _record(
+    world: World,  # noqa: F811
+    runner_url: str,
+    fixture: Path,
+    name: str,
+    model: dict[str, Any],
+) -> tuple[list[dict[str, Any]], dict[str, Any], Path]:
+    """The fixture's static golden cases recorded on the fixture running in its own image."""
+    w = world
+    root = w.executor.workspace.root
+    project = root / str(w.org) / str(w.project) / name
+    shutil.copytree(fixture, project, ignore=shutil.ignore_patterns("vendor", "bin", "obj"))
+    client = RunnerSandbox(runner_url, key_id="worker", secret=SECRET, workspace_root=root,
+                           egress=True)  # fmt: skip
+    gates = GateRunner(w.sessions, SandboxService(w.sessions, client), probe_timeout_s=180)
+    cases = golden.cases(model)
+    try:
+        answers, why = await gates.record_source(
+            organization_id=w.org, project_id=w.project, run_id=w.run_id, workdir=project,
+            cases=cases,
+        )  # fmt: skip
+    finally:
+        await client.aclose()
+        _remove_vendor(project)
+    assert answers is not None, why
+    merged, summary = recording.merge(cases, answers)
+    return merged, summary, project
+
+
+async def test_golden_cases_are_recorded_on_the_running_dotnet_source(
+    world: World,  # noqa: F811
+    dotnet_runner: str,
+) -> None:
+    """15 §5.8 on dotnet-mini: its static cases sent to the application started in production in
+    the dotnet8 image on a migrated empty database; what it answers becomes the expectation."""
+    cases, summary, project = await _record(
+        world, dotnet_runner, DOTNET, "dotnet-rec", aspnet.extract(DOTNET)
+    )
+    by_kind: dict[str, int] = {}
+    for case in cases:
+        if case["origin"] == "recorded":
+            by_kind[case["kind"]] = by_kind.get(case["kind"], 0) + 1
+    assert by_kind == {"literal": 1, "listing": 1, "missing": 1, "constraint": 3, "anonymous": 6}
+    assert (summary["unanswered"], summary["disagreed"]) == ([], [])
+    health = next(c for c in cases if c["kind"] == "literal")
+    assert health["expected"] == {"status": 200, "body": {"status": "ok"}}
+    products = next(c for c in cases if c["kind"] == "listing")
+    assert products["expected"] == {"status": 200, "body": "<any:array>"}
+    assert not _project_containers(world.project)
+    assert not list(project.glob(".aifp-*"))
+
+
+async def test_golden_cases_are_recorded_on_the_running_laravel_source(
+    world: World,  # noqa: F811
+    laravel_runner: str,
+) -> None:
+    """15 §5.8 on laravel-mini, in the php83 image with its PostgreSQL sidecar: Laravel's own
+    401 and 404 bodies and its paginator, as the source answers them."""
+    cases, summary, project = await _record(
+        world, laravel_runner, LARAVEL, "laravel-rec", laravel_extract(LARAVEL)
+    )
+    recorded = [c for c in cases if c["origin"] == "recorded"]
+    assert {c["kind"] for c in recorded} == {"listing", "missing", "anonymous"}
+    assert len(recorded) == 6
+    assert (summary["unanswered"], summary["disagreed"]) == ([], [])
+    anonymous = [c for c in recorded if c["kind"] == "anonymous"]
+    assert {c["expected"]["status"] for c in anonymous} == {401}
+    assert {json.dumps(c["expected"]["body"]) for c in anonymous} == {'{"message": "<any:string>"}'}
+    page = next(c for c in recorded if c["kind"] == "listing")["expected"]["body"]
+    assert (page["per_page"], page["current_page"], page["data"]) == (15, 1, "<any:array>")
+    assert not _project_containers(world.project)
+    assert not list(project.glob(".aifp-*"))
