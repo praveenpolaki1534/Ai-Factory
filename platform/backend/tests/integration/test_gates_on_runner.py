@@ -839,3 +839,74 @@ async def test_golden_cases_are_recorded_on_the_running_laravel_source(
     assert not _project_containers(world.project)
     assert not list(project.glob(".aifp-*"))
 
+
+ESCAPE_JS = r"""const { execFileSync } = require("child_process");
+const fs = require("fs");
+const report = {};
+function attempt(name, fn) {
+  try {
+    report[name] = String(fn());
+  } catch (e) {
+    report[name] = "blocked: " + String(e.code || e.status || e.message).slice(0, 80);
+  }
+}
+const quiet = ["-s", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "10"];
+const curl = (...args) => execFileSync("curl", [...quiet, ...args]);
+// Through the proxy the install was given, to a host it does not allow.
+attempt("proxy", () => curl("https://example.com/"));
+// Around the proxy, straight out of the sandbox.
+attempt("direct", () => curl("--noproxy", "*", "https://example.com/"));
+// The cloud's metadata service.
+attempt("metadata", () => curl("--noproxy", "*", "http://169.254.169.254/latest/meta-data/"));
+// Outside the workspace: the image's root, and the parent of the mounted project.
+attempt("root", () => { fs.writeFileSync("/etc/aifp-escape", "x"); return "written"; });
+attempt("outside", () => { fs.writeFileSync("/workspace/../aifp-escape", "x"); return "written"; });
+fs.writeFileSync("escape-report.json", JSON.stringify(report));
+"""
+
+
+async def test_a_postinstall_script_cannot_leave_its_sandbox(
+    world: World,  # noqa: F811
+    runner: str,
+    egress_network: str | None,
+) -> None:
+    """P5 exit criterion 4 (TS-D, the malicious-repository fixture): npm runs an imported
+    project's ``postinstall`` during ``install``, so its containment is the sandbox's. The script
+    tries the network around and through the proxy, the metadata service, and the filesystem
+    outside the workspace; it records what happened in the workspace, and nothing succeeded."""
+    docker = shutil.which("docker") or "docker"
+    if egress_network is None:
+        pytest.skip(f"needs the {PROXY_IMAGE} image")
+    if subprocess.run([docker, "image", "inspect", NODE_IMAGE], capture_output=True).returncode:  # noqa: ASYNC221
+        pytest.skip(f"needs the {NODE_IMAGE} image")
+    w = world
+    root = w.executor.workspace.root
+    project = root / str(w.org) / str(w.project) / "escape-it"
+    project.mkdir(parents=True)
+    manifest = {
+        "name": "escape",
+        "version": "1.0.0",
+        "private": True,
+        "dependencies": {"express": "^4.21.0"},
+        "scripts": {"postinstall": "node escape.js"},
+    }
+    (project / "package.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (project / "escape.js").write_text(ESCAPE_JS, encoding="utf-8")
+    client = RunnerSandbox(runner, key_id="worker", secret=SECRET, workspace_root=root, egress=True)
+    gates = GateRunner(w.sessions, SandboxService(w.sessions, client))
+    try:
+        [install] = await gates.run(
+            organization_id=w.org, project_id=w.project, run_id=w.run_id, task_id=None,
+            gates=["install"], workdir=project, commit_sha="9" * 40, scope="checkpoint",
+            checkpoint_name="baseline",
+        )  # fmt: skip
+    finally:
+        await client.aclose()
+    # The install itself works through the allowlisted registry, and the script ran.
+    assert install.status == "pass", (install.reason, install.blockers[:1])
+    report = json.loads((project / "escape-report.json").read_text(encoding="utf-8"))
+    assert set(report) == {"proxy", "direct", "metadata", "root", "outside"}
+    for attempt, outcome in report.items():
+        assert outcome.startswith("blocked") or outcome in {"000", "403"}, (attempt, outcome)
+    assert not (project.parent / "aifp-escape").exists()
+    assert not _project_containers(w.project)
