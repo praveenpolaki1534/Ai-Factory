@@ -340,6 +340,23 @@ describe("execution reducer", () => {
     expect(state.revisions.requirements).toBe(1);
   });
 
+  it("says what a modernize run measured on the untouched code", () => {
+    const state = applyEvents(hydrated([]), [
+      env("run.baseline_started", { run_id: RUN.id, run_no: 3 }),
+      env("run.baseline_recorded", {
+        run_id: RUN.id,
+        run_no: 3,
+        commit: "a".repeat(40),
+        gates: { compile: "pass", backend_start: "pass", security: "fail", build: "not_run" },
+        tests: { total: 6, passed: 5, failed: 1, known: ["tests.test_notes::test_export"] },
+      }),
+    ]);
+    expect(state.timeline.map((e) => [e.text, e.tone])).toEqual([
+      ["Measuring the untouched code: build, start and every test suite", "busy"],
+      ["Baseline recorded: 5 of 6 tests pass; 1 known failures; fails security", "warn"],
+    ]);
+  });
+
   it("bumps the inbox and requirement revisions so REST views refetch", () => {
     const state = applyEvents(
       hydrated([task("t1", "backend_dev", "waiting", { wait_reason: "human_input" })]),

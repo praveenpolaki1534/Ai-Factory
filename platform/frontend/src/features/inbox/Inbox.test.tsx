@@ -159,6 +159,52 @@ describe("inbox", () => {
     expect(within(second).queryByText(/Runtime equivalence is not proven/)).toBeNull();
   });
 
+  it("shows a modernize plan's goals and what the untouched code passed", async () => {
+    const modernize = approval("plan", {
+      id: "ap-modernize",
+      title: "Approve the plan of run 2",
+      details: {
+        plan_version: 1,
+        run_kind: "modernize",
+        tasks: [{ key: "impact", role: "architect", title: "Impact of the modernization" }],
+        notes: [],
+        modernize: {
+          operations: ["code_refactoring", "improve_testing"],
+          scope_paths: [],
+          baseline: {
+            commit_sha: "f00d1e2" + "0".repeat(33),
+            gates: {
+              compile: "pass",
+              db_migration: "not_run",
+              backend_start: "pass",
+              security: "fail",
+              regression_tests: "warn",
+            },
+            tests: { total: 6, passed: 5, failed: 1, known: ["tests.test_notes::test_export"] },
+          },
+        },
+      },
+    });
+    stubApi({
+      ...catalogRoute(OPS),
+      [`GET ${BASE}/approvals`]: { status: 200, body: { items: [modernize] } },
+      [`GET ${BASE}/questions`]: { status: 200, body: { items: [] } },
+    });
+    renderInbox("editor");
+    const card = await screen.findByRole("article", { name: "Approve the plan of run 2" });
+    expect(
+      within(card).getByText("Code modernization and refactoring, Improve testing.", {
+        exact: false,
+      }),
+    ).toBeInTheDocument();
+    expect(
+      within(card).getByText(
+        "Measured on the untouched code (commit f00d1e2): it passes compile and backend start; it fails security. 6 tests, 5 passing; 1 already failing (known failures).",
+      ),
+    ).toBeInTheDocument();
+    expect(within(card).getByText(/every test that passed must still pass/)).toBeInTheDocument();
+  });
+
   it("answers a question with the chosen option", async () => {
     const requests = stubApi({
       ...catalogRoute(OPS),

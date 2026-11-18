@@ -295,6 +295,14 @@ function TestRunRow({ projectId, run }: { projectId: string; run: TestRun }) {
           <span className="size-4" />
         )}
         <span className="min-w-28 font-medium capitalize">{run.suite_kind.replace(/_/g, " ")}</span>
+        {run.is_baseline ? (
+          <span
+            className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground"
+            title="Recorded on the untouched code before any change; the regression check compares later runs with it"
+          >
+            Baseline
+          </span>
+        ) : null}
         <StatusBadge {...testStatusTone(run.status)} />
         <span className="tabular text-muted-foreground">
           {passed === null ? "–" : formatCount(passed)} passed ·{" "}

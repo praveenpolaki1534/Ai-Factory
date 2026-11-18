@@ -118,6 +118,10 @@ describe("start factory", () => {
     });
     expect(unfinishedRun([run("r5", 5, "build", "completed"), half])).toBeNull();
     expect(unfinishedRun([empty])).toBeNull();
+    // A modernize run carries on the same way; an analysis has no tasks to carry on.
+    const modernized: Run = { ...run("r-mod", 6, "modernize", "cancelled"), plan_version: 1 };
+    expect(unfinishedRun([modernized])?.runNo).toBe(6);
+    expect(unfinishedRun([{ ...run("r-an", 7, "analyze", "failed"), plan_version: 1 }])).toBeNull();
 
     const requests = renderControls(
       [empty, half],
@@ -268,6 +272,66 @@ describe("start factory", () => {
     const dialog = await openDialog();
     expect(await within(dialog).findByRole("radio", { name: /Build end to end/ })).toBeChecked();
     expect(within(dialog).queryByRole("radio", { name: /Add a feature/ })).not.toBeInTheDocument();
+  });
+});
+
+const MODERNIZE_OPS = [
+  ...OPS,
+  "POST /api/v1/projects/{project_id}/modernize",
+  "GET /api/v1/projects/{project_id}/sources",
+];
+
+describe("modernize", () => {
+  it("improves imported code with the goals the person picks", async () => {
+    const requests = renderControls([], MODERNIZE_OPS, "created", [], {
+      [`GET ${BASE}/sources`]: { status: 200, body: { items: [{ id: "s1", status: "imported" }] } },
+      [`POST ${BASE}/modernize`]: { status: 202, body: run("r1", 1, "modernize", "queued") },
+    });
+    const dialog = await openDialog();
+    // Imported code that no run has built: modernizing it is the preselected choice.
+    const modernize = await within(dialog).findByRole("radio", { name: /Modernize/ });
+    await waitFor(() => {
+      expect(modernize).toBeChecked();
+    });
+    const refactor = within(dialog).getByRole("checkbox", {
+      name: "Code modernization and refactoring",
+    });
+    const testing = within(dialog).getByRole("checkbox", { name: "Improve testing" });
+    expect(refactor).toBeChecked();
+    expect(testing).toBeChecked();
+    fireEvent.click(refactor);
+    fireEvent.click(testing);
+    const submit = within(dialog).getByRole("button", { name: /Start modernizing/ });
+    expect(submit).toBeDisabled();
+    expect(within(dialog).getByText("Pick at least one goal")).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: "Generate documentation" }));
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: "Security improvements" }));
+    fireEvent.change(within(dialog).getByLabelText("Notes for the agents (optional)"), {
+      target: { value: "Keep every route as it is." },
+    });
+    expect(
+      within(dialog).getByText(/runs the build, start and tests on the untouched code/),
+    ).toBeInTheDocument();
+    fireEvent.click(submit);
+    await waitFor(() => {
+      expect(requests.some((r) => r.path === `${BASE}/modernize`)).toBe(true);
+    });
+    const post = requests.find((r) => r.path === `${BASE}/modernize`);
+    expect(post?.headers.get("Idempotency-Key")).toBeTruthy();
+    expect(JSON.parse(post?.body ?? "{}")).toEqual({
+      operations: ["security_improvements", "generate_docs"], // in the list's order
+      notes: "Keep every route as it is.",
+      document_ids: null,
+    });
+  });
+
+  it("is not offered for a project without code", async () => {
+    renderControls([], MODERNIZE_OPS, "created", [], {
+      [`GET ${BASE}/sources`]: { status: 200, body: { items: [] } },
+    });
+    const dialog = await openDialog();
+    expect(await within(dialog).findByRole("radio", { name: /Build end to end/ })).toBeChecked();
+    expect(within(dialog).queryByRole("radio", { name: /Modernize/ })).not.toBeInTheDocument();
   });
 });
 

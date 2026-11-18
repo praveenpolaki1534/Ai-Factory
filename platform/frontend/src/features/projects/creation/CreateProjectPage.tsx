@@ -150,7 +150,7 @@ export function CreateProjectPage() {
   const [token, setToken] = useState("");
   const [zip, setZip] = useState<File | null>(null);
   const [operations, setOperations] = useState<Set<ModernizeOperation>>(
-    new Set(["code_refactoring", "framework_upgrade"]),
+    new Set(["code_refactoring", "improve_testing"]),
   );
   const [notes, setNotes] = useState("");
   // Migrate
@@ -218,8 +218,12 @@ export function CreateProjectPage() {
         status: "skipped",
         detail: null,
       });
-    // A migration reads the source itself; modernization starts with the analysis.
-    if (mode === "modernize" || (mode === "migrate" && served.migrate === "missing"))
+    // A migration reads the source itself and a modernize run measures it itself; where their
+    // runs are not served, the analysis is what can be done.
+    if (
+      (mode === "modernize" && served.modernize === "missing") ||
+      (mode === "migrate" && served.migrate === "missing")
+    )
       plan.push({
         id: "analyze",
         label: "Analyse the source code",
@@ -326,8 +330,11 @@ export function CreateProjectPage() {
                   ? `${String(finished.file_count)} files imported`
                   : "Imported",
             });
-            if (mode === "migrate" && served.migrate !== "missing") {
-              // The migration run analyses the source as its first step.
+            if (
+              (mode === "migrate" && served.migrate !== "missing") ||
+              (mode === "modernize" && served.modernize !== "missing")
+            ) {
+              // The run reads (migrate) or measures (modernize) the source as its first step.
             } else if (served.analyze === "missing") {
               update("analyze", {
                 status: "waiting",
@@ -386,7 +393,13 @@ export function CreateProjectPage() {
           mode === "build"
             ? await startExecute(created.id, description ?? "", documentIds)
             : mode === "modernize"
-              ? await startModernize(created.id, [...operations], [])
+              ? await startModernize(
+                  created.id,
+                  // In the order the list shows them.
+                  MODERNIZE_OPERATIONS.map((op) => op.value).filter((op) => operations.has(op)),
+                  [],
+                  notes,
+                )
               : await startMigrate(created.id, {
                   source: stackToApi(source),
                   target: stackToApi(target),
@@ -399,7 +412,9 @@ export function CreateProjectPage() {
           detail:
             mode === "migrate"
               ? `Run #${String(run.run_no)} reads the source and plans the migration; the plan waits for your approval`
-              : `Run #${String(run.run_no)} queued`,
+              : mode === "modernize"
+                ? `Run #${String(run.run_no)} builds, starts and tests the untouched code, then plans the changes${autonomy === "supervised" ? "; the plan waits for your approval" : ""}`
+                : `Run #${String(run.run_no)} queued`,
         });
         if (mode === "migrate") migrationStarted = true;
       } catch (error) {
@@ -413,7 +428,8 @@ export function CreateProjectPage() {
       });
     }
 
-    // Modernize and migrate runs arrive in P6; until then the analysis is where to look.
+    // A migration and a source analysis are followed on the Source Analysis page; a modernize
+    // run, like a build, in the office.
     if (analysisStarted || migrationStarted) void navigate(projectUrl(created.id, "analysis"));
     else if (ok) void navigate(projectUrl(created.id, "office"));
   };
@@ -568,6 +584,12 @@ export function CreateProjectPage() {
               />
               {mode === "modernize" ? (
                 <Section title="What should improve?">
+                  <p className="text-sm text-muted-foreground">
+                    The run first builds, starts and tests your code as it is. The changed code must
+                    pass what it passed, and every test that passed must still pass. This works for
+                    FastAPI, Express, NestJS, Next.js and React (Vite) code; Laravel and .NET code
+                    needs sandbox images that are not available yet.
+                  </p>
                   <ul className="grid gap-2 sm:grid-cols-2">
                     {MODERNIZE_OPERATIONS.map((op) => (
                       <li key={op.value}>

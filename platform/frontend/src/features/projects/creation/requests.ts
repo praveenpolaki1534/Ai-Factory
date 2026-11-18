@@ -73,14 +73,20 @@ export async function uploadRepositoryZip(projectId: string, file: File): Promis
   return parseResponse<Source>(response);
 }
 
+/** A `modernize` run: it measures the untouched code first, then plans the operations. */
 export function startModernize(
   projectId: string,
   operations: ModernizeOperation[],
   scopePaths: string[],
+  notes: string | null = null,
 ): Promise<Run> {
   return request<Run>("POST", projectPath(projectId, "/modernize"), {
     idempotencyKey: newIdempotencyKey(),
-    body: { operations, scope_paths: scopePaths.length > 0 ? scopePaths : null, options: {} },
+    body: {
+      operations,
+      scope_paths: scopePaths.length > 0 ? scopePaths : null,
+      notes: notes?.trim() ? notes.trim() : null,
+    },
   });
 }
 

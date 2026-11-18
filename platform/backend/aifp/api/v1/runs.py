@@ -32,6 +32,7 @@ the limit that paused them.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from datetime import datetime
 from decimal import Decimal
@@ -42,6 +43,7 @@ from fastapi import APIRouter, Header, Query, status
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select, text
 
+from aifp.agents import modernize
 from aifp.api.deps import DbDep, MetaDep, PrincipalDep
 from aifp.api.v1.registry import MoneyOut
 from aifp.api.v1.schemas import RequestModel
@@ -262,6 +264,39 @@ class FeatureIn(RequestModel):
         default_factory=list, max_length=20
     )
     regression: RegressionIn = Field(default_factory=RegressionIn)
+
+
+class FrameworkUpgradeIn(RequestModel):
+    target: str | None = Field(default=None, min_length=1, max_length=80)
+
+
+class DependencyUpgradeIn(RequestModel):
+    allow_major: bool = False
+
+
+class ImproveTestingIn(RequestModel):
+    target_line_coverage_pct: int | None = Field(default=None, ge=1, le=100)
+
+
+class ModernizeOptionsIn(RequestModel):
+    framework_upgrade: FrameworkUpgradeIn | None = None
+    dependency_upgrade: DependencyUpgradeIn | None = None
+    improve_testing: ImproveTestingIn | None = None
+
+
+class ModernizeIn(RequestModel):
+    operations: list[modernize.Operation] = Field(min_length=1, max_length=13)
+    # Relative path patterns the run may change, such as `app/**`; all of the code when omitted.
+    scope_paths: list[Annotated[str, Field(min_length=1, max_length=200)]] | None = Field(
+        default=None, max_length=20
+    )
+    options: ModernizeOptionsIn | None = None
+    notes: str | None = Field(default=None, max_length=20_000)
+    document_ids: list[UUID] | None = Field(default=None, max_length=200)
+
+
+# A path pattern inside the project: no absolute path, no `..`, glob characters allowed.
+_SCOPE_PATH = re.compile(r"[A-Za-z0-9_.*?/{},\[\] -]+")
 
 
 IdempotencyKey = Annotated[str | None, Header(alias="Idempotency-Key", max_length=200)]
@@ -802,6 +837,66 @@ async def start_feature(
             organization_id=access.project.organization_id,
             project_id=project_id,
             kind="feature",
+            params=params,
+            requested_by=principal.user_id,
+            idempotency_key=idempotency_key,
+        )
+        return await _out(db, run)
+
+
+@router.post(
+    "/projects/{project_id}/modernize", response_model=RunOut, status_code=status.HTTP_202_ACCEPTED
+)
+async def start_modernize(
+    project_id: UUID,
+    body: ModernizeIn,
+    db: DbDep,
+    principal: PrincipalDep,
+    idempotency_key: IdempotencyKey = None,
+) -> RunOut:
+    """Start a ``modernize`` run (13 §2.17, 15 Part B). Before planning, the run records what the
+    untouched code passes: build, start and every test suite (the baseline). The planner then
+    plans the chosen operations, starting with an impact analysis, and the final checkpoint
+    holds the changed code to that baseline with ``regression_tests``. The project needs code:
+    an imported repository or a completed build. The plan waits for approval by default."""
+    async with tenant_transaction(db, user_id=principal.user_id):
+        access = await load_access(db, user_id=principal.user_id, project_id=project_id)
+        require(access, ProjectPermission.START_RUN)
+        for path in body.scope_paths or []:
+            if not _SCOPE_PATH.fullmatch(path) or path.startswith("/") or ".." in path.split("/"):
+                raise field_error(
+                    "scope_paths",
+                    f"{path!r} is not a path pattern inside the project, such as app/**",
+                    "invalid_path",
+                )
+        checkpoint = await db.scalar(
+            text("SELECT current_version_id FROM projects WHERE id = :p"), {"p": project_id}
+        )
+        if checkpoint is None:
+            raise conflict(
+                "The project has no code to modernize yet: import a repository or build it first",
+                ProblemCode.INVALID_STATE_TRANSITION,
+            )
+        await budgets.require_room(
+            db,
+            organization_id=access.project.organization_id,
+            project_id=project_id,
+            approval_path=True,
+        )
+        operations = list(dict.fromkeys(body.operations))
+        params = _params(modernize.request_text(operations, body.notes), body.document_ids)
+        params["operations"] = operations
+        if body.scope_paths:
+            params["scope_paths"] = list(dict.fromkeys(body.scope_paths))
+        options = body.options.model_dump(exclude_none=True) if body.options else {}
+        if options:
+            params["options"] = options
+        params["base_version_id"] = str(checkpoint)
+        run = await service.create_run(
+            db,
+            organization_id=access.project.organization_id,
+            project_id=project_id,
+            kind="modernize",
             params=params,
             requested_by=principal.user_id,
             idempotency_key=idempotency_key,

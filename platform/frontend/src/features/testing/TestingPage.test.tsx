@@ -79,8 +79,11 @@ describe("testing page", () => {
           items: [
             run("t3", "api", "failed", 5, 1, "2026-11-05T10:20:00.000Z", null),
             run("t2", "unit", "passed", 10, 0, "2026-11-05T10:10:00.000Z", 81.5),
-            // Older unit run: superseded by t2, must not count.
-            run("t1", "unit", "failed", 10, 4, "2026-11-05T09:00:00.000Z", 60),
+            // Older unit run: superseded by t2, must not count. It is a modernize run's baseline.
+            {
+              ...run("t1", "unit", "failed", 10, 4, "2026-11-05T09:00:00.000Z", 60),
+              is_baseline: true,
+            },
           ],
           next_cursor: null,
         },
@@ -126,6 +129,8 @@ describe("testing page", () => {
     ).toBeInTheDocument();
     expect(screen.getByRole("cell", { name: "api tests" })).toBeInTheDocument();
     expect(screen.getByText("Fail")).toBeInTheDocument();
+    // Only the run recorded on the untouched code is marked as the baseline.
+    expect(screen.getAllByText("Baseline")).toHaveLength(1);
 
     // End-to-end suites are not served, so they are not offered.
     expect(screen.queryByRole("checkbox", { name: "End to end" })).not.toBeInTheDocument();

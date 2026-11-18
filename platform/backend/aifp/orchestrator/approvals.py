@@ -121,7 +121,7 @@ def plan_details(run: ExecutionRun) -> dict[str, Any]:
         }
         for t in plan.get("tasks", [])
     ]
-    return {
+    details: dict[str, Any] = {
         "plan_version": run.plan_version,
         "run_kind": run.kind,
         "tasks": tasks,
@@ -129,6 +129,14 @@ def plan_details(run: ExecutionRun) -> dict[str, Any]:
         "notes": list(plan.get("notes", [])),
         "estimate": run.estimate,  # what the plan is expected to cost (07 §11.4), or None
     }
+    if run.kind == "modernize":
+        # What the person approves: the operations, and what the untouched code passed (15 §14).
+        details["modernize"] = {
+            "operations": list(run.params.get("operations") or []),
+            "scope_paths": list(run.params.get("scope_paths") or []),
+            "baseline": (run.summary or {}).get("baseline"),
+        }
+    return details
 
 
 async def _plan_rule(session: AsyncSession, project_id: UUID) -> tuple[bool | None, str]:

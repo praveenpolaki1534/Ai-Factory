@@ -28,6 +28,7 @@ from uuid import UUID
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from aifp.agents import modernize
 from aifp.agents.definitions import load_definitions
 from aifp.agents.playbooks import PlaybookLoader
 from aifp.context import memory
@@ -293,6 +294,9 @@ def describe_stack(stack: dict[str, Any]) -> str:
 
 REGRESSION_GATES = {"unit": "unit_tests", "api": "api_tests", "integration": "integration_tests"}
 STAGED_KINDS = frozenset({"build", "plan"})  # run kinds whose plan covers every delivery stage
+# Run kinds that change existing code: the planner sees the existing files, and the plan
+# starts with an impact analysis (V10).
+IMPACT_KINDS = frozenset({"feature", "modernize"})
 
 
 def brief(
@@ -302,6 +306,7 @@ def brief(
     *,
     kind: str = "build",
     codebase: list[dict[str, Any]] | None = None,
+    baseline: dict[str, Any] | None = None,
 ) -> str:
     lines = [f"Project: {project['name']} (mode: {project['mode']})"]
     stack = describe_stack(project.get("tech_stack") or {})
@@ -319,7 +324,7 @@ def brief(
         "Request:",
         str(params.get("prompt") or "(no prompt; plan from the project documents)").strip(),
     ]
-    if kind == "feature":
+    if kind in IMPACT_KINDS:
         constraints = [str(c).strip() for c in params.get("constraints") or [] if str(c).strip()]
         if constraints:
             lines += [
@@ -327,7 +332,10 @@ def brief(
                 "Constraints (must hold after the change):",
                 *(f"- {c}" for c in constraints),
             ]
-        lines += ["", FEATURE_RULES]
+        if kind == "modernize":  # the operations, their rules and the baseline
+            lines += ["", modernize.brief_text(params, baseline), ""]
+        else:
+            lines += ["", FEATURE_RULES]
         files = codebase or []
         lines += ["Existing files (path, lines):"]
         lines += [
@@ -399,7 +407,7 @@ class Planner:
                 ),
             )
             codebase: list[dict[str, Any]] = []
-            if run.kind == "feature":
+            if run.kind in IMPACT_KINDS:
                 # The project's most recent code index: what exists, without any file content.
                 files = await session.execute(
                     text(
@@ -431,7 +439,14 @@ class Planner:
                 ContextItem.of(
                     "L5",
                     "planning:brief",
-                    brief(project, run.params, documents, kind=run.kind, codebase=codebase),
+                    brief(
+                        project,
+                        run.params,
+                        documents,
+                        kind=run.kind,
+                        codebase=codebase,
+                        baseline=(run.summary or {}).get("baseline"),
+                    ),
                     required=True,
                 ),
             ],
@@ -469,7 +484,7 @@ class Planner:
                     validate(
                         json.loads(answer),
                         reviews=True,
-                        feature=run.kind == "feature",
+                        feature=run.kind in IMPACT_KINDS,
                         # A new application goes through every delivery stage (V11); a
                         # feature on existing code starts from its impact analysis instead.
                         stages=run.kind in STAGED_KINDS,
@@ -526,6 +541,9 @@ def with_final_gates(plan: ValidatedPlan, run: ExecutionRun | None = None) -> Va
     """Mode policy: validate the final checkpoint unless the planner chose gates. A feature
     run's final checkpoint always runs the regression suites it was started with, whatever the
     planner listed (13 §2.17)."""
+    if run is not None and run.kind == "modernize":
+        # What the untouched code passed, and the regression check (aifp.agents.modernize).
+        return modernize.with_gate_policy(plan, run)
     regression: tuple[str, ...] = ()
     if run is not None and run.kind == "feature":
         suites = (run.params.get("regression") or {}).get("suites") or ["unit"]
@@ -608,6 +626,8 @@ async def run_plan(job: Job, ctx: JobContext) -> None:
 
         await migration.plan_migration(ctx, job.organization_id, run_id)
         return
+    if kind == "modernize" and not await modernize.ensure_baseline(ctx, job, run_id):
+        return  # the run ended: it finished meanwhile, or its code could not be measured
     planner: Planner | None = ctx.services.get("planner")
     if planner is None:
         gateway: LLMGateway | None = ctx.services.get("llm_gateway")

@@ -15,6 +15,7 @@ import {
   type StartOptions,
   unfinishedRun,
   useCancelRun,
+  useHasImportedCode,
   usePauseRun,
   useResumeRun,
   useStartRun,
@@ -22,6 +23,7 @@ import {
 import { estimateText } from "@/features/execution/estimate";
 import { pauseNote, waitingNote } from "@/features/execution/pause-note";
 import { activeRun, useExecution } from "@/features/execution/store";
+import { MODERNIZE_OPERATIONS, type ModernizeOperation } from "@/features/projects/creation/stacks";
 import { useDocuments, useProject } from "@/features/projects/queries";
 import { cn } from "@/lib/utils";
 
@@ -43,6 +45,8 @@ export function ExecutionControls({ projectId, projectName, myRole, compact = fa
   const runs = useExecution((s) => s.runs);
   // A completed project has a validated checkpoint a feature can be added to.
   const built = useProject(projectId).data?.status === "completed";
+  // Imported code can be modernized before any run has built it.
+  const imported = useHasImportedCode(projectId);
   const documentIds = (useDocuments(projectId).data?.items ?? []).map((d) => d.id);
   const start = useStartRun(projectId);
   const pause = usePauseRun(projectId);
@@ -77,6 +81,7 @@ export function ExecutionControls({ projectId, projectName, myRole, compact = fa
         pending={start.mutation.isPending}
         stages={start.stages}
         built={built}
+        hasCode={built || imported}
         plan={readyPlan(runs)}
         onStart={(chosen) => {
           let options = chosen;
@@ -97,11 +102,13 @@ export function ExecutionControls({ projectId, projectName, myRole, compact = fa
               toast.ok(
                 options.mode === "feature"
                   ? "Feature run started"
-                  : options.mode === "plan"
-                    ? "Planning started"
-                    : options.mode === "analyze"
-                      ? "Analysis started"
-                      : "Factory started",
+                  : options.mode === "modernize"
+                    ? "Modernize run started"
+                    : options.mode === "plan"
+                      ? "Planning started"
+                      : options.mode === "analyze"
+                        ? "Analysis started"
+                        : "Factory started",
                 `Run #${String(created.run_no)} is queued.`,
               );
             },
@@ -342,12 +349,16 @@ interface StartProps {
   disabledReason: string | null;
   missing: boolean;
   pending: boolean;
-  stages: { plan: boolean; analyze: boolean; feature: boolean };
+  stages: { plan: boolean; analyze: boolean; feature: boolean; modernize: boolean };
   /** The project is completed: a feature can be added to it. */
   built: boolean;
+  /** The project has code, built or imported: it can be modernized. */
+  hasCode: boolean;
   plan: ReadyPlan | null;
   onStart: (options: StartOptions) => void;
 }
+
+const DEFAULT_GOALS: readonly ModernizeOperation[] = ["code_refactoring", "improve_testing"];
 
 function StartButton({
   projectName,
@@ -357,6 +368,7 @@ function StartButton({
   pending,
   stages,
   built,
+  hasCode,
   plan,
   onStart,
 }: StartProps) {
@@ -364,10 +376,20 @@ function StartButton({
   const [picked, setPicked] = useState<Choice | null>(null);
   const [cap, setCap] = useState("");
   const [constraints, setConstraints] = useState("");
+  const [goals, setGoals] = useState<Set<ModernizeOperation>>(() => new Set(DEFAULT_GOALS));
   const canAddFeature = stages.feature && built;
-  // A finished plan is the obvious next step, then adding to what is built; the person can
-  // still choose otherwise.
-  const choice: Choice = picked ?? (plan ? "from_plan" : canAddFeature ? "feature" : "build");
+  const canModernize = stages.modernize && hasCode;
+  // A finished plan is the obvious next step, then adding to what is built, then improving
+  // imported code; the person can still choose otherwise.
+  const choice: Choice =
+    picked ??
+    (plan
+      ? "from_plan"
+      : canAddFeature
+        ? "feature"
+        : canModernize && !built
+          ? "modernize"
+          : "build");
   const choices: { id: Choice; title: string; detail: string }[] = [
     ...(plan
       ? [
@@ -385,6 +407,16 @@ function StartButton({
             title: "Add a feature",
             detail:
               "Change the existing code: impact analysis first, then the change, then the existing tests again. The plan waits for your approval.",
+          },
+        ]
+      : []),
+    ...(canModernize
+      ? [
+          {
+            id: "modernize" as const,
+            title: "Modernize",
+            detail:
+              "Measures what the code passes today, improves what you pick, then proves every test that passed still passes. The plan waits for your approval.",
           },
         ]
       : []),
@@ -415,6 +447,7 @@ function StartButton({
   const builds = choice === "build" || choice === "from_plan";
   const capProblem = cap.trim() !== "" && !(Number(cap) > 0);
   const needsDescription = choice === "feature" && prompt.trim() === "";
+  const needsGoals = choice === "modernize" && goals.size === 0;
   return (
     <Popover
       label="Start Factory"
@@ -451,28 +484,38 @@ function StartButton({
             className="space-y-3 p-4 text-sm"
             onSubmit={(event) => {
               event.preventDefault();
-              if ((builds && capProblem) || needsDescription) return;
+              if ((builds && capProblem) || needsDescription || needsGoals) return;
               close();
               const text = prompt.trim() ? prompt.trim() : null;
               onStart(
                 choice === "from_plan"
                   ? { mode: "build", planRunId: plan?.runId ?? null, budgetUsd: cap.trim() || null }
-                  : choice === "feature"
+                  : choice === "modernize"
                     ? {
-                        mode: "feature",
+                        mode: "modernize",
                         prompt: text,
-                        constraints: constraints
-                          .split("\n")
-                          .map((line) => line.trim())
-                          .filter(Boolean),
+                        // In the order the list shows them.
+                        operations: MODERNIZE_OPERATIONS.map((op) => op.value).filter((op) =>
+                          goals.has(op),
+                        ),
                       }
-                    : choice === "build"
-                      ? { mode: "build", prompt: text, budgetUsd: cap.trim() || null }
-                      : { mode: choice, prompt: text },
+                    : choice === "feature"
+                      ? {
+                          mode: "feature",
+                          prompt: text,
+                          constraints: constraints
+                            .split("\n")
+                            .map((line) => line.trim())
+                            .filter(Boolean),
+                        }
+                      : choice === "build"
+                        ? { mode: "build", prompt: text, budgetUsd: cap.trim() || null }
+                        : { mode: choice, prompt: text },
               );
               setPrompt("");
               setCap("");
               setConstraints("");
+              setGoals(new Set(DEFAULT_GOALS));
               setPicked(null);
             }}
           >
@@ -503,12 +546,45 @@ function StartButton({
                 </label>
               ))}
             </fieldset>
+            {choice === "modernize" ? (
+              <fieldset className="space-y-1.5">
+                <legend className="font-medium">What should improve?</legend>
+                <ul className="grid max-h-48 grid-cols-2 gap-1 overflow-y-auto">
+                  {MODERNIZE_OPERATIONS.map((op) => (
+                    <li key={op.value}>
+                      <label className="flex items-start gap-1.5 text-xs">
+                        <input
+                          type="checkbox"
+                          className="mt-0.5 accent-[#2563EB]"
+                          checked={goals.has(op.value)}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setGoals((current) => {
+                              const next = new Set(current);
+                              if (checked) next.add(op.value);
+                              else next.delete(op.value);
+                              return next;
+                            });
+                          }}
+                        />
+                        {op.label}
+                      </label>
+                    </li>
+                  ))}
+                </ul>
+                {needsGoals ? (
+                  <span className="block text-destructive">Pick at least one goal</span>
+                ) : null}
+              </fieldset>
+            ) : null}
             {choice === "from_plan" ? null : (
               <label className="block space-y-1.5">
                 <span className="font-medium">
                   {choice === "feature"
                     ? "What should be added?"
-                    : "Instructions for this run (optional)"}
+                    : choice === "modernize"
+                      ? "Notes for the agents (optional)"
+                      : "Instructions for this run (optional)"}
                 </span>
                 <Textarea
                   value={prompt}
@@ -517,7 +593,11 @@ function StartButton({
                   }}
                   className="min-h-20"
                   maxLength={20000}
-                  placeholder="Saved as a project document, so every requirement traces back to it."
+                  placeholder={
+                    choice === "modernize"
+                      ? "What must not change, conventions to follow, anything the agents should know."
+                      : "Saved as a project document, so every requirement traces back to it."
+                  }
                 />
               </label>
             )}
@@ -555,6 +635,9 @@ function StartButton({
             <p className="text-muted-foreground">
               The run spends this project&apos;s AI budget.
               {builds ? " Plans pause for your approval when the project is supervised." : ""}
+              {choice === "modernize"
+                ? " It first runs the build, start and tests on the untouched code; the changed code must pass what that code passed."
+                : ""}
             </p>
             <div className="flex justify-end gap-2">
               <Button type="button" variant="ghost" size="sm" onClick={close}>
@@ -563,17 +646,19 @@ function StartButton({
               <Button
                 type="submit"
                 size="sm"
-                disabled={needsDescription}
+                disabled={needsDescription || needsGoals}
                 className="bg-accent text-accent-foreground hover:bg-accent/90"
               >
                 <Rocket aria-hidden="true" className="size-4" />{" "}
                 {choice === "feature"
                   ? "Add the feature"
-                  : choice === "plan"
-                    ? "Start planning"
-                    : choice === "analyze"
-                      ? "Start analysis"
-                      : "Start Factory"}
+                  : choice === "modernize"
+                    ? "Start modernizing"
+                    : choice === "plan"
+                      ? "Start planning"
+                      : choice === "analyze"
+                        ? "Start analysis"
+                        : "Start Factory"}
               </Button>
             </div>
           </form>

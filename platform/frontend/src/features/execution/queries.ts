@@ -15,6 +15,7 @@ import { newIdempotencyKey, projectPath, request, seg } from "@/api/request";
 import { canTry, useEndpoint } from "@/api/capabilities";
 import { isEstimate } from "@/features/execution/estimate";
 import type { Usage } from "@/features/execution/model";
+import type { ModernizeOperation } from "@/features/projects/creation/stacks";
 
 const TERMINAL: ReadonlySet<string> = new Set(["completed", "failed", "cancelled"]);
 
@@ -160,8 +161,8 @@ function useInvalidateExecution(projectId: string) {
 }
 
 /** What to start: the whole build, only the plan, or only the requirements analysis (13 §2.9). */
-/** `feature` adds to an existing, validated codebase (13 §2.17). */
-export type StartMode = "build" | "plan" | "analyze" | "feature";
+/** `feature` adds to an existing, validated codebase; `modernize` improves it (13 §2.17). */
+export type StartMode = "build" | "plan" | "analyze" | "feature" | "modernize";
 
 export interface StartOptions {
   mode?: StartMode;
@@ -169,6 +170,8 @@ export interface StartOptions {
   planRunId?: string | null;
   /** Feature runs: what must still hold after the change. */
   constraints?: string[];
+  /** Modernize runs: what to improve (13 §2.17, enum modernize_operation). */
+  operations?: ModernizeOperation[];
   prompt?: string | null;
   documentIds?: string[] | null;
   maxParallelTasks?: number;
@@ -178,6 +181,22 @@ export interface StartOptions {
   release?: number;
 }
 
+/** Whether the project's code came from an imported repository (13 §2.8): such a project can be
+ * modernized before any run has built it. */
+export function useHasImportedCode(projectId: string): boolean {
+  const available = useEndpoint("GET /api/v1/projects/{project_id}/sources");
+  const query = useQuery({
+    queryKey: ["project", projectId, "sources"],
+    queryFn: ({ signal }) =>
+      request<{ items: { status: string }[] }>("GET", projectPath(projectId, "/sources"), {
+        signal,
+      }),
+    enabled: canTry(available) && projectId !== "",
+    staleTime: 60_000,
+  });
+  return (query.data?.items ?? []).some((s) => s.status === "imported");
+}
+
 /** "Start Factory": POST /execute runs analyze → plan → build end to end (13 §2.9). */
 export function useStartRun(projectId: string) {
   const invalidate = useInvalidateExecution(projectId);
@@ -185,13 +204,29 @@ export function useStartRun(projectId: string) {
   const plan = useEndpoint("POST /api/v1/projects/{project_id}/plan");
   const analyze = useEndpoint("POST /api/v1/projects/{project_id}/analyze");
   const feature = useEndpoint("POST /api/v1/projects/{project_id}/features");
+  const modernize = useEndpoint("POST /api/v1/projects/{project_id}/modernize");
   return {
     available,
-    /** Whether the separate plan, analyze and feature starts are served. */
-    stages: { plan: canTry(plan), analyze: canTry(analyze), feature: canTry(feature) },
+    /** Whether the separate plan, analyze, feature and modernize starts are served. */
+    stages: {
+      plan: canTry(plan),
+      analyze: canTry(analyze),
+      feature: canTry(feature),
+      modernize: canTry(modernize),
+    },
     mutation: useMutation({
       mutationFn: (options: StartOptions) => {
         const mode = options.mode ?? "build";
+        if (mode === "modernize") {
+          return request<Run>("POST", projectPath(projectId, "/modernize"), {
+            idempotencyKey: newIdempotencyKey(),
+            body: {
+              operations: options.operations ?? [],
+              notes: options.prompt ?? null,
+              document_ids: options.documentIds ?? null,
+            },
+          });
+        }
         if (mode === "feature") {
           return request<Run>("POST", projectPath(projectId, "/features"), {
             idempotencyKey: newIdempotencyKey(),
@@ -333,15 +368,24 @@ export interface UnfinishedRun {
   total: number | null;
 }
 
+/** Run kinds that build from a plan of tasks, so a stopped one can carry on (13 §2.10). */
+const CONTINUABLE_KINDS: ReadonlySet<string> = new Set([
+  "build",
+  "feature",
+  "modernize",
+  "migrate",
+]);
+
 /**
- * The newest build or feature run that stopped (failed or cancelled) after it had a plan. It can
- * carry on with its plan, code and completed tasks, where a new run would plan and build again.
- * Later runs that never got a plan do not hide it; a later run that built something does.
+ * The newest build, feature, modernize or migrate run that stopped (failed or cancelled) after it
+ * had a plan. It can carry on with its plan, code and completed tasks, where a new run would plan
+ * and build again. Later runs that never got a plan do not hide it; a later run that built
+ * something does.
  */
 export function unfinishedRun(runs: readonly Run[]): UnfinishedRun | null {
   // Newest first, as GET /runs returns them.
   for (const run of runs) {
-    if (run.kind !== "build" && run.kind !== "feature") continue;
+    if (!CONTINUABLE_KINDS.has(run.kind)) continue;
     const stopped = run.status === "failed" || run.status === "cancelled";
     if (stopped && run.plan_version === 0) continue;
     if (!stopped) return null;

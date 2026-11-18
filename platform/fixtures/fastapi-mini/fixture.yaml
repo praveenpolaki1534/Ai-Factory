@@ -1,0 +1,26 @@
+# The expected truth tests assert against (11 §5). The Modernize fixture (15 Part B, TS-E): a
+# small FastAPI notes API written in an older style, with untyped request bodies, the response
+# built by hand in every route, a module-level store, shadowed builtins and tests for half of the
+# routes (none for update or delete). It runs with the worker's own Python packages, so the
+# baseline needs no install: it compiles, starts, answers /health and passes its 5 tests.
+name: fastapi-mini
+stack: { language: python, framework: fastapi, db: none }
+expected_detection: { adapters: [fastapi], frontend: none }
+routes:
+  - "GET /health"
+  - "GET /api/notes"
+  - "POST /api/notes"
+  - "GET /api/notes/{id}"
+  - "PUT /api/notes/{id}"
+  - "DELETE /api/notes/{id}"
+baseline:
+  gates:
+    compile: pass
+    db_migration: not_run # no migrations
+    backend_start: pass
+    runtime: pass
+    frontend_start: not_run # no frontend
+    build: not_run
+    regression_tests: pass
+  tests: { total: 5, passed: 5, failed: 0 }
+final_gates: [compile, backend_start, runtime, regression_tests]

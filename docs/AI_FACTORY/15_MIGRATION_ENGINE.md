@@ -630,6 +630,8 @@ Rules: files outside `impacted ∪ owned_paths` may not be modified without a `t
 
 All checks map to the `regression_tests` gate (with sub-results in `metrics`) except the performance check (its own `runtime` sub-metric).
 
+**Implementation notes (P6 slice 5).** Each `modernize` run records the baseline of §14 before it plans, on the commit it starts from (`aifp/agents/modernize.py`): compile, migrations, backend start, runtime, the frontend's dev server and build, and every test suite with each test's result (`test_runs.is_baseline`). The dependency snapshot, API contract, golden cases and feature inventory of §14 are not recorded yet. All thirteen operations of §16 reach the planner as rules; their extra gates exist where the platform has them (`security`, `build`, `runtime`), and a major upgrade is approved with the plan, not with a separate `dependency_major_upgrade` approval yet. Of §18, the Tests row is built: `regression_tests` (`aifp/gates/regression.py`) holds every test that passed to still pass, refuses removed or skipped tests and failing new tests, and never blocks on tests that already failed. The API contract, behaviour, feature inventory and performance rows are not built. The final checkpoint requires what the untouched code passed and `regression_tests`; a gate the untouched code failed is not required (the run was not asked to fix it) unless an operation is about it (`security`).
+
 ## 19. Never remove features — enforcement
 
 1. The baseline `feature_inventory` is the contract. Each feature has evidence (endpoints, screens, entities, files).

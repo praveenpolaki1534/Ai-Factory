@@ -1702,6 +1702,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/modernize": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start Modernize
+         * @description Start a ``modernize`` run (13 §2.17, 15 Part B). Before planning, the run records what the
+         *     untouched code passes: build, start and every test suite (the baseline). The planner then
+         *     plans the chosen operations, starting with an impact analysis, and the final checkpoint
+         *     holds the changed code to that baseline with ``regression_tests``. The project needs code:
+         *     an imported repository or a completed build. The plan waits for approval by default.
+         */
+        post: operations["start_modernize_api_v1_projects__project_id__modernize_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/modules": {
         parameters: {
             query?: never;
@@ -3607,6 +3631,14 @@ export interface components {
             /** Restorable Until */
             restorable_until: string;
         };
+        /** DependencyUpgradeIn */
+        DependencyUpgradeIn: {
+            /**
+             * Allow Major
+             * @default false
+             */
+            allow_major: boolean;
+        };
         /** DiffFile */
         DiffFile: {
             /** Additions */
@@ -4153,6 +4185,11 @@ export interface components {
             /** Email */
             email: string;
         };
+        /** FrameworkUpgradeIn */
+        FrameworkUpgradeIn: {
+            /** Target */
+            target?: string | null;
+        };
         /** GateDetailOut */
         GateDetailOut: {
             /** Attempt */
@@ -4367,6 +4404,11 @@ export interface components {
             status: "ok";
             /** Version */
             version: string;
+        };
+        /** ImproveTestingIn */
+        ImproveTestingIn: {
+            /** Target Line Coverage Pct */
+            target_line_coverage_pct?: number | null;
         };
         /** InvitationIn */
         InvitationIn: {
@@ -4941,6 +4983,24 @@ export interface components {
              * @enum {string}
              */
             scope: "platform" | "organization";
+        };
+        /** ModernizeIn */
+        ModernizeIn: {
+            /** Document Ids */
+            document_ids?: string[] | null;
+            /** Notes */
+            notes?: string | null;
+            /** Operations */
+            operations: ("code_refactoring" | "framework_upgrade" | "dependency_upgrade" | "performance_optimization" | "ui_modernization" | "backend_modernization" | "database_optimization" | "security_improvements" | "architecture_improvements" | "add_features" | "implement_missing" | "improve_testing" | "generate_docs")[];
+            options?: components["schemas"]["ModernizeOptionsIn"] | null;
+            /** Scope Paths */
+            scope_paths?: string[] | null;
+        };
+        /** ModernizeOptionsIn */
+        ModernizeOptionsIn: {
+            dependency_upgrade?: components["schemas"]["DependencyUpgradeIn"] | null;
+            framework_upgrade?: components["schemas"]["FrameworkUpgradeIn"] | null;
+            improve_testing?: components["schemas"]["ImproveTestingIn"] | null;
         };
         /** ModuleOut */
         ModuleOut: {
@@ -11404,6 +11464,43 @@ export interface operations {
                 content: {
                     "application/json": unknown;
                     "text/markdown": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    start_modernize_api_v1_projects__project_id__modernize_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModernizeIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunOut"];
                 };
             };
             /** @description Validation Error */

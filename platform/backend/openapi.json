@@ -2703,6 +2703,18 @@
         "title": "DeletedOut",
         "type": "object"
       },
+      "DependencyUpgradeIn": {
+        "additionalProperties": false,
+        "properties": {
+          "allow_major": {
+            "default": false,
+            "title": "Allow Major",
+            "type": "boolean"
+          }
+        },
+        "title": "DependencyUpgradeIn",
+        "type": "object"
+      },
       "DiffFile": {
         "properties": {
           "additions": {
@@ -4467,6 +4479,26 @@
         "title": "ForgotIn",
         "type": "object"
       },
+      "FrameworkUpgradeIn": {
+        "additionalProperties": false,
+        "properties": {
+          "target": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target"
+          }
+        },
+        "title": "FrameworkUpgradeIn",
+        "type": "object"
+      },
       "GateDetailOut": {
         "properties": {
           "attempt": {
@@ -5106,6 +5138,26 @@
           "version"
         ],
         "title": "HealthResponse",
+        "type": "object"
+      },
+      "ImproveTestingIn": {
+        "additionalProperties": false,
+        "properties": {
+          "target_line_coverage_pct": {
+            "anyOf": [
+              {
+                "maximum": 100.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Line Coverage Pct"
+          }
+        },
+        "title": "ImproveTestingIn",
         "type": "object"
       },
       "InvitationIn": {
@@ -6896,6 +6948,132 @@
           "scope"
         ],
         "title": "ModelProviderRef",
+        "type": "object"
+      },
+      "ModernizeIn": {
+        "additionalProperties": false,
+        "properties": {
+          "document_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                "maxItems": 200,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Document Ids"
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "maxLength": 20000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notes"
+          },
+          "operations": {
+            "items": {
+              "enum": [
+                "code_refactoring",
+                "framework_upgrade",
+                "dependency_upgrade",
+                "performance_optimization",
+                "ui_modernization",
+                "backend_modernization",
+                "database_optimization",
+                "security_improvements",
+                "architecture_improvements",
+                "add_features",
+                "implement_missing",
+                "improve_testing",
+                "generate_docs"
+              ],
+              "type": "string"
+            },
+            "maxItems": 13,
+            "minItems": 1,
+            "title": "Operations",
+            "type": "array"
+          },
+          "options": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModernizeOptionsIn"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "scope_paths": {
+            "anyOf": [
+              {
+                "items": {
+                  "maxLength": 200,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 20,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope Paths"
+          }
+        },
+        "required": [
+          "operations"
+        ],
+        "title": "ModernizeIn",
+        "type": "object"
+      },
+      "ModernizeOptionsIn": {
+        "additionalProperties": false,
+        "properties": {
+          "dependency_upgrade": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DependencyUpgradeIn"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "framework_upgrade": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FrameworkUpgradeIn"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "improve_testing": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ImproveTestingIn"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "title": "ModernizeOptionsIn",
         "type": "object"
       },
       "ModuleOut": {
@@ -21967,6 +22145,77 @@
         "summary": "Download Report",
         "tags": [
           "migrations"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/modernize": {
+      "post": {
+        "description": "Start a ``modernize`` run (13 §2.17, 15 Part B). Before planning, the run records what the\nuntouched code passes: build, start and every test suite (the baseline). The planner then\nplans the chosen operations, starting with an impact analysis, and the final checkpoint\nholds the changed code to that baseline with ``regression_tests``. The project needs code:\nan imported repository or a completed build. The plan waits for approval by default.",
+        "operationId": "start_modernize_api_v1_projects__project_id__modernize_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ModernizeIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Start Modernize",
+        "tags": [
+          "runs"
         ]
       }
     },

@@ -9,6 +9,7 @@ import { Input, Textarea } from "@/components/ui/field";
 import { RobotAvatar } from "@/features/agents/RobotAvatar";
 import { humanize, roleInfo } from "@/features/execution/roles";
 import { type Approval, canDecide, useApprove, useReject } from "@/features/inbox/queries";
+import { MODERNIZE_OPERATIONS } from "@/features/projects/creation/stacks";
 import { formatRelative } from "@/lib/format";
 import { formatUsd } from "@/lib/money";
 
@@ -213,6 +214,9 @@ function PlanDetails({ details }: { details: Record<string, unknown> }) {
           );
         })}
       </ul>
+      {str(details.run_kind) === "modernize" && isRecord(details.modernize) ? (
+        <ModernizeDetails info={details.modernize} />
+      ) : null}
       {str(details.run_kind) === "migrate" ? (
         // 15 §13: with static golden cases only, the run completes only with this acceptance.
         <p className="rounded-md border border-warning/40 bg-warning/10 p-2 text-xs">
@@ -227,6 +231,57 @@ function PlanDetails({ details }: { details: Record<string, unknown> }) {
             <li key={n}>{n}</li>
           ))}
         </ul>
+      ) : null}
+    </div>
+  );
+}
+
+function strings(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
+}
+
+function joined(items: string[]): string {
+  if (items.length <= 1) return items.join("");
+  return `${items.slice(0, -1).join(", ")} and ${items[items.length - 1] ?? ""}`;
+}
+
+/** A modernize plan (15 Part B): the goals, and what the untouched code passed before planning. */
+function ModernizeDetails({ info }: { info: Record<string, unknown> }) {
+  const labels = new Map<string, string>(MODERNIZE_OPERATIONS.map((op) => [op.value, op.label]));
+  const goals = strings(info.operations).map((op) => labels.get(op) ?? humanize(op));
+  const baseline = isRecord(info.baseline) ? info.baseline : null;
+  const gates = baseline && isRecord(baseline.gates) ? baseline.gates : {};
+  const named = (status: string[]) =>
+    Object.entries(gates)
+      .filter(([gate, s]) => gate !== "regression_tests" && status.includes(String(s)))
+      .map(([gate]) => humanize(gate).toLowerCase());
+  const passes = named(["pass", "warn"]);
+  const fails = named(["fail"]);
+  const tests = baseline && isRecord(baseline.tests) ? baseline.tests : null;
+  const total = tests ? Number(tests.total ?? 0) : 0;
+  const passed = tests ? Number(tests.passed ?? 0) : 0;
+  const known = tests ? strings(tests.known).length : 0;
+  const commit = baseline ? (str(baseline.commit_sha) ?? "").slice(0, 7) : "";
+  return (
+    <div className="space-y-1 rounded-md border border-border p-2 text-xs">
+      <p>
+        <span className="font-medium">Goals:</span> {goals.join(", ")}.
+      </p>
+      {baseline ? (
+        <>
+          <p>
+            Measured on the untouched code{commit ? ` (commit ${commit})` : ""}:{" "}
+            {passes.length > 0 ? `it passes ${joined(passes)}` : "no gate passed"}
+            {fails.length > 0 ? `; it fails ${joined(fails)}` : ""}.{" "}
+            {total === 0
+              ? "It has no tests, so the regression check can only show that new tests pass."
+              : `${String(total)} test${total === 1 ? "" : "s"}, ${String(passed)} passing${known > 0 ? `; ${String(known)} already failing (known failures)` : ""}.`}
+          </p>
+          <p className="text-muted-foreground">
+            The changed code must pass what the untouched code passed, and every test that passed
+            must still pass.
+          </p>
+        </>
       ) : null}
     </div>
   );

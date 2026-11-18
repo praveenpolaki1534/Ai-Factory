@@ -329,6 +329,8 @@ export const EVENT_TYPES = [
   "run.pause_requested",
   "run.completed",
   "run.analysis_ready",
+  "run.baseline_started",
+  "run.baseline_recorded",
   "run.triage_requested",
   "run.triaged",
   "run.replanned",

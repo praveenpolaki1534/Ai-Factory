@@ -139,11 +139,13 @@ function strings(data: Data, key: string): string[] {
   return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
 }
 
+function isData(value: unknown): value is Data {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 function records(data: Data, key: string): Data[] {
   const value = data[key];
-  return Array.isArray(value)
-    ? value.filter((v): v is Data => typeof v === "object" && v !== null && !Array.isArray(v))
-    : [];
+  return Array.isArray(value) ? value.filter(isData) : [];
 }
 
 function cap<T>(list: T[], limit: number): T[] {
@@ -453,6 +455,41 @@ function applyOne(draft: Draft, env: EventEnvelope) {
           "requirements_analyst",
         );
         bump(draft, "requirements");
+        break;
+      }
+      case "run.baseline_started":
+        // A modernize run measures the untouched code before it plans (15 §14).
+        addTimeline(
+          draft,
+          env,
+          "Measuring the untouched code: build, start and every test suite",
+          "busy",
+          "orchestrator",
+        );
+        break;
+      case "run.baseline_recorded": {
+        const gates = isData(data.gates) ? data.gates : {};
+        const failing = Object.entries(gates)
+          .filter(([gate, status]) => status === "fail" && gate !== "regression_tests")
+          .map(([gate]) => humanize(gate).toLowerCase());
+        const tests = isData(data.tests) ? data.tests : {};
+        const total = num(tests, "total") ?? 0;
+        const passed = num(tests, "passed") ?? 0;
+        const known = strings(tests, "known").length;
+        const parts = [
+          total === 0
+            ? "no tests"
+            : `${String(passed)} of ${String(total)} test${total === 1 ? "" : "s"} pass`,
+          ...(known > 0 ? [`${String(known)} known failures`] : []),
+          ...(failing.length > 0 ? [`fails ${failing.join(", ")}`] : []),
+        ];
+        addTimeline(
+          draft,
+          env,
+          `Baseline recorded: ${parts.join("; ")}`,
+          failing.length > 0 || known > 0 || total === 0 ? "warn" : "ok",
+          "orchestrator",
+        );
         break;
       }
       case "run.triage_requested":

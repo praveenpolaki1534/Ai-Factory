@@ -37,6 +37,14 @@ reports ``not_run``. ``equivalence`` replays a migration run's golden cases on t
 backend the same way (:mod:`aifp.gates.equivalence`); a run without golden cases reports
 ``not_run``.
 
+``regression_tests`` (15 §18) runs every test suite the project has: the backend's unit, API and
+integration suites and the frontend's tests. A run started with ``baseline=True`` records them
+as the untouched code's results (``test_runs.is_baseline``), whatever passes or fails; any later
+``regression_tests`` of the same run compares the suites with that baseline test by test
+(:mod:`aifp.gates.regression`): a test that passed and fails now, a passing test that is gone
+or skipped, and a new test that fails each block, while tests that failed before are known
+failures.
+
 A project may have a backend stack at its root and a frontend stack at the root or in a
 conventional directory (:mod:`aifp.adapters`). ``install`` and ``compile`` run for both, each
 in its own directory and sandbox image. ``frontend_start`` starts the frontend's dev server and
@@ -69,7 +77,7 @@ from aifp.core.db import tenant_transaction
 from aifp.core.ids import uuid7
 from aifp.core.objectstore import ObjectStore
 from aifp.exports import rules
-from aifp.gates import contract, equivalence, logscan, markers, security
+from aifp.gates import contract, equivalence, logscan, markers, regression, security
 from aifp.migration import golden
 from aifp.requirements import coverage
 from aifp.sandbox.client import ExecResult, SandboxUnavailableError, ServiceHandle
@@ -84,6 +92,7 @@ ORDER = (
     "backend_start",
     "api_tests",
     "integration_tests",
+    "regression_tests",
     "frontend_start",
     "build",
     "runtime",
@@ -99,6 +108,7 @@ NEEDS_COMPILE = frozenset(
         "backend_start",
         "api_tests",
         "integration_tests",
+        "regression_tests",
         "frontend_start",
         "build",
         "runtime",
@@ -151,6 +161,8 @@ class GateOutcome:
     duration_ms: int | None = None
     # test id -> requirement keys from the tests' markers (08 §B4), for unit_tests
     requirement_keys: dict[str, list[str]] = field(default_factory=dict)
+    # test runs a gate stored itself (``regression_tests``: one per suite); the first is linked
+    test_run_ids: list[UUID] = field(default_factory=list)
 
     @property
     def blocking(self) -> bool:
@@ -178,6 +190,161 @@ class GateOutcome:
         if self.status == "fail":
             result["suggested_next"] = {"role": "debugging", "reason": "A gate failed on evidence."}
         return result
+
+
+@dataclass(frozen=True, slots=True)
+class _Bound:
+    """What a stored result belongs to: the run, the task (or none) and the commit."""
+
+    org: UUID
+    project: UUID
+    run_id: UUID
+    task_id: UUID | None
+    commit_sha: str
+
+
+# `regression_tests`: the checkpoint name the untouched code's results are stored under (15 §14).
+BASELINE_CHECKPOINT = "baseline"
+
+
+def _suite_results(
+    outcome: GateOutcome,
+) -> tuple[dict[str, regression.Result] | None, str | None]:
+    """A suite run's results by test id: ``{}`` when the suite has no tests, None with the
+    reason when it could not run."""
+    report = outcome.report
+    if report is not None and report.total > 0:
+        return (
+            regression.index(
+                # stored ids are cut at 500 characters; the compared ones are too
+                regression.Result(c.test_id[:500], c.status, c.file_path, c.failure_message)
+                for c in report.cases
+            ),
+            None,
+        )
+    if outcome.status == "not_run":
+        return {}, None
+    reason = outcome.reason or next((b.get("summary") for b in outcome.blockers), None)
+    return None, str(reason or "the suite did not run")
+
+
+async def _insert_test_run(
+    session: AsyncSession,
+    bound: _Bound,
+    suite: str,
+    outcome: GateOutcome,
+    *,
+    baseline: bool = False,
+) -> UUID:
+    """A ``test_runs`` row for ``outcome``'s command and a ``test_results`` row per test."""
+    test_run_id = uuid7()
+    report = outcome.report
+    await session.execute(
+        text(
+            "INSERT INTO test_runs (id, organization_id, project_id, run_id, task_id, "
+            "exec_id, suite_kind, is_baseline, framework, command, commit_sha, status, exit_code, "
+            "tests_total, tests_passed, tests_failed, tests_skipped, tests_errored, "
+            "duration_ms, started_at, completed_at) VALUES (:id, :org, :project, :run, "
+            ":task, :exec, :suite, :baseline, :framework, :command, :sha, :status, :code, "
+            ":total, :passed, :failed, :skipped, :errored, :ms, now(), now())"
+        ),
+        {
+            "id": test_run_id,
+            "org": bound.org,
+            "project": bound.project,
+            "run": bound.run_id,
+            "task": bound.task_id,
+            "exec": outcome.test_exec_id,
+            "suite": suite,
+            "baseline": baseline,
+            "framework": outcome.metrics.get("framework", "pytest"),
+            "command": outcome.command,
+            "sha": bound.commit_sha,
+            "status": {"pass": "passed", "fail": "failed", "error": "error"}.get(
+                outcome.status, "failed" if outcome.exit_code else "passed"
+            ),
+            "code": outcome.exit_code,
+            "total": report.total if report else None,
+            "passed": report.passed if report else None,
+            "failed": report.failed if report else None,
+            "skipped": report.skipped if report else None,
+            "errored": report.errored if report else None,
+            "ms": outcome.duration_ms,
+        },
+    )
+    for case in report.cases if report else ():
+        await session.execute(
+            text(
+                "INSERT INTO test_results (organization_id, project_id, test_run_id, "
+                "test_id, name, file_path, status, duration_ms, failure_message, "
+                "requirement_keys) VALUES (:org, :project, :run, :tid, :name, :file, "
+                ":status, :ms, :msg, CAST(:keys AS text[]))"
+            ),
+            {
+                "org": bound.org,
+                "project": bound.project,
+                "run": test_run_id,
+                "tid": case.test_id[:500],
+                "name": case.name[:500],
+                "file": case.file_path,
+                "status": case.status,
+                "ms": case.duration_ms,
+                "msg": case.failure_message,
+                "keys": markers.keys_for(case.test_id, outcome.requirement_keys),
+            },
+        )
+    return test_run_id
+
+
+def _recorded(
+    outcome: GateOutcome,
+    results: dict[str, dict[str, regression.Result] | None],
+    reasons: dict[str, str],
+    stored: dict[str, str],
+) -> GateOutcome:
+    """The baseline's ``regression_tests`` result: what was recorded, per suite. Failing tests
+    are known failures (``warn``), never a verdict on the untouched code."""
+    counts: dict[str, dict[str, int]] = {}
+    known: list[str] = []
+    for name, found in results.items():
+        if found is None:
+            continue
+        statuses = [r.status for r in found.values()]
+        counts[name] = {
+            "total": len(statuses),
+            "passed": statuses.count("passed"),
+            "failed": sum(1 for s in statuses if s in regression.FAILING),
+            "skipped": statuses.count("skipped"),
+        }
+        known += [r.test_id for r in found.values() if r.status in regression.FAILING]
+    total = sum(c["total"] for c in counts.values())
+    outcome.metrics.update(
+        recorded={n: i for n, i in stored.items() if results.get(n) is not None},
+        suites=counts,
+        tests_total=total,
+        tests_passed=sum(c["passed"] for c in counts.values()),
+        tests_failed=len(known),
+    )
+    if reasons:
+        outcome.metrics["unavailable"] = reasons
+    if known:
+        outcome.metrics["known"] = known[: regression.MAX_LISTED]
+        outcome.status = "warn"
+        outcome.reason = (
+            f"{total} tests recorded; {len(known)} fail on the untouched code and are known "
+            "failures"
+        )
+    elif total:
+        outcome.reason = f"{total} tests recorded as the baseline"
+    else:
+        outcome.status = "warn"
+        outcome.reason = (
+            "the untouched code has no tests: the regression check can only show that new "
+            "tests pass"
+        )
+    for name, reason in reasons.items():
+        outcome.reason += f"; the {name} suite did not run: {reason}"
+    return outcome
 
 
 def _tracked_files(workdir: Path) -> dict[str, bytes]:
@@ -310,7 +477,10 @@ class GateRunner:
         scope: Literal["task", "checkpoint", "final"] = "task",
         attempt: int = 1,
         checkpoint_name: str | None = None,
+        baseline: bool = False,
     ) -> list[GateOutcome]:
+        """Run ``gates`` on ``workdir`` and store each result. With ``baseline``, the test suites
+        ``regression_tests`` runs are recorded as the untouched code's (15 §14)."""
         wanted = [g for g in ORDER if g in gates] + [g for g in gates if g not in ORDER]
         outcomes: list[GateOutcome] = []
         adapter = await asyncio.to_thread(detect, workdir)
@@ -353,6 +523,16 @@ class GateRunner:
                     elif gate == "equivalence":
                         outcome = await self._equivalence(
                             organization_id, run_id, adapter, ref, scope, outcomes
+                        )
+                    elif gate == "regression_tests":
+                        outcome = await self._regression(
+                            _Bound(organization_id, project_id, run_id, task_id, commit_sha),
+                            adapter,
+                            front,
+                            ref,
+                            scope,
+                            outcomes,
+                            baseline=baseline,
                         )
                     else:
                         outcome = await self._one(gate, adapter, front, ref, outcomes, scope)
@@ -1481,6 +1661,170 @@ class GateRunner:
                     outcome.blockers.append({**blocker, "review_task": row.task_key})
         return outcome
 
+    async def _regression(
+        self,
+        bound: _Bound,
+        adapter: TechnologyAdapter | None,
+        front: Stack | None,
+        ref: SandboxRef | None,
+        scope: str,
+        done: list[GateOutcome],
+        *,
+        baseline: bool,
+    ) -> GateOutcome:
+        """``regression_tests`` (15 §18): every suite runs. With ``baseline`` the results are
+        recorded as the untouched code's; otherwise they are compared with the run's baseline
+        test by test (:mod:`aifp.gates.regression`)."""
+        gate = "regression_tests"
+        outcome = GateOutcome(gate, "pass", metrics={"baseline": baseline})
+        if self.sandboxes is None or ref is None:
+            outcome.status = "not_run"
+            outcome.reason = (
+                "no sandbox backend is configured"
+                if self.sandboxes is None
+                else "no technology adapter matches this project"
+            )
+            return outcome
+        if any(o.gate_type == "compile" and o.status == "fail" for o in done):
+            outcome.status, outcome.reason = "not_run", "prerequisite compile failed"
+            return outcome
+        before: dict[str, dict[str, regression.Result] | None] = {}
+        if not baseline:
+            recorded = await self._baseline_results(bound.org, bound.run_id)
+            if recorded is None:
+                outcome.status = "not_run"
+                outcome.reason = "the run recorded no baseline to compare with"
+                return outcome
+            before = recorded
+        results: dict[str, dict[str, regression.Result] | None] = {}
+        reasons: dict[str, str] = {}
+        details: dict[str, str] = {}
+        stored: dict[str, str] = {}
+        for name in await self._suite_names(ref, adapter, front, before):
+            part = await self._suite(name, ref, adapter, front, scope)
+            outcome.exec_ids += part.exec_ids
+            outcome.duration_ms = (outcome.duration_ms or 0) + (part.duration_ms or 0)
+            outcome.command = outcome.command or part.command
+            if part.status == "error":  # infrastructure, retried (08 §B3)
+                outcome.status, outcome.reason = "error", f"the {name} suite: {part.reason}"
+                return outcome
+            if part.test_exec_id is not None:
+                stored[name] = str(await self._store_test_run(bound, name, part, baseline))
+            results[name], why = _suite_results(part)
+            if why is not None:
+                reasons[name] = why
+                details[name] = str(next((b.get("excerpt") for b in part.blockers), "") or "")
+        outcome.test_run_ids = [UUID(i) for i in stored.values()]
+        if not outcome.exec_ids:
+            outcome.status, outcome.reason = "not_run", "no test suite could run on this project"
+            return outcome
+        if baseline:
+            return _recorded(outcome, results, reasons, stored)
+        diffs = [
+            regression.compare(
+                name,
+                before.get(name, {}),
+                found,
+                unavailable=reasons.get(name),
+                detail=details.get(name),
+            )
+            for name, found in results.items()
+        ]
+        outcome.status, outcome.reason = regression.verdict(diffs)
+        if outcome.status == "fail":
+            outcome.blockers = regression.blockers(diffs)
+        outcome.metrics.update(regression.metrics(diffs), test_runs=stored)
+        return outcome
+
+    async def _suite_names(
+        self,
+        ref: SandboxRef,
+        adapter: TechnologyAdapter | None,
+        front: Stack | None,
+        before: dict[str, dict[str, regression.Result] | None],
+    ) -> list[str]:
+        """The suites the project has now, then any the baseline had that are gone: they run
+        anyway, so their tests count as removed."""
+        names: list[str] = []
+        if adapter is not None:
+            names.append("unit")  # a unit suite is always tried
+            kinds: tuple[SuiteKind, ...] = ("api", "integration")
+            for kind in kinds:
+                if await asyncio.to_thread(adapter.has_tests, ref.workdir, kind):
+                    names.append(kind)
+        if front is not None and await asyncio.to_thread(_has_js_tests, front.path(ref.workdir)):
+            names.append("frontend")
+        return names + [n for n in before if n not in names]
+
+    async def _suite(
+        self,
+        name: str,
+        ref: SandboxRef,
+        adapter: TechnologyAdapter | None,
+        front: Stack | None,
+        scope: str,
+    ) -> GateOutcome:
+        if name == "unit" and adapter is not None:
+            env = await self._database_env(ref, adapter)
+            return await self._tests(ref, adapter, scope, "unit_tests", env)
+        if name == "api" and adapter is not None:
+            return await self._api_tests(ref, adapter, scope)
+        if name == "integration" and adapter is not None:
+            return await self._integration_tests(ref, adapter, scope)
+        if name == "frontend" and front is not None:
+            return await self._tests(ref, front.adapter, scope, "unit_tests", {}, stack=front)
+        return GateOutcome(
+            "regression_tests", "not_run", reason=f"the project has no {name} suite any more"
+        )
+
+    async def _store_test_run(
+        self, bound: _Bound, suite: str, outcome: GateOutcome, baseline: bool
+    ) -> UUID:
+        async with (
+            self.sessions() as session,
+            tenant_transaction(session, user_id=None, org_id=bound.org),
+        ):
+            return await _insert_test_run(session, bound, suite, outcome, baseline=baseline)
+
+    async def _baseline_results(
+        self, org: UUID, run_id: UUID
+    ) -> dict[str, dict[str, regression.Result] | None] | None:
+        """The run's baseline by suite: the results by test id, or None for a suite that could
+        not run on the untouched code. None when the run recorded no baseline."""
+        async with (
+            self.sessions() as session,
+            tenant_transaction(session, user_id=None, org_id=org),
+        ):
+            metrics = await session.scalar(
+                text(
+                    "SELECT result->'metrics' FROM quality_gate_results WHERE run_id = :r "
+                    "AND gate_type = 'regression_tests' AND checkpoint_name = :c "
+                    "ORDER BY created_at DESC LIMIT 1"
+                ),
+                {"r": run_id, "c": BASELINE_CHECKPOINT},
+            )
+            if not isinstance(metrics, dict) or not metrics.get("baseline"):
+                return None
+            recorded = {str(k): str(v) for k, v in (metrics.get("recorded") or {}).items()}
+            out: dict[str, dict[str, regression.Result] | None] = {n: {} for n in recorded}
+            for name in metrics.get("unavailable") or {}:
+                out[str(name)] = None
+            suite_of = {v: k for k, v in recorded.items()}
+            rows = await session.execute(
+                text(
+                    "SELECT test_run_id, test_id, status, file_path, failure_message "
+                    "FROM test_results WHERE test_run_id = ANY(CAST(:ids AS uuid[]))"
+                ),
+                {"ids": list(recorded.values())},
+            )
+            for row in rows:
+                bucket = out.get(suite_of.get(str(row.test_run_id), ""))
+                if bucket is not None:
+                    bucket[row.test_id] = regression.Result(
+                        row.test_id, row.status, row.file_path, row.failure_message
+                    )
+        return out
+
     async def record(
         self,
         *,
@@ -1524,63 +1868,19 @@ class GateRunner:
             self.sessions() as session,
             tenant_transaction(session, user_id=None, org_id=org),
         ):
-            test_run_id = None
-            report = outcome.report
-            if outcome.gate_type in SUITES and outcome.test_exec_id is not None:
-                test_run_id = uuid7()
-                await session.execute(
-                    text(
-                        "INSERT INTO test_runs (id, organization_id, project_id, run_id, task_id, "
-                        "exec_id, suite_kind, framework, command, commit_sha, status, exit_code, "
-                        "tests_total, tests_passed, tests_failed, tests_skipped, tests_errored, "
-                        "duration_ms, started_at, completed_at) VALUES (:id, :org, :project, :run, "
-                        ":task, :exec, :suite, :framework, :command, :sha, :status, :code, :total, "
-                        ":passed, :failed, :skipped, :errored, :ms, now(), now())"
-                    ),
-                    {
-                        "id": test_run_id,
-                        "org": org,
-                        "project": project,
-                        "run": run_id,
-                        "task": task_id,
-                        "exec": outcome.test_exec_id,
-                        "suite": SUITES[outcome.gate_type],
-                        "framework": outcome.metrics.get("framework", "pytest"),
-                        "command": outcome.command,
-                        "sha": commit_sha,
-                        "status": {"pass": "passed", "fail": "failed", "error": "error"}.get(
-                            outcome.status, "failed" if outcome.exit_code else "passed"
-                        ),
-                        "code": outcome.exit_code,
-                        "total": report.total if report else None,
-                        "passed": report.passed if report else None,
-                        "failed": report.failed if report else None,
-                        "skipped": report.skipped if report else None,
-                        "errored": report.errored if report else None,
-                        "ms": outcome.duration_ms,
-                    },
+            # A gate that stored its own test runs links the first; a test gate stores its one.
+            test_run_id = outcome.test_run_ids[0] if outcome.test_run_ids else None
+            if (
+                test_run_id is None
+                and outcome.gate_type in SUITES
+                and outcome.test_exec_id is not None
+            ):
+                test_run_id = await _insert_test_run(
+                    session,
+                    _Bound(org, project, run_id, task_id, commit_sha),
+                    SUITES[outcome.gate_type],
+                    outcome,
                 )
-                for case in report.cases if report else ():
-                    await session.execute(
-                        text(
-                            "INSERT INTO test_results (organization_id, project_id, test_run_id, "
-                            "test_id, name, file_path, status, duration_ms, failure_message, "
-                            "requirement_keys) VALUES (:org, :project, :run, :tid, :name, :file, "
-                            ":status, :ms, :msg, CAST(:keys AS text[]))"
-                        ),
-                        {
-                            "org": org,
-                            "project": project,
-                            "run": test_run_id,
-                            "tid": case.test_id[:500],
-                            "name": case.name[:500],
-                            "file": case.file_path,
-                            "status": case.status,
-                            "ms": case.duration_ms,
-                            "msg": case.failure_message,
-                            "keys": markers.keys_for(case.test_id, outcome.requirement_keys),
-                        },
-                    )
             await session.execute(
                 text(
                     "INSERT INTO quality_gate_results (id, organization_id, project_id, run_id, "
