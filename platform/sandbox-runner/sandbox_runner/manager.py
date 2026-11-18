@@ -39,10 +39,12 @@ from sandbox_runner.engine import Completed, Engine, EngineError
 from sandbox_runner.settings import Settings
 from sandbox_runner.spec import (
     POSTGRES_USER,
+    BrowseRequest,
     CreateSandbox,
     DatabaseRequest,
     ExecRequest,
     ServiceRequest,
+    browse_args,
     container_args,
     container_name,
     database_args,
@@ -542,6 +544,19 @@ class SandboxManager:
             with contextlib.suppress(EngineError):
                 await self.engine.remove(state.container)
             raise
+
+    async def browse(self, sandbox_id: UUID, request: BrowseRequest) -> Completed:
+        """Screenshots of the sandbox's own service (:class:`BrowseRequest`): a browser companion
+        in the sandbox's network namespace, run once and removed. The pictures and a
+        ``results.json`` land in ``out_dir`` in the workspace; the companion's exit and output
+        come back."""
+        sandbox = self._ready(sandbox_id)
+        expires_at = int(time.time()) + request.timeout_s + 60
+        args = browse_args(
+            sandbox.spec, self.settings, request, sandbox.name, expires_at=expires_at
+        )
+        sandbox.used_at = time.time()
+        return await self.engine.run_once(args, timeout_s=request.timeout_s)
 
     async def create_database(
         self, sandbox_id: UUID, request: DatabaseRequest

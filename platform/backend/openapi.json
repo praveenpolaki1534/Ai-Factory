@@ -24644,6 +24644,55 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/screenshots/{screenshot_id}": {
+      "get": {
+        "description": "A screenshot of a page of the imported application (P6 UI slice 2), as the source\nanalysis took it: the PNG itself (``ta_`` id from the report's ``screenshots``).",
+        "operationId": "get_screenshot_api_v1_projects__project_id__screenshots__screenshot_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "screenshot_id",
+            "required": true,
+            "schema": {
+              "title": "Screenshot Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "image/png": {}
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Screenshot",
+        "tags": [
+          "reports"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/sources": {
       "get": {
         "operationId": "list_sources_api_v1_projects__project_id__sources_get",

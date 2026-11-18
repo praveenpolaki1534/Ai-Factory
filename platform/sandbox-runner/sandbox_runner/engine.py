@@ -45,6 +45,11 @@ class Container:
 class Engine(Protocol):
     async def run(self, args: list[str]) -> None: ...
 
+    async def run_once(self, args: list[str], timeout_s: float) -> Completed:
+        """``docker run`` in the foreground: the container's exit and output, or no exit code
+        when it ran past ``timeout_s`` (then it is killed)."""
+        ...
+
     async def remove(self, name: str) -> None: ...
 
     async def containers(self) -> list[Container]: ...
@@ -176,6 +181,15 @@ class DockerCli:
 
     async def run(self, args: list[str]) -> None:
         await self._control(args)
+
+    async def run_once(self, args: list[str], timeout_s: float) -> Completed:
+        done = await self._run(args, timeout_s=timeout_s)
+        if done.exit_code is None:  # past its time: the client died, the container may not
+            name = args[args.index("--name") + 1] if "--name" in args else None
+            if name is not None:
+                with contextlib.suppress(EngineError):
+                    await self.remove(name)
+        return done
 
     async def remove(self, name: str) -> None:
         done = await self._run(["rm", "--force", "--volumes", name])

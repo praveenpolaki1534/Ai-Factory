@@ -910,6 +910,8 @@ export function AnalysisPage() {
         {choosing && analysis.detail.data && !migrating ? (
           <UiChoicePanel
             model={analysis.detail.data.app_model}
+            shots={analysis.detail.data.screenshots}
+            projectId={projectId}
             pending={migrate.mutation.isPending}
             error={migrate.mutation.error}
             onStart={(choice) => {

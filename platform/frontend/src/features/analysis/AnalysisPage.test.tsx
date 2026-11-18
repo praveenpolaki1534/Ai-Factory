@@ -170,6 +170,8 @@ const CONTENT = {
   },
 };
 
+const SHOT = "01a1a7f7-6666-7000-8000-000000000006";
+
 /** The source's pages and layout (AppModel 1.3.0), as the Laravel extractor reads them. */
 const PAGES = {
   screens: [
@@ -395,7 +397,26 @@ describe("source analysis", () => {
       [`GET ${BASE}/reports`]: { status: 200, body: { items: [REPORT] } },
       [`GET ${BASE}/reports/${REPORT.id}`]: {
         status: 200,
-        body: { ...REPORT, content: { ...CONTENT, app_model: { ...CONTENT.app_model, ...PAGES } } },
+        body: {
+          ...REPORT,
+          content: {
+            ...CONTENT,
+            app_model: { ...CONTENT.app_model, ...PAGES },
+            screenshots: {
+              status: "taken",
+              pages: [
+                {
+                  key: "UI-auth-login",
+                  path: "/login",
+                  status: 200,
+                  title: "Log in",
+                  error: null,
+                  artifact_id: SHOT,
+                },
+              ],
+            },
+          },
+        },
       },
       "GET /api/v1/migration/ui-layouts": {
         status: 200,
@@ -428,6 +449,9 @@ describe("source analysis", () => {
     expect(within(same).getByText("Log in")).toBeInTheDocument();
     expect(within(same).getByText("Email address, Password")).toBeInTheDocument();
     expect(within(same).getByText("Navigation: Home · Posts")).toBeInTheDocument();
+    // With the page as the running source showed it (P6 UI slice 2).
+    const shot = within(same).getByRole("img", { name: "The Log in page as the source shows it" });
+    expect(shot).toHaveAttribute("src", `/api/v1/projects/${PROJECT}/screenshots/ta_${SHOT}`);
     // Each layout is previewed with this application's areas, not invented ones.
     const dashboard = await within(choice).findByRole("radio", { name: /Dashboard/ });
     expect(within(dashboard).getAllByText("Post").length).toBeGreaterThan(0);

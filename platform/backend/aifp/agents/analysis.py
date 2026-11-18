@@ -202,8 +202,14 @@ async def _repository(
     if matrix is not None:
         summary["compatibility"] = {"pair": matrix["pair"], **matrix["summary"]}
     model["source"]["commit"] = commit
-    listing = await _introspect(sessions, workspace, gates, org, run_id, project_id, commit, model)
+    listing, shots = await _source_session(
+        sessions, store, workspace, gates, org, run_id, project_id, commit, model
+    )
     summary["introspection"] = introspection.summary(listing)
+    summary["screenshots"] = {
+        "status": shots["status"],
+        "taken": sum(1 for s in shots.get("pages") or [] if s.get("artifact_id")),
+    }
     body = json.dumps(
         {
             "detected": detected,
@@ -212,6 +218,7 @@ async def _repository(
             "instruction_files": instructions,
             "compatibility": matrix,
             "introspection": listing,
+            "screenshots": shots,
             "app_model": model,
         },
         separators=(",", ":"),
@@ -220,8 +227,23 @@ async def _repository(
     return {"status": "completed", "artifact_id": str(artifact_id), **summary}
 
 
-async def _introspect(
+def screen_pages(model: dict[str, Any]) -> list[dict[str, str]]:
+    """The source's pages a browser can open as they are: every screen whose endpoint is a GET
+    without path parameters (a page that shows one record needs data, which an empty database
+    does not have)."""
+    endpoints = {e["id"]: e for e in model.get("endpoints") or []}
+    pages: list[dict[str, str]] = []
+    for screen in model.get("screens") or []:
+        endpoint = endpoints.get(screen["endpoint_id"]) or {}
+        path = str(endpoint.get("path") or "")
+        if str(endpoint.get("method")) == "GET" and path.startswith("/") and "{" not in path:
+            pages.append({"key": screen["id"], "path": path})
+    return pages[:30]
+
+
+async def _source_session(
     sessions: async_sessionmaker[AsyncSession],
+    store: ObjectStore,
     workspace: WorkspaceService,
     gates: GateRunner | None,
     org: UUID,
@@ -229,11 +251,19 @@ async def _introspect(
     project_id: UUID,
     commit: str,
     model: dict[str, Any],
-) -> dict[str, Any]:
-    """The framework's route listing of the source at ``commit``, checked against ``model``
-    (15 §5.2), or why it was not checked. Never fails the analysis."""
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The source at ``commit`` run once in its sandbox: its framework's route listing checked
+    against ``model`` (15 §5.2), and screenshots of its pages (P6 UI slice 2), each stored as a
+    ``screenshot`` artifact. Either part says why it did not happen; neither fails the analysis."""
+    pages = screen_pages(model)
+
+    def none(reason: str) -> tuple[dict[str, Any], dict[str, Any]]:
+        shots = {"status": "not_taken", "reason": "the source has no page to open" if not pages
+                 else reason}  # fmt: skip
+        return introspection.not_checked(reason), shots
+
     if gates is None:
-        return introspection.not_checked("this worker has no gate runner")
+        return none("this worker has no gate runner")
     async with sessions() as session, tenant_transaction(session, user_id=None, org_id=org):
         run_no = await session.scalar(
             text("SELECT run_no FROM execution_runs WHERE id = :r"), {"r": run_id}
@@ -242,22 +272,51 @@ async def _introspect(
         tree = await workspace.checkout_source(org, project_id, commit, int(run_no or 0))
     except WorkspaceError as exc:
         log.warning("analysis.source_checkout_failed", run_id=str(run_id), error=str(exc))
-        return introspection.not_checked("the source could not be checked out")
+        return none("the source could not be checked out")
     try:
         ran = await gates.run_source(
             organization_id=org, project_id=project_id, run_id=run_id, workdir=tree,
-            introspect=True,
+            introspect=True, pages=pages or None,
         )  # fmt: skip
     except Exception as exc:  # the static analysis stands on its own
-        log.warning("analysis.introspection_failed", run_id=str(run_id), error=repr(exc)[:300])
-        return introspection.not_checked("the route listing failed unexpectedly")
+        log.warning("analysis.source_session_failed", run_id=str(run_id), error=repr(exc)[:300])
+        return none("running the source failed unexpectedly")
     finally:
         await workspace.remove_worktree(org, project_id, tree)
-    if ran.routes is None:
-        return introspection.not_checked(ran.routes_reason or "the routes were not listed")
-    return introspection.coverage(
-        model, introspection.laravel_routes(ran.routes), ran.tool or "route listing"
+    listing = (
+        introspection.coverage(
+            model, introspection.laravel_routes(ran.routes), ran.tool or "route listing"
+        )
+        if ran.routes is not None
+        else introspection.not_checked(ran.routes_reason or "the routes were not listed")
     )
+    if not pages:
+        return listing, {"status": "not_taken", "reason": "the source has no page to open"}
+    if ran.shots is None:
+        return listing, {"status": "not_taken", "reason": ran.shots_reason or "not taken"}
+    stored: list[dict[str, Any]] = []
+    for shot in ran.shots:
+        entry = {k: shot.get(k) for k in ("key", "path", "status", "title", "error",
+                                          "console_errors")}  # fmt: skip
+        if shot.get("png"):
+            meta = {"screen_id": shot.get("key"), "path": shot.get("path"),
+                    "status": shot.get("status")}  # fmt: skip
+            entry["artifact_id"] = str(
+                await store_report(
+                    sessions,
+                    store,
+                    org,
+                    project_id,
+                    run_id,
+                    shot["png"],
+                    meta,
+                    kind="screenshot",
+                    name=f"{shot.get('key')}.png",
+                    media_type="image/png",
+                )
+            )
+        stored.append(entry)
+    return listing, {"status": "taken", "pages": stored}
 
 
 async def store_report(
@@ -266,7 +325,7 @@ async def store_report(
     org: UUID,
     project_id: UUID,
     run_id: UUID,
-    body: str,
+    body: str | bytes,
     summary: dict[str, Any],
     *,
     kind: str = "source_analysis",
@@ -274,12 +333,14 @@ async def store_report(
     media_type: str = "application/json",
 ) -> UUID:
     """A run's report (by default its ``source_analysis``): inline up to :data:`INLINE_MAX`
-    characters, else in the object store; ``summary`` is its metadata. Used by the analyze run
-    and the migrate run (which also stores its ``golden_cases``)."""
-    data = body.encode("utf-8")
+    characters, else in the object store; ``summary`` is its metadata. Bytes (a screenshot) always
+    go to the object store. Used by the analyze run and the migrate run (which also stores its
+    ``golden_cases``)."""
+    binary = isinstance(body, bytes)
+    data = body if isinstance(body, bytes) else body.encode("utf-8")
     artifact_id = uuid7()
     object_key = None
-    if len(body) > INLINE_MAX:
+    if binary or len(body) > INLINE_MAX:
         suffix = Path(name).suffix or ".json"
         object_key = project_key(org, project_id, "analysis", f"{artifact_id}{suffix}")
         with tempfile.TemporaryDirectory(prefix="aifp-analysis-out-") as tmp:
@@ -302,7 +363,7 @@ async def store_report(
                 "kind": kind,
                 "name": name,
                 "media": media_type,
-                "inline": None if object_key else body,
+                "inline": None if object_key or binary else body,
                 "key": object_key,
                 "size": len(data),
                 "sha": hashlib.sha256(data).digest(),

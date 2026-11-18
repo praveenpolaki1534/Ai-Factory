@@ -374,6 +374,33 @@ class RunnerSandbox:
         )
         return str(answer["url"])
 
+    async def browse(
+        self,
+        workdir: Path,
+        image: str | None,
+        *,
+        port: int,
+        pages: list[dict[str, str]],
+        out_dir: str,
+        timeout_s: int = 180,
+    ) -> dict[str, Any] | None:
+        # The companion joins the sandbox whose service it photographs: the one of ``image``.
+        body = {
+            "browse_id": str(uuid7()),
+            "port": port,
+            "pages": pages,
+            "out_dir": out_dir,
+            "timeout_s": timeout_s,
+        }
+        _, answer = await self._in_sandbox(
+            workdir,
+            image,
+            lambda sid: self._call(
+                "POST", f"/v1/sandboxes/{sid}/browse", body, wait_s=timeout_s + 30
+            ),
+        )
+        return answer
+
     async def release(self, workdir: Path) -> None:
         async with self._lock:
             mine = [key for key in self._sandboxes if key[0] == workdir]

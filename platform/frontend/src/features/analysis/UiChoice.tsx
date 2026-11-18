@@ -6,6 +6,8 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/field";
 import {
   type AppModel,
+  screenshotUrl,
+  type SourceScreenshots,
   type UiChoice,
   type UiLayout,
   useUiLayouts,
@@ -207,10 +209,22 @@ function Option({
   );
 }
 
-/** The source's pages as they are: what "keep the same UI" rebuilds. */
-function SamePreview({ model }: { model: AppModel }) {
+/** The source's pages as they are: what "keep the same UI" rebuilds, with the screenshot the
+ * analysis took of each page it could open. */
+function SamePreview({
+  model,
+  shots,
+  projectId,
+}: {
+  model: AppModel;
+  shots: SourceScreenshots | undefined;
+  projectId: string;
+}) {
   const screens = model.screens ?? [];
   const navigation = (model.layouts ?? []).flatMap((l) => l.navigation.map((n) => n.label));
+  const pictures = new Map(
+    (shots?.pages ?? []).flatMap((p) => (p.artifact_id ? [[p.key, p.artifact_id] as const] : [])),
+  );
   if (screens.length === 0) {
     return (
       <p className="flex h-40 items-center rounded-md border border-dashed border-border p-3 text-xs text-muted-foreground">
@@ -220,23 +234,37 @@ function SamePreview({ model }: { model: AppModel }) {
     );
   }
   return (
-    <div className="h-40 space-y-1.5 overflow-y-auto rounded-md border border-border p-2 text-xs">
+    <div className="max-h-96 space-y-1.5 overflow-y-auto rounded-md border border-border p-2 text-xs">
       {navigation.length > 0 ? (
         <p className="text-muted-foreground">Navigation: {navigation.join(" · ")}</p>
       ) : null}
-      <ul className="space-y-1">
-        {screens.map((s) => (
-          <li key={s.id}>
-            <span className="font-semibold">{s.name}</span>{" "}
-            <span className="font-mono text-[10px] text-muted-foreground">{s.template}</span>
-            {s.fields.length > 0 ? (
-              <span className="block text-muted-foreground">
-                {s.fields.map((f) => f.label ?? f.name).join(", ")}
-              </span>
-            ) : null}
-          </li>
-        ))}
+      <ul className="space-y-2">
+        {screens.map((s) => {
+          const picture = pictures.get(s.id);
+          return (
+            <li key={s.id} className="space-y-1">
+              <span className="font-semibold">{s.name}</span>{" "}
+              <span className="font-mono text-[10px] text-muted-foreground">{s.template}</span>
+              {s.fields.length > 0 ? (
+                <span className="block text-muted-foreground">
+                  {s.fields.map((f) => f.label ?? f.name).join(", ")}
+                </span>
+              ) : null}
+              {picture ? (
+                <img
+                  src={screenshotUrl(projectId, picture)}
+                  alt={`The ${s.name} page as the source shows it`}
+                  loading="lazy"
+                  className="w-full rounded border border-border"
+                />
+              ) : null}
+            </li>
+          );
+        })}
       </ul>
+      {shots?.status === "not_taken" && shots.reason ? (
+        <p className="text-muted-foreground">No screenshots: {shots.reason}.</p>
+      ) : null}
     </div>
   );
 }
@@ -245,12 +273,16 @@ function SamePreview({ model }: { model: AppModel }) {
  * migrated UI stays as it is or is redesigned in one of the layouts. */
 export function UiChoicePanel({
   model,
+  shots,
+  projectId,
   pending,
   error,
   onStart,
   onCancel,
 }: {
   model: AppModel;
+  shots: SourceScreenshots | undefined;
+  projectId: string;
   pending: boolean;
   error: unknown;
   onStart: (choice: UiChoice) => void;
@@ -281,7 +313,7 @@ export function UiChoicePanel({
           title="Keep the same UI"
           summary="Rebuild each page as the source shows it: the same navigation, structure, field order, labels and actions, in React."
         >
-          <SamePreview model={model} />
+          <SamePreview model={model} shots={shots} projectId={projectId} />
         </Option>
         <div>
           <h3 className="mb-2 flex items-center gap-2 text-sm font-semibold">

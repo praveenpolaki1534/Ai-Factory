@@ -3,12 +3,15 @@ modern layout (15 §4 ``preservation``; P6 UI slice 1)."""
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from aifp.agents.analysis import screen_pages
 from aifp.analysis import laravel, views
+from aifp.gates.runner import _read_shots
 from aifp.migration import compat, plan, ui
 
 FIXTURE = Path(__file__).resolve().parents[3] / "fixtures" / "laravel-mini"
@@ -115,3 +118,38 @@ def test_a_modern_layout_redesigns_the_shell_and_every_screen(model: dict[str, A
         "keep their fields and actions: Log in (source/resources/views/auth/login.blade.php)."
         in tasks["screens-auth"]["spec"]
     )
+
+
+def test_the_pages_a_browser_can_open_as_they_are(model: dict[str, Any]) -> None:
+    """P6 UI slice 2: the screens whose endpoint is a GET without path parameters."""
+    assert screen_pages(model) == [{"key": "UI-auth-login", "path": "/login"}]
+    with_record = {
+        "endpoints": [{"id": "EP-show", "method": "GET", "path": "/posts/{post}"}],
+        "screens": [{"id": "UI-posts-show", "endpoint_id": "EP-show"}],
+    }
+    assert screen_pages(with_record) == []  # it shows one record, which an empty database lacks
+
+
+def test_only_the_browsers_own_pictures_are_read_back(tmp_path: Path) -> None:
+    png = bytes([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) + b"data"
+    (tmp_path / "0000.png").write_bytes(png)
+    (tmp_path / "0001.png").write_bytes(b"<html>not a picture</html>")
+    (tmp_path / "secret.txt").write_text("x", encoding="utf-8")
+    (tmp_path / "results.json").write_text(
+        json.dumps([
+            {"key": "UI-a", "path": "/a", "status": 200, "title": "A", "file": "0000.png",
+             "console_errors": ["boom"]},
+            {"key": "UI-b", "path": "/b", "status": 200, "title": "B", "file": "0001.png"},
+            {"key": "UI-c", "path": "/c", "file": "../secret.txt", "error": "x"},
+            "junk",
+        ]),
+        encoding="utf-8",
+    )  # fmt: skip
+    shots = _read_shots(tmp_path)
+    assert shots is not None
+    assert [(s["key"], s["png"] is not None) for s in shots] == [
+        ("UI-a", True), ("UI-b", False), ("UI-c", False),
+    ]  # fmt: skip
+    assert shots[0]["png"] == png
+    assert shots[0]["console_errors"] == ["boom"]
+    assert _read_shots(tmp_path / "missing") is None

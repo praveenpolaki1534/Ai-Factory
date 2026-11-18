@@ -62,12 +62,17 @@ class FakeEngine:
         self.labels: dict[str, dict[str, str]] = {}
         self.net_ops: list[tuple[str, str]] = []
         self.removed_networks: list[str] = []
+        self.once: list[tuple[list[str], float]] = []
 
     async def run(self, args: list[str]) -> None:
         name = args[args.index("--name") + 1]
         if name in self.created:
             raise EngineError("docker run failed", "name in use")
         self.created[name] = args
+
+    async def run_once(self, args: list[str], timeout_s: float) -> Completed:
+        self.once.append((args, timeout_s))
+        return Completed(0, b"done" + bytes([10]), b"", 5, 0, False)
 
     async def remove(self, name: str) -> None:
         self.created.pop(name, None)
@@ -684,3 +689,58 @@ def test_a_service_takes_its_example_settings_but_not_runtime_keys() -> None:
     assert dropped == [
         "DATABASE_URL", "HTTPS_PROXY", "LD_PRELOAD", "NODE_OPTIONS", "PATH", "bad key"
     ]  # fmt: skip
+
+
+async def test_a_browser_companion_shares_only_the_sandboxs_network() -> None:
+    """P6 UI slice 2: screenshots of a sandbox's own service by a one-off companion in the
+    sandbox's network namespace (it reaches 127.0.0.1 there and nothing more), hardened like the
+    sandbox, with the runner's own script; the worker names only the port, pages and folder."""
+    engine = FakeEngine()
+    client = Runner(engine)
+    created = spec(image="php83")
+    sandbox_id = created["sandbox_id"]
+    assert (await client.call("POST", "/v1/sandboxes", created)).status_code == 201
+    browse_id = str(uuid4())
+    body = {
+        "browse_id": browse_id,
+        "port": 8123,
+        "pages": [{"key": "UI-auth-login", "path": "/login"}],
+        "out_dir": ".aifp-shots-1",
+        "timeout_s": 120,
+    }
+    answer = await client.call("POST", f"/v1/sandboxes/{sandbox_id}/browse", body)
+    assert answer.status_code == 200, answer.text
+    assert answer.json() == {
+        "browse_id": browse_id, "exit_code": 0, "timed_out": False, "output_tail": "done" + chr(10),
+    }  # fmt: skip
+    [(args, timeout_s)] = engine.once
+    assert timeout_s == 120
+    assert args[:4] == ["run", "--rm", "--name", f"aifp-browse-{browse_id}"]
+    assert args[args.index("--network") + 1] == f"container:aifp-sbx-{sandbox_id}"
+    for flag in ("--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges:true"):
+        assert flag in args
+    assert args[args.index("--user") + 1] == "10001:10001"
+    # The reaper leaves it alone until its time is up (it removes unknown expired containers).
+    expires = int(next(a for a in args if a.startswith("aifp.expires_at=")).split("=", 1)[1])
+    assert time.time() + 120 < expires <= time.time() + 120 + 61
+    sandbox_mount = engine.created[f"aifp-sbx-{sandbox_id}"]
+    mount = args[args.index("--mount") + 1]
+    assert mount == sandbox_mount[sandbox_mount.index("--mount") + 1]  # the same workspace
+    image = args.index("aifp/sbx-playwright:latest")
+    assert args[image + 1 : image + 3] == ["python3", "-c"]
+    assert "sync_playwright" in args[image + 3]  # the runner's script, not the worker's
+    assert args[image + 4 :] == [
+        "8123", ".aifp-shots-1", '[{"key":"UI-auth-login","path":"/login"}]',
+    ]  # fmt: skip
+    # Only paths, a known port range, a workspace folder and at most 30 pages.
+    base = f"/v1/sandboxes/{sandbox_id}/browse"
+    for bad in (
+        {**body, "out_dir": "../../etc"},
+        {**body, "pages": [{"key": "x", "path": "javascript:alert(1)"}]},
+        {**body, "pages": [{"key": "x", "path": "/a b"}]},
+        {**body, "pages": [{"key": "x", "path": "/"}] * 31},
+        {**body, "port": 22},
+    ):
+        assert (await client.call("POST", base, bad)).status_code == 422, bad
+    missing = await client.call("POST", f"/v1/sandboxes/{uuid4()}/browse", body)
+    assert missing.status_code == 404

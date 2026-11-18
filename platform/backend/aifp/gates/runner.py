@@ -166,6 +166,10 @@ class SourceRun:
     routes: str | None = None
     routes_reason: str | None = None
     tool: str | None = None
+    # Screenshots of the source's pages (P6 UI slice 2): ``{key, path, status, title,
+    # console_errors, png, error}`` per page, ``png`` the picture's bytes; or why none were taken.
+    shots: list[dict[str, Any]] | None = None
+    shots_reason: str | None = None
 
 
 @dataclass
@@ -466,6 +470,34 @@ def _why(what: str, outcome: GateOutcome) -> str:
     """Why a recording step stopped, with the step's first blocker or reason."""
     detail = outcome.blockers[0].get("summary") if outcome.blockers else outcome.reason
     return f"{what}: {detail}"[:300] if detail else what
+
+
+MAX_SHOT_BYTES = 4 * 1024 * 1024
+SHOT_NAME = re.compile(r"[0-9]{4}[.]png")
+PNG_SIGNATURE = bytes([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+
+
+def _read_shots(folder: Path) -> list[dict[str, Any]] | None:
+    """The browser's ``results.json`` with each picture's bytes (``png``); None without it."""
+    try:
+        results = json.loads((folder / "results.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(results, list):
+        return None
+    out: list[dict[str, Any]] = []
+    for entry in results[:30]:
+        if not isinstance(entry, dict):
+            continue
+        shot = {k: entry.get(k) for k in ("key", "path", "status", "title", "error")}
+        shot["console_errors"] = [str(e)[:300] for e in entry.get("console_errors") or []][:20]
+        name = str(entry.get("file") or "")
+        picture = folder / name
+        data = picture.read_bytes() if SHOT_NAME.fullmatch(name) and picture.is_file() else b""
+        ok = data.startswith(PNG_SIGNATURE) and len(data) <= MAX_SHOT_BYTES
+        shot["png"] = data if ok else None
+        out.append(shot)
+    return out
 
 
 def _write_requests(folder: Path, cases: list[dict[str, Any]], base: str, relative: str) -> None:
@@ -1293,6 +1325,7 @@ class GateRunner:
         workdir: Path,
         cases: list[dict[str, Any]] | None = None,
         introspect: bool = False,
+        pages: list[dict[str, str]] | None = None,
     ) -> SourceRun:
         """The source application in ``workdir``, installed in its own sandbox image once:
 
@@ -1300,7 +1333,9 @@ class GateRunner:
           adapter can list them (:mod:`aifp.analysis.introspection`);
         - with ``cases``, what it answers to the golden cases' requests (15 §5.8,
           :mod:`aifp.migration.recording`): built and started as a deployment runs it, on a
-          freshly migrated empty database.
+          freshly migrated empty database;
+        - with ``pages`` (``{key, path}``), screenshots of them in that same session, by the
+          runner's browser companion (P6 UI slice 2).
 
         Nothing it does is a gate result: the recording's commands are the ``equivalence``
         gate's evidence, the listing's the orchestrator's. Each part says why it did not happen."""
@@ -1312,6 +1347,8 @@ class GateRunner:
                 result.reason = result.reason or reason
             if introspect and result.routes is None:
                 result.routes_reason = result.routes_reason or reason
+            if pages and result.shots is None:
+                result.shots_reason = result.shots_reason or reason
             return result
 
         if cases is not None and not wanted:
@@ -1324,7 +1361,7 @@ class GateRunner:
             return stop("no sandbox backend is configured")
         if adapter is None:
             return stop("no adapter runs the source application")
-        if not wanted and (not introspect or lister is None):
+        if not wanted and not pages and (not introspect or lister is None):
             return stop("nothing to do")
         install = adapter.install_cmd(workdir)
         if install is not None and not self.sandboxes.client.egress:
@@ -1349,7 +1386,7 @@ class GateRunner:
             if introspect and lister is not None:
                 result.routes, result.routes_reason = await self._list_routes(ref, adapter, lister)
                 result.tool = str(getattr(adapter, "introspection_tool", "") or "") or None
-            if not wanted:
+            if not wanted and not pages:
                 return result
             build = adapter.build_cmd()
             if build is not None:
@@ -1359,7 +1396,10 @@ class GateRunner:
             env, _, failed = await self._migrated(ref, adapter, scope, gate)
             if failed is not None:
                 return stop(_why("the migrations failed", failed))
-            result.answers, result.reason = await self._record(ref, adapter, env, wanted, scope)
+            served = await self._serve(ref, adapter, env, wanted, pages or [], scope)
+            result.answers, served_reason, result.shots, result.shots_reason = served
+            if cases is not None and result.answers is None:
+                result.reason = result.reason or served_reason
             return result
         except SandboxUnavailableError as exc:
             return stop(f"the sandbox was unavailable: {exc}")
@@ -1392,14 +1432,19 @@ class GateRunner:
             return None, f"the route listing failed: {tail or result.status}"
         return text_, None
 
-    async def _record(
+    async def _serve(
         self,
         ref: SandboxRef,
         adapter: TechnologyAdapter,
         env: dict[str, str],
         cases: list[dict[str, Any]],
+        pages: list[dict[str, str]],
         scope: str,
-    ) -> tuple[dict[str, dict[str, Any]] | None, str | None]:
+    ) -> tuple[
+        dict[str, dict[str, Any]] | None, str | None, list[dict[str, Any]] | None, str | None
+    ]:
+        """The source started once: the golden cases' answers recorded and the pages
+        photographed, each with why it did not happen."""
         assert self.sandboxes is not None
         gate = "equivalence"
         port = _free_port()
@@ -1420,15 +1465,22 @@ class GateRunner:
         )
         started = time.perf_counter()
         folder = f".aifp-rec-{uuid7().hex}"
+        shots_folder = f".aifp-shots-{uuid7().hex}"
         answers: dict[str, dict[str, Any]] | None = None
         reason: str | None = None
+        shots: list[dict[str, Any]] | None = None
+        shots_reason: str | None = None
         try:
             status_code, last_error = await self._healthy(handle, adapter)
             if status_code != 200:
-                reason = "the source did not start: " + (
+                reason = shots_reason = "the source did not start: " + (
                     last_error or f"{adapter.health_path} answered {status_code}"
                 )
-            else:
+            if status_code == 200 and pages:
+                shots, shots_reason = await self._screenshots(
+                    ref, adapter, port, pages, shots_folder
+                )
+            if status_code == 200 and cases:
                 await asyncio.to_thread(_write_requests, ref.workdir / folder, cases, base, folder)
                 _, result = await self.sandboxes.exec(
                     ref,
@@ -1448,6 +1500,7 @@ class GateRunner:
         finally:
             output = await client.stop_service(handle)
             await asyncio.to_thread(shutil.rmtree, ref.workdir / folder, True)
+            await asyncio.to_thread(shutil.rmtree, ref.workdir / shots_folder, True)
             await self._drop_sqlite(ref, env)
             await self.sandboxes.record_end(
                 ref,
@@ -1457,7 +1510,35 @@ class GateRunner:
                     duration_ms=round((time.perf_counter() - started) * 1000),
                 ),
             )  # fmt: skip
-        return answers, reason
+        return answers, reason, shots, shots_reason
+
+    async def _screenshots(
+        self,
+        ref: SandboxRef,
+        adapter: TechnologyAdapter,
+        port: int,
+        pages: list[dict[str, str]],
+        folder: str,
+    ) -> tuple[list[dict[str, Any]] | None, str | None]:
+        """The pages photographed by the runner's browser companion, with the pictures read
+        back from the workspace (the caller removes the folder)."""
+        assert self.sandboxes is not None
+        target = ref.workdir / folder
+        await asyncio.to_thread(target.mkdir, 0o777, True)
+        # The companion writes as the sandbox's user, not the worker's; mkdir's mode is masked.
+        await asyncio.to_thread(target.chmod, 0o777)
+        answer = await self.sandboxes.client.browse(
+            ref.workdir, adapter.image, port=port, pages=pages, out_dir=folder
+        )
+        if answer is None:
+            return None, "screenshots need the sandbox-runner's browser image"
+        if answer.get("timed_out"):
+            return None, "the screenshots took too long"
+        results = await asyncio.to_thread(_read_shots, ref.workdir / folder)
+        if results is None:
+            tail = str(answer.get("output_tail") or "").strip()[-300:]
+            return None, f"the browser did not finish: {tail or answer.get('exit_code')}"
+        return results, None
 
     async def _record_equivalence(
         self, organization_id: UUID, run_id: UUID, outcome: GateOutcome
@@ -1796,14 +1877,18 @@ class GateRunner:
         stack's dependency audit where the sandbox can reach the advisory database."""
         files = await asyncio.to_thread(_tracked_files, workdir)
         outcome = GateOutcome("security", "pass", blockers=security.scan_files(files))
+        code_blockers, code_warnings = security.scan_code(files)
         outcome.metrics = {
             "files_scanned": len(files),
             "secret_findings": len(outcome.blockers),
+            "code_findings": len(code_blockers),
+            "code_warnings": code_warnings[:20],
             "audits": [],
         }
+        outcome.blockers += code_blockers
         stacks = [Stack(adapter)] if adapter is not None else []
         stacks += [front] if front is not None else []
-        warnings: list[dict[str, Any]] = []
+        warnings: list[dict[str, Any]] = [*code_warnings]
         skipped: list[str] = []
         for stack in stacks:
             planned = stack.adapter.audit_cmd(stack.path(workdir))

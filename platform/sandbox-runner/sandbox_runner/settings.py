@@ -26,6 +26,8 @@ DEFAULT_IMAGES = {
     "node22": "aifp/sbx-node22:latest",
     "php83": "aifp/sbx-php83:latest",  # Laravel (10 E7.8)
     "dotnet8": "aifp/sbx-dotnet8:latest",  # ASP.NET Core (10 E7.8)
+    # Screenshots of a sandbox's pages, in a companion that shares its network (P6 UI slice 2).
+    "playwright": "aifp/sbx-playwright:latest",
 }
 DEFAULT_ENV_KEYS = (
     # ASP.NET Core's environment (its connection strings pass by prefix, see filter_env).
@@ -89,6 +91,8 @@ class Settings(BaseSettings):
         default_factory=lambda: {"postgres": "postgres:16-alpine"}
     )
     database_memory_mb: int = 512
+    # A browser companion taking screenshots of a sandbox's service (P6 UI slice 2).
+    browse_memory_mb: int = 1024
     database_cpus: float = 0.5
     database_ready_s: int = 60
     docker_bin: str = "docker"

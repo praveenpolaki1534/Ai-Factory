@@ -28,7 +28,7 @@ import pytest
 from aifp.agents.runtime import Outcome
 from aifp.analysis import aspnet, introspection
 from aifp.analysis.laravel import extract as laravel_extract
-from aifp.gates.runner import GateRunner
+from aifp.gates.runner import GateRunner, SourceRun
 from aifp.migration import golden, recording
 from aifp.sandbox.runner import RunnerSandbox
 from aifp.sandbox.service import SandboxService
@@ -658,6 +658,7 @@ async def test_a_laravel_application_runs_its_baseline_in_the_php_image(
 
 
 DOTNET_IMAGE = "aifp/sbx-dotnet8:latest"
+PLAYWRIGHT_IMAGE = "aifp/sbx-playwright:latest"
 DOTNET = Path(__file__).resolve().parents[3] / "fixtures" / "dotnet-mini"
 
 
@@ -757,9 +758,11 @@ async def _record(
     fixture: Path,
     name: str,
     model: dict[str, Any],
-) -> tuple[list[dict[str, Any]], dict[str, Any], Path, dict[str, Any]]:
-    """The fixture's static golden cases recorded on the fixture running in its own image, and
-    its framework's route listing checked against the AppModel (15 §5.2)."""
+    pages: list[dict[str, str]] | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any], Path, dict[str, Any], SourceRun]:
+    """The fixture's static golden cases recorded on the fixture running in its own image, its
+    framework's route listing checked against the AppModel (15 §5.2), and with ``pages`` their
+    screenshots (P6 UI slice 2)."""
     w = world
     root = w.executor.workspace.root
     project = root / str(w.org) / str(w.project) / name
@@ -771,7 +774,7 @@ async def _record(
     try:
         ran = await gates.run_source(
             organization_id=w.org, project_id=w.project, run_id=w.run_id, workdir=project,
-            cases=cases, introspect=True,
+            cases=cases, introspect=True, pages=pages,
         )  # fmt: skip
     finally:
         await client.aclose()
@@ -783,7 +786,7 @@ async def _record(
         if ran.routes is not None
         else introspection.not_checked(ran.routes_reason or "")
     )
-    return merged, summary, project, listing
+    return merged, summary, project, listing, ran
 
 
 async def test_golden_cases_are_recorded_on_the_running_dotnet_source(
@@ -792,7 +795,7 @@ async def test_golden_cases_are_recorded_on_the_running_dotnet_source(
 ) -> None:
     """15 §5.8 on dotnet-mini: its static cases sent to the application started in production in
     the dotnet8 image on a migrated empty database; what it answers becomes the expectation."""
-    cases, summary, project, listing = await _record(
+    cases, summary, project, listing, _ = await _record(
         world, dotnet_runner, DOTNET, "dotnet-rec", aspnet.extract(DOTNET)
     )
     # No runtime route listing for ASP.NET Core yet (the Roslyn extractor, 15 §5.2).
@@ -818,11 +821,26 @@ async def test_golden_cases_are_recorded_on_the_running_laravel_source(
     laravel_runner: str,
 ) -> None:
     """15 §5.8 on laravel-mini, in the php83 image with its PostgreSQL sidecar: Laravel's own
-    401 and 404 bodies and its paginator, as the source answers them."""
+    401 and 404 bodies and its paginator, as the source answers them; and its login page
+    photographed in the same session (P6 UI slice 2)."""
+    inspect = [shutil.which("docker") or "docker", "image", "inspect", PLAYWRIGHT_IMAGE]
+    if subprocess.run(inspect, capture_output=True).returncode:  # noqa: ASYNC221
+        pytest.skip(f"needs the {PLAYWRIGHT_IMAGE} image")
     model = laravel_extract(LARAVEL)
-    cases, summary, project, listing = await _record(
-        world, laravel_runner, LARAVEL, "laravel-rec", model
-    )
+    cases, summary, project, listing, ran = await _record(
+        world, laravel_runner, LARAVEL, "laravel-rec", model,
+        pages=[{"key": "UI-auth-login", "path": "/login"}],
+    )  # fmt: skip
+    # P6 UI slice 2: the login page as the running source shows it, taken by the runner's
+    # browser companion in the source's network namespace, in the same session.
+    assert ran.shots is not None, ran.shots_reason
+    [shot] = ran.shots
+    assert (shot["key"], shot["status"], shot["title"], shot["error"]) == (
+        "UI-auth-login", 200, "Log in", None,
+    )  # fmt: skip
+    assert shot["png"] is not None
+    assert shot["png"].startswith(bytes([0x89, 0x50, 0x4E, 0x47]))
+    assert shot["console_errors"] == []
     # P5 exit criterion 2: the API inventory matches `php artisan route:list` 100%.
     assert (listing["status"], listing["tool"]) == ("checked", "artisan route:list")
     assert (listing["routes"], listing["covered"], listing["complete"]) == (9, 9, True)

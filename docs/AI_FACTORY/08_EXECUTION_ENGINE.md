@@ -785,6 +785,8 @@ Kinds and default lifetimes: `task` (lives for the attempt; destroyed after merg
 | `aifp/svc-postgres16`, `aifp/svc-mysql8`, `aifp/svc-redis7` | Service sidecars | DB services in the sandbox network |
 | `aifp/sbx-playwright` | Playwright + Chromium | `browser.check`, `e2e_tests`, runtime console checks |
 
+Implementation notes (P6 UI slice 2): `aifp/sbx-playwright` is Microsoft's Playwright Python image (`v1.49.1-noble`) with the matching Python package, as uid 10001 on a read-only root. Its first use is screenshots of an imported application's pages: `POST /v1/sandboxes/{id}/browse` runs it once as a companion container in the sandbox's own network namespace (`--network container:<sandbox>`), so it reaches the sandbox's service on `127.0.0.1` and nothing the sandbox could not, with the sandbox's workspace mount, no capabilities, 1 GiB, one CPU, and `--rm`. The script is the runner's (`spec.BROWSE_SCRIPT`): the worker names only the port, up to 30 pages (`{key, path}`, a path pattern) and a workspace folder; each page is opened in a 1280x800 viewport, captured whole once the network is idle, with its status, title and console errors in `results.json`. `GateRunner.run_source(pages=…)` takes them while the source runs for the golden-case recording, in the same session. `browser.check` and `e2e_tests` are not built on it yet.
+
 All images run as a non-root user (`aif`, uid 10001), are pinned by digest in `platform/sandbox-images/lock.json`, and are rebuilt weekly and vulnerability-scanned (12/09). **Container image builds of generated projects** (validating the DevOps agent's Dockerfile) run as a platform job in a dedicated rootless BuildKit sandbox [P9]. Agents never get a Docker socket.
 
 ## C5. Composition and networking

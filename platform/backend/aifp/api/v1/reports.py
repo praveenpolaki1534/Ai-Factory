@@ -3,6 +3,8 @@
 - ``GET /projects/{project_id}/reports`` (``project:view``): the project's report artifacts,
   newest first; ``?type=`` narrows to one type. Report types are the ``task_artifacts`` types
   listed in 05 §4.4; the ``migration_reports`` half of 13 §2.24 arrives with P6.
+- ``GET /projects/{project_id}/screenshots/{screenshot_id}``: a screenshot the source analysis
+  took of a page of the imported application (P6 UI slice 2), as ``image/png``.
 - ``GET /projects/{project_id}/reports/{report_id}``: one report with its content. JSON reports
   come back parsed in ``content``, anything else as text. The id is the artifact's id with the
   ``ta_`` prefix of 13 §2.24.
@@ -18,7 +20,7 @@ from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Query, Request, Response
 from pydantic import BaseModel
 from sqlalchemy import text
 
@@ -155,3 +157,44 @@ async def get_report(
         except ValueError:
             content = body
     return ReportDetailOut(**_out(row).model_dump(), content=content)
+
+
+MAX_SCREENSHOT_BYTES = 4 * 1024 * 1024
+
+
+@router.get(
+    "/projects/{project_id}/screenshots/{screenshot_id}",
+    response_class=Response,
+    responses={200: {"content": {"image/png": {}}}},
+)
+async def get_screenshot(
+    project_id: UUID, screenshot_id: str, request: Request, db: DbDep, principal: PrincipalDep
+) -> Response:
+    """A screenshot of a page of the imported application (P6 UI slice 2), as the source
+    analysis took it: the PNG itself (``ta_`` id from the report's ``screenshots``)."""
+    try:
+        artifact_id = UUID(screenshot_id.removeprefix(PREFIX))
+    except ValueError:
+        raise not_found() from None
+    async with tenant_transaction(db, user_id=principal.user_id):
+        access = await load_access(db, user_id=principal.user_id, project_id=project_id)
+        require(access, ProjectPermission.VIEW)
+        row = (
+            await db.execute(
+                text(
+                    "SELECT object_key, size_bytes FROM task_artifacts WHERE id = :id "
+                    "AND project_id = :p AND type = 'screenshot' AND media_type = 'image/png'"
+                ),
+                {"id": artifact_id, "p": project_id},
+            )
+        ).one_or_none()
+    if row is None or row.object_key is None or row.size_bytes > MAX_SCREENSHOT_BYTES:
+        raise not_found()
+    store: ObjectStore = request.app.state.object_store
+    data = await store.read_head(row.object_key, MAX_SCREENSHOT_BYTES)
+    # A stored screenshot never changes; it is the tenant's, so it is cached privately only.
+    return Response(
+        content=data,
+        media_type="image/png",
+        headers={"Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"},
+    )

@@ -483,6 +483,7 @@ git -c protocol.allow=never -c protocol.https.allow=always \
 ### 7.9 Sandbox hardening (normative flags)
 
 **SC-28 Container specification [P3 runc; P7 runsc in staging/prod]**
+- Browser companion (P6 UI slice 2): a screenshot of a sandbox's own pages runs in a one-off `sbx-playwright` container that joins the sandbox's network namespace instead of any network of its own, so it can reach only what the sandbox can (its service on `127.0.0.1`, its internal network). It has the same hardening (uid 10001, read-only root, no capabilities, `no-new-privileges`, limits) and runs the runner's fixed script; Chromium's own sandbox is off (`--no-sandbox`), the container being the sandbox. The pictures come back through the workspace and are read by name and PNG signature only.
 
 `sandbox-runner` builds every container from this template. The equivalent `docker run` form is shown for clarity; the runner uses the Docker SDK with the same parameters.
 

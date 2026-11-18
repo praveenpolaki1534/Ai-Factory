@@ -10,6 +10,7 @@ settings' caps.
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import PurePosixPath
 from typing import Literal
@@ -357,3 +358,128 @@ def container_args(spec: CreateSandbox, settings: Settings, *, expires_at: int) 
         "infinity",
     ]
     return args
+
+
+class BrowsePage(_Model):
+    key: str = Field(min_length=1, max_length=80, pattern=r"^[A-Za-z0-9._:-]+$")
+    path: str = Field(max_length=300, pattern=r"^/[A-Za-z0-9._~/%?=&-]*$")
+
+
+class BrowseRequest(_Model):
+    """Screenshots of pages a sandbox's own service serves (P6 UI slice 2): a browser in a
+    companion container that shares the sandbox's network namespace, so it reaches the service on
+    ``127.0.0.1`` and nothing the sandbox could not reach. The script is the runner's; the worker
+    names only the port, the pages and where the pictures go in the workspace."""
+
+    browse_id: UUID
+    port: int = Field(ge=1024, le=65535)
+    pages: list[BrowsePage] = Field(min_length=1, max_length=30)
+    out_dir: str
+    timeout_s: int = Field(default=180, ge=10, le=600)
+
+    @field_validator("out_dir")
+    @classmethod
+    def _out_dir(cls, value: str) -> str:
+        return relative_path(value, allow_dot=False)
+
+
+# Run in the companion: python3 -c BROWSE_SCRIPT <port> <out_dir> <pages json>. Every page in a new
+# tab of one browser, a 1280x800 viewport, the whole page captured once the network is idle.
+BROWSE_SCRIPT = r"""
+import json, sys
+from playwright.sync_api import sync_playwright
+port, out, pages = int(sys.argv[1]), sys.argv[2], json.loads(sys.argv[3])
+base = "http://127.0.0.1:%d" % port
+results = []
+with sync_playwright() as p:
+    browser = p.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
+    context = browser.new_context(viewport={"width": 1280, "height": 800})
+    for n, spec in enumerate(pages):
+        page = context.new_page()
+        errors = []
+        def console(m, e=errors):
+            if m.type == "error":
+                e.append(m.text[:300])
+        page.on("console", console)
+        entry = {"key": spec["key"], "path": spec["path"]}
+        try:
+            response = page.goto(base + spec["path"], wait_until="networkidle", timeout=20000)
+            entry["status"] = response.status if response else None
+            entry["title"] = page.title()[:200]
+            name = "%04d.png" % n
+            page.screenshot(path=out + "/" + name, full_page=True)
+            entry["file"] = name
+        except Exception as exc:
+            entry["error"] = (type(exc).__name__ + ": " + str(exc))[:300]
+        entry["console_errors"] = errors[:20]
+        results.append(entry)
+        page.close()
+    browser.close()
+with open(out + "/results.json", "w", encoding="utf-8") as f:
+    json.dump(results, f)
+"""
+
+
+def browse_container(browse_id: UUID) -> str:
+    return f"aifp-browse-{browse_id}"
+
+
+def browse_args(
+    spec: CreateSandbox,
+    settings: Settings,
+    request: BrowseRequest,
+    sandbox: str,
+    *,
+    expires_at: int,
+) -> list[str]:
+    """``docker run`` arguments for a sandbox's browser companion: the sandbox's network namespace
+    and workspace mount, never root, no capabilities, a read-only root, removed when it ends."""
+    image = settings.sandbox_images.get("playwright")
+    if image is None:
+        raise ValueError("no playwright image is configured")
+    pages = json.dumps([p.model_dump() for p in request.pages], separators=(",", ":"))
+    return [
+        "run",
+        "--rm",
+        "--name",
+        browse_container(request.browse_id),
+        "--network",
+        f"container:{sandbox}",
+        "--user",
+        SANDBOX_USER,
+        "--read-only",
+        "--tmpfs",
+        "/tmp:rw,exec,nosuid,nodev,size=512m",  # noqa: S108 - the companion's own tmpfs
+        "--mount",
+        _mount(spec, settings),
+        "--env",
+        "HOME=/tmp/home",
+        "--workdir",
+        "/workspace",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges:true",
+        "--pids-limit=256",
+        f"--memory={settings.browse_memory_mb}m",
+        f"--memory-swap={settings.browse_memory_mb}m",
+        "--cpus=1",
+        "--shm-size=256m",
+        "--label",
+        f"aifp.org={spec.org_id}",
+        "--label",
+        f"aifp.project={spec.project_id}",
+        "--label",
+        f"aifp.sandbox={spec.sandbox_id}",
+        "--label",
+        "aifp.kind=browse",
+        # The reaper removes an unknown container once this has passed, and only then: without
+        # it the companion counted as expired and was killed in the middle of its pictures.
+        "--label",
+        f"aifp.expires_at={expires_at}",
+        image,
+        "python3",
+        "-c",
+        BROWSE_SCRIPT,
+        str(request.port),
+        request.out_dir,
+        pages,
+    ]

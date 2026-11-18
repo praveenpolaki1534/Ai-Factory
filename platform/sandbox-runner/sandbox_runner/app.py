@@ -11,6 +11,7 @@
 | ``POST /v1/sandboxes/{id}/exec`` | Start a command |
 | ``GET /v1/sandboxes/{id}/exec/{exec_id}?wait_s=`` | Status and output; waits up to ``wait_s`` |
 | ``POST /v1/sandboxes/{id}/exec/{exec_id}/kill`` | Kill the command's process group |
+| ``POST /v1/sandboxes/{id}/browse`` | Screenshots of its service, by a companion browser |
 | ``POST /v1/sandboxes/{id}/services`` | Start a long-running service |
 | ``GET /v1/sandboxes/{id}/services/{sid}`` | Status and log tail |
 | ``POST /v1/sandboxes/{id}/services/{sid}/probe`` | HTTP probe from inside the sandbox |
@@ -49,6 +50,7 @@ from sandbox_runner.manager import (
 from sandbox_runner.preview import PreviewRouteRequest, PreviewRoutes
 from sandbox_runner.settings import SandboxRuntime, Settings
 from sandbox_runner.spec import (
+    BrowseRequest,
     CreateSandbox,
     DatabaseRequest,
     ExecRequest,
@@ -265,6 +267,16 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
             "port": 5432,
             "name": name,
             "url": state.url(name),
+        }
+
+    @app.post("/v1/sandboxes/{sandbox_id}/browse")
+    async def browse(sandbox_id: UUID, body: BrowseRequest, _: Signed) -> dict[str, Any]:
+        done = await manager.browse(sandbox_id, body)
+        return {
+            "browse_id": str(body.browse_id),
+            "exit_code": done.exit_code,
+            "timed_out": done.exit_code is None,
+            "output_tail": (done.stdout + done.stderr).decode("utf-8", "replace")[-4000:],
         }
 
     @app.post("/v1/sandboxes/{sandbox_id}/services", status_code=201)

@@ -206,6 +206,25 @@ export interface RouteListing {
   static_only?: { endpoint_id: string; method: string; path: string }[];
 }
 
+/** The source's pages as a browser showed them, taken while the analysis ran it. */
+export interface SourceScreenshots {
+  status: "taken" | "not_taken";
+  reason?: string | null;
+  pages?: {
+    key: string;
+    path: string;
+    status: number | null;
+    title: string | null;
+    error: string | null;
+    artifact_id?: string;
+  }[];
+}
+
+/** Where a screenshot is served (the session cookie authorizes it). */
+export function screenshotUrl(projectId: string, artifactId: string): string {
+  return projectPath(projectId, `/screenshots/ta_${artifactId}`);
+}
+
 export interface SourceAnalysis {
   stack: string;
   commit: string;
@@ -215,6 +234,8 @@ export interface SourceAnalysis {
   compatibility?: Compatibility | null;
   /** Absent in analyses made before the runtime check existed. */
   introspection?: RouteListing;
+  /** Screenshots of the source's pages (P6 UI slice 2); absent in older analyses. */
+  screenshots?: SourceScreenshots;
   detected: { stack: string; language: string; version: string | null }[];
   app_model: AppModel;
 }

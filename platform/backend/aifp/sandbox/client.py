@@ -124,6 +124,22 @@ class SandboxClient(Protocol):
         has no database service (08 §C5)."""
         ...
 
+    async def browse(
+        self,
+        workdir: Path,
+        image: str | None,
+        *,
+        port: int,
+        pages: list[dict[str, str]],
+        out_dir: str,
+        timeout_s: int = 180,
+    ) -> dict[str, Any] | None:
+        """Screenshots of the pages a service of this work directory's sandbox of ``image``
+        serves on ``port`` (P6 UI slice 2): ``pages`` are ``{key, path}``; the pictures and a
+        ``results.json`` land in ``out_dir`` (relative to the work directory). Returns the
+        browser's ``{exit_code, timed_out, output_tail}``, or None when the backend cannot."""
+        ...
+
     async def release(self, workdir: Path) -> None:
         """Free what the backend holds for this work directory (its container)."""
         ...
@@ -295,6 +311,18 @@ class LocalProcessSandbox:
 
     async def database(self, workdir: Path, image: str | None = None) -> str | None:
         return None  # the development backend has no database service
+
+    async def browse(
+        self,
+        workdir: Path,
+        image: str | None,
+        *,
+        port: int,
+        pages: list[dict[str, str]],
+        out_dir: str,
+        timeout_s: int = 180,
+    ) -> dict[str, Any] | None:
+        return None  # screenshots need the runner's browser image
 
     async def release(self, workdir: Path) -> None:
         return None
