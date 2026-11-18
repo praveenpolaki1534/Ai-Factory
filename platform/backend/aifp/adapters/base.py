@@ -1,11 +1,13 @@
 """The adapter protocol and machine-readable test reports (08 §E1, §B3 rule 8).
 
-Commands are argv lists, never shell strings. Test counts come only from parsed reports: a JUnit
-XML file the test command writes, never the agent's words or console text.
+Commands are argv lists, never shell strings built from values (a fixed script with positional
+arguments, like the .NET adapter's, is still argv). Test counts come only from parsed reports: a
+JUnit XML or TRX file the test command writes, never the agent's words or console text.
 """
 
 from __future__ import annotations
 
+import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -59,6 +61,10 @@ class Migration:
     env_key: str = "DATABASE_URL"
     tool: str = "alembic"
     sqlite: bool = True
+    # How the stack names a SQLite file (``{name}``, in the work directory): SQLAlchemy's URL by
+    # default; ADO.NET's connection string for .NET, by its absolute path in the sandbox, as a
+    # test host's working directory is its build output.
+    sqlite_url: str = "sqlite:///./{name}"
 
 
 class TechnologyAdapter(Protocol):
@@ -112,16 +118,142 @@ class TechnologyAdapter(Protocol):
         ...
 
 
+def uses_database_service(adapter: TechnologyAdapter) -> bool:
+    """Whether the stack can use the sandbox's PostgreSQL. A stack that cannot (an adapter with
+    ``database_service = False``) gets a SQLite file for its migrations instead, and no sidecar
+    is started for it."""
+    return bool(getattr(adapter, "database_service", True))
+
+
+TRX = "{http://microsoft.com/schemas/VisualStudio/TeamTest/2010}"
+_CS_FILE_SKIP = frozenset({"bin", "obj", "node_modules", ".git"})
+
+
+def report_files(path: Path) -> list[Path]:
+    """What a test command wrote for the report path it was given: that file, and the files
+    named after it (``dotnet test`` writes one TRX file per test project, adding the target
+    framework and a timestamp to the name it is given)."""
+    files = [path] if path.is_file() else []
+    files += sorted(p for p in path.parent.glob(f"{path.stem}*.trx") if p.is_file())
+    return files
+
+
+def read_report(path: Path, root: Path | None = None) -> TestReport | None:
+    """The test report a command wrote (see :func:`report_files`): JUnit XML or Visual Studio
+    TRX, merged when there are several; None when there is none or none can be read. ``root``
+    is where a TRX report's test classes are looked up as source files."""
+    reports = [r for f in report_files(path) if (r := _parse_report(f, root)) is not None]
+    if not reports:
+        return None
+    if len(reports) == 1:
+        return reports[0]
+    cases = tuple(c for r in reports for c in r.cases)
+    return TestReport(
+        total=sum(r.total for r in reports),
+        passed=sum(r.passed for r in reports),
+        failed=sum(r.failed for r in reports),
+        skipped=sum(r.skipped for r in reports),
+        errored=sum(r.errored for r in reports),
+        duration_ms=sum(r.duration_ms or 0 for r in reports),
+        cases=cases,
+    )
+
+
+def _parse_report(path: Path, root: Path | None) -> TestReport | None:
+    if not path.is_file() or path.stat().st_size > MAX_REPORT_BYTES:
+        return None
+    try:
+        document = ET.fromstring(path.read_bytes())  # noqa: S314 - size-capped, from the test run
+    except ET.ParseError:
+        return None
+    if document.tag == f"{TRX}TestRun":
+        return _trx(document, root)
+    return _junit(document)
+
+
+def _trx(document: ET.Element, root: Path | None) -> TestReport:
+    """A Visual Studio TRX report (``dotnet test --logger trx``: xUnit, NUnit, MSTest)."""
+    methods = {
+        unit.get("id"): unit.find(f"{TRX}TestMethod") for unit in document.iter(f"{TRX}UnitTest")
+    }
+    files = _ClassFiles(root)
+    outcomes: dict[str, Literal["passed", "failed", "skipped", "error"]] = {
+        "Passed": "passed",
+        "Failed": "failed",
+        "NotExecuted": "skipped",
+        "Inconclusive": "skipped",
+    }
+    cases: list[TestCase] = []
+    for result in document.iter(f"{TRX}UnitTestResult"):
+        method = methods.get(result.get("testId"))
+        classname = method.get("className", "") if method is not None else ""
+        full = result.get("testName", "")
+        # A theory's cases keep their arguments in the name: "Method(x: 1)".
+        name = full.removeprefix(f"{classname}.") if classname else full
+        message = result.find(f"{TRX}Output/{TRX}ErrorInfo/{TRX}Message")
+        cases.append(
+            TestCase(
+                test_id=f"{classname}::{name}" if classname else name,
+                name=name,
+                file_path=files.of(classname),
+                status=outcomes.get(result.get("outcome", ""), "error"),
+                duration_ms=_trx_ms(result.get("duration")),
+                failure_message=(message.text or "")[:4096] or None
+                if message is not None
+                else None,
+            )
+        )
+    return _report(cases)
+
+
+def _trx_ms(duration: str | None) -> int | None:
+    """``hh:mm:ss.fffffff`` as milliseconds."""
+    if not duration:
+        return None
+    try:
+        hours, minutes, seconds = duration.split(":")
+        return round((int(hours) * 3600 + int(minutes) * 60 + float(seconds)) * 1000)
+    except ValueError:
+        return None
+
+
+class _ClassFiles:
+    """The C# file that declares a test class, relative to ``root``: TRX names classes, not
+    files, and a failing test's blocker names its file (the debugging task may change it)."""
+
+    def __init__(self, root: Path | None) -> None:
+        self.root = root
+        self.sources: list[tuple[str, str]] | None = None
+
+    def of(self, classname: str) -> str | None:
+        if self.root is None or not classname:
+            return None
+        if self.sources is None:
+            self.sources = []
+            for path in sorted(self.root.rglob("*.cs")):
+                relative = path.relative_to(self.root)
+                if _CS_FILE_SKIP.intersection(relative.parts) or path.stat().st_size > 1 << 20:
+                    continue
+                text = path.read_text(encoding="utf-8", errors="ignore")
+                self.sources.append((relative.as_posix(), text))
+        short = classname.rsplit(".", 1)[-1].split("`", 1)[0]
+        pattern = re.compile(rf"\bclass\s+{re.escape(short)}\b")
+        return next((rel for rel, text in self.sources if pattern.search(text)), None)
+
+
 def parse_junit(path: Path) -> TestReport | None:
-    """A JUnit XML report (pytest, vitest, jest), or None when missing or unreadable."""
+    """A JUnit XML report (pytest, vitest, jest, PHPUnit), or None when missing or unreadable."""
     if not path.is_file() or path.stat().st_size > MAX_REPORT_BYTES:
         return None
     try:
         root = ET.fromstring(path.read_bytes())  # noqa: S314 - size-capped, produced by the test run
     except ET.ParseError:
         return None
+    return _junit(root)
+
+
+def _junit(root: ET.Element) -> TestReport:
     cases: list[TestCase] = []
-    total_time = 0.0
     for case in root.iter("testcase"):
         classname = case.get("classname", "")
         name = case.get("name", "")
@@ -139,7 +271,6 @@ def parse_junit(path: Path) -> TestReport | None:
                 message = (node.get("message") or node.text or "")[:4096] or None
                 break
         seconds = float(case.get("time") or 0)
-        total_time += seconds
         cases.append(
             TestCase(
                 test_id=f"{classname}::{name}" if classname else name,
@@ -150,6 +281,10 @@ def parse_junit(path: Path) -> TestReport | None:
                 failure_message=message,
             )
         )
+    return _report(cases)
+
+
+def _report(cases: list[TestCase]) -> TestReport:
     count = {
         s: sum(1 for c in cases if c.status == s) for s in ("passed", "failed", "skipped", "error")
     }
@@ -159,6 +294,6 @@ def parse_junit(path: Path) -> TestReport | None:
         failed=count["failed"],
         skipped=count["skipped"],
         errored=count["error"],
-        duration_ms=round(total_time * 1000),
+        duration_ms=sum(c.duration_ms or 0 for c in cases),
         cases=tuple(cases),
     )

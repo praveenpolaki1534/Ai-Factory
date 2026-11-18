@@ -1,6 +1,9 @@
 using System.Net;
 using System.Net.Http.Json;
+using DotnetMini.Data;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
 namespace DotnetMini.Tests;
@@ -9,7 +12,15 @@ public class ProductsTests : IClassFixture<WebApplicationFactory<Program>>
 {
     private readonly HttpClient _client;
 
-    public ProductsTests(WebApplicationFactory<Program> factory) => _client = factory.CreateClient();
+    public ProductsTests(WebApplicationFactory<Program> factory)
+    {
+        // The tests bring their database up to date themselves, whichever one is configured.
+        using (var scope = factory.Services.CreateScope())
+        {
+            scope.ServiceProvider.GetRequiredService<AppDbContext>().Database.Migrate();
+        }
+        _client = factory.CreateClient();
+    }
 
     [Fact]
     public async Task Health_answers_ok()

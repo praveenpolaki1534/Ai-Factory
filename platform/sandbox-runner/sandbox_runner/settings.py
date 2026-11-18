@@ -25,14 +25,18 @@ DEFAULT_IMAGES = {
     "python312": "aifp/sbx-python312:latest",
     "node22": "aifp/sbx-node22:latest",
     "php83": "aifp/sbx-php83:latest",  # Laravel (10 E7.8)
+    "dotnet8": "aifp/sbx-dotnet8:latest",  # ASP.NET Core (10 E7.8)
 }
 DEFAULT_ENV_KEYS = (
+    # ASP.NET Core's environment (its connection strings pass by prefix, see filter_env).
+    "ASPNETCORE_ENVIRONMENT",
     "CI",
     "DATABASE_URL",
     # Laravel reads its database from these (its APP_* settings pass by prefix, see filter_env).
     "DB_CONNECTION",
     "DB_DATABASE",
     "DB_URL",
+    "DOTNET_ENVIRONMENT",
     "HOST",
     "LANG",
     "LC_ALL",

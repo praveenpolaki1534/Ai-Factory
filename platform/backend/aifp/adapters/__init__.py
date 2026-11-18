@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+from aifp.adapters.aspnetcore import AspNetCoreAdapter
 from aifp.adapters.base import TechnologyAdapter
 from aifp.adapters.express import ExpressAdapter
 from aifp.adapters.fastapi import FastAPIAdapter
@@ -20,10 +21,12 @@ from aifp.adapters.nextjs import NextAdapter
 from aifp.adapters.react_vite import ReactViteAdapter
 from aifp.workspace.paths import FRONTEND_DIRS
 
-# The first match wins: a NestJS project also depends on express. Laravel's detection is strict
-# (``artisan`` and ``laravel/framework``), so it goes first.
+# The first match wins: a NestJS project also depends on express. Laravel's and ASP.NET Core's
+# detections are strict (``artisan`` and ``laravel/framework``; a web SDK project file), so they
+# go first.
 BACKENDS: tuple[TechnologyAdapter, ...] = (
     LaravelAdapter(),
+    AspNetCoreAdapter(),
     FastAPIAdapter(),
     NestAdapter(),
     ExpressAdapter(),

@@ -168,11 +168,14 @@ def test_code_the_platform_cannot_build_is_named(tmp_path: Path) -> None:
     (tmp_path / "composer.json").write_text("{}", encoding="utf-8")
     reason = modernize.unsupported_reason(tmp_path)
     assert reason.endswith("This project looks like PHP without Laravel, which has no adapter yet.")
-    assert "Laravel, FastAPI, Express, NestJS, Next.js or React with Vite" in reason
+    assert "Laravel, ASP.NET Core, FastAPI, Express, NestJS, Next.js or React with Vite" in reason
     other = tmp_path / "other"
     other.mkdir()
+    # A class library, not a web project: ASP.NET Core has an adapter (P7), other .NET does not.
     (other / "Shop.csproj").write_text("<Project />", encoding="utf-8")
-    assert "looks like .NET; its sandbox image (dotnet8)" in modernize.unsupported_reason(other)
+    assert modernize.unsupported_reason(other).endswith(
+        "looks like .NET without an ASP.NET Core web project at its root, which has no adapter yet."
+    )
     empty = tmp_path / "empty"
     empty.mkdir()
     assert modernize.unsupported_reason(empty).endswith("None of them was found in this project.")

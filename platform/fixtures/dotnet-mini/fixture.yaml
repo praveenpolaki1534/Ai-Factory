@@ -1,10 +1,11 @@
-# The expected truth tests assert against (11 §5). Static extraction (P5) reads the source only;
-# the baseline run and the Roslyn extractor need the dotnet8 sandbox image (P7), which does not
-# exist yet, so there is no packages.lock.json and no bin/ or obj/.
+# The expected truth tests assert against (11 §5). Static extraction (P5) reads the source only.
+# Since P7 the application also runs in the dotnet8 sandbox image (the ASP.NET Core adapter):
+# the solution, the test project and an EF Core migration (SQLite) are committed, bin/ and obj/
+# are not, and the baseline below is what the gates find (tests/integration/test_gates_on_runner.py).
 name: dotnet-mini
 stack: { language: csharp, framework: aspnetcore, version: "8", db: sqlite }
 expected_detection: { adapters: [aspnetcore], package_manager: nuget }
-expected_commands: { install: ["dotnet", "restore"], test: ["dotnet", "test"] }
+expected_commands: { install: ["dotnet", "restore", "dotnet-mini.sln"], test: ["dotnet", "test", "dotnet-mini.sln"] }
 features:
   - { id: F-products, name: "Product catalogue (admins delete)", evidence: ["Program.cs"] }
   - { id: F-orders, name: "Orders that take stock", evidence: ["Controllers/OrdersController.cs"] }
@@ -26,3 +27,8 @@ framework_endpoints: aspnet_identity_api
 entities: [Product, Order, AppUser]
 password_hash: aspnet_identity_v3
 tests: 4
+baseline:
+  gates: { install: pass, compile: pass, db_migration: pass, regression_tests: pass,
+           backend_start: pass, runtime: pass }
+  database: sqlite  # EF Core's provider is chosen in code; this one supports SQLite
+  tests: { total: 4, passed: 4, failed: 0 }

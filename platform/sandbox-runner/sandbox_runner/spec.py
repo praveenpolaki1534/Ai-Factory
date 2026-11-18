@@ -251,12 +251,19 @@ def filter_config_env(env: dict[str, str]) -> tuple[dict[str, str], list[str]]:
     return allowed, dropped
 
 
+# Application settings by prefix: Laravel's ``APP_*``; ASP.NET Core's connection strings
+# (``ConnectionStrings:<name>``, which .NET reads case-insensitively from the environment).
+ENV_PREFIXES = ("APP_", "CONNECTIONSTRINGS__")
+
+
 def filter_env(env: dict[str, str], settings: Settings) -> tuple[dict[str, str], list[str]]:
     """The env an exec may set, and the keys that were dropped (08 §C1)."""
     allowed: dict[str, str] = {}
     dropped: list[str] = []
     for key, value in sorted(env.items()):
-        ok = _ENV_KEY.match(key) and (key in settings.sandbox_env_keys or key.startswith("APP_"))
+        ok = _ENV_KEY.match(key) and (
+            key in settings.sandbox_env_keys or key.startswith(ENV_PREFIXES)
+        )
         if ok and "\x00" not in value and len(value) <= 8192:
             allowed[key] = value
         else:

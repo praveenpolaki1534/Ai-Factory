@@ -58,6 +58,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -71,7 +72,14 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from aifp.adapters import Stack, detect, frontend
-from aifp.adapters.base import SuiteKind, TechnologyAdapter, TestReport, parse_junit
+from aifp.adapters.base import (
+    SuiteKind,
+    TechnologyAdapter,
+    TestReport,
+    read_report,
+    report_files,
+    uses_database_service,
+)
 from aifp.adapters.config_env import example_env
 from aifp.core.db import tenant_transaction
 from aifp.core.ids import uuid7
@@ -141,6 +149,8 @@ TIMEOUTS = {
 MIGRATION_STEPS = ("upgrade", "downgrade", "reapply")
 START_PROBE_S = 90.0
 SQLITE_PREFIX = ".aifp-db-"
+# The SQLite file a gate made, in whatever form the stack names it (Migration.sqlite_url).
+SQLITE_FILE = re.compile(re.escape(SQLITE_PREFIX) + r"[0-9a-f]{32}\.sqlite3")
 # `runtime`: the health path must keep answering after the server came up.
 RUNTIME_PROBES = 3
 RUNTIME_PROBE_GAP_S = 0.5
@@ -714,6 +724,8 @@ class GateRunner:
         """A new empty database for one gate, as the adapter's environment; empty when the
         backend has no database service."""
         assert self.sandboxes is not None
+        if not uses_database_service(adapter):
+            return {}
         server = await self.sandboxes.client.database(ref.workdir, image=adapter.image)
         return adapter.database_env(server) if server is not None else {}
 
@@ -737,7 +749,7 @@ class GateRunner:
                     reason=f"{plan.tool} migrations need a database service; this sandbox has none",
                     metrics={"tool": plan.tool},
                 )
-            env = {plan.env_key: f"sqlite:///./{name}"}
+            env = {plan.env_key: plan.sqlite_url.format(name=name)}
         outcome = GateOutcome(
             "db_migration",
             "pass",
@@ -797,7 +809,9 @@ class GateRunner:
             return env, [], None
         database = "postgres"
         if not env:
-            env = {plan.env_key: f"sqlite:///./{SQLITE_PREFIX}{uuid7().hex}.sqlite3"}
+            env = {
+                plan.env_key: plan.sqlite_url.format(name=f"{SQLITE_PREFIX}{uuid7().hex}.sqlite3")
+            }
             database = "sqlite"
         exec_id, result = await self.sandboxes.exec(
             ref,
@@ -834,9 +848,10 @@ class GateRunner:
     async def _drop_sqlite(ref: SandboxRef, env: dict[str, str]) -> None:
         """Remove the SQLite file ``_migrated`` made for a gate, with its journal files."""
         for value in env.values():
-            if not value.startswith(f"sqlite:///./{SQLITE_PREFIX}"):
+            found = SQLITE_FILE.search(value)
+            if found is None:
                 continue
-            name = value.removeprefix("sqlite:///./")
+            name = found.group(0)
             for suffix in ("", "-journal", "-wal", "-shm"):
                 await asyncio.to_thread((ref.workdir / f"{name}{suffix}").unlink, missing_ok=True)
 
@@ -844,7 +859,7 @@ class GateRunner:
     def _database_kind(env: dict[str, str]) -> str | None:
         if not env:
             return None
-        sqlite = any(v.startswith("sqlite:") for v in env.values())
+        sqlite = any(v.startswith("sqlite:") or SQLITE_FILE.search(v) for v in env.values())
         return "sqlite" if sqlite else "postgres"
 
     async def _healthy(
@@ -1275,10 +1290,11 @@ class GateRunner:
                 cwd=stack.root,
                 image=stack.adapter.image,
             )
-            report = await asyncio.to_thread(parse_junit, report_path)
+            report = await asyncio.to_thread(read_report, report_path, stack.path(ref.workdir))
             marked = await asyncio.to_thread(markers.scan, ref.workdir)
         finally:
-            await asyncio.to_thread(report_path.unlink, missing_ok=True)
+            for written in await asyncio.to_thread(report_files, report_path):
+                await asyncio.to_thread(written.unlink, missing_ok=True)
         outcome = GateOutcome(
             gate,
             "pass",

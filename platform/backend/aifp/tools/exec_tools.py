@@ -26,6 +26,7 @@ from uuid import UUID
 from sqlalchemy import text
 
 from aifp.adapters import ADAPTERS, Stack, detect, exec_commands, frontend
+from aifp.adapters.base import uses_database_service
 from aifp.core.db import tenant_transaction
 from aifp.core.objectstore import ObjectStore, project_key
 from aifp.sandbox.client import ExecResult, SandboxUnavailableError
@@ -76,8 +77,8 @@ class ExecAccess:
         database serves every command of the attempt; empty before a stack is detected or when
         the backend has no database service."""
         adapter = detect(self.workdir)
-        if adapter is None:
-            return {}
+        if adapter is None or not uses_database_service(adapter):
+            return {}  # no stack yet, or one that cannot use the sandbox's PostgreSQL
         if not self.database_asked:
             # The sidecar joins the network of the image the backend's commands run in.
             self.database = await self.sandboxes.client.database(self.workdir, image=adapter.image)

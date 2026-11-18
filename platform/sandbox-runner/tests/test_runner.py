@@ -274,10 +274,15 @@ def test_paths_and_env_are_validated() -> None:
         "bad key": "y",
         "VITE_API_URL": "http://p.preview.localhost:8201",  # a preview frontend's backend
         "VITE_SECRET": "z",
+        # An ASP.NET Core application's database and environment.
+        "CONNECTIONSTRINGS__DEFAULT": "Data Source=/workspace/.aifp-db-1.sqlite3",
+        "ASPNETCORE_ENVIRONMENT": "Production",
     }
     assert filter_env(env, settings()) == (
         {
             "APP_MODE": "test",
+            "ASPNETCORE_ENVIRONMENT": "Production",
+            "CONNECTIONSTRINGS__DEFAULT": "Data Source=/workspace/.aifp-db-1.sqlite3",
             "PYTHONPATH": "/workspace",
             "VITE_API_URL": "http://p.preview.localhost:8201",
         },

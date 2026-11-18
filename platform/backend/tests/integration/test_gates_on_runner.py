@@ -642,3 +642,97 @@ async def test_a_laravel_application_runs_its_baseline_in_the_php_image(
     assert [f[0] for f in files] == ["tests/Feature/CommentTest.php", "tests/Feature/PostTest.php"]
     assert not _project_containers(w.project)
     assert not list(project.glob(".aifp-*"))
+
+
+DOTNET_IMAGE = "aifp/sbx-dotnet8:latest"
+DOTNET = Path(__file__).resolve().parents[3] / "fixtures" / "dotnet-mini"
+
+
+@pytest.fixture
+def dotnet_runner(
+    workspace: WorkspaceService,  # noqa: F811
+    egress_network: str | None,
+) -> Iterator[str]:
+    docker = _ready()
+    if (
+        docker is None
+        or subprocess.run(
+            [docker, "image", "inspect", DOTNET_IMAGE], capture_output=True
+        ).returncode
+    ):
+        pytest.skip(f"needs Docker, {DOTNET_IMAGE}, PostgreSQL and the runner's virtualenv")
+    if egress_network is None:
+        pytest.skip(f"needs the egress proxy image {PROXY_IMAGE}")
+    with _runner_process(workspace.root, egress_network) as url:
+        yield url
+
+
+async def test_an_aspnet_core_application_runs_its_baseline_in_the_dotnet_image(
+    world: World,  # noqa: F811
+    dotnet_runner: str,
+) -> None:
+    """dotnet-mini, an ASP.NET Core 8 application, through the gates a modernize run's baseline
+    uses (10 E7.8): NuGet restores the solution through the egress proxy's default allowlist,
+    the solution builds, EF Core migrates a SQLite file up, down to empty and up again, `dotnet
+    test` runs its 4 xUnit tests with a TRX report, and the application answers ``/health`` in
+    development and in production (a Release build). Needs Internet access for nuget.org."""
+    w = world
+    root = w.executor.workspace.root
+    project = root / str(w.org) / str(w.project) / "dotnet-it"
+    shutil.copytree(DOTNET, project, ignore=shutil.ignore_patterns("bin", "obj"))
+    client = RunnerSandbox(
+        dotnet_runner, key_id="worker", secret=SECRET, workspace_root=root, egress=True
+    )
+    gates = GateRunner(w.sessions, SandboxService(w.sessions, client), probe_timeout_s=180)
+    wanted = ["install", "compile", "db_migration", "regression_tests", "backend_start", "runtime"]
+    try:
+        outcomes = await gates.run(
+            organization_id=w.org,
+            project_id=w.project,
+            run_id=w.run_id,
+            task_id=None,
+            gates=wanted,
+            workdir=project,
+            commit_sha="8" * 40,
+            scope="checkpoint",
+            checkpoint_name="baseline",
+            baseline=True,
+        )
+    finally:
+        await client.aclose()
+    by_gate = {o.gate_type: o for o in outcomes}
+    failing = await owner_sql(
+        w.owner_url,
+        "SELECT test_id, left(failure_message, 600) FROM test_results "
+        "WHERE status IN ('failed', 'error')",
+    )
+    assert not failing, [tuple(f) for f in failing]
+    assert {g: o.status for g, o in by_gate.items()} == dict.fromkeys(wanted, "pass"), {
+        g: (o.reason, [b.get("summary") for b in o.blockers[:2]])
+        for g, o in by_gate.items()
+        if o.status != "pass"
+    }
+    migration = by_gate["db_migration"].metrics
+    assert (migration["tool"], migration["database"]) == ("ef-core", "sqlite")
+    assert [migration[s] for s in ("upgrade", "downgrade", "reapply")] == ["ok"] * 3
+    tests = by_gate["regression_tests"].metrics
+    assert (tests["tests_total"], tests["tests_passed"], tests["tests_failed"]) == (4, 4, 0)
+    runs = await owner_sql(
+        w.owner_url,
+        "SELECT suite_kind, is_baseline, framework, tests_total, tests_passed FROM test_runs "
+        "WHERE run_id = :r",
+        {"r": w.run_id},
+    )
+    assert [tuple(r) for r in runs] == [("unit", True, "vstest", 4, 4)]
+    results = await owner_sql(
+        w.owner_url, "SELECT DISTINCT test_id, file_path FROM test_results ORDER BY test_id"
+    )
+    # TRX names classes; the platform finds the file that declares each one.
+    assert {r[1] for r in results} == {"tests/DotnetMini.Tests/ProductsTests.cs"}
+    assert "DotnetMini.Tests.ProductsTests::Health_answers_ok" in {r[0] for r in results}
+    assert by_gate["runtime"].metrics["status_code"] == 200
+    # No PostgreSQL sidecar for a stack that cannot use it, nothing left on the engine, and no
+    # report, database or Release build left in the project.
+    assert not _project_containers(w.project)
+    assert not list(project.glob(".aifp-*"))
+    assert not (project / "bin" / "Release").exists()
