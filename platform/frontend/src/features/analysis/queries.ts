@@ -166,6 +166,20 @@ export interface Compatibility {
   };
 }
 
+/** The framework's own route listing checked against the model (15 §5.2). */
+export interface RouteListing {
+  status: "checked" | "not_checked";
+  reason?: string | null;
+  tool?: string;
+  routes?: number;
+  covered?: number;
+  complete?: boolean;
+  /** Routes the running application registers that the model lacks. */
+  missing?: { method: string; path: string; action?: string | null; name?: string | null }[];
+  /** Endpoints read from the code that the framework does not list. */
+  static_only?: { endpoint_id: string; method: string; path: string }[];
+}
+
 export interface SourceAnalysis {
   stack: string;
   commit: string;
@@ -173,6 +187,8 @@ export interface SourceAnalysis {
   instruction_files?: InstructionFile[];
   /** How the application maps to FastAPI + React; null when the stack has no catalogue. */
   compatibility?: Compatibility | null;
+  /** Absent in analyses made before the runtime check existed. */
+  introspection?: RouteListing;
   detected: { stack: string; language: string; version: string | null }[];
   app_model: AppModel;
 }

@@ -131,5 +131,13 @@ class LaravelAdapter:
             tool="artisan",
         )  # fmt: skip
 
+    # Runtime introspection (15 §5.2), an optional adapter capability: the application's own
+    # routes as Laravel registers them (packages' routes excluded), written to ``$1``.
+    introspection_tool = "artisan route:list"
+
+    def introspect_cmd(self, output: str) -> list[str]:
+        script = 'php artisan route:list --json --except-vendor > "$1"'
+        return ["sh", "-c", script, "route-list", output]
+
     def database_env(self, url: str) -> dict[str, str]:
         return {"DB_CONNECTION": "pgsql", "DB_URL": url}

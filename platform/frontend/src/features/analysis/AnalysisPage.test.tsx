@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { describe, expect, it } from "vitest";
 
@@ -227,6 +227,81 @@ describe("source analysis", () => {
 
     fireEvent.click(screen.getByRole("tab", { name: "Gaps" }));
     expect(screen.getByText("Nothing left unread")).toBeInTheDocument();
+  });
+
+  it("shows the framework's own route listing checked against the inventory", async () => {
+    const complete = {
+      status: "checked",
+      tool: "artisan route:list",
+      routes: 2,
+      covered: 2,
+      complete: true,
+      missing: [],
+      static_only: [],
+    };
+    stubApi({
+      ...catalogRoute(OPS),
+      [`GET ${BASE}/reports`]: { status: 200, body: { items: [REPORT] } },
+      [`GET ${BASE}/reports/${REPORT.id}`]: {
+        status: 200,
+        body: { ...REPORT, content: { ...CONTENT, introspection: complete } },
+      },
+    });
+    renderPage();
+    expect(
+      await screen.findByText(/lists\s+2 routes, and every one is in the inventory/),
+    ).toBeInTheDocument();
+    cleanup();
+
+    const missing = {
+      ...complete,
+      routes: 3,
+      covered: 2,
+      complete: false,
+      missing: [
+        {
+          method: "POST",
+          path: "/api/reports/{kind}",
+          action: "App\\Http\\Controllers\\ReportController@make",
+          name: "reports.make",
+        },
+      ],
+    };
+    stubApi({
+      ...catalogRoute(OPS),
+      [`GET ${BASE}/reports`]: { status: 200, body: { items: [REPORT] } },
+      [`GET ${BASE}/reports/${REPORT.id}`]: {
+        status: 200,
+        body: { ...REPORT, content: { ...CONTENT, introspection: missing } },
+      },
+    });
+    renderPage();
+    expect(await screen.findByText("Routes the code reading missed")).toBeInTheDocument();
+    expect(screen.getByText(/1 is not in the inventory/)).toBeInTheDocument();
+    expect(screen.getAllByText("/api/reports/{kind}").length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole("tab", { name: /Gaps/ }));
+    expect(screen.getByText(/the running application registers this route/)).toBeInTheDocument();
+    cleanup();
+
+    stubApi({
+      ...catalogRoute(OPS),
+      [`GET ${BASE}/reports`]: { status: 200, body: { items: [REPORT] } },
+      [`GET ${BASE}/reports/${REPORT.id}`]: {
+        status: 200,
+        body: {
+          ...REPORT,
+          content: {
+            ...CONTENT,
+            introspection: {
+              status: "not_checked",
+              reason: "installing the source's dependencies needs the egress proxy",
+            },
+          },
+        },
+      },
+    });
+    renderPage();
+    expect(await screen.findByText(/Runtime route check not run: installing/)).toBeInTheDocument();
   });
 
   it("starts an analysis and shows it when its run has written the report", async () => {

@@ -117,6 +117,8 @@ Logical fields of a `migration_jobs` row (DDL in [05](05_DATABASE_DESIGN.md)):
 
 **Extraction coverage check (deterministic):** every route reported by introspection, every model/table in the schema dump, and every controller/handler symbol in the index must map to an AppModel element. Missing ones → stage fails, with the list.
 
+**Implementation notes (P5 slice 5).** Laravel's route introspection runs: with the application installed in its sandbox (`GateRunner.run_source`, the same session that records golden cases in a migration), `php artisan route:list --json --except-vendor` lists the application's own routes, without packages' (Sanctum's CSRF cookie) and the framework's health route. `aifp/analysis/introspection.py` maps each route to an AppModel endpoint by method and path: `HEAD` beside `GET` is ignored, one of a route's methods (`PUT|PATCH`) is enough, and parameter names may differ. A listed route with no endpoint is `missing`: migration planning stops with the list; an endpoint the framework does not list is `static_only`, reported. The source analysis (`analyze` with `include_repository`) runs the same check and shows it. ASP.NET Core has no runtime listing yet (the Roslyn extractor or an OpenAPI document), and the schema dump and `model:show` are not used yet; when the source cannot be installed (no egress, or Composer packages needing the GitHub opt-in), the check says why it did not run.
+
 ### 5.3 Stage 3 — Compatibility mapping
 
 Each AppModel element is classified using the pair's mapping catalogue (§7):

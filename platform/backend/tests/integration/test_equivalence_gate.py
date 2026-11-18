@@ -232,11 +232,15 @@ async def test_the_golden_cases_fail_a_wrong_target_and_warn_on_a_faithful_one(
     (source / "app").mkdir(parents=True)
     (source / "app" / "__init__.py").write_text("", encoding="utf-8")
     (source / "app" / "main.py").write_text(RIGHT, encoding="utf-8")
-    answers, why = await runner.record_source(
-        organization_id=w.org, project_id=w.project, run_id=w.run_id, workdir=source, cases=cases
-    )
-    assert answers is not None, why
-    recorded, recording_summary = recording.merge(cases, answers)
+    ran = await runner.run_source(
+        organization_id=w.org, project_id=w.project, run_id=w.run_id, workdir=source,
+        cases=cases, introspect=True,
+    )  # fmt: skip
+    assert ran.answers is not None, ran.reason
+    # FastAPI has no route listing the platform reads (Laravel's is checked in the docker test).
+    assert ran.routes is None
+    assert ran.routes_reason == "the framework's route listing is not available for this stack"
+    recorded, recording_summary = recording.merge(cases, ran.answers)
     assert (recording_summary["recorded"], recording_summary["unanswered"]) == (6, [])
     assert recording_summary["disagreed"] == []  # the stand-in answers as Laravel does
     listing = next(c for c in recorded if c["kind"] == "listing")

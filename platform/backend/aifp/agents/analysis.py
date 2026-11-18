@@ -28,14 +28,14 @@ import json
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from aifp.agents import analyst
-from aifp.analysis import repository
+from aifp.analysis import introspection, repository
 from aifp.context import ingest as ingestion
 from aifp.core.db import tenant_transaction
 from aifp.core.ids import uuid7
@@ -52,6 +52,9 @@ from aifp.orchestrator.service import ANALYZE_JOB
 from aifp.orchestrator.states import TERMINAL_RUN
 from aifp.requirements import structured, unify
 from aifp.workspace.service import WorkspaceError, WorkspaceService
+
+if TYPE_CHECKING:
+    from aifp.gates.runner import GateRunner
 
 log = get_logger(__name__)
 
@@ -134,8 +137,11 @@ async def _repository(
     org: UUID,
     run_id: UUID,
     project_id: UUID,
+    gates: GateRunner | None = None,
 ) -> dict[str, Any]:
-    """The source analysis of the project's current commit (P5, 15 §5.1-5.2)."""
+    """The source analysis of the project's current commit (P5, 15 §5.1-5.2): the AppModel read
+    statically, and, where a gate runner can install the source in its sandbox, the framework's
+    own route listing checked against it (:mod:`aifp.analysis.introspection`)."""
     async with sessions() as session, tenant_transaction(session, user_id=None, org_id=org):
         commit = await session.scalar(
             text(
@@ -196,6 +202,8 @@ async def _repository(
     if matrix is not None:
         summary["compatibility"] = {"pair": matrix["pair"], **matrix["summary"]}
     model["source"]["commit"] = commit
+    listing = await _introspect(sessions, workspace, gates, org, run_id, project_id, commit, model)
+    summary["introspection"] = introspection.summary(listing)
     body = json.dumps(
         {
             "detected": detected,
@@ -203,12 +211,53 @@ async def _repository(
             "commit": commit,
             "instruction_files": instructions,
             "compatibility": matrix,
+            "introspection": listing,
             "app_model": model,
         },
         separators=(",", ":"),
     )
     artifact_id = await store_report(sessions, store, org, project_id, run_id, body, summary)
     return {"status": "completed", "artifact_id": str(artifact_id), **summary}
+
+
+async def _introspect(
+    sessions: async_sessionmaker[AsyncSession],
+    workspace: WorkspaceService,
+    gates: GateRunner | None,
+    org: UUID,
+    run_id: UUID,
+    project_id: UUID,
+    commit: str,
+    model: dict[str, Any],
+) -> dict[str, Any]:
+    """The framework's route listing of the source at ``commit``, checked against ``model``
+    (15 §5.2), or why it was not checked. Never fails the analysis."""
+    if gates is None:
+        return introspection.not_checked("this worker has no gate runner")
+    async with sessions() as session, tenant_transaction(session, user_id=None, org_id=org):
+        run_no = await session.scalar(
+            text("SELECT run_no FROM execution_runs WHERE id = :r"), {"r": run_id}
+        )
+    try:
+        tree = await workspace.checkout_source(org, project_id, commit, int(run_no or 0))
+    except WorkspaceError as exc:
+        log.warning("analysis.source_checkout_failed", run_id=str(run_id), error=str(exc))
+        return introspection.not_checked("the source could not be checked out")
+    try:
+        ran = await gates.run_source(
+            organization_id=org, project_id=project_id, run_id=run_id, workdir=tree,
+            introspect=True,
+        )  # fmt: skip
+    except Exception as exc:  # the static analysis stands on its own
+        log.warning("analysis.introspection_failed", run_id=str(run_id), error=repr(exc)[:300])
+        return introspection.not_checked("the route listing failed unexpectedly")
+    finally:
+        await workspace.remove_worktree(org, project_id, tree)
+    if ran.routes is None:
+        return introspection.not_checked(ran.routes_reason or "the routes were not listed")
+    return introspection.coverage(
+        model, introspection.laravel_routes(ran.routes), ran.tool or "route listing"
+    )
 
 
 async def store_report(
@@ -270,6 +319,7 @@ async def analyze(
     org: UUID,
     run_id: UUID,
     workspace: WorkspaceService | None = None,
+    gates: GateRunner | None = None,
 ) -> dict[str, Any] | None:
     """Run the analysis for one run; returns what was recorded, or None when there is no work."""
     prepared = await _prepare(sessions, store, org, run_id)
@@ -277,7 +327,7 @@ async def analyze(
         return None
     project_id, prompt_document, selected, include_repository = prepared
     source = (
-        await _repository(sessions, store, workspace, org, run_id, project_id)
+        await _repository(sessions, store, workspace, org, run_id, project_id, gates)
         if include_repository
         else None
     )
@@ -370,7 +420,8 @@ async def run_analyze(job: Job, ctx: JobContext) -> None:
         msg = "this worker has no object store or no LLM gateway"
         raise PermanentJobError(msg)
     workspace: WorkspaceService | None = ctx.services.get("workspace")
-    await analyze(ctx.app_sessions, store, gateway, job.organization_id, run_id, workspace)
+    gates: GateRunner | None = ctx.services.get("gates")
+    await analyze(ctx.app_sessions, store, gateway, job.organization_id, run_id, workspace, gates)
 
 
 HANDLERS: dict[str, Handler] = {ANALYZE_JOB: run_analyze}

@@ -4,6 +4,7 @@ plan waits for approval. No model call is made. Real git, PostgreSQL and object 
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -14,7 +15,7 @@ from aifp.agents import migration
 from aifp.agents.planner import run_plan
 from aifp.core.db import tenant_transaction
 from aifp.core.objectstore import LocalObjectStore
-from aifp.gates.runner import GateRunner
+from aifp.gates.runner import GateRunner, SourceRun
 from aifp.jobs.queue import Job
 from aifp.jobs.worker import JobContext
 from aifp.orchestrator.tick import tick
@@ -217,3 +218,80 @@ async def test_a_laravel_app_is_planned_for_fastapi_and_react(
     assert download.text.startswith("# Migration report: Laravel to FastAPI + React")
     missing = await user.get(f"{base}/migrations/{job['id']}/reports/{run_id}")
     assert missing.status_code == 404
+
+
+class ListsAnExtraRoute:
+    """A gate runner whose source application registers one route the code reading did not
+    find (a route made in a loop, say), and whose answers are not recorded."""
+
+    async def run_source(self, **_: object) -> SourceRun:
+        routes = [
+            {"method": "GET|HEAD", "uri": "api/posts", "action": "PostController@index"},
+            {"method": "POST", "uri": "api/reports/{kind}", "action": "ReportController@make"},
+        ]
+        return SourceRun(
+            reason="not recorded in this test",
+            routes=json.dumps(routes),
+            tool="artisan route:list",
+        )
+
+
+async def test_a_route_the_analysis_missed_stops_planning(
+    users: Users,
+    db_urls: tuple[str, str],
+    app_sessions: async_sessionmaker[AsyncSession],  # noqa: F811
+    workspace: WorkspaceService,  # noqa: F811
+) -> None:
+    """15 §5.2: every route the framework lists must map to an AppModel element; otherwise the
+    migration would leave it out, so planning stops with the list."""
+    users.app.state.workspace = workspace
+    ctx = JobContext(
+        app_sessions=app_sessions,
+        services={
+            "workspace": workspace,
+            "object_store": LocalObjectStore(OBJECT_ROOT),
+            "gates": ListsAnExtraRoute(),
+        },
+    )
+    user, project = await org_with_project(users, "migrate@routes.test")
+    base = f"/api/v1/projects/{project}"
+    data = zipped(FIXTURES / "laravel-mini", "laravel-mini-main")
+    accepted = await user.post(
+        f"{base}/repository/upload", files={"file": ("app.zip", data, "application/zip")}
+    )
+    payload = {"source_id": accepted.json()["id"], "project_id": str(project)}
+    await source_import(Job(1, user.org_id, "ingestion", IMPORT_JOB, payload, 1, 3, 0), ctx)
+    request: dict[str, Any] = {
+        "source": {"backend": {"framework": "laravel", "language": "php"}},
+        "target": {"backend": {"framework": "fastapi", "language": "python"},
+                   "frontend": {"framework": "react", "language": "typescript"}},
+        "strategy": "complete",
+    }  # fmt: skip
+    started = await user.post(f"{base}/migrate", json=request)
+    assert started.status_code == 202, started.text
+    run_id = UUID(started.json()["id"])
+
+    async def step() -> str:
+        async with app_sessions() as s, tenant_transaction(s, user_id=None, org_id=user.org_id):
+            return (await tick(s, run_id)).status
+
+    assert await step() == "running"
+    await run_plan(Job(1, user.org_id, "agents", "run_plan", {"run_id": str(run_id)}, 1, 5, 0), ctx)
+    assert await step() == "failed"
+    [error] = await owner_sql(
+        db_urls[1], "SELECT error FROM migration_jobs WHERE run_id = :r", {"r": run_id}
+    )
+    [problem] = error[0]["problems"]
+    assert "POST /api/reports/{kind}" in problem
+    assert "the migration would leave them out" in problem
+    # The analysis report keeps the check, with the route and what the code reading found.
+    [report] = (await user.get(f"{base}/reports", params={"type": "source_analysis"})).json()[
+        "items"
+    ]
+    content = (await user.get(f"{base}/reports/{report['id']}")).json()["content"]
+    listing = content["introspection"]
+    assert (listing["routes"], listing["covered"], listing["complete"]) == (2, 1, False)
+    assert listing["missing"][0]["path"] == "/api/reports/{kind}"
+    # No requirement was written for a plan that cannot be made.
+    listed = (await user.get(f"{base}/requirements")).json()["items"]
+    assert listed == []

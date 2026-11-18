@@ -42,6 +42,7 @@ import {
   type Compatibility,
   type CompatibilityRow,
   type InstructionFile,
+  type RouteListing,
   type Endpoint,
   type Entity,
   type SourceAnalysis,
@@ -380,10 +381,14 @@ function Migration({ compatibility }: { compatibility: Compatibility | null | un
   );
 }
 
-function Gaps({ model }: { model: AppModel }) {
+function Gaps({ model, listing }: { model: AppModel; listing?: RouteListing | undefined }) {
   const items = [
     ...model.known_gaps.map((g) => ({ ref: g.element_ref, reason: g.reason })),
     ...model.coverage.unmapped.map((u) => ({ ref: u.split(" ")[0] ?? u, reason: u })),
+    ...(listing?.missing ?? []).map((r) => ({
+      ref: `${r.method} ${r.path}`,
+      reason: `the running application registers this route (${r.action ?? "no handler named"}); the code reading did not find it`,
+    })),
   ];
   if (items.length === 0) {
     return (
@@ -401,6 +406,60 @@ function Gaps({ model }: { model: AppModel }) {
             <span>
               <span className="font-mono text-xs">{item.ref}</span> — {item.reason}
             </span>
+          </li>
+        ))}
+      </ul>
+    </Card>
+  );
+}
+
+/** 15 §5.2: the framework's own route listing, from the application installed in its sandbox,
+ * checked against what the code reading found. Absent from analyses made before the check. */
+function RouteCheck({ listing }: { listing?: RouteListing | undefined }) {
+  if (!listing) return null;
+  if (listing.status !== "checked") {
+    return (
+      <p className="flex items-center gap-2 text-xs text-muted-foreground">
+        <CircleDashed aria-hidden="true" className="size-3.5" /> Runtime route check not run
+        {listing.reason ? `: ${listing.reason}` : ""}.
+      </p>
+    );
+  }
+  const missing = listing.missing ?? [];
+  const staticOnly = listing.static_only ?? [];
+  const routes = listing.routes ?? 0;
+  if (missing.length === 0) {
+    return (
+      <p className="flex items-center gap-2 text-sm">
+        <CheckCircle2 aria-hidden="true" className="size-4 text-success" />
+        <span>
+          Runtime route check: <span className="font-mono text-xs">{listing.tool}</span> lists{" "}
+          {routes} route{routes === 1 ? "" : "s"}, and every one is in the inventory.
+          {staticOnly.length > 0
+            ? ` ${String(staticOnly.length)} endpoint${staticOnly.length === 1 ? " was" : "s were"} read from the code but not registered.`
+            : ""}
+        </span>
+      </p>
+    );
+  }
+  return (
+    <Card className="space-y-2 border-l-4 border-l-warning">
+      <h3 className="flex items-center gap-2 font-semibold">
+        <AlertTriangle aria-hidden="true" className="size-4 text-warning" /> Routes the code reading
+        missed
+      </h3>
+      <p className="text-sm text-muted-foreground">
+        <span className="font-mono text-xs">{listing.tool}</span> lists {routes} routes;{" "}
+        {missing.length} {missing.length === 1 ? "is" : "are"} not in the inventory. A migration
+        would leave {missing.length === 1 ? "it" : "them"} out, so it stops until the analysis reads{" "}
+        {missing.length === 1 ? "it" : "them"}.
+      </p>
+      <ul className="space-y-1 text-sm">
+        {missing.map((r) => (
+          <li key={`${r.method} ${r.path}`} className="flex items-center gap-2">
+            <Method method={r.method.split("|")[0] ?? r.method} />
+            <span className="font-mono text-xs">{r.path}</span>
+            {r.action ? <span className="text-xs text-muted-foreground">{r.action}</span> : null}
           </li>
         ))}
       </ul>
@@ -456,7 +515,10 @@ function InstructionFiles({ files }: { files: InstructionFile[] }) {
 function Result({ analysis, at }: { analysis: SourceAnalysis; at: string }) {
   const [view, setView] = useState<View>("use_cases");
   const model = analysis.app_model;
-  const gaps = model.coverage.gaps + model.coverage.unmapped.length;
+  const gaps =
+    model.coverage.gaps +
+    model.coverage.unmapped.length +
+    (analysis.introspection?.missing?.length ?? 0);
   const auth = model.auth_schemes[0];
   return (
     <div className="space-y-6">
@@ -473,6 +535,7 @@ function Result({ analysis, at }: { analysis: SourceAnalysis; at: string }) {
           <Clock aria-hidden="true" className="size-3" /> {formatDateTime(at)}
         </span>
       </div>
+      <RouteCheck listing={analysis.introspection} />
       <InstructionFiles files={analysis.instruction_files ?? []} />
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
         <Stat icon={Route} label="Endpoints" value={model.coverage.endpoints} />
@@ -511,7 +574,7 @@ function Result({ analysis, at }: { analysis: SourceAnalysis; at: string }) {
         {view === "endpoints" ? <Endpoints endpoints={model.endpoints} /> : null}
         {view === "data" ? <Data model={model} /> : null}
         {view === "migration" ? <Migration compatibility={analysis.compatibility} /> : null}
-        {view === "gaps" ? <Gaps model={model} /> : null}
+        {view === "gaps" ? <Gaps model={model} listing={analysis.introspection} /> : null}
       </div>
     </div>
   );

@@ -1,0 +1,110 @@
+"""Runtime introspection of the source's routes, and the extraction coverage check (15 §5.2).
+
+Static extraction (:mod:`aifp.analysis.laravel`) reads route files as text and can miss what
+only running code knows: a route registered by a package, a loop, a macro, a file the reader
+does not know. With the application installed in its sandbox, the framework itself lists its
+routes (Laravel: ``php artisan route:list --json --except-vendor``, the application's own routes
+without the packages'), and every route it lists must map to an AppModel endpoint. A route the
+AppModel lacks is ``missing``: the migration would silently leave it out, so planning stops with
+the list (15 §5.2: "Missing ones -> stage fails"). An AppModel endpoint the framework does not
+list is ``static_only``: reported, since static reading may have read a route that is not
+registered (a commented-out file, a route behind a condition).
+
+Matching is by method and path: ``HEAD`` beside ``GET`` is the framework's addition, a route
+listing several methods (``PUT|PATCH``) is covered when the AppModel has one of them, and path
+parameters match whatever their names (``{post}`` and ``{id}``), as the target's routes do.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Any
+
+_PARAM = re.compile(r"\{[^{}/]+\}")
+MAX_LISTED = 200
+
+
+def _path(uri: str) -> str:
+    """``api/posts/{post}`` -> ``/api/posts/{}``: a leading slash, parameters unnamed."""
+    path = "/" + str(uri).strip("/")
+    return _PARAM.sub("{}", path)
+
+
+def laravel_routes(raw: str) -> list[dict[str, Any]]:
+    """``php artisan route:list --json``: ``[{method, uri, name, action, middleware}]`` as
+    ``[{methods, path, name, action}]``; nothing when the output is not that list."""
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return []
+    if not isinstance(data, list):
+        return []
+    routes: list[dict[str, Any]] = []
+    for entry in data:
+        if not isinstance(entry, dict) or not isinstance(entry.get("uri"), str):
+            continue
+        methods = [
+            m for m in str(entry.get("method") or "").upper().split("|") if m and m != "HEAD"
+        ]
+        if not methods:
+            continue
+        routes.append({
+            "methods": methods,
+            "path": "/" + entry["uri"].strip("/"),
+            "name": entry.get("name"),
+            "action": entry.get("action"),
+        })  # fmt: skip
+    return routes
+
+
+def coverage(model: dict[str, Any], routes: list[dict[str, Any]], tool: str) -> dict[str, Any]:
+    """Every listed route against the AppModel's endpoints (15 §5.2 coverage check)."""
+    endpoints = {
+        (str(e["method"]).upper(), _path(str(e["path"]))): e for e in model.get("endpoints") or []
+    }
+    matched: set[tuple[str, str]] = set()
+    missing: list[dict[str, Any]] = []
+    for route in routes:
+        keys = [(m, _path(route["path"])) for m in route["methods"]]
+        found = [k for k in keys if k in endpoints]
+        if found:
+            matched.update(found)
+        else:
+            missing.append({
+                "method": "|".join(route["methods"]), "path": route["path"],
+                "action": route.get("action"), "name": route.get("name"),
+            })  # fmt: skip
+    static_only = [
+        {"endpoint_id": e["id"], "method": str(e["method"]).upper(), "path": e["path"]}
+        for key, e in endpoints.items()
+        if key not in matched
+    ]
+    return {
+        "status": "checked",
+        "tool": tool,
+        "routes": len(routes),
+        "covered": len(routes) - len(missing),
+        "missing": missing[:MAX_LISTED],
+        "static_only": static_only[:MAX_LISTED],
+        "complete": not missing,
+    }
+
+
+def not_checked(reason: str) -> dict[str, Any]:
+    return {"status": "not_checked", "reason": reason}
+
+
+def summary(listing: dict[str, Any]) -> dict[str, Any]:
+    """The counts of a check, for a run's summary (the lists stay in the report)."""
+    if listing.get("status") != "checked":
+        return {"status": listing.get("status", "not_checked"), "reason": listing.get("reason")}
+    return {
+        "status": "checked",
+        "tool": listing["tool"],
+        "routes": listing["routes"],
+        "covered": listing["covered"],
+        "missing": len(listing["missing"]),
+        "static_only": len(listing["static_only"]),
+        "complete": listing["complete"],
+    }

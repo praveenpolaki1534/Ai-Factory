@@ -16,10 +16,13 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from aifp.agents.analysis import run_analyze
 from aifp.core.db import tenant_transaction
 from aifp.core.objectstore import LocalObjectStore
+from aifp.gates.runner import GateRunner
 from aifp.jobs.queue import Job
 from aifp.jobs.worker import JobContext
 from aifp.orchestrator.service import ANALYZE_JOB
 from aifp.orchestrator.tick import tick
+from aifp.sandbox.client import LocalProcessSandbox
+from aifp.sandbox.service import SandboxService
 from aifp.sources.service import IMPORT_JOB, source_import
 from aifp.workspace.service import WorkspaceService
 from tests.integration.conftest import OBJECT_ROOT, ApiUser, Users
@@ -69,6 +72,9 @@ async def test_an_imported_laravel_app_is_read_into_the_app_model(
             "workspace": workspace,
             "object_store": store,
             "llm_gateway": gateway(app_sessions, {"claude-haiku-5-5": model}),
+            # The local sandbox cannot install Composer packages, so the runtime route check
+            # says why it did not run (the docker test runs it on laravel-mini).
+            "gates": GateRunner(app_sessions, SandboxService(app_sessions, LocalProcessSandbox())),
         },
     )
 
@@ -119,6 +125,10 @@ async def test_an_imported_laravel_app_is_read_into_the_app_model(
     )
     assert repository["coverage"]["endpoints"] == 9
     assert repository["coverage"]["unmapped"] == []
+    assert repository["introspection"] == {
+        "status": "not_checked",
+        "reason": "installing the source's dependencies needs the egress proxy",
+    }
     assert repository["files"]["files"] > 10
     assert model.calls == 0  # static: no model call
     # Files written for AI tools are listed with what they try to do (P5 E5.6).

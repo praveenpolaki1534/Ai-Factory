@@ -26,7 +26,7 @@ from typing import Any
 import pytest
 
 from aifp.agents.runtime import Outcome
-from aifp.analysis import aspnet
+from aifp.analysis import aspnet, introspection
 from aifp.analysis.laravel import extract as laravel_extract
 from aifp.gates.runner import GateRunner
 from aifp.migration import golden, recording
@@ -757,8 +757,9 @@ async def _record(
     fixture: Path,
     name: str,
     model: dict[str, Any],
-) -> tuple[list[dict[str, Any]], dict[str, Any], Path]:
-    """The fixture's static golden cases recorded on the fixture running in its own image."""
+) -> tuple[list[dict[str, Any]], dict[str, Any], Path, dict[str, Any]]:
+    """The fixture's static golden cases recorded on the fixture running in its own image, and
+    its framework's route listing checked against the AppModel (15 §5.2)."""
     w = world
     root = w.executor.workspace.root
     project = root / str(w.org) / str(w.project) / name
@@ -768,16 +769,21 @@ async def _record(
     gates = GateRunner(w.sessions, SandboxService(w.sessions, client), probe_timeout_s=180)
     cases = golden.cases(model)
     try:
-        answers, why = await gates.record_source(
+        ran = await gates.run_source(
             organization_id=w.org, project_id=w.project, run_id=w.run_id, workdir=project,
-            cases=cases,
+            cases=cases, introspect=True,
         )  # fmt: skip
     finally:
         await client.aclose()
         _remove_vendor(project)
-    assert answers is not None, why
-    merged, summary = recording.merge(cases, answers)
-    return merged, summary, project
+    assert ran.answers is not None, ran.reason
+    merged, summary = recording.merge(cases, ran.answers)
+    listing = (
+        introspection.coverage(model, introspection.laravel_routes(ran.routes), ran.tool or "")
+        if ran.routes is not None
+        else introspection.not_checked(ran.routes_reason or "")
+    )
+    return merged, summary, project, listing
 
 
 async def test_golden_cases_are_recorded_on_the_running_dotnet_source(
@@ -786,8 +792,12 @@ async def test_golden_cases_are_recorded_on_the_running_dotnet_source(
 ) -> None:
     """15 §5.8 on dotnet-mini: its static cases sent to the application started in production in
     the dotnet8 image on a migrated empty database; what it answers becomes the expectation."""
-    cases, summary, project = await _record(
+    cases, summary, project, listing = await _record(
         world, dotnet_runner, DOTNET, "dotnet-rec", aspnet.extract(DOTNET)
+    )
+    # No runtime route listing for ASP.NET Core yet (the Roslyn extractor, 15 §5.2).
+    assert listing == introspection.not_checked(
+        "the framework's route listing is not available for this stack"
     )
     by_kind: dict[str, int] = {}
     for case in cases:
@@ -809,9 +819,14 @@ async def test_golden_cases_are_recorded_on_the_running_laravel_source(
 ) -> None:
     """15 §5.8 on laravel-mini, in the php83 image with its PostgreSQL sidecar: Laravel's own
     401 and 404 bodies and its paginator, as the source answers them."""
-    cases, summary, project = await _record(
-        world, laravel_runner, LARAVEL, "laravel-rec", laravel_extract(LARAVEL)
+    model = laravel_extract(LARAVEL)
+    cases, summary, project, listing = await _record(
+        world, laravel_runner, LARAVEL, "laravel-rec", model
     )
+    # P5 exit criterion 2: the API inventory matches `php artisan route:list` 100%.
+    assert (listing["status"], listing["tool"]) == ("checked", "artisan route:list")
+    assert (listing["routes"], listing["covered"], listing["complete"]) == (9, 9, True)
+    assert (listing["missing"], listing["static_only"]) == ([], [])
     recorded = [c for c in cases if c["origin"] == "recorded"]
     assert {c["kind"] for c in recorded} == {"listing", "missing", "anonymous"}
     assert len(recorded) == 6
@@ -823,3 +838,4 @@ async def test_golden_cases_are_recorded_on_the_running_laravel_source(
     assert (page["per_page"], page["current_page"], page["data"]) == (15, 1, "<any:array>")
     assert not _project_containers(world.project)
     assert not list(project.glob(".aifp-*"))
+

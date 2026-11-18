@@ -157,6 +157,18 @@ RUNTIME_PROBE_GAP_S = 0.5
 
 
 @dataclass
+class SourceRun:
+    """What :meth:`GateRunner.run_source` found: the recorded answers (or why not), and the
+    framework's route listing as printed (or why not), with the tool that printed it."""
+
+    answers: dict[str, dict[str, Any]] | None = None
+    reason: str | None = None
+    routes: str | None = None
+    routes_reason: str | None = None
+    tool: str | None = None
+
+
+@dataclass
 class GateOutcome:
     gate_type: str
     status: Status
@@ -1272,31 +1284,51 @@ class GateRunner:
         await self._record_equivalence(organization_id, run_id, outcome)
         return outcome
 
-    async def record_source(
+    async def run_source(
         self,
         *,
         organization_id: UUID,
         project_id: UUID,
         run_id: UUID,
         workdir: Path,
-        cases: list[dict[str, Any]],
-    ) -> tuple[dict[str, dict[str, Any]] | None, str | None]:
-        """What the source application in ``workdir`` answers to the golden cases' requests
-        (15 §5.8, :mod:`aifp.migration.recording`): installed, built and started as a deployment
-        runs it, on a freshly migrated empty database, in its own sandbox image. Returns the
-        answers by case id, or None and why nothing was recorded. Nothing it does is a gate
-        result; its commands are the ``equivalence`` gate's evidence."""
-        if self.sandboxes is None:
-            return None, "no sandbox backend is configured"
+        cases: list[dict[str, Any]] | None = None,
+        introspect: bool = False,
+    ) -> SourceRun:
+        """The source application in ``workdir``, installed in its own sandbox image once:
+
+        - with ``introspect``, its routes as its framework lists them (15 §5.2), when the
+          adapter can list them (:mod:`aifp.analysis.introspection`);
+        - with ``cases``, what it answers to the golden cases' requests (15 §5.8,
+          :mod:`aifp.migration.recording`): built and started as a deployment runs it, on a
+          freshly migrated empty database.
+
+        Nothing it does is a gate result: the recording's commands are the ``equivalence``
+        gate's evidence, the listing's the orchestrator's. Each part says why it did not happen."""
+        result = SourceRun()
+        wanted = [c for c in cases or [] if recording.recordable(c)]
+
+        def stop(reason: str) -> SourceRun:
+            if cases is not None and result.answers is None:
+                result.reason = result.reason or reason
+            if introspect and result.routes is None:
+                result.routes_reason = result.routes_reason or reason
+            return result
+
+        if cases is not None and not wanted:
+            result.reason = "no case sends a request"
         adapter = await asyncio.to_thread(detect, workdir)
+        lister = getattr(adapter, "introspect_cmd", None) if adapter is not None else None
+        if introspect and adapter is not None and lister is None:
+            result.routes_reason = "the framework's route listing is not available for this stack"
+        if self.sandboxes is None:
+            return stop("no sandbox backend is configured")
         if adapter is None:
-            return None, "no adapter runs the source application"
+            return stop("no adapter runs the source application")
+        if not wanted and (not introspect or lister is None):
+            return stop("nothing to do")
         install = adapter.install_cmd(workdir)
         if install is not None and not self.sandboxes.client.egress:
-            return None, "installing the source's dependencies needs the egress proxy"
-        wanted = [c for c in cases if recording.recordable(c)]
-        if not wanted:
-            return None, "no case sends a request"
+            return stop("installing the source's dependencies needs the egress proxy")
         gate, scope = "equivalence", "checkpoint"
         ref = await self.sandboxes.open(
             organization_id=organization_id,
@@ -1313,20 +1345,52 @@ class GateRunner:
                     image=adapter.image,
                 )  # fmt: skip
                 if installed.status != "pass":
-                    return None, _why("the dependencies could not be installed", installed)
+                    return stop(_why("the dependencies could not be installed", installed))
+            if introspect and lister is not None:
+                result.routes, result.routes_reason = await self._list_routes(ref, adapter, lister)
+                result.tool = str(getattr(adapter, "introspection_tool", "") or "") or None
+            if not wanted:
+                return result
             build = adapter.build_cmd()
             if build is not None:
                 built = await self._command(gate, ref, build, scope, image=adapter.image)
                 if built.status != "pass":
-                    return None, _why("the production build failed", built)
+                    return stop(_why("the production build failed", built))
             env, _, failed = await self._migrated(ref, adapter, scope, gate)
             if failed is not None:
-                return None, _why("the migrations failed", failed)
-            return await self._record(ref, adapter, env, wanted, scope)
+                return stop(_why("the migrations failed", failed))
+            result.answers, result.reason = await self._record(ref, adapter, env, wanted, scope)
+            return result
         except SandboxUnavailableError as exc:
-            return None, f"the sandbox was unavailable: {exc}"
+            return stop(f"the sandbox was unavailable: {exc}")
         finally:
             await self.sandboxes.close(ref)
+
+    async def _list_routes(
+        self, ref: SandboxRef, adapter: TechnologyAdapter, lister: Any
+    ) -> tuple[str | None, str | None]:
+        """The framework's route listing, as it printed it; or None and why not."""
+        assert self.sandboxes is not None
+        name = f".aifp-routes-{uuid7().hex}.json"
+        try:
+            _, result = await self.sandboxes.exec(
+                ref,
+                lister(name),
+                origin="orchestrator",
+                timeout_s=TIMEOUTS["compile"],
+                env=adapter.service_env(0, "prod") or None,
+                image=adapter.image,
+            )
+            path = ref.workdir / name
+            text_ = await asyncio.to_thread(
+                lambda: path.read_text("utf-8", "replace") if path.is_file() else ""
+            )
+        finally:
+            await asyncio.to_thread((ref.workdir / name).unlink, missing_ok=True)
+        if result.status != "exited" or result.exit_code != 0 or not text_.strip():
+            tail = result.output_tail.strip()[-300:]
+            return None, f"the route listing failed: {tail or result.status}"
+        return text_, None
 
     async def _record(
         self,

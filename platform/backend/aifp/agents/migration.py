@@ -40,11 +40,12 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from aifp.agents import analysis as analysis_run
-from aifp.analysis import repository
+from aifp.analysis import introspection, repository
 from aifp.core.db import tenant_transaction
 from aifp.core.ids import uuid7
 from aifp.core.logging import get_logger
 from aifp.core.objectstore import ObjectStore, project_key
+from aifp.gates.runner import SourceRun
 from aifp.jobs.queue import Job
 from aifp.jobs.worker import Handler, JobContext, PermanentJobError
 from aifp.migration import compat, golden, recording
@@ -124,7 +125,7 @@ async def _requirement_keys(
     return keys
 
 
-async def _record_cases(
+async def _run_source(
     ctx: JobContext,
     workspace: WorkspaceService,
     org: UUID,
@@ -132,35 +133,55 @@ async def _record_cases(
     run_id: UUID,
     run_no: int,
     commit: str,
+    model: dict[str, Any],
     cases: list[dict[str, Any]],
-) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """The static cases with what the running source answered (15 §5.8), and how the recording
-    went. Recording is evidence, never a reason to stop planning: whatever goes wrong leaves the
-    static cases, with the reason."""
+) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
+    """The source application run once in its sandbox (:meth:`GateRunner.run_source`): the
+    static cases with what it answered (15 §5.8) and how the recording went, and its framework's
+    route listing checked against the AppModel (15 §5.2). Running the source is evidence, never a
+    reason to stop planning by itself: whatever goes wrong leaves the static cases and an
+    unchecked listing, with the reasons."""
     gates = ctx.services.get("gates")
     if gates is None:
-        return cases, {"status": "not_recorded", "reason": "this worker has no gate runner"}
+        reason = "this worker has no gate runner"
+        return (
+            cases,
+            {"status": "not_recorded", "reason": reason},
+            introspection.not_checked(reason),
+        )
     try:
         tree = await workspace.checkout_source(org, project_id, commit, run_no)
     except WorkspaceError as exc:
-        log.warning("migration.record_checkout_failed", run_id=str(run_id), error=str(exc))
-        return cases, {"status": "not_recorded", "reason": "the source could not be checked out"}
-    try:
-        answers, reason = await gates.record_source(
-            organization_id=org, project_id=project_id, run_id=run_id, workdir=tree, cases=cases
+        log.warning("migration.source_checkout_failed", run_id=str(run_id), error=str(exc))
+        reason = "the source could not be checked out"
+        return (
+            cases,
+            {"status": "not_recorded", "reason": reason},
+            introspection.not_checked(reason),
         )
-    except Exception as exc:  # see the docstring: recording never stops planning
-        log.warning("migration.record_failed", run_id=str(run_id), error=repr(exc)[:300])
-        answers, reason = None, "the recording failed unexpectedly"
+    try:
+        ran = await gates.run_source(
+            organization_id=org, project_id=project_id, run_id=run_id, workdir=tree,
+            cases=cases, introspect=True,
+        )  # fmt: skip
+    except Exception as exc:  # see the docstring: running the source never stops planning
+        log.warning("migration.source_failed", run_id=str(run_id), error=repr(exc)[:300])
+        ran = SourceRun(reason="the source failed unexpectedly",
+                        routes_reason="the source failed unexpectedly")  # fmt: skip
     finally:
         await workspace.remove_worktree(org, project_id, tree)
-    if answers is None:
-        log.info("migration.not_recorded", run_id=str(run_id), reason=reason)
-        return cases, {"status": "not_recorded", "reason": reason}
-    merged, summary = recording.merge(cases, answers)
+    listing = introspection.not_checked(ran.routes_reason or "the routes were not listed")
+    if ran.routes is not None:
+        listing = introspection.coverage(
+            model, introspection.laravel_routes(ran.routes), ran.tool or "route listing"
+        )
+    if ran.answers is None:
+        log.info("migration.not_recorded", run_id=str(run_id), reason=ran.reason)
+        return cases, {"status": "not_recorded", "reason": ran.reason}, listing
+    merged, summary = recording.merge(cases, ran.answers)
     log.info("migration.recorded", run_id=str(run_id), recorded=summary["recorded"],
              disagreed=len(summary["disagreed"]))  # fmt: skip
-    return merged, {"status": "recorded", **summary}
+    return merged, {"status": "recorded", **summary}, listing
 
 
 async def plan_migration(ctx: JobContext, org: UUID, run_id: UUID) -> None:
@@ -224,30 +245,39 @@ async def plan_migration(ctx: JobContext, org: UUID, run_id: UUID) -> None:
         await fail([f"Elements without a mapping rule (stage 3 needs none): {unclassified}."])
         return
     model["source"]["commit"] = commit
+    # The source, run once: its answers to the golden cases, and its framework's own routes.
+    cases, recorded, listing = await _run_source(
+        ctx, workspace, org, project_id, run_id, run_no, commit, model, golden.cases(model)
+    )
     summary = {
         "stack": stack,
         "source_stack": model["source"]["stack"],
         "commit": commit,
         "coverage": model["coverage"],
         "compatibility": {"pair": matrix["pair"], **matrix["summary"]},
+        "introspection": introspection.summary(listing),
     }
     body = json.dumps(
         {"detected": result["detected"], "stack": stack, "commit": commit,
          "instruction_files": result.get("instruction_files") or [], "compatibility": matrix,
-         "app_model": model},
+         "introspection": listing, "app_model": model},
         separators=(",", ":"),
     )  # fmt: skip
     artifact_id = await analysis_run.store_report(
         sessions, store, org, project_id, run_id, body, summary
     )
+    if listing.get("missing"):
+        # 15 §5.2: a route the framework registers that the AppModel lacks would be left out
+        # of the migration without anyone noticing.
+        routes = ", ".join(f"{r['method']} {r['path']}" for r in listing["missing"][:20])
+        await fail([f"The application registers routes the analysis did not read ({routes}); "
+                    "the migration would leave them out."])  # fmt: skip
+        return
     keys = await _requirement_keys(
         sessions, org, project_id, migration_plan.requirements(model, matrix)
     )
     # The oracle the `equivalence` gate replays is the platform's copy; the tasks read the one
     # committed under docs/migration/.
-    cases, recorded = await _record_cases(
-        ctx, workspace, org, project_id, run_id, run_no, commit, golden.cases(model)
-    )
     golden_summary = {**golden.summary(cases), "recording": recorded}
     await analysis_run.store_report(
         sessions, store, org, project_id, run_id, golden.to_jsonl(cases), golden_summary,
