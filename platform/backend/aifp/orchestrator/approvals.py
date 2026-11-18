@@ -52,6 +52,7 @@ from aifp.events import service as events
 from aifp.iam import audit
 from aifp.iam.audit import RequestMeta
 from aifp.iam.policy import ProjectPermission
+from aifp.indexing import impact
 from aifp.llm import budget
 from aifp.orchestrator import replan
 from aifp.orchestrator.models import ExecutionRun, ExecutionTask
@@ -78,6 +79,8 @@ APPROVAL_KIND_PERMISSION = {
     "external_side_effect": ProjectPermission.APPROVE_DEPLOYMENT,
 }
 APPROVAL_BY_DEFAULT = frozenset({"feature", "modernize", "migrate"})
+# Runs that change existing code: their plan approval shows what the plan reaches in it (15 §17).
+IMPACT_RUN_KINDS = frozenset({"feature", "modernize"})
 # The other kinds are decided with the features that raise them.
 DECIDABLE = frozenset({"plan", "budget_overrun"})
 
@@ -177,6 +180,9 @@ async def request_plan_approval(session: AsyncSession, run: ExecutionRun) -> UUI
     if run.status != R.RUNNING.value or not await plan_approval_required(session, run):
         return None
     details = plan_details(run)
+    if run.kind in IMPACT_RUN_KINDS:
+        # 15 §17: what the plan may change in the existing code, shown before anyone approves.
+        details["impact"] = await impact.plan_impact(session, run.project_id, details["tasks"])
     title = f"Approve the plan of run {run.run_no} ({len(details['tasks'])} tasks)"
     return await _create(session, run, kind="plan", title=title, details=details,
                          required_role="editor")  # fmt: skip

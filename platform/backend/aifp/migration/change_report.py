@@ -35,6 +35,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from aifp.core.db import tenant_transaction
 from aifp.migration.operations import LABELS
 from aifp.workspace import reader
+from aifp.workspace.paths import glob_matches
 from aifp.workspace.service import WorkspaceError, WorkspaceService, run_branch
 
 REPORT_JOB = "change_report"
@@ -85,6 +86,10 @@ class FileChange:
     added: int | None = None
     removed: int | None = None
     task: str | None = None  # the task key; None when only the platform's commits changed it
+    # Inside the paths the approved plan's tasks owned (FR-MOD-06); a task added during the run
+    # (debugging, a change request) or the platform may change files outside them.
+    planned: bool = True
+    cause: str | None = None  # how the changing task joined the run, when not with the plan
 
 
 @dataclass
@@ -131,8 +136,9 @@ async def _gather(session: AsyncSession, run_id: UUID) -> ChangeInputs | None:
         dict(t._mapping)
         for t in await session.execute(
             text(
-                "SELECT id, task_key, title, role, task_type, status FROM execution_tasks "
-                "WHERE run_id = :r ORDER BY created_at, task_key"
+                "SELECT id, task_key, title, role, task_type, status, owned_paths, "
+                "inserted_cause FROM execution_tasks WHERE run_id = :r "
+                "ORDER BY created_at, task_key"
             ),
             {"r": run_id},
         )
@@ -222,15 +228,33 @@ async def collect(
         inputs.head = None
     if inputs.base is None or inputs.head is None:
         return inputs
-    keys = {str(t["id"]): str(t["task_key"]) for t in inputs.tasks}
+    by_id = {str(t["id"]): t for t in inputs.tasks}
+    # The approved plan's paths: what its tasks owned (the impact the plan approval showed).
+    planned_globs = [
+        str(g)
+        for t in inputs.tasks
+        if (t.get("inserted_cause") or "plan") == "plan"
+        for g in t.get("owned_paths") or []
+    ]
     changes = await reader.changes(workspace, org, run["project_id"], inputs.base, inputs.head)
     counts = await reader.line_counts(workspace, org, run["project_id"], inputs.base, inputs.head)
     owners = await _owners(workspace, org, run["project_id"], inputs.base, inputs.head)
     inputs.files_total = len(changes)
     for change in sorted(changes, key=lambda c: c.path)[:MAX_FILES]:
         added, removed = counts.get(change.path, (None, None))
-        owner = keys.get(owners.get(change.path, ""))
-        inputs.files.append(FileChange(change.path, change.status, added, removed, owner))
+        task = by_id.get(owners.get(change.path, ""))
+        cause = str(task.get("inserted_cause") or "plan") if task else None
+        inputs.files.append(
+            FileChange(
+                change.path,
+                change.status,
+                added,
+                removed,
+                str(task["task_key"]) if task else None,
+                planned=any(glob_matches(g, change.path) for g in planned_globs),
+                cause=cause if cause != "plan" else None,
+            )
+        )
     return inputs
 
 
@@ -270,6 +294,12 @@ def _known_issues(inputs: ChangeInputs, operations: list[str]) -> list[str]:
             )
     if inputs.before and not inputs.after and run["status"] in ENDED:
         issues.append("The final checkpoint did not run, so nothing proves the end state.")
+    outside = [f for f in inputs.files if not f.planned and not f.path.startswith(PLATFORM_DIR)]
+    if outside:
+        issues.append(
+            f"{len(outside)} changed file{'' if len(outside) == 1 else 's'} outside the approved "
+            "plan's paths: see the list and its reasons, and review them."
+        )
     for op in operations:
         if op in UNCHECKED:
             issues.append(f"{LABELS.get(op, op)}: {UNCHECKED[op]}")
@@ -308,6 +338,10 @@ def build(inputs: ChangeInputs) -> tuple[dict[str, Any], str]:
         "files_deleted": sum(1 for f in inputs.files if f.status == "deleted"),
         "lines_added": sum(f.added or 0 for f in counted),
         "lines_removed": sum(f.removed or 0 for f in counted),
+        # Files outside the approved plan's paths, the platform's own context left out.
+        "files_outside_plan": sum(
+            1 for f in inputs.files if not f.planned and not f.path.startswith(PLATFORM_DIR)
+        ),
         "cost_usd": round(inputs.cost_usd, 4),
         "duration_s": round(duration) if duration is not None else None,
     }
@@ -334,6 +368,11 @@ def build(inputs: ChangeInputs) -> tuple[dict[str, Any], str]:
             for f in inputs.files
         ],
         "files_truncated": inputs.files_total > len(inputs.files),
+        "outside_plan": [
+            {"path": f.path, "task": f.task, "reason": _outside_reason(f)}
+            for f in inputs.files
+            if not f.planned
+        ],
         "database": [
             {"path": f.path, "status": f.status} for f in inputs.files if _is_migration(f.path)
         ],
@@ -362,6 +401,31 @@ def build(inputs: ChangeInputs) -> tuple[dict[str, Any], str]:
         "known_issues": _known_issues(inputs, operations),
     }
     return body, _markdown(body)
+
+
+PLATFORM_DIR = ".ai-factory/"
+# How a task outside the approved plan joined the run (execution_tasks.inserted_cause).
+CAUSES = {
+    "debug": "debugging a failed gate",
+    "change_request": "a change request",
+    "replan": "a re-plan",
+    "conflict_resolution": "resolving a merge conflict",
+    "dependency": "a dependency",
+    "final_validation": "the final validation",
+    "system": "the platform",
+}
+
+
+def _outside_reason(change: FileChange) -> str:
+    """Why a file outside the approved plan's paths changed (FR-MOD-06: exceptions justified)."""
+    if change.task is None:
+        if change.path.startswith(PLATFORM_DIR):
+            return "written by the platform (the project context)"
+        return "changed by a commit no task made"
+    if change.cause:
+        why = CAUSES.get(change.cause, change.cause)
+        return f"changed by {change.task}, added during the run ({why})"
+    return f"changed by {change.task} outside the paths the plan gave it"
 
 
 def _lines(added: int | None, removed: int | None) -> str:
@@ -429,6 +493,12 @@ def _markdown(body: dict[str, Any]) -> str:
             out.append(f"\n{s['files_changed'] - len(body['files'])} more files are not listed.")
     else:
         out.append("No file changed.")
+    out += ["", "## Files outside the approved plan", ""]
+    if body["outside_plan"]:
+        out += ["| File | Why |", "|---|---|"]
+        out += [f"| `{o['path']}` | {o['reason']} |" for o in body["outside_plan"]]
+    else:
+        out.append("Every changed file is inside the paths the approved plan's tasks owned.")
     out += ["", "## Database changes", ""]
     if body["database"]:
         out += [f"- `{d['path']}` ({d['status']})" for d in body["database"]]

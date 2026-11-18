@@ -12,6 +12,7 @@ import { type Approval, canDecide, useApprove, useReject } from "@/features/inbo
 import { MODERNIZE_OPERATIONS } from "@/features/projects/creation/stacks";
 import { formatRelative } from "@/lib/format";
 import { formatUsd } from "@/lib/money";
+import { cn } from "@/lib/utils";
 
 const KIND_LABEL: Record<string, string> = {
   plan: "Plan approval",
@@ -217,6 +218,7 @@ function PlanDetails({ details }: { details: Record<string, unknown> }) {
       {str(details.run_kind) === "modernize" && isRecord(details.modernize) ? (
         <ModernizeDetails info={details.modernize} />
       ) : null}
+      {isRecord(details.impact) ? <ImpactDetails impact={details.impact} /> : null}
       {str(details.run_kind) === "migrate" ? (
         // 15 §13: with static golden cases only, the run completes only with this acceptance.
         <p className="rounded-md border border-warning/40 bg-warning/10 p-2 text-xs">
@@ -283,6 +285,83 @@ function ModernizeDetails({ info }: { info: Record<string, unknown> }) {
           </p>
         </>
       ) : null}
+    </div>
+  );
+}
+
+const RISK_TONE: Record<string, string> = {
+  low: "text-success",
+  medium: "text-warning",
+  high: "text-destructive",
+};
+
+function plural(n: number, word: string): string {
+  return `${String(n)} ${word}${n === 1 ? "" : "s"}`;
+}
+
+function FileList({ label, paths, total }: { label: string; paths: string[]; total: number }) {
+  if (paths.length === 0) return null;
+  return (
+    <div>
+      <p className="font-medium">{label}</p>
+      <ul className="max-h-32 overflow-y-auto font-mono text-[11px]">
+        {paths.map((p) => (
+          <li key={p}>{p}</li>
+        ))}
+      </ul>
+      {total > paths.length ? (
+        <p className="text-muted-foreground">and {String(total - paths.length)} more</p>
+      ) : null}
+    </div>
+  );
+}
+
+/** What the plan reaches in the existing code (15 §17), from the code index, before approval. */
+function ImpactDetails({ impact }: { impact: Record<string, unknown> }) {
+  if (impact.available !== true) {
+    return (
+      <p className="text-xs text-muted-foreground">
+        No impact to show: {str(impact.reason) ?? "the code is not indexed"}.
+      </p>
+    );
+  }
+  const existing = strings(impact.existing);
+  const places = strings(impact.new_places);
+  const dependents = strings(impact.dependents);
+  const tests = strings(impact.tests);
+  const existingTotal = Number(impact.existing_total ?? existing.length);
+  const dependentsTotal = Number(impact.dependents_total ?? dependents.length);
+  const testsTotal = Number(impact.tests_total ?? tests.length);
+  const risk = isRecord(impact.risk) ? impact.risk : {};
+  const level = str(risk.level) ?? "low";
+  const factors = strings(risk.factors);
+  const commit = (str(impact.index_commit) ?? "").slice(0, 7);
+  return (
+    <div className="space-y-1 rounded-md border border-border p-2 text-xs">
+      <p>
+        <span className="font-medium">Impact:</span> changes{" "}
+        {plural(existingTotal, "existing file")}
+        {places.length > 0 ? `, adds files in ${plural(places.length, "place")}` : ""};{" "}
+        {plural(dependentsTotal, "other file")} {dependentsTotal === 1 ? "imports" : "import"} them;{" "}
+        {plural(testsTotal, "test file")} {testsTotal === 1 ? "covers" : "cover"} them.
+      </p>
+      <p>
+        <span className="font-medium">Risk:</span>{" "}
+        <span className={cn("font-medium", RISK_TONE[level])}>{level}</span>
+        {factors.length > 0 ? ` (${factors.join("; ")})` : ""}.
+      </p>
+      <details>
+        <summary className="cursor-pointer text-muted-foreground">
+          Files, from the code index{commit ? ` at commit ${commit}` : ""}
+          {impact.index_ready === false ? " (still being built: there may be more)" : ""}
+        </summary>
+        <div className="mt-1 grid gap-2 sm:grid-cols-2">
+          <FileList label="Existing files it may change" paths={existing} total={existingTotal} />
+          <FileList label="Where it adds files" paths={places} total={places.length} />
+          <FileList label="Files that import them" paths={dependents} total={dependentsTotal} />
+          <FileList label="Tests that cover them" paths={tests} total={testsTotal} />
+        </div>
+      </details>
     </div>
   );
 }

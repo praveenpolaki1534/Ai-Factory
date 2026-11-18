@@ -145,6 +145,36 @@ def test_a_completed_modernize_run_reports_every_section() -> None:
     assert any(i.startswith("Dependencies were not installed in the sandbox") for i in issues)
     assert issues[-1].startswith("The API contract diff and the feature inventory")
     assert "Destructive changes are not detected yet" in markdown
+    assert "Every changed file is inside the paths the approved plan's tasks owned." in markdown
+
+
+def test_files_outside_the_approved_plan_are_listed_with_their_reason() -> None:
+    files = [
+        FileChange(".ai-factory/context.md", "modified", 3, 1, None, planned=False),
+        FileChange("app/notes.py", "modified", 80, 52, "refactor-notes"),
+        FileChange(
+            "app/auth/deps.py", "modified", 2, 1, "debug-regression-1", planned=False, cause="debug"
+        ),
+        FileChange("scripts/fix.py", "added", 5, 0, None, planned=False),
+    ]
+    body, markdown = build(modernize_inputs(files=files, files_total=4))
+    assert body["summary"]["files_outside_plan"] == 2  # the platform's own context is not counted
+    assert body["outside_plan"] == [
+        {"path": ".ai-factory/context.md", "task": None,
+         "reason": "written by the platform (the project context)"},
+        {"path": "app/auth/deps.py", "task": "debug-regression-1",
+         "reason": "changed by debug-regression-1, added during the run (debugging a failed gate)"},
+        {"path": "scripts/fix.py", "task": None, "reason": "changed by a commit no task made"},
+    ]  # fmt: skip
+    assert "## Files outside the approved plan" in markdown
+    assert (
+        "| `app/auth/deps.py` | changed by debug-regression-1, added during the run (debugging a "
+        "failed gate) |"
+    ) in markdown
+    assert (
+        "2 changed files outside the approved plan's paths: see the list and its reasons, and "
+        "review them." in body["known_issues"]
+    )
 
 
 def test_a_failed_feature_run_says_what_it_could_not_prove() -> None:

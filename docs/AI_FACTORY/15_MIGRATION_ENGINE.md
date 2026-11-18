@@ -617,6 +617,8 @@ def analyse_impact(request: str, project: Project) -> ImpactReport:
 
 Rules: files outside `impacted ∪ owned_paths` may not be modified without a `task.request_change` that the orchestrator approves and records ([04](04_AGENT_ARCHITECTURE.md)). Breaking API changes require `plan` approval listing them explicitly. A risk level of `high` forces golden-case recording of the impacted endpoints before implementation.
 
+**Implementation notes (P6 slice 7).** The deterministic half of `analyse_impact` is built (`aifp/indexing/impact.py`): from the plan's tasks and the code index of `main`, the files the tasks' owned paths cover (the most a task may change, since leases hold it to them), the new places, the importers of the changed files, the tests reaching them within two hops, migrations, sensitive paths and a risk with its factors. It goes into the plan approval of modernize and feature runs, so it is shown before the first write. The rule that files outside `impacted ∪ owned_paths` need an approved change is enforced by the leases; the change report lists every changed file outside the approved plan's paths with its reason. The requirement structuring, feature matching and DB/API/UI diffs of `analyse_impact` are not built.
+
 ## 18. Regression validation (baseline vs changed)
 
 | Check | Method | Blocking rule |

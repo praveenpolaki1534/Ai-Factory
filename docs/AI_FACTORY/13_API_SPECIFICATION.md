@@ -707,6 +707,7 @@ All decisions are audit-logged and emit `approval.decided` / `question.answered`
   - Approve requires `increase_usd` (≥ 0, decimal; `0` when the limit was already raised with `PUT /budget`). It raises that budget's limit, audited as `budget.update`.
   - The raised limit must be above the spend, else `422` (`loc ["body","increase_usd"]`, type `invalid_increase`). A missing `increase_usd`, or one sent for another kind, is the same `422`.
   - Reject leaves the run `budget_exhausted`.
+- **Impact** (P6 slice 7, 15 §17): the `plan` approval of a modernize or feature run has `details.impact`. It is `{available, index_commit, index_ready, existing_total, existing, new_places, dependents_total, dependents, tests_total, tests, database, sensitive, risk {level, factors}, by_task}`, read from the project's code index, or `{available: false, reason}` when the code is not indexed yet. Lists hold at most 100 paths.
 - **Answer.** `{option_id?, text?}`. An unknown option or an empty answer is `422`; a question that is no longer open is `409`. It needs `project:control_run`.
 - **Responses** are `200` with the updated approval or question.
 
@@ -1103,7 +1104,7 @@ Implementation notes (P4 slice 21):
 
 Reports are unified over `migration_reports` and `task_artifacts` rows whose `type` is in the report list above. The `report_id` is the underlying row id with a type prefix (`mr_…`, `ta_…`).
 
-Implementation notes (P6 slice 6): a modernize or feature run that completes or fails gets one `change_report` artifact (15 §20), written by a worker job seconds after the run ends. Its `content` is `{body, markdown}`, with `body` holding `kind` (`final`), `summary` (`run_no`, `kind`, `status`, `operations`, task, file and line counts, `cost_usd`, `duration_s`), `commits` (`base`, `head`), `files` (`path`, `status`, `added`, `removed`, `task`), `database`, `regression` (gates before and after, tests), `security`, `code_review` and `known_issues`. The artifact's `metadata` is the summary with `kind`.
+Implementation notes (P6 slice 6): a modernize or feature run that completes or fails gets one `change_report` artifact (15 §20), written by a worker job seconds after the run ends. Its `content` is `{body, markdown}`, with `body` holding `kind` (`final`), `summary` (`run_no`, `kind`, `status`, `operations`, task, file and line counts, `cost_usd`, `duration_s`), `commits` (`base`, `head`), `files` (`path`, `status`, `added`, `removed`, `task`), `outside_plan` (`path`, `task`, `reason`: P6 slice 7), `database`, `regression` (gates before and after, tests), `security`, `code_review` and `known_issues`. The artifact's `metadata` is the summary with `kind`.
 
 ### 2.25 Audit logs [P1 writing, P8 UI]
 

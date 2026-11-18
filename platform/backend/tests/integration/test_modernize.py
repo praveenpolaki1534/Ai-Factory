@@ -21,6 +21,7 @@ from aifp.agents.planner import run_plan
 from aifp.core.db import tenant_transaction
 from aifp.core.objectstore import LocalObjectStore
 from aifp.gates.runner import BASELINE_CHECKPOINT, GateOutcome, GateRunner
+from aifp.indexing.jobs import INDEX_JOB, index_codebase
 from aifp.jobs.queue import Job
 from aifp.jobs.worker import JobContext
 from aifp.orchestrator import tick as tick_module
@@ -179,6 +180,9 @@ async def test_a_modernize_run_records_the_baseline_then_plans(
     assert accepted.status_code in {201, 202}, accepted.text
     payload = {"source_id": accepted.json()["id"], "project_id": str(w.project)}
     await source_import(Job(1, w.user.org_id, "ingestion", IMPORT_JOB, payload, 1, 3, 0), ctx)
+    # The import queues the code index of main; the plan's impact is read from it.
+    index = {"project_id": str(w.project), "ref": "main"}
+    await index_codebase(Job(1, w.user.org_id, "indexing", INDEX_JOB, index, 1, 3, 0), ctx)
 
     for invalid, field in (
         ({"operations": []}, "operations"),
@@ -250,9 +254,10 @@ async def test_a_modernize_run_records_the_baseline_then_plans(
     assert "Aim for 80% line coverage." in prompt
     assert "- tests: 5 (unit 5): 5 pass, 0 fail" in prompt
     assert "Keep every route as it is." in prompt
-    # The import queues the code index; it has not run here, and the brief says so.
+    # The code index lists what exists: paths and line counts, never content.
     assert "Existing files (path, lines):" in prompt
-    assert "the code index has no files yet" in prompt
+    assert "- app/notes.py (" in prompt
+    assert "- tests/test_notes.py (31) [test]" in prompt
 
     # The plan's gates hold the changed code to the baseline.
     plan = planned.plan or {}
@@ -267,6 +272,16 @@ async def test_a_modernize_run_records_the_baseline_then_plans(
     assert (approval["kind"], details["run_kind"]) == ("plan", "modernize")
     assert details["modernize"]["operations"] == OPERATIONS
     assert details["modernize"]["baseline"]["tests"]["passed"] == 5
+    # 15 §17: what the plan reaches in the existing code, before anyone approves it.
+    impact = details["impact"]
+    assert (impact["available"], impact["index_ready"]) == (True, True)
+    assert impact["index_commit"] == baseline["commit_sha"]
+    assert "app/notes.py" in impact["existing"]
+    assert {"docs/architecture/impact-modernization.md", "tests/test_notes_more.py",
+            "docs/MODERNIZATION.md"} <= set(impact["new_places"])  # fmt: skip
+    assert impact["dependents"] == ["app/main.py"]  # it imports the notes routes
+    assert impact["tests"] == ["tests/test_notes.py"]  # through app/main.py
+    assert impact["risk"]["level"] == "low", impact["risk"]
 
     # The regression check on changed code: a faithful refactor with a new test passes...
     source = workspace.run_worktree(w.user.org_id, w.project, planned.run_no)
@@ -425,7 +440,7 @@ async def test_a_finished_modernize_run_gets_its_change_report(
     # Two tasks commit their work the way agents do (08 §A15.2), and it lands on the run branch.
     for key, role, path, content in (
         ("refactor-notes", "backend_dev", "app/notes.py", REFACTORED),
-        ("notes-tests", "testing", "tests/test_listing.py", NEW_TEST),
+        ("notes-tests", "testing", "tests/test_notes_more.py", NEW_TEST),
     ):
         tree = await workspace.add_worktree(
             org, w.project, run_no=run.run_no, task_id=task_ids[key], task_key=key, attempt=1
@@ -486,10 +501,13 @@ async def test_a_finished_modernize_run_gets_its_change_report(
     assert body["files"] == [
         {"path": "app/notes.py", "status": "modified", "added": body["files"][0]["added"],
          "removed": body["files"][0]["removed"], "task": "refactor-notes"},
-        {"path": "tests/test_listing.py", "status": "added", "added": 9, "removed": 0,
+        {"path": "tests/test_notes_more.py", "status": "added", "added": 9, "removed": 0,
          "task": "notes-tests"},
     ]  # fmt: skip
-    assert "| `tests/test_listing.py` | added | notes-tests | +9 -0 |" in markdown
+    assert "| `tests/test_notes_more.py` | added | notes-tests | +9 -0 |" in markdown
+    # FR-MOD-06: every change stayed inside what the approved plan's tasks owned.
+    assert (body["outside_plan"], body["summary"]["files_outside_plan"]) == ([], 0)
+    assert "Every changed file is inside the paths the approved plan's tasks owned." in markdown
     assert "| regression_tests | pass | pass |" in markdown
     assert "5 tests passed on the untouched code: 5 still pass, 0 fail now" in markdown
     assert "1 new tests (0 failing)" in markdown

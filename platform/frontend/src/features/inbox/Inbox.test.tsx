@@ -183,6 +183,22 @@ describe("inbox", () => {
             tests: { total: 6, passed: 5, failed: 1, known: ["tests.test_notes::test_export"] },
           },
         },
+        impact: {
+          available: true,
+          index_commit: "f00d1e2" + "0".repeat(33),
+          index_ready: true,
+          existing_total: 2,
+          existing: ["README.md", "app/notes.py"],
+          new_places: ["docs/MODERNIZATION.md"],
+          dependents_total: 1,
+          dependents: ["app/main.py"],
+          tests_total: 1,
+          tests: ["tests/test_notes.py"],
+          database: true,
+          sensitive: [],
+          risk: { level: "medium", factors: ["changes the database migrations"] },
+          by_task: [],
+        },
       },
     });
     stubApi({
@@ -192,6 +208,13 @@ describe("inbox", () => {
     });
     renderInbox("editor");
     const card = await screen.findByRole("article", { name: "Approve the plan of run 2" });
+    // 15 §17: what the plan reaches in the existing code, before the person approves it.
+    expect(card).toHaveTextContent(
+      "Impact: changes 2 existing files, adds files in 1 place; 1 other file imports them; 1 test file covers them.",
+    );
+    expect(card).toHaveTextContent("Risk: medium (changes the database migrations).");
+    expect(within(card).getByText("app/main.py")).toBeInTheDocument();
+    expect(within(card).getByText(/from the code index at commit f00d1e2/)).toBeInTheDocument();
     expect(
       within(card).getByText("Code modernization and refactoring, Improve testing.", {
         exact: false,
