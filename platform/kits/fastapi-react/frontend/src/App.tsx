@@ -1,0 +1,51 @@
+import { FileQuestion } from 'lucide-react';
+import { Link, Route, Routes } from 'react-router-dom';
+
+import { features } from '@/app/features';
+import { LoginPage } from '@/auth/LoginPage';
+import { RegisterPage } from '@/auth/RegisterPage';
+import { RequireAuth } from '@/auth/RequireAuth';
+import { EmptyState } from '@/components';
+import { AppShell } from '@/layout/AppShell';
+
+function NotFound() {
+  return (
+    <EmptyState
+      icon={FileQuestion}
+      title="Page not found"
+      description="The page you opened does not exist."
+      action={<Link to="/">Go to the dashboard</Link>}
+    />
+  );
+}
+
+/**
+ * The routes: sign-in pages, then every feature's screens inside the signed-in layout. Features
+ * register themselves (src/app/features.ts): adding a screen never means editing this file.
+ */
+export default function App() {
+  return (
+    <Routes>
+      <Route path="/login" element={<LoginPage />} />
+      <Route path="/register" element={<RegisterPage />} />
+      <Route
+        element={
+          <RequireAuth>
+            <AppShell />
+          </RequireAuth>
+        }
+      >
+        {features.flatMap((feature) =>
+          feature.routes.map((route) => (
+            <Route
+              key={`${feature.key}:${route.path}`}
+              path={route.path}
+              element={route.roles ? <RequireAuth roles={route.roles}>{route.element}</RequireAuth> : route.element}
+            />
+          )),
+        )}
+        <Route path="*" element={<NotFound />} />
+      </Route>
+    </Routes>
+  );
+}

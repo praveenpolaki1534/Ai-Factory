@@ -1,0 +1,91 @@
+/* Design tokens: every color, size and shadow of the application comes from here. The theme
+   (fonts, palettes, radii, sidebar and brand gradients) is in theme.css, loaded after this file:
+   change the look there. */
+:root {
+  --font-sans: 'Inter Variable', system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --font-heading: var(--font-sans);
+  --font-mono: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+  --color-accent: #0284c7;
+  --gradient-brand: linear-gradient(135deg, var(--color-primary), var(--color-accent));
+  --gradient-hero: linear-gradient(140deg, #4338ca, #6d28d9);
+  --color-on-hero: #ffffff;
+  --sidebar-bg: var(--color-surface);
+  --sidebar-border: var(--color-border);
+  --sidebar-text: var(--color-text-muted);
+  --sidebar-text-strong: var(--color-text);
+  --sidebar-section: var(--color-text-muted);
+  --sidebar-hover-bg: var(--color-surface-2);
+  --sidebar-active-bg: var(--color-primary-soft);
+  --sidebar-active-text: var(--color-primary);
+
+  --color-bg: #f6f7fb;
+  --color-surface: #ffffff;
+  --color-surface-2: #f1f3f9;
+  --color-border: #e3e6ef;
+  --color-border-strong: #cfd4e2;
+  --color-text: #1b1f2e;
+  --color-text-muted: #5f6678;
+  --color-text-faint: #8a90a2;
+
+  --color-primary: #4f46e5;
+  --color-primary-hover: #4338ca;
+  --color-primary-soft: #eef0ff;
+  --color-on-primary: #ffffff;
+
+  --color-success: #15803d;
+  --color-success-soft: #e8f7ee;
+  --color-warning: #b45309;
+  --color-warning-soft: #fdf3e2;
+  --color-danger: #dc2626;
+  --color-danger-soft: #fdecec;
+  --color-info: #0369a1;
+  --color-info-soft: #e6f4fb;
+
+  --radius-sm: 6px;
+  --radius: 10px;
+  --radius-lg: 14px;
+  --shadow-sm: 0 1px 2px rgba(16, 24, 40, 0.06);
+  --shadow: 0 4px 12px rgba(16, 24, 40, 0.08);
+  --shadow-lg: 0 18px 40px rgba(16, 24, 40, 0.18);
+  --focus: 0 0 0 3px rgba(79, 70, 229, 0.35);
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+
+  --sidebar-width: 248px;
+  --topbar-height: 60px;
+}
+
+:root[data-theme='dark'] {
+  --color-bg: #0f121a;
+  --color-surface: #171b26;
+  --color-surface-2: #1e2331;
+  --color-border: #2a3042;
+  --color-border-strong: #394058;
+  --color-text: #e8eaf2;
+  --color-text-muted: #a3a9bb;
+  --color-text-faint: #767d92;
+
+  --color-primary: #818cf8;
+  --color-primary-hover: #a5b4fc;
+  --color-primary-soft: #272b4d;
+  --color-on-primary: #0f121a;
+
+  --color-success: #4ade80;
+  --color-success-soft: #173326;
+  --color-warning: #fbbf24;
+  --color-warning-soft: #3a2e14;
+  --color-danger: #f87171;
+  --color-danger-soft: #3d1c1c;
+  --color-info: #38bdf8;
+  --color-info-soft: #142f3d;
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+  --shadow-lg: 0 18px 40px rgba(0, 0, 0, 0.5);
+  --focus: 0 0 0 3px rgba(129, 140, 248, 0.45);
+}

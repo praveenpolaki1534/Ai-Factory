@@ -1,0 +1,98 @@
+# __APP_NAME__
+
+__APP_TAGLINE__
+
+A FastAPI backend with PostgreSQL and a React frontend, ready to run as several processes.
+
+## Run it
+
+With Docker (PostgreSQL, Redis, the migrations, the API, the background worker and the web app):
+
+```bash
+cp .env.example .env        # then change SECRET_KEY and ADMIN_PASSWORD
+docker compose up --build
+```
+
+Open http://localhost:8080 and sign in with `ADMIN_EMAIL` / `ADMIN_PASSWORD` from `.env`.
+
+Without Docker:
+
+```bash
+python -m venv .venv && . .venv/bin/activate
+pip install -r requirements.txt
+alembic upgrade head                 # SQLite (app.db) unless DATABASE_URL is set
+ADMIN_EMAIL=admin@example.com ADMIN_PASSWORD=Admin-Passw0rd! LOG_FORMAT=text uvicorn app.main:app --reload
+python -m app.worker                 # background jobs, in a second terminal
+
+cd frontend && npm install && npm run dev   # http://localhost:5173, /api goes to port 8000
+```
+
+The API documentation is at http://localhost:8000/docs (not served in production).
+
+## Tests and checks
+
+```bash
+ruff check . && pytest                                    # backend
+cd frontend && npm run lint && npm run typecheck && npm test   # frontend
+```
+
+`.github/workflows/ci.yml` runs them all, the migrations and the image builds on every push.
+
+## Production
+
+| Concern | How it is handled |
+|---|---|
+| Processes | `gunicorn` with `WEB_CONCURRENCY` workers; `python -m app.worker` for jobs (scale with `--scale worker=N`) |
+| Migrations | A release step (`migrate` in docker-compose), never at application start |
+| Slow work | Background jobs in `app/modules/jobs` (AI calls, email, files, reports): durable, retried |
+| Files | `app/core/storage.py`: a directory, or S3-compatible storage with `STORAGE_BACKEND=s3` |
+| Sign-in abuse | Rate limits on sign-in, sign-up and password changes, shared through Redis |
+| Sessions | The access token lives in the web app's memory only (`ACCESS_TOKEN_MINUTES`); a refresh token in an HttpOnly, SameSite=Strict cookie for the `/api/v1/auth` routes restores it after a reload. It is rotated at every use; a spent one coming back revokes its session. Sign-out and password changes revoke sessions on the server |
+| Rich text | Cleaned on the way in (`SafeHtml` in `app/core/html.py`) and shown with `<SafeHtml>` |
+| Headers | Security headers on the API and in nginx (CSP, nosniff, no framing; HSTS in production) |
+| Secrets | `SECRET_KEY` must be 32+ random characters in production, or the API refuses to start |
+| Logs | One JSON line per event with the request id (`LOG_FORMAT=text` to read them locally) |
+| Health | `GET /health` (the process) and `GET /ready` (it reaches the database) |
+| Database | Connection pool per process (`DB_POOL_SIZE`, `DB_MAX_OVERFLOW`); pages counted and cut in SQL |
+
+## How the code is organised
+
+| Where | What |
+|---|---|
+| `app/main.py` | The application; it includes every module's router by itself |
+| `app/core/` | Settings, logging, middleware, rate limits, rich text, paging, file storage, tokens, roles |
+| `app/db/` | The declarative base, the session, the model registry |
+| `app/modules/<name>/` | A feature module: `router.py`, `models.py`, `schemas.py`, `service.py`, `jobs.py` |
+| `app/worker.py` | The background worker |
+| `migrations/` | Alembic migrations (`alembic revision --autogenerate -m "..."`) |
+| `tests/` | pytest; `tests/conftest.py` has the database, client and user fixtures |
+| `frontend/src/features/<name>/` | A feature's screens; its `index.tsx` registers its routes and menu entries |
+| `frontend/src/components/` | The design system |
+| `frontend/src/api/client.ts` | The API client |
+
+### Add a backend module
+
+Create `app/modules/<name>/` with an `APIRouter` named `router` in `router.py` and the tables in
+`models.py`. The application and Alembic find them by themselves. Guard routes with
+`require_roles(...)` from `app/core/deps.py`; page lists with `app/core/pagination.py`; put slow
+work in `jobs.py` (see `app/modules/jobs/__init__.py`).
+
+### Add a screen
+
+Create `frontend/src/features/<name>/index.tsx`:
+
+```tsx
+const CoursesPage = lazyPage(() => import('./CoursesPage'), 'CoursesPage');
+
+export default defineFeature({
+  key: 'courses',
+  routes: [{ path: '/courses', element: <CoursesPage /> }],
+  nav: [{ label: 'Courses', path: '/courses', icon: BookOpen, order: 10 }],
+});
+```
+
+It appears in the menu and the routes by itself, and its code loads when it is first opened.
+
+## Configuration
+
+Every setting is an environment variable; `.env.example` lists them with their defaults.

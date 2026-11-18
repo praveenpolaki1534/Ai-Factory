@@ -1,0 +1,63 @@
+/* Theme: Indigo. Calm indigo on clean white: the familiar, focused look of business software.
+   Chosen on the platform's Look and feel page. The design system reads only these
+   tokens (and tokens.css): change the look here, never in the components. */
+:root {
+  --font-sans: 'Inter Variable', system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --font-heading: 'Inter Variable', system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --radius-sm: 5px;
+  --radius: 8px;
+  --radius-lg: 11px;
+  --color-bg: #f7f8fa;
+  --color-surface: #ffffff;
+  --color-surface-2: #f1f3f7;
+  --color-border: #e4e7ec;
+  --color-border-strong: #cdd3dd;
+  --color-text: #111827;
+  --color-text-muted: #4b5563;
+  --color-text-faint: #6b7280;
+  --color-primary: #4338ca;
+  --color-primary-hover: #3730a3;
+  --color-primary-soft: #eef0fd;
+  --color-on-primary: #ffffff;
+  --color-accent: #0e7490;
+  --sidebar-bg: #ffffff;
+  --sidebar-border: #e4e7ec;
+  --sidebar-text: #4b5563;
+  --sidebar-text-strong: #111827;
+  --sidebar-section: #6b7280;
+  --sidebar-hover-bg: #f3f4f6;
+  --sidebar-active-bg: #eef0fd;
+  --sidebar-active-text: #3730a3;
+  --gradient-brand: linear-gradient(135deg, #4338ca, #3730a3);
+  --gradient-hero: linear-gradient(160deg, #312e81, #3730a3);
+  --color-on-hero: #ffffff;
+  --focus: 0 0 0 3px rgba(67, 56, 202, 0.35);
+}
+
+:root[data-theme='dark'] {
+  --color-bg: #0b0d12;
+  --color-surface: #12151c;
+  --color-surface-2: #181c25;
+  --color-border: #262b36;
+  --color-border-strong: #343b4a;
+  --color-text: #e7e9ee;
+  --color-text-muted: #a1a8b5;
+  --color-text-faint: #6f7684;
+  --color-primary: #a5b4fc;
+  --color-primary-hover: #c7d2fe;
+  --color-primary-soft: #22264a;
+  --color-on-primary: #11132b;
+  --color-accent: #56b6c2;
+  --sidebar-bg: #0e1117;
+  --sidebar-border: #262b36;
+  --sidebar-text: #a1a8b5;
+  --sidebar-text-strong: #f3f4f6;
+  --sidebar-section: #8b93a1;
+  --sidebar-hover-bg: #181c25;
+  --sidebar-active-bg: #22264a;
+  --sidebar-active-text: #c7d2fe;
+  --gradient-brand: linear-gradient(135deg, #a5b4fc, #c7d2fe);
+  --gradient-hero: linear-gradient(160deg, #1e1b4b, #272463);
+  --color-on-hero: #ffffff;
+  --focus: 0 0 0 3px rgba(165, 180, 252, 0.35);
+}

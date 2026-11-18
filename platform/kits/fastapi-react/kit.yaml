@@ -1,0 +1,73 @@
+# The FastAPI + React starter kit: the working foundation every new application starts from, so
+# no model spends tokens on scaffolding. The platform copies these files into a new project as its
+# first task (task_type scaffold, spec.kit = fastapi-react) and the usual gates check them.
+#
+# Placeholders, replaced in every text file:
+#   __APP_NAME__     the project's name ("Academy LMS")
+#   __APP_SLUG__     a lowercase, dash-separated name ("academy-lms") for packages and containers
+#   __APP_TAGLINE__  one line about the product (the scope's summary, or the project description)
+#   __ROLES_PY__     the user roles as a Python tuple of strings, admin first
+#   __ROLES_TS__     the same roles as a TypeScript array of strings
+#   __DEFAULT_ROLE__ the role a person who signs up gets (the first role after admin)
+#   __APP_LOGO__     where the logo is served (/logo.svg, /logo.png...)
+#   __DEFAULT_MODE__ the theme's default appearance: light, dark or system
+#   __APP_HIGHLIGHTS__ the sign-in page's lines beside the form, as a TypeScript string array
+# The project's brand (Look and feel page, aifp/brand) then replaces frontend/src/styles/theme.css
+# and fonts.ts, the font packages in frontend/package.json, and public/logo.* and favicon.svg.
+key: fastapi-react
+version: 1
+name: FastAPI + React starter kit
+stack:
+  backend: fastapi
+  frontend: react
+  database: postgresql
+provides: |
+  Backend (Python 3.12, FastAPI, SQLAlchemy 2 with psycopg 3, Alembic, pytest):
+  - app/main.py creates the app, serves GET /health and includes the `router` of every
+    app/modules/<name>/router.py under /api/v1 by itself (auto-discovery): never edit it to add a
+    module. Settings in app/core/config.py (environment variables, see .env.example).
+  - app/db/base.py: the declarative Base with UUID primary key and timestamp mixins; every
+    app/modules/<name>/models.py is imported for Alembic and the tests by app/db/registry.py.
+  - app/core/security.py (bcrypt passwords, JWT access tokens) and app/core/deps.py
+    (get_db, get_current_user, require_roles("admin", ...)); the roles are in app/core/roles.py.
+  - modules auth (POST /api/v1/auth/login, /auth/register, /auth/refresh, /auth/logout, GET and
+    PATCH /auth/me, POST /auth/change-password) and users (admin user management: list with search
+    and paging, create, update role and status, deactivate). The access token stays in the web
+    app's memory (frontend/src/api/client.ts, never localStorage); a refresh token in an HttpOnly
+    SameSite=Strict cookie restores it, rotated at every use with reuse detection
+    (app/modules/auth/service.py). An admin is created at startup from ADMIN_EMAIL and
+    ADMIN_PASSWORD.
+  - Alembic in migrations/ (0001 users, 0002 jobs, 0003 refresh tokens); tests/conftest.py gives an in-memory SQLite
+    database, a `client`, `make_user(role=...)` and `auth_headers(user)` fixtures, and registers
+    the `req` marker.
+  - Production building blocks in app/core (use them; never reimplement them):
+    pagination.py (`Page[T]`, `Limit`, `Offset`, `paginate(db, stmt, ...)`: pages counted and cut
+    in SQL), html.py (`SafeHtml` field type: rich text cleaned with nh3 on the way in),
+    ratelimit.py (`Depends(rate_limit("scope", limit, window_s))`, shared through Redis),
+    storage.py (`get_storage().save/read/url`: local directory or S3), logs.py (JSON logs with the
+    request id) and middleware.py (request ids, security headers). GET /ready checks the database.
+  - Background jobs in app/modules/jobs: `@job("module.action")` handlers in
+    app/modules/<name>/jobs.py, `enqueue(db, kind, payload)` in the request's transaction, run by
+    `python -m app.worker` (durable, retried with backoff). AI calls, email, file processing,
+    imports and reports run there, never in a request or FastAPI BackgroundTasks.
+  Frontend (React 18, TypeScript, Vite, React Router, TanStack Query, Vitest):
+  - Each feature registers itself: frontend/src/features/<name>/index.tsx default-exports
+    `defineFeature({ key, routes, nav })` and appears in the routes and the sidebar by itself
+    (frontend/src/app/features.ts): never edit App.tsx to add a screen. Pages are declared with
+    `lazyPage(() => import('./Page'), 'Page')` so their code loads on first use.
+  - Rich text is shown only with `<SafeHtml html={...} />` (DOMPurify); the linter refuses
+    dangerouslySetInnerHTML. Signing out clears the query cache.
+  - frontend/src/api/client.ts (`api.get/post/patch/put/delete`, the token, ApiError) and
+    frontend/src/auth (AuthProvider, useAuth, RequireAuth with roles, login and sign-up pages).
+  - The design system in frontend/src/components (Button, Card, Field, Input, Select, Textarea,
+    Modal, ConfirmDialog, Toast with useToast, DataTable, Pagination, SearchInput, Badge, Avatar,
+    Skeleton, EmptyState, PageHeader, StatCard, Tabs, Spinner) on the tokens in
+    frontend/src/styles: tokens.css, and theme.css with the chosen theme's fonts, colours (light
+    and dark), radii, sidebar and brand gradients (fonts self-hosted, imported by fonts.ts). Style
+    screens with these tokens only, never a hard-coded colour or font. The layout shell (sidebar
+    with the logo APP_LOGO, top bar, user menu, light/dark switch) is in frontend/src/layout.
+  - Features dashboard (a home page to extend), profile (own profile, password) and admin-users.
+  Delivery: Dockerfile (gunicorn, several workers), frontend/Dockerfile with nginx (gzip, CSP and
+  security headers), docker-compose.yml (PostgreSQL, Redis, a one-off migrate step, api, worker,
+  web), .github/workflows/ci.yml (tests, migrations, lint, types, build, images), .env.example
+  and README.md.

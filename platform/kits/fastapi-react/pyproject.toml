@@ -1,0 +1,21 @@
+[project]
+name = "__APP_SLUG__"
+version = "0.1.0"
+description = "__APP_TAGLINE__"
+requires-python = ">=3.11"
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+
+[tool.ruff.lint]
+# Errors, pyflakes, warnings, import order, likely bugs and outdated syntax.
+select = ["E", "F", "W", "I", "B", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+# importlib mode: test files in different module folders may share a name (tests/a/test_api.py,
+# tests/b/test_api.py) without __init__.py files.
+addopts = "-ra --import-mode=importlib"
+markers = ["req(key): the requirement a test verifies (requirement coverage counts it)"]
