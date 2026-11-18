@@ -823,7 +823,7 @@ Implementation notes (P4 slice 25):
 |---|---|---|---|
 | POST | `/projects/{project_id}/features` | `feature` | Add a feature to the existing codebase with impact analysis and regression validation |
 | POST | `/projects/{project_id}/modernize` | `modernize` | Selected modernization operations |
-| POST | `/projects/{project_id}/migrate` | `migrate` | Stack migration; also creates a `migration_jobs` row |
+| POST | `/projects/{project_id}/migrate` | `migrate` | Stack migration; also creates a `migration_jobs` row. Since P6 UI slice 1 the body takes `ui: {mode: "same"} \| {mode: "modernize", layout}` (`422 invalid_value` for an unknown layout, or `preservation: rewrite_ui` without one); modernize stores `preservation = rewrite_ui`. The job (`GET …/migrations`) returns `ui`. `GET /migration/ui-layouts` (any signed-in user) lists `{id, name, summary}` |
 
 ```http
 POST /api/v1/projects/{project_id}/features

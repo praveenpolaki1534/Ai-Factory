@@ -87,7 +87,7 @@ def test_a_completed_migration_reports_every_section() -> None:
     assert body["kind"] == "final"
     summary = body["summary"]
     assert summary["gates"]["equivalence"] == "fail"
-    assert summary["impl_status"]["implemented"] == 16
+    assert summary["impl_status"]["implemented"] == 17  # 16 elements and the login screen
     assert summary["impl_status"]["partial"] == 1
     assert (summary["cost_usd"], summary["duration_s"]) == (3.4567, 42 * 60)
     eq = body["equivalence"]

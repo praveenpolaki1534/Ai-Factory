@@ -55,6 +55,7 @@ Logical fields of a `migration_jobs` row (DDL in [05](05_DATABASE_DESIGN.md)):
 | `strategy` | `incremental` \| `complete` |
 | `scope` | `all` or a list of modules/endpoints/screens |
 | `preservation` | `strict` (all endpoints, payload shapes, status codes) \| `contract` (business behaviour; payload shapes may change with approval) \| `rewrite_ui` (backend strict, UI re-designed) |
+| `ui` (P6 UI slice 1) | `{mode: same}` (default: the source's pages rebuilt as they are) \| `{mode: modernize, layout}` (a layout of `GET /migration/ui-layouts`: `sidebar`, `topnav`, `dashboard`, `split`; sets `preservation = rewrite_ui`) |
 | `test_requirements` | `golden_cases_min_per_endpoint` (default 2), `critical_endpoints[]`, `e2e_flows[]` |
 | `data_migration` | `none` \| `schema_only` \| `schema_and_sample` (dump uploaded by the user, processed in the sandbox only) |
 | `app_model_ref` | Artifact ref of the current AppModel revision |
@@ -340,6 +341,8 @@ Catalogues live in `platform/backend/aifp/migration/catalogues/<pair>.yaml` as r
 | Artisan commands | Typer CLI commands | direct | |
 | Facades, service container bindings | Explicit dependency providers | adapted | |
 | Dynamic PHP (`$$var`, `__call`, `eval`) | — | manual/unsupported | Flagged low confidence (§11) |
+
+**Implementation notes (P6 UI slice 1, the UI choice).** The Laravel extractor reads each page an endpoint renders (`return view('auth.login')`, `Route::view`) from its Blade template into AppModel 1.3.0 `screens[]` (`UI-`: title, heading, form fields with their labels and browser-side `required`, submit actions with method and target, links, the layout it `@extends`) and `layouts[]` (`LAYOUT-`: the layout's navigation and its signed-in-only parts), statically (`aifp/analysis/views.py`); a page whose template is missing is a gap. Each screen is classified (`LV-SCREEN`/`AN-SCREEN`, adapted) and becomes a `UI-` requirement claimed by its module's screen task. The person chooses the UI on the Source Analysis page, where each option is previewed with the application's own areas, fields and pages: **keep the same UI** (the ui-shell task rebuilds the source's layout and navigation from its template, each screen task rebuilds its pages from theirs) or **modernize** in one of four layout templates (`aifp/migration/ui.py`: sidebar workspace, top navigation, dashboard, list and detail), whose shell and screen patterns brief the same tasks while every field and action stays. The React SPA is the target either way (the Jinja2 rule above is not built). Screenshots of the running source and a visual comparison are the next UI slices.
 
 ### 7.2 Plain PHP → FastAPI (M3)
 Front controller/`switch` routing → routers; `$_SESSION` → server-side sessions; PDO SQL → SQLAlchemy Core with parameterised queries (raw SQL kept where complex and verified by golden cases); `password_hash()` (bcrypt `$2y$` / argon2 `$argon2id$`) → compatible verifiers; `include`-based templates → Jinja2 or React per the Blade rule; `mysql_*` legacy calls → flagged `manual`.

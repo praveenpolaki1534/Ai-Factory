@@ -24,7 +24,6 @@ import { DropZone } from "@/features/projects/DocumentUploader";
 import {
   importGitRepository,
   startExecute,
-  startMigrate,
   startModernize,
   startSourceAnalysis,
   uploadRepositoryZip,
@@ -156,7 +155,6 @@ export function CreateProjectPage() {
   // Migrate
   const [source, setSource] = useState<StackChoice>(MIGRATION_PRESETS[0]?.source ?? DEFAULT_STACK);
   const [target, setTarget] = useState<StackChoice>(MIGRATION_PRESETS[0]?.target ?? DEFAULT_STACK);
-  const [strategy, setStrategy] = useState<"incremental" | "complete">("complete");
 
   const [steps, setSteps] = useState<Step[] | null>(null);
   const [project, setProject] = useState<Project | null>(null);
@@ -218,12 +216,10 @@ export function CreateProjectPage() {
         status: "skipped",
         detail: null,
       });
-    // A migration reads the source itself and a modernize run measures it itself; where their
-    // runs are not served, the analysis is what can be done.
-    if (
-      (mode === "modernize" && served.modernize === "missing") ||
-      (mode === "migrate" && served.migrate === "missing")
-    )
+    // A modernize run measures the source itself; where it is not served, the analysis is what
+    // can be done. A migration starts from the analysis: the person chooses how the migrated UI
+    // looks on the application's own screens (Source Analysis) and starts it there.
+    if ((mode === "modernize" && served.modernize === "missing") || mode === "migrate")
       plan.push({
         id: "analyze",
         label: "Analyse the source code",
@@ -237,7 +233,7 @@ export function CreateProjectPage() {
           ? "Start the factory"
           : mode === "modernize"
             ? "Start the modernization run"
-            : "Start the migration run",
+            : "Choose the migrated UI and start the migration",
       status: "skipped",
       detail: mode === "build" && !startNow ? "You chose to start it later" : null,
     });
@@ -304,7 +300,6 @@ export function CreateProjectPage() {
 
     // Modernize and migrate start from what the application does: its source, analysed.
     let analysisStarted = false;
-    let migrationStarted = false;
     if (mode !== "build") {
       const op = repoKind === "git" ? served.repository : served.upload;
       if (op === "missing") {
@@ -330,11 +325,8 @@ export function CreateProjectPage() {
                   ? `${String(finished.file_count)} files imported`
                   : "Imported",
             });
-            if (
-              (mode === "migrate" && served.migrate !== "missing") ||
-              (mode === "modernize" && served.modernize !== "missing")
-            ) {
-              // The run reads (migrate) or measures (modernize) the source as its first step.
+            if (mode === "modernize" && served.modernize !== "missing") {
+              // The run measures the source as its first step.
             } else if (served.analyze === "missing") {
               update("analyze", {
                 status: "waiting",
@@ -377,13 +369,21 @@ export function CreateProjectPage() {
       mode === "build" ? served.execute : mode === "modernize" ? served.modernize : served.migrate;
     if (mode === "build" && !startNow) {
       // Explicitly deferred; the office has a Start Factory button.
+    } else if (mode === "migrate") {
+      update("start", {
+        status: "skipped",
+        detail:
+          startServed === "missing"
+            ? "Migration runs arrive in P6 (POST …/migrate)."
+            : "On Source Analysis, once the analysis is in: keep the same UI or pick a modern layout, then start",
+      });
     } else if (startServed === "missing") {
       update("start", {
         status: "waiting",
         detail:
           mode === "build"
             ? "Starting runs arrives with the planner (POST …/execute). Start it from the office later."
-            : `${mode === "modernize" ? "Modernization" : "Migration"} runs arrive in P6 (POST …/${mode}).`,
+            : "Modernization runs arrive in P6 (POST …/modernize).",
       });
       ok = false;
     } else if (ok || mode === "build") {
@@ -392,31 +392,20 @@ export function CreateProjectPage() {
         const run =
           mode === "build"
             ? await startExecute(created.id, description ?? "", documentIds)
-            : mode === "modernize"
-              ? await startModernize(
-                  created.id,
-                  // In the order the list shows them.
-                  MODERNIZE_OPERATIONS.map((op) => op.value).filter((op) => operations.has(op)),
-                  [],
-                  notes,
-                )
-              : await startMigrate(created.id, {
-                  source: stackToApi(source),
-                  target: stackToApi(target),
-                  source_database: source.database === "none" ? null : source.database,
-                  target_database: target.database === "none" ? null : target.database,
-                  strategy,
-                });
+            : await startModernize(
+                created.id,
+                // In the order the list shows them.
+                MODERNIZE_OPERATIONS.map((op) => op.value).filter((op) => operations.has(op)),
+                [],
+                notes,
+              );
         update("start", {
           status: "done",
           detail:
-            mode === "migrate"
-              ? `Run #${String(run.run_no)} reads the source and plans the migration; the plan waits for your approval`
-              : mode === "modernize"
-                ? `Run #${String(run.run_no)} builds, starts and tests the untouched code, then plans the changes${autonomy === "supervised" ? "; the plan waits for your approval" : ""}`
-                : `Run #${String(run.run_no)} queued`,
+            mode === "modernize"
+              ? `Run #${String(run.run_no)} builds, starts and tests the untouched code, then plans the changes${autonomy === "supervised" ? "; the plan waits for your approval" : ""}`
+              : `Run #${String(run.run_no)} queued`,
         });
-        if (mode === "migrate") migrationStarted = true;
       } catch (error) {
         update("start", { status: "failed", detail: problemText(error) });
         ok = false;
@@ -430,7 +419,7 @@ export function CreateProjectPage() {
 
     // A migration and a source analysis are followed on the Source Analysis page; a modernize
     // run, like a build, in the office.
-    if (analysisStarted || migrationStarted) void navigate(projectUrl(created.id, "analysis"));
+    if (analysisStarted) void navigate(projectUrl(created.id, "analysis"));
     else if (ok) void navigate(projectUrl(created.id, "office"));
   };
 
@@ -640,23 +629,6 @@ export function CreateProjectPage() {
                       <StackPicker value={target} onChange={setTarget} idPrefix="target" />
                     </div>
                   </div>
-                  <Field label="Strategy">
-                    {(props) => (
-                      <Select
-                        {...props}
-                        value={strategy}
-                        onChange={(e) => {
-                          setStrategy(e.target.value as typeof strategy);
-                        }}
-                      >
-                        <option value="incremental" disabled>
-                          Incremental: module by module, each checked against the original (not
-                          available yet)
-                        </option>
-                        <option value="complete">Complete: convert everything, then verify</option>
-                      </Select>
-                    )}
-                  </Field>
                 </Section>
               )}
               <Section

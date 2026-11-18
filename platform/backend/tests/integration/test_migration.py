@@ -70,13 +70,24 @@ async def test_a_laravel_app_is_planned_for_fastapi_and_react(
     for body, field in (
         ({"strategy": "incremental"}, "strategy"),
         ({"target": {"backend": {"framework": "django"}}}, "target"),
-        ({"preservation": "rewrite_ui"}, "preservation"),
         ({"scope": {"modules": ["post"]}}, "scope"),
     ):
         refused = await user.post(f"{base}/migrate", json=body)
         assert refused.status_code == 422, refused.text
         error = refused.json()["errors"][0]
         assert (error["type"], error["loc"][-1]) == ("unsupported", field)
+    # A redesigned UI needs one of the layouts.
+    for body, field in (
+        ({"preservation": "rewrite_ui"}, "preservation"),
+        ({"ui": {"mode": "modernize"}}, "ui"),
+        ({"ui": {"mode": "modernize", "layout": "glass"}}, "ui"),
+    ):
+        refused = await user.post(f"{base}/migrate", json=body)
+        assert refused.status_code == 422, refused.text
+        error = refused.json()["errors"][0]
+        assert (error["type"], error["loc"][-1]) == ("invalid_value", field), body
+    layouts = (await user.get("/api/v1/migration/ui-layouts")).json()["items"]
+    assert [x["id"] for x in layouts] == ["sidebar", "topnav", "dashboard", "split"]
 
     request: dict[str, Any] = {
         "source": {"backend": {"framework": "laravel", "language": "php"}},
@@ -127,10 +138,17 @@ async def test_a_laravel_app_is_planned_for_fastapi_and_react(
         {"r": run_id},
     )
     assert [tuple(a) for a in approvals] == [("plan", "pending")]
+    # No UI choice made: the source's pages are rebuilt as they are, from their templates.
+    [shell] = await owner_sql(
+        owner,
+        "SELECT spec::text FROM execution_tasks WHERE run_id = :r AND task_key = 'ui-shell'",
+        {"r": run_id},
+    )
+    assert "source/resources/views/layouts/app.blade.php" in shell[0]
 
     # Every element of the application is a confirmed requirement with its source.
     listed = (await user.get(f"{base}/requirements", params={"limit": 100})).json()["items"]
-    assert len(listed) == 17
+    assert len(listed) == 18  # 17 elements and the login screen (UI-auth-login)
     assert {r["req_status"] for r in listed} == {"confirmed"}
     store = next(r for r in listed if r["title"] == "Create a post (POST /api/posts)")
     assert store["source_refs"][0]["element"] == "EP-post-store"
@@ -147,6 +165,7 @@ async def test_a_laravel_app_is_planned_for_fastapi_and_react(
         "laravel@11",
     )
     assert job["mapping_summary"]["complete"] is True
+    assert (job["preservation"], job["ui"]) == ("strict", {"mode": "same"})
     assert job["app_model_report_id"].startswith("ta_")
     model = (await user.get(f"{base}/migrations/{job['id']}/app-model")).json()
     assert len(model["endpoints"]) == 9
@@ -192,16 +211,16 @@ async def test_a_laravel_app_is_planned_for_fastapi_and_react(
     # A second delivery of the plan job changes nothing.
     await plan_job()
     after = (await user.get(f"{base}/requirements", params={"limit": 100})).json()["items"]
-    assert len(after) == 17
+    assert len(after) == 18
     assert (await user.get(f"{base}/runs/{run_id}")).json()["plan_version"] == 1
 
     # The report as it stands (15 §12): a progress report, nothing replayed or stored yet.
     current = (await user.get(f"{base}/migrations/{job['id']}/report")).json()
     assert current["kind"] == "progress"
-    assert current["body"]["summary"]["requirements"] == 17
-    assert current["body"]["summary"]["impl_status"]["not_implemented"] == 17
+    assert current["body"]["summary"]["requirements"] == 18
+    assert current["body"]["summary"]["impl_status"]["not_implemented"] == 18
     assert current["body"]["equivalence"]["status"] == "not_run"
-    assert current["body"]["compatibility"]["summary"]["elements"] == 41
+    assert current["body"]["compatibility"]["summary"]["elements"] == 42  # 41 and the login screen
     assert "## 8. Limitations" in current["markdown"]
     assert current["stored"] == []
 
@@ -295,3 +314,55 @@ async def test_a_route_the_analysis_missed_stops_planning(
     # No requirement was written for a plan that cannot be made.
     listed = (await user.get(f"{base}/requirements")).json()["items"]
     assert listed == []
+
+
+async def test_a_modern_layout_redesigns_the_ui_with_the_backend_strict(
+    users: Users,
+    db_urls: tuple[str, str],
+    app_sessions: async_sessionmaker[AsyncSession],  # noqa: F811
+    workspace: WorkspaceService,  # noqa: F811
+) -> None:
+    """The person chose the Dashboard layout: preservation is rewrite_ui (15 §4), the UI tasks
+    are briefed with the layout instead of the source's look, and every page keeps its fields."""
+    users.app.state.workspace = workspace
+    ctx = JobContext(
+        app_sessions=app_sessions,
+        services={"workspace": workspace, "object_store": LocalObjectStore(OBJECT_ROOT)},
+    )
+    user, project = await org_with_project(users, "migrate@layout.test")
+    base = f"/api/v1/projects/{project}"
+    data = zipped(FIXTURES / "laravel-mini", "laravel-mini-main")
+    accepted = await user.post(
+        f"{base}/repository/upload", files={"file": ("app.zip", data, "application/zip")}
+    )
+    payload = {"source_id": accepted.json()["id"], "project_id": str(project)}
+    await source_import(Job(1, user.org_id, "ingestion", IMPORT_JOB, payload, 1, 3, 0), ctx)
+    started = await user.post(
+        f"{base}/migrate", json={"ui": {"mode": "modernize", "layout": "dashboard"}}
+    )
+    assert started.status_code == 202, started.text
+    run_id = UUID(started.json()["id"])
+    async with app_sessions() as s, tenant_transaction(s, user_id=None, org_id=user.org_id):
+        assert (await tick(s, run_id)).status == "running"
+    await run_plan(Job(1, user.org_id, "agents", "run_plan", {"run_id": str(run_id)}, 1, 5, 0), ctx)
+    async with app_sessions() as s, tenant_transaction(s, user_id=None, org_id=user.org_id):
+        assert (await tick(s, run_id)).status == "waiting_approval"
+    [job] = (await user.get(f"{base}/migrations")).json()["items"]
+    assert (job["preservation"], job["ui"]) == (
+        "rewrite_ui",
+        {"mode": "modernize", "layout": "dashboard"},
+    )
+    specs = dict(
+        await owner_sql(
+            db_urls[1],
+            "SELECT task_key, spec::text FROM execution_tasks WHERE run_id = :r "
+            "AND task_key IN ('ui-shell', 'screens-auth', 'screens-post')",
+            {"r": run_id},
+        )
+    )
+    assert "Dashboard layout the person chose" in specs["ui-shell"]
+    assert "a row of tiles" in specs["ui-shell"]
+    assert "source/resources/views/layouts/app.blade.php" not in specs["ui-shell"]
+    assert "Lay the pages out in the Dashboard layout" in specs["screens-post"]
+    # The login page is redesigned but keeps its fields and actions.
+    assert "keep their fields and actions: Log in" in specs["screens-auth"]

@@ -5,9 +5,14 @@
   ``migration_job_id``. The project needs an imported source; the target is FastAPI + React.
   The planning job reads the source into the AppModel, maps it, writes a requirement per
   element and plans the migration without a model; the plan always waits for approval.
+  ``ui`` is the person's UI choice (:mod:`aifp.migration.ui`): ``{"mode": "same"}`` (the
+  default) rebuilds the source's pages as they are; ``{"mode": "modernize", "layout": <id>}``
+  redesigns them in a layout of ``GET /migration/ui-layouts``, with ``preservation`` then
+  ``rewrite_ui`` (the backend stays strict).
   Not built yet, and answered ``422`` (type ``unsupported``) rather than half done: the
-  ``incremental`` strategy (a strangler routing layer, 15 §10), ``rewrite_ui`` preservation,
-  ``schema_and_sample`` data migration, a partial ``scope`` and other target stacks.
+  ``incremental`` strategy (a strangler routing layer, 15 §10), ``schema_and_sample`` data
+  migration, a partial ``scope`` and other target stacks.
+- ``GET /migration/ui-layouts`` (any signed-in user): the layouts a modernized UI can take.
 - ``GET /projects/{project_id}/migrations`` and ``…/migrations/{migration_job_id}``
   (``project:view``): the jobs with their stage, source stack, mapping summary and modules.
 - ``GET …/migrations/{migration_job_id}/app-model``: the AppModel the migration was planned
@@ -42,6 +47,7 @@ from aifp.iam import audit
 from aifp.iam.policy import ProjectPermission
 from aifp.migration import golden
 from aifp.migration import report as migration_report
+from aifp.migration import ui as ui_choice
 from aifp.orchestrator import budgets, service
 from aifp.projects.service import load_access, require
 
@@ -53,6 +59,21 @@ TARGET = {
     "database": {"engine": "postgresql"},
 }
 MAX_CONTENT_BYTES = 16 * 1024 * 1024
+
+
+class UiChoiceIn(RequestModel):
+    mode: Literal["same", "modernize"] = "same"
+    layout: str | None = Field(default=None, max_length=40)
+
+
+class UiLayoutOut(BaseModel):
+    id: str
+    name: str
+    summary: str
+
+
+class UiLayoutListOut(BaseModel):
+    items: list[UiLayoutOut]
 
 
 class MigrateIn(RequestModel):
@@ -67,6 +88,7 @@ class MigrateIn(RequestModel):
     preservation: Literal["strict", "contract", "rewrite_ui"] = "strict"
     data_migration: Literal["none", "schema_only", "schema_and_sample"] = "none"
     test_requirements: dict[str, Any] = Field(default_factory=dict)
+    ui: UiChoiceIn | None = None
 
 
 class MigrateRunOut(RunOut):
@@ -82,6 +104,8 @@ class MigrationJobOut(BaseModel):
     target_stack: dict[str, Any]
     strategy: str
     preservation: str
+    # The UI choice: {"mode": "same"} or {"mode": "modernize", "layout": <id>}.
+    ui: dict[str, Any]
     data_migration: str
     stage: str
     mapping_summary: dict[str, Any]
@@ -173,8 +197,14 @@ def _check(body: MigrateIn) -> None:
             "strategy", "Incremental migration (a routing layer in front of both apps) is not "
             "available yet; use complete", "unsupported",
         )  # fmt: skip
-    if body.preservation == "rewrite_ui":
-        raise field_error("preservation", "A redesigned UI is not available yet", "unsupported")
+    modernize = body.ui is not None and body.ui.mode == "modernize"
+    if modernize and (body.ui is None or body.ui.layout not in ui_choice.LAYOUTS):
+        known = ", ".join(ui_choice.LAYOUTS)
+        raise field_error("ui", f"Choose one of the layouts: {known}", "invalid_value")
+    if body.preservation == "rewrite_ui" and not modernize:
+        raise field_error(
+            "preservation", "A redesigned UI needs a layout: ui.mode modernize", "invalid_value"
+        )
     if body.data_migration == "schema_and_sample":
         raise field_error(
             "data_migration", "Migrating sample data is not available yet", "unsupported"
@@ -198,6 +228,8 @@ async def start_migration(
     idempotency_key: IdempotencyKey = None,
 ) -> MigrateRunOut:
     _check(body)
+    ui = ui_choice.choice(body.ui.model_dump() if body.ui is not None else None)
+    preservation = "rewrite_ui" if ui["mode"] == "modernize" else body.preservation
     async with tenant_transaction(db, user_id=principal.user_id):
         access = await load_access(db, user_id=principal.user_id, project_id=project_id)
         require(access, ProjectPermission.START_RUN)
@@ -220,7 +252,8 @@ async def start_migration(
         params = {
             "migration": {
                 "strategy": body.strategy,
-                "preservation": body.preservation,
+                "preservation": preservation,
+                "ui": ui,
                 "data_migration": body.data_migration,
                 "scope": "all",
             }
@@ -252,7 +285,7 @@ async def start_migration(
                 "target": json.dumps(TARGET),
                 "sdb": body.source_database,
                 "strategy": body.strategy,
-                "preservation": body.preservation,
+                "preservation": preservation,
                 "data": body.data_migration,
                 "tests": json.dumps(body.test_requirements),
                 "u": principal.user_id,
@@ -271,15 +304,22 @@ async def start_migration(
             target_type="migration_job",
             target_id=job_id,
             details={"run_no": run.run_no, "strategy": body.strategy,
-                     "preservation": body.preservation},
+                     "preservation": preservation, "ui": ui},
         )  # fmt: skip
         out = await run_out(db, run)
     return MigrateRunOut(**out.model_dump(), migration_job_id=job_id)
 
 
+@router.get("/migration/ui-layouts", response_model=UiLayoutListOut)
+async def ui_layouts(principal: PrincipalDep) -> UiLayoutListOut:
+    """The layouts a modernized UI can take (:mod:`aifp.migration.ui`)."""
+    return UiLayoutListOut(items=[UiLayoutOut(**x) for x in ui_choice.catalog()])
+
+
 _JOB_COLUMNS = (
     "j.id, j.run_id, r.run_no, r.status AS run_status, j.source_stack, j.target_stack, "
-    "j.strategy, j.preservation, j.data_migration, j.stage, j.mapping_summary, j.modules_total, "
+    "j.strategy, j.preservation, r.params -> 'migration' -> 'ui' AS ui, j.data_migration, "
+    "j.stage, j.mapping_summary, j.modules_total, "
     "j.modules_done, j.app_model_artifact_id, j.equivalence_summary, j.error, j.created_at, "
     "j.completed_at"
 )
@@ -295,6 +335,7 @@ def _job(row: Any) -> MigrationJobOut:
         target_stack=row.target_stack or {},
         strategy=row.strategy,
         preservation=row.preservation,
+        ui=row.ui or {"mode": "same"},
         data_migration=row.data_migration,
         stage=row.stage,
         mapping_summary=row.mapping_summary or {},

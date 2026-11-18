@@ -201,6 +201,7 @@ async def plan_migration(ctx: JobContext, org: UUID, run_id: UUID) -> None:
         if run.plan_version != 0:
             return  # planned by an earlier delivery of this job
         project_id, run_no = run.project_id, run.run_no
+        ui = ((run.params or {}).get("migration") or {}).get("ui")  # the person's UI choice
         row = await _job_row(session, run_id)
         commit = await session.scalar(
             text(
@@ -293,7 +294,9 @@ async def plan_migration(ctx: JobContext, org: UUID, run_id: UUID) -> None:
         log.warning("migration.prepare_failed", run_id=str(run_id), error=str(exc))
         await fail(["The run branch could not be prepared for the migration."])
         return
-    raw = migration_plan.build(model, matrix, keys, source_stack=stack, preservation=preservation)
+    raw = migration_plan.build(
+        model, matrix, keys, source_stack=stack, preservation=preservation, ui=ui
+    )
     validated: ValidatedPlan | None
     try:
         validated, problems = validate(raw, reviews=True, write_scopes=role_scopes()), []

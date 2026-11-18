@@ -90,21 +90,6 @@ export function startModernize(
   });
 }
 
-export interface MigrateBody {
-  source: Record<string, unknown>;
-  target: Record<string, unknown>;
-  source_database: string | null;
-  target_database: string | null;
-  strategy: "incremental" | "complete";
-}
-
-export function startMigrate(projectId: string, body: MigrateBody): Promise<Run> {
-  return request<Run>("POST", projectPath(projectId, "/migrate"), {
-    idempotencyKey: newIdempotencyKey(),
-    body: { ...body, scope: "all", preservation: "strict", data_migration: "schema_only" },
-  });
-}
-
 /**
  * A new project has no plan yet, so the run needs a prompt or documents to analyze: the
  * description is the prompt and the uploads just accepted are the documents.

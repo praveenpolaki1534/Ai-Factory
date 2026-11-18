@@ -29,7 +29,7 @@ STATUSES = ("direct", "adapted", "manual", "unsupported")
 RISKS = ("low", "medium", "high")
 KINDS = frozenset(
     {"endpoint", "entity", "field", "schema", "auth_scheme", "policy", "role", "job", "config",
-     "framework_table", "gap"}
+     "framework_table", "screen", "gap"}
 )  # fmt: skip
 # Conditions a rule may use, and how each is tested against an element's facts.
 CONDITIONS = frozenset(
@@ -210,6 +210,8 @@ def elements(model: dict[str, Any]) -> Iterator[tuple[str, str, str, dict[str, A
         yield "config", f"CFG-{c['key']}", c["key"], {"secret": bool(c.get("secret"))}
     for t in model.get("framework_tables") or []:
         yield "framework_table", t["id"], t["table"], {"table": t["table"]}
+    for screen in model.get("screens") or []:
+        yield "screen", screen["id"], str(screen.get("name") or screen["id"]), {}
     for n, g in enumerate(model.get("known_gaps") or [], 1):
         yield "gap", f"GAP-{n}", str(g.get("element_ref")), {}
 

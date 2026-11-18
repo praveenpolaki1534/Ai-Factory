@@ -28,6 +28,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from aifp.analysis import views
 from aifp.analysis.appmodel import AppModel, laravel_rules_schema, provenance
 from aifp.analysis.source import (
     Source,
@@ -647,7 +648,53 @@ def extract(root: Path) -> dict[str, Any]:
     for route in routes:
         _endpoint(route, model, source, referenced, entities_by_class)
     unmapped = _unrouted_actions(root, source, referenced)
+    _screens(root, model)
     return model.to_dict(unmapped=unmapped)
+
+
+def _screens(root: Path, model: AppModel) -> None:
+    """A screen per page an endpoint renders, read from its Blade template, and the layouts the
+    templates extend (:mod:`aifp.analysis.views`). A page whose template is missing is a gap."""
+    layouts: dict[str, str | None] = {}
+
+    def layout(view: str) -> str | None:
+        if view in layouts:
+            return layouts[view]
+        template = views.blade_template(root, view)
+        if template is None:
+            layouts[view] = None
+            return None
+        read = views.read(template.read_text(encoding="utf-8", errors="replace"))
+        rel = template.relative_to(root).as_posix()
+        layout_id = model.new_id("LAYOUT", view)
+        layouts[view] = layout_id
+        model.layouts.append({
+            "id": layout_id, "view": view, "template": rel, "title": read["title"],
+            "navigation": read["links"], "actions": read["actions"],
+            "signed_in_parts": read["signed_in_parts"],
+            "provenance": provenance([rel], f"{EXTRACTOR}_views", 0.85),
+        })  # fmt: skip
+        return layout_id
+
+    for endpoint in model.endpoints:
+        view = next((r["view"] for r in endpoint.get("responses") or [] if r.get("view")), None)
+        if view is None:
+            continue
+        template = views.blade_template(root, view)
+        refs = endpoint["provenance"]["source_refs"]
+        if template is None:
+            model.gap(refs[0], f"the view {view} has no template in {views.VIEWS_DIR}", 0.7)
+            continue
+        rel = template.relative_to(root).as_posix()
+        read = views.read(template.read_text(encoding="utf-8", errors="replace"))
+        model.screens.append({
+            "id": model.new_id("UI", view), "name": read["title"] or read["heading"] or view,
+            "endpoint_id": endpoint["id"], "view": view, "template": rel,
+            "layout_id": layout(read["extends"]) if read["extends"] else None,
+            "heading": read["heading"], "fields": read["fields"], "actions": read["actions"],
+            "links": read["links"],
+            "provenance": provenance([rel, *refs[:1]], f"{EXTRACTOR}_views", 0.85),
+        })  # fmt: skip
 
 
 def _models(
@@ -930,8 +977,11 @@ def _responses(
             # Model::$perPage defaults to 15 in Laravel.
             entry.update(shape="paginator", per_page=int(page.group(1) or 15))
         out.append(entry)
-    if re.search(r"\breturn\s+view\s*\(", body):
-        out.append({"status": 200, "shape": "html"})
+    if rendered := re.search(r"""\breturn\s+view\s*\(\s*(['"]([\w.\-]+)['"])?""", body):
+        page_answer: dict[str, Any] = {"status": 200, "shape": "html"}
+        if rendered.group(2):
+            page_answer["view"] = rendered.group(2)  # its template becomes the endpoint's screen
+        out.append(page_answer)
     if re.search(r"\b(?:redirect|back)\s*\(", body):
         out.append({"status": 302, "shape": "redirect"})
     if re.search(r"->\s*noContent\s*\(", body):
@@ -1016,6 +1066,8 @@ def _endpoint(
            f"{route.method}-{route.path}"  # fmt: skip
     if route.kind == "view":
         responses: list[dict[str, Any]] = [{"status": 200, "shape": "html"}]
+        if route.action:
+            responses[0]["view"] = route.action
     elif route.kind == "redirect":
         responses = [{"status": 302, "shape": "redirect"}]
     else:

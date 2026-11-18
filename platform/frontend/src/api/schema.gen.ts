@@ -376,6 +376,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/migration/ui-layouts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Ui Layouts
+         * @description The layouts a modernized UI can take (:mod:`aifp.migration.ui`).
+         */
+        get: operations["ui_layouts_api_v1_migration_ui_layouts_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/orgs": {
         parameters: {
             query?: never;
@@ -4593,6 +4613,7 @@ export interface components {
             test_requirements?: {
                 [key: string]: unknown;
             };
+            ui?: components["schemas"]["UiChoiceIn"] | null;
         };
         /** MigrateRunOut */
         MigrateRunOut: {
@@ -4728,6 +4749,10 @@ export interface components {
             strategy: string;
             /** Target Stack */
             target_stack: {
+                [key: string]: unknown;
+            };
+            /** Ui */
+            ui: {
                 [key: string]: unknown;
             };
         };
@@ -7326,6 +7351,31 @@ export interface components {
              */
             day: string;
         };
+        /** UiChoiceIn */
+        UiChoiceIn: {
+            /** Layout */
+            layout?: string | null;
+            /**
+             * Mode
+             * @default same
+             * @enum {string}
+             */
+            mode: "same" | "modernize";
+        };
+        /** UiLayoutListOut */
+        UiLayoutListOut: {
+            /** Items */
+            items: components["schemas"]["UiLayoutOut"][];
+        };
+        /** UiLayoutOut */
+        UiLayoutOut: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Summary */
+            summary: string;
+        };
         /** UnifyOut */
         UnifyOut: {
             /** Borderline */
@@ -8230,6 +8280,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ui_layouts_api_v1_migration_ui_layouts_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UiLayoutListOut"];
                 };
             };
         };

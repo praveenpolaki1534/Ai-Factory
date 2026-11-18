@@ -51,7 +51,9 @@ def test_laravel_responses_come_from_the_actions(laravel_model: dict[str, Any]) 
     assert {"status": 204, "shape": "empty"} in destroy
     assert {"status": 403, "when": "denied"} in destroy  # the policy
     assert {"status": 404, "when": "not_found"} in destroy  # route model binding
-    assert _responses(laravel_model, "EP-auth-show-login") == [{"status": 200, "shape": "html"}]
+    assert _responses(laravel_model, "EP-auth-show-login") == [
+        {"status": 200, "shape": "html", "view": "auth.login"}  # the screen's template
+    ]
     assert {"status": 302, "shape": "redirect"} in _responses(laravel_model, "EP-auth-login")
 
 

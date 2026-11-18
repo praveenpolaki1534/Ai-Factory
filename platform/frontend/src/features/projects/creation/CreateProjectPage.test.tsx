@@ -238,7 +238,7 @@ describe("project creation workspace", () => {
     });
   }, 15_000);
 
-  it("imports a ZIP for migration and starts the migration, which reads the source itself", async () => {
+  it("imports a ZIP for migration and analyses it, so the UI can be chosen on its screens", async () => {
     const requests = stubApi({
       ...catalogRoute([
         "POST /api/v1/projects",
@@ -257,9 +257,9 @@ describe("project creation workspace", () => {
         status: 200,
         body: { id: "s1", kind: "zip", status: "imported", file_count: 31, error: null },
       },
-      [`POST /api/v1/projects/${PROJECT}/migrate`]: {
+      [`POST /api/v1/projects/${PROJECT}/analyze`]: {
         status: 202,
-        body: { id: "r1", run_no: 1, kind: "migrate", status: "queued", migration_job_id: "m1" },
+        body: { id: "r1", run_no: 1, kind: "analyze", status: "queued" },
       },
       [`GET /api/v1/projects/${PROJECT}`]: { status: 404, body: null },
       [`GET /api/v1/projects/${PROJECT}/usage`]: { status: 404, body: null },
@@ -278,8 +278,8 @@ describe("project creation workspace", () => {
       },
       { timeout: 8000 },
     );
-    expect(requests.some((r) => r.path.endsWith("/analyze"))).toBe(false);
-    const migrate = requests.find((r) => r.method === "POST" && r.path.endsWith("/migrate"));
-    expect(JSON.parse(migrate?.body ?? "{}")).toMatchObject({ strategy: "complete" });
+    // The source is analysed; the migration starts on Source Analysis, after the UI choice.
+    expect(requests.some((r) => r.method === "POST" && r.path.endsWith("/analyze"))).toBe(true);
+    expect(requests.some((r) => r.path.endsWith("/migrate"))).toBe(false);
   }, 15_000);
 });

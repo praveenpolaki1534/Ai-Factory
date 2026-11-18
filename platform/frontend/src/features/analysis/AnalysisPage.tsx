@@ -22,6 +22,7 @@ import { Link, useParams } from "react-router";
 import { projectUrl } from "@/app/shell/current-project";
 
 import { WaitingOnBackend } from "@/components/EndpointGate";
+import { UiChoicePanel } from "@/features/analysis/UiChoice";
 import { Markdown } from "@/features/architecture/Markdown";
 import { EmptyState, ProblemAlert, Skeleton } from "@/components/status";
 import { Button } from "@/components/ui/button";
@@ -844,6 +845,7 @@ export function AnalysisPage() {
   const start = useAnalyseSource(projectId);
   const migrations = useMigrations(projectId);
   const migrate = useStartMigration(projectId);
+  const [choosing, setChoosing] = useState(false);
   const mappable = analysis.detail.data?.compatibility?.summary.complete === true;
   const migrating = isActiveMigration(migrations.latest);
   const running =
@@ -867,9 +869,9 @@ export function AnalysisPage() {
               <Button
                 variant="outline"
                 onClick={() => {
-                  migrate.mutation.mutate();
+                  setChoosing(true); // the UI choice comes first (15 §4 preservation)
                 }}
-                disabled={migrate.mutation.isPending || migrating || running}
+                disabled={migrate.mutation.isPending || migrating || running || choosing}
                 title={
                   migrating
                     ? "A migration is already planned or running"
@@ -905,6 +907,23 @@ export function AnalysisPage() {
             ) : null}
           </div>
         </header>
+        {choosing && analysis.detail.data && !migrating ? (
+          <UiChoicePanel
+            model={analysis.detail.data.app_model}
+            pending={migrate.mutation.isPending}
+            error={migrate.mutation.error}
+            onStart={(choice) => {
+              migrate.mutation.mutate(choice, {
+                onSuccess: () => {
+                  setChoosing(false);
+                },
+              });
+            }}
+            onCancel={() => {
+              setChoosing(false);
+            }}
+          />
+        ) : null}
 
         {start.mutation.isError ? <ProblemAlert error={start.mutation.error} /> : null}
         {migrate.mutation.isError ? <ProblemAlert error={migrate.mutation.error} /> : null}

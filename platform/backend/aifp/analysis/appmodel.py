@@ -22,7 +22,10 @@ from typing import Any
 
 from aifp.analysis.source import singular, slug
 
-SCHEMA_VERSION = "1.2.0"
+# 1.3.0 adds ``screens`` (``UI-``: a page an endpoint renders, read from its template: title,
+# heading, fields with labels, actions, links, its layout), ``layouts`` (``LAYOUT-``: a template
+# pages extend, with its navigation) and ``responses[].view`` (the view an HTML answer renders).
+SCHEMA_VERSION = "1.3.0"
 
 
 def provenance(refs: list[str], extractor: str, confidence: float) -> dict[str, Any]:
@@ -46,6 +49,8 @@ class AppModel:
     config: list[dict[str, Any]] = field(default_factory=list)
     framework_tables: list[dict[str, Any]] = field(default_factory=list)
     known_gaps: list[dict[str, Any]] = field(default_factory=list)
+    screens: list[dict[str, Any]] = field(default_factory=list)
+    layouts: list[dict[str, Any]] = field(default_factory=list)
     _ids: set[str] = field(default_factory=set)
 
     def new_id(self, prefix: str, name: str) -> str:
@@ -80,6 +85,8 @@ class AppModel:
             "integrations": [],
             "config": self.config,
             "framework_tables": self.framework_tables,
+            "screens": self.screens,
+            "layouts": self.layouts,
             "known_gaps": self.known_gaps,
             "coverage": {
                 "endpoints": len(self.endpoints),
@@ -87,6 +94,7 @@ class AppModel:
                 "schemas": len(self.schemas),
                 "policies": len(self.policies),
                 "jobs": len(self.jobs),
+                "screens": len(self.screens),
                 "use_cases": sum(len(m["use_cases"]) for m in modules),
                 "gaps": len(self.known_gaps),
                 # Source elements no AppModel element accounts for (15 §5.2 coverage check).

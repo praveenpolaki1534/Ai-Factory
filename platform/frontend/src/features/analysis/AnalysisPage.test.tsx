@@ -170,6 +170,38 @@ const CONTENT = {
   },
 };
 
+/** The source's pages and layout (AppModel 1.3.0), as the Laravel extractor reads them. */
+const PAGES = {
+  screens: [
+    {
+      id: "UI-auth-login",
+      name: "Log in",
+      endpoint_id: "EP-auth-show-login",
+      view: "auth.login",
+      template: "resources/views/auth/login.blade.php",
+      layout_id: "LAYOUT-layouts-app",
+      heading: "Log in",
+      fields: [
+        { name: "email", type: "email", label: "Email address", required: true },
+        { name: "password", type: "password", label: "Password", required: true },
+      ],
+      actions: [{ label: "Log in", method: "POST", target: "/login" }],
+    },
+  ],
+  layouts: [
+    {
+      id: "LAYOUT-layouts-app",
+      view: "layouts.app",
+      template: "resources/views/layouts/app.blade.php",
+      title: "Mini Blog",
+      navigation: [
+        { label: "Home", target: "/" },
+        { label: "Posts", target: "/api/posts" },
+      ],
+    },
+  ],
+};
+
 function renderPage() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const router = createMemoryRouter(
@@ -327,7 +359,7 @@ describe("source analysis", () => {
     expect(post?.headers.get("Idempotency-Key")).toBeTruthy();
   }, 10_000);
 
-  it("starts a migration and shows that its plan waits for approval", async () => {
+  it("asks how the migrated UI should look, then starts the migration", async () => {
     let started = false;
     const job = {
       id: "01a1a7f7-4444-7000-8000-000000000004",
@@ -337,7 +369,8 @@ describe("source analysis", () => {
       source_stack: { backend: "laravel@11" },
       target_stack: {},
       strategy: "complete",
-      preservation: "strict",
+      preservation: "rewrite_ui",
+      ui: { mode: "modernize", layout: "dashboard" },
       data_migration: "none",
       stage: "planning",
       mapping_summary: { complete: true },
@@ -357,9 +390,22 @@ describe("source analysis", () => {
         ...OPS,
         "GET /api/v1/projects/{project_id}/migrations",
         "POST /api/v1/projects/{project_id}/migrate",
+        "GET /api/v1/migration/ui-layouts",
       ]),
       [`GET ${BASE}/reports`]: { status: 200, body: { items: [REPORT] } },
-      [`GET ${BASE}/reports/${REPORT.id}`]: { status: 200, body: { ...REPORT, content: CONTENT } },
+      [`GET ${BASE}/reports/${REPORT.id}`]: {
+        status: 200,
+        body: { ...REPORT, content: { ...CONTENT, app_model: { ...CONTENT.app_model, ...PAGES } } },
+      },
+      "GET /api/v1/migration/ui-layouts": {
+        status: 200,
+        body: {
+          items: [
+            { id: "sidebar", name: "Sidebar workspace", summary: "A fixed sidebar." },
+            { id: "dashboard", name: "Dashboard", summary: "A home dashboard." },
+          ],
+        },
+      },
       [`GET ${BASE}/migrations`]: () => ({
         status: 200,
         body: { items: started ? [job] : [] },
@@ -374,6 +420,25 @@ describe("source analysis", () => {
     });
     renderPage();
     fireEvent.click(await screen.findByRole("button", { name: /Start migration/ }));
+    const choice = await screen.findByRole("radiogroup", {
+      name: "UI of the migrated application",
+    });
+    // Keeping the UI shows the source's own pages and navigation, from its templates.
+    const same = within(choice).getByRole("radio", { name: /Keep the same UI/ });
+    expect(within(same).getByText("Log in")).toBeInTheDocument();
+    expect(within(same).getByText("Email address, Password")).toBeInTheDocument();
+    expect(within(same).getByText("Navigation: Home · Posts")).toBeInTheDocument();
+    // Each layout is previewed with this application's areas, not invented ones.
+    const dashboard = await within(choice).findByRole("radio", { name: /Dashboard/ });
+    expect(within(dashboard).getAllByText("Post").length).toBeGreaterThan(0);
+    // The header's button waits while the choice is open; the panel's starts the run.
+    const [header, startButton] = screen.getAllByRole("button", { name: /Start migration/ });
+    if (!header || !startButton) throw new Error("expected the header's and the panel's button");
+    expect(header).toBeDisabled();
+    expect(startButton).toBeDisabled(); // nothing chosen yet
+    fireEvent.click(dashboard);
+    expect(dashboard).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(startButton);
     expect(await screen.findByText(/waits for your approval in the Inbox/)).toBeInTheDocument();
     expect(screen.getByText("Run #2")).toBeInTheDocument();
     expect(
@@ -382,7 +447,7 @@ describe("source analysis", () => {
     const post = requests.find((r) => r.method === "POST");
     expect(JSON.parse(post?.body ?? "{}")).toMatchObject({
       strategy: "complete",
-      preservation: "strict",
+      ui: { mode: "modernize", layout: "dashboard" },
       target: { backend: { framework: "fastapi" }, frontend: { framework: "react" } },
     });
     expect(post?.headers.get("Idempotency-Key")).toBeTruthy();

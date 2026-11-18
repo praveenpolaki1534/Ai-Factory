@@ -5658,6 +5658,16 @@
             "additionalProperties": true,
             "title": "Test Requirements",
             "type": "object"
+          },
+          "ui": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UiChoiceIn"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "title": "MigrateIn",
@@ -6040,6 +6050,11 @@
             "additionalProperties": true,
             "title": "Target Stack",
             "type": "object"
+          },
+          "ui": {
+            "additionalProperties": true,
+            "title": "Ui",
+            "type": "object"
           }
         },
         "required": [
@@ -6051,6 +6066,7 @@
           "target_stack",
           "strategy",
           "preservation",
+          "ui",
           "data_migration",
           "stage",
           "mapping_summary",
@@ -14511,6 +14527,73 @@
         "title": "TrendPointOut",
         "type": "object"
       },
+      "UiChoiceIn": {
+        "additionalProperties": false,
+        "properties": {
+          "layout": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Layout"
+          },
+          "mode": {
+            "default": "same",
+            "enum": [
+              "same",
+              "modernize"
+            ],
+            "title": "Mode",
+            "type": "string"
+          }
+        },
+        "title": "UiChoiceIn",
+        "type": "object"
+      },
+      "UiLayoutListOut": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/UiLayoutOut"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "UiLayoutListOut",
+        "type": "object"
+      },
+      "UiLayoutOut": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "summary"
+        ],
+        "title": "UiLayoutOut",
+        "type": "object"
+      },
       "UnifyOut": {
         "properties": {
           "borderline": {
@@ -16039,6 +16122,28 @@
         "summary": "Lookup",
         "tags": [
           "organizations"
+        ]
+      }
+    },
+    "/api/v1/migration/ui-layouts": {
+      "get": {
+        "description": "The layouts a modernized UI can take (:mod:`aifp.migration.ui`).",
+        "operationId": "ui_layouts_api_v1_migration_ui_layouts_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UiLayoutListOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Ui Layouts",
+        "tags": [
+          "migrations"
         ]
       }
     },

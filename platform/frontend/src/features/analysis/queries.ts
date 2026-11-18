@@ -19,6 +19,7 @@ export const ANALYSIS_OPS = {
   migrate: "POST /api/v1/projects/{project_id}/migrate",
   goldenCases: "GET /api/v1/projects/{project_id}/migrations/{migration_job_id}/golden-cases",
   report: "GET /api/v1/projects/{project_id}/migrations/{migration_job_id}/report",
+  uiLayouts: "GET /api/v1/migration/ui-layouts",
 } as const satisfies Record<string, Operation>;
 
 export type MigrationReport = Schemas["MigrationReportOut"];
@@ -106,8 +107,33 @@ export interface UseCase {
   validation: string | null;
 }
 
+/** A page the source renders, read from its view template (AppModel 1.3.0). */
+export interface Screen {
+  id: string;
+  name: string;
+  endpoint_id: string;
+  view: string;
+  template: string;
+  layout_id: string | null;
+  heading: string | null;
+  fields: { name: string; type: string; label: string | null; required: boolean }[];
+  actions: { label: string; method?: string; target?: string | null }[];
+}
+
+/** A template the source's pages extend, with its navigation (AppModel 1.3.0). */
+export interface SourceLayout {
+  id: string;
+  view: string;
+  template: string;
+  title: string | null;
+  navigation: { label: string; target: string }[];
+}
+
 export interface AppModel {
   source: { stack: string; commit: string | null };
+  /** Absent in analyses made before AppModel 1.3.0. */
+  screens?: Screen[];
+  layouts?: SourceLayout[];
   modules: { id: string; name: string; element_ids: string[]; use_cases: UseCase[] }[];
   entities: Entity[];
   endpoints: Endpoint[];
@@ -321,13 +347,30 @@ export function useMigrationReport(projectId: string, job: MigrationJob | null, 
 }
 
 /** POST …/migrate: the whole application to FastAPI + React, keeping its behaviour. */
+/** How the migrated application's UI looks: as it is, or redesigned in a layout. */
+export type UiChoice = { mode: "same" } | { mode: "modernize"; layout: string };
+
+export type UiLayout = Schemas["UiLayoutOut"];
+
+/** The layouts a modernized UI can take (the backend's catalog). */
+export function useUiLayouts() {
+  const served = useServed(ANALYSIS_OPS.uiLayouts);
+  const query = useQuery({
+    queryKey: ["migration", "ui-layouts"],
+    queryFn: async ({ signal }) => call(api.GET("/api/v1/migration/ui-layouts", { signal })),
+    enabled: canRequest(served),
+    staleTime: Infinity,
+  });
+  return { served, query };
+}
+
 export function useStartMigration(projectId: string) {
   const client = useQueryClient();
   const served = useServed(ANALYSIS_OPS.migrate);
   return {
     served,
     mutation: useMutation({
-      mutationFn: () =>
+      mutationFn: (ui: UiChoice) =>
         request<Run & { migration_job_id: string }>("POST", projectPath(projectId, "/migrate"), {
           idempotencyKey: newIdempotencyKey(),
           body: {
@@ -336,9 +379,9 @@ export function useStartMigration(projectId: string) {
               frontend: { framework: "react", language: "typescript" },
             },
             strategy: "complete",
-            preservation: "strict",
             data_migration: "none",
             scope: "all",
+            ui,
           },
         }),
       onSettled: () => client.invalidateQueries({ queryKey: ["project", projectId] }),

@@ -147,6 +147,15 @@ rules:
     risk: medium
     target: A framework table without a rule; decide whether the target needs it
 
+  # --- server-rendered pages (P6 UI slice 1) ------------------------------------------------
+  - rule_id: AN-SCREEN
+    kind: screen
+    when: {}
+    status: adapted
+    risk: medium
+    target: A React screen with the page's fields, labels and actions, as it is (strict) or in the chosen layout (rewrite_ui)
+    test_hint: The screen renders every field of its template and submits to the same endpoint
+
   # --- what static analysis could not read --------------------------------------------------
   - rule_id: AN-GAP
     kind: gap

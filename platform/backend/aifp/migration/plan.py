@@ -26,6 +26,8 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
+from aifp.migration import ui as ui_choice
+
 SOURCE_DIR = "source"
 DOCS = "docs/migration"
 FINAL_GATES = (
@@ -137,6 +139,26 @@ def requirements(model: dict[str, Any], matrix: dict[str, Any]) -> list[Requirem
                 "must",
                 entity_module.get(entity["id"]),
                 _refs(entity.get("provenance"), entity["id"]),
+            )
+        )
+    for screen in model.get("screens") or []:
+        # 15 §11: a page becomes a UI- requirement whether it is kept or redesigned.
+        fields = ", ".join(
+            f"{f.get('label') or f['name']} ({f['name']}, {f['type']}"
+            f"{', required' if f.get('required') else ''})"
+            for f in screen.get("fields") or []
+        )
+        actions = ", ".join(a["label"] for a in screen.get("actions") or [])
+        specs.append(
+            RequirementSpec(
+                screen["id"],
+                f"Screen: {screen['name']}"[:300],
+                f"The {screen['name']} screen (source/{screen['template']}): fields "
+                f"{fields or 'none'}; actions {actions or 'none'}. Every field, label and action "
+                "is there, as it is or in the chosen layout."[:20000],
+                "must",
+                _endpoint_module(model).get(screen["endpoint_id"]),
+                _refs(screen.get("provenance"), screen["id"]),
             )
         )
     for policy in model.get("policies") or []:
@@ -284,8 +306,11 @@ def build(
     *,
     source_stack: str,
     preservation: str = "strict",
+    ui: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """The migration's task graph (raw, for :func:`aifp.orchestrator.plan.validate`)."""
+    """The migration's task graph (raw, for :func:`aifp.orchestrator.plan.validate`). ``ui`` is
+    the person's UI choice (:mod:`aifp.migration.ui`): the source's UI as it is by default."""
+    ui = ui_choice.choice(ui)
     stack = STACK_NAMES.get(source_stack, source_stack)
     error_shape = ERROR_SHAPES.get(source_stack, "the source's error format")
     config = [c["key"] for c in model.get("config") or []]
@@ -431,10 +456,7 @@ def build(
         ),
         _task(
             "ui-shell", "uiux", "design_ui", "Design system and layout",
-            "The design system and the layout shell of the migrated app (tokens, light and dark "
-            "theme, sidebar with icons, top bar, user menu, shared components) as your playbook "
-            "describes. Navigation entries: "
-            + ", ".join(m["name"] for m in screen_modules) + ".",
+            ui_choice.shell_brief(ui, model, [m["name"] for m in screen_modules]),
             owned=["frontend/src/components/**", "frontend/src/styles/**"],
             depends_on=["frontend-scaffold"], gates=["compile", "build"], priority=65,
         ),
@@ -443,6 +465,7 @@ def build(
     for module in screen_modules:
         key = module_key(module)
         ids = [i for i in module["element_ids"] if str(i).startswith("EP-")]
+        pages = [s for s in model.get("screens") or [] if s["endpoint_id"] in ids]
         statements = "; ".join(u["statement"] for u in module["use_cases"])
         tasks.append(
             _task(
@@ -451,10 +474,11 @@ def build(
                 f"The React screens for the {module['name']} use cases ({statements}), from "
                 f"{DOCS}/modules/{key}.json: the same fields, validation messages and actions "
                 "as the source, actions shown only to who may perform them, through the API "
-                "client. Screens in frontend/src/pages/" + key + "/.",
+                "client. Screens in frontend/src/pages/" + key + "/. "
+                + ui_choice.screen_brief(ui, pages),
                 owned=[f"frontend/src/pages/{key}/**"],
                 depends_on=["ui-shell", f"migrate-{key}"], gates=["compile", "build"],
-                requirements=req(ids), priority=50,
+                requirements=req(ids + [s["id"] for s in pages]), priority=50,
             )
         )  # fmt: skip
         screens.append(f"screens-{key}")
