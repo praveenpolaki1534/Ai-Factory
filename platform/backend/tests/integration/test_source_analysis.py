@@ -184,6 +184,7 @@ async def test_an_imported_laravel_app_is_read_into_the_app_model(
     result = unsupported["summary"]["analysis"]
     assert result["repository"]["status"] == "unsupported"
     assert result["problems"] == [
-        "No stack the analysis reads was found (Laravel, ASP.NET Core, Express, Flask)."
+        "No stack the analysis reads was found "
+        "(Laravel, ASP.NET Core, Express, Flask, Spring Boot)."
     ]
     assert (await second.get(f"{plain_base}/reports")).json() == {"items": []}

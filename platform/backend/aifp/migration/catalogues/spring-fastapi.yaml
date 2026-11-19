@@ -1,0 +1,226 @@
+# Spring Boot -> FastAPI + React (15 §7.4). Same format as laravel-fastapi.yaml: the first rule of
+# the element's kind whose `when` holds; every kind ends with a catch-all.
+# status: direct | adapted | manual | unsupported   risk: low | medium | high
+pair: spring->fastapi
+source: spring
+target: fastapi+react
+rules:
+  # --- endpoints ---------------------------------------------------------------------------
+  - rule_id: SB-EP-PARAM
+    kind: endpoint
+    when: {path_has_param: true}
+    status: adapted
+    risk: low
+    target: APIRouter route with a typed path parameter; the controller's lookup and its advice's 404 body kept
+    notes: >-
+      A path variable Spring cannot convert (a Long given "abc") answers 400 in Spring and 422
+      in FastAPI; the target answers 400 under strict preservation.
+    test_hint: Golden cases for an existing, a missing and a malformed id.
+  - rule_id: SB-EP-CONTROLLER
+    kind: endpoint
+    when: {}
+    status: direct
+    risk: low
+    target: >-
+      APIRouter route in the module's router (one per controller, its @RequestMapping prefix
+      kept); @ResponseStatus and ResponseEntity statuses kept; the service layer ported
+    notes: >-
+      Spring MVC matches paths case-sensitively, and so does the target. Jackson writes
+      properties in camelCase as declared: the response models keep those names.
+    test_hint: Contract test per endpoint.
+
+  # --- entities and special fields ---------------------------------------------------------
+  - rule_id: SB-ENT-JPA
+    kind: entity
+    when: {has_model: true}
+    status: adapted
+    risk: low
+    target: >-
+      SQLAlchemy 2 model with the JPA table and column names (Spring Boot's snake case naming);
+      Spring Data query methods become explicit queries in a repository module
+    notes: >-
+      Derived query names (findByDoctorIdOrderByStartsAt) are listed on the entity; each becomes
+      a reviewed select. Transaction boundaries (@Transactional) stay per service method.
+    test_hint: Schema diff = 0 against the source schema (Flyway's migrations applied).
+  - rule_id: SB-ENT-OTHER
+    kind: entity
+    when: {}
+    status: manual
+    risk: medium
+    target: A table without an entity class; its model is decided by a person
+  - rule_id: SB-FLD-PASSWORD
+    kind: field
+    when: {semantic: password_hash}
+    status: adapted
+    risk: high
+    target: >-
+      A bcrypt verifier (the bcrypt package) for Spring Security's $2a$ hashes, also with the
+      {bcrypt} prefix of the delegating encoder stripped; the strength kept for new hashes
+    notes: Users log in with their existing passwords.
+    test_hint: A hash written by the source's PasswordEncoder verifies on the target.
+  - rule_id: SB-FLD-DECIMAL
+    kind: field
+    when: {type: decimal}
+    status: adapted
+    risk: medium
+    target: Numeric(precision, scale) read as Decimal; serialised as a JSON number as Jackson writes BigDecimal
+    test_hint: Money golden cases.
+  - rule_id: SB-FLD-ENUM
+    kind: field
+    when: {has_enum: true}
+    status: adapted
+    risk: low
+    target: A string column with the enum's names (@Enumerated(STRING)) and a Literal type in the API
+  - rule_id: SB-FLD-OFFSET
+    kind: field
+    when: {timezone: offset}
+    status: adapted
+    risk: low
+    target: A timezone-aware timestamp
+  - rule_id: SB-FLD-JSON
+    kind: field
+    when: {type: json}
+    status: direct
+    risk: low
+    target: A JSON column
+  - rule_id: SB-FLD-OTHER
+    kind: field
+    when: {}
+    status: direct
+    risk: low
+    target: The column as mapped
+
+  # --- request validation ------------------------------------------------------------------
+  - rule_id: SB-SCH-CUSTOM
+    kind: schema
+    when: {has_unexpressed_rules: true}
+    status: adapted
+    risk: low
+    target: >-
+      Pydantic request model from the Bean Validation annotations; @Past/@Future and custom
+      constraints become field validators
+    notes: >-
+      Invalid input answers with the status and body the @RestControllerAdvice gives
+      (MethodArgumentNotValidException), kept under strict preservation.
+    test_hint: A validation golden case per annotated field.
+  - rule_id: SB-SCH-DTO
+    kind: schema
+    when: {}
+    status: adapted
+    risk: low
+    target: Pydantic request model from the Bean Validation annotations (@NotBlank, @Size, @Min, @Email, @Pattern)
+    test_hint: A validation golden case per annotated field.
+
+  # --- authentication and authorization ----------------------------------------------------
+  - rule_id: SB-AUTH-BASIC
+    kind: auth_scheme
+    when: {auth_kind: basic}
+    status: adapted
+    risk: medium
+    target: HTTP Basic over the users table (FastAPI's HTTPBasic), with a bcrypt check per request
+    notes: Stateless like the source; Spring Security's 401 carries a WWW-Authenticate header, kept.
+    test_hint: A request with and without credentials, and with a wrong password.
+  - rule_id: SB-AUTH-JWT
+    kind: auth_scheme
+    when: {auth_kind: bearer_jwt}
+    status: adapted
+    risk: medium
+    target: A bearer-token dependency with the same issuer, audience and signing keys
+  - rule_id: SB-AUTH-SESSION
+    kind: auth_scheme
+    when: {auth_kind: session}
+    status: adapted
+    risk: high
+    target: A session cookie and a login form endpoint
+    notes: Sessions do not carry over; users sign in again after the cut-over.
+  - rule_id: SB-AUTH-OTHER
+    kind: auth_scheme
+    when: {}
+    status: manual
+    risk: high
+    target: An authentication design decision
+  - rule_id: SB-POL-RULE
+    kind: policy
+    when: {}
+    status: direct
+    risk: low
+    target: >-
+      A dependency per rule: the filter chain's path rules applied in the same order (first match
+      wins) and each @PreAuthorize expression as a role check on its route
+    test_hint: An allow and a deny test per policy.
+  - rule_id: SB-ROLE
+    kind: role
+    when: {}
+    status: direct
+    risk: low
+    target: The role kept as the source stores it (Spring's ROLE_ prefix is not stored)
+
+  # --- background work, configuration, framework tables ------------------------------------
+  - rule_id: SB-JOB-SCHEDULE
+    kind: job
+    when: {job_trigger: schedule}
+    status: adapted
+    risk: medium
+    target: A scheduled task in the worker process (APScheduler) with the same cron
+    notes: >-
+      Spring's cron has six fields (seconds first); the target converts it. @Scheduled runs in
+      every instance of the source; the target runs it once.
+    test_hint: The task's effect on a seeded database.
+  - rule_id: SB-JOB-QUEUE
+    kind: job
+    when: {job_trigger: queue}
+    status: adapted
+    risk: medium
+    target: A consumer of the same queue or topic in the worker process
+  - rule_id: SB-JOB-OTHER
+    kind: job
+    when: {}
+    status: manual
+    risk: medium
+    target: Background work the analysis could not classify
+  - rule_id: SB-CFG-SECRET
+    kind: config
+    when: {secret: true}
+    status: direct
+    risk: low
+    target: A secret setting read from the same environment variable
+  - rule_id: SB-CFG
+    kind: config
+    when: {}
+    status: direct
+    risk: low
+    target: pydantic-settings; ${ENV:default} placeholders become the same variables with the same defaults
+  - rule_id: SB-FW-FLYWAY
+    kind: framework_table
+    when: {table: [flyway_schema_history]}
+    status: adapted
+    risk: low
+    target: Replaced by Alembic's version table; the target's first revision stamps the schema Flyway left
+  - rule_id: SB-FW-LIQUIBASE
+    kind: framework_table
+    when: {table_prefix: databasechangelog}
+    status: adapted
+    risk: low
+    target: Replaced by Alembic's version table
+  - rule_id: SB-FW-OTHER
+    kind: framework_table
+    when: {}
+    status: manual
+    risk: medium
+    target: A framework table without a rule; decide whether the target needs it
+
+  # --- server-rendered pages ----------------------------------------------------------------
+  - rule_id: SB-SCREEN
+    kind: screen
+    when: {}
+    status: adapted
+    risk: medium
+    target: A React screen with the page's fields, labels and actions, as it is (strict) or in the chosen layout (rewrite_ui)
+
+  # --- what static analysis could not read --------------------------------------------------
+  - rule_id: SB-GAP
+    kind: gap
+    when: {}
+    status: manual
+    risk: high
+    target: Reviewed by a person before the module is migrated

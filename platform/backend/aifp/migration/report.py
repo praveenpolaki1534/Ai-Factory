@@ -40,7 +40,7 @@ GATE_ORDER = ("install", "compile", "db_migration", "unit_tests", "backend_start
               "requirements_coverage",
               "security", "code_review")  # fmt: skip
 STACK_NAMES = {"laravel": "Laravel", "aspnetcore": "ASP.NET Core", "express": "Express",
-               "flask": "Flask"}  # fmt: skip
+               "flask": "Flask", "spring": "Spring Boot"}  # fmt: skip
 ELEMENT_KINDS = {"EP": "endpoint", "ENT": "entity", "POL": "policy", "AUTH": "sign-in scheme",
                  "JOB": "job", "SCH": "schema", "GAP": "gap"}  # fmt: skip
 

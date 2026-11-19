@@ -215,6 +215,13 @@ def cases(model: dict[str, Any]) -> list[dict[str, Any]]:
             add("listing", f"{label} answers 200 with Laravel's paginator ({per_page} per page)",
                 "standard", {"method": method, "path": path, "headers": ACCEPT},
                 {"status": 200, "body": body})  # fmt: skip
+        elif not has_param and (page := _response(ep, shape="page")) is not None:
+            size = int(page.get("per_page") or 20)
+            body = {"content": "<any:array>", "size": size, "number": 0,
+                    "totalElements": "<any:integer>", "totalPages": "<any:integer>"}  # fmt: skip
+            add("listing", f"{label} answers 200 with a Spring Data page ({size} per page)",
+                "standard", {"method": method, "path": path, "headers": ACCEPT},
+                {"status": 200, "body": body})  # fmt: skip
         elif not has_param and _response(ep, shape="list") is not None:
             add("listing", f"{label} answers 200 with a JSON array", "standard",
                 {"method": method, "path": path, "headers": ACCEPT},

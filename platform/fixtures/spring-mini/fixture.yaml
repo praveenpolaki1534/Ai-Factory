@@ -1,0 +1,38 @@
+# The expected truth tests assert against (11 §5). Static extraction (P5) reads the source only.
+# Clinic appointments in Spring Boot 3 (Java 21, Maven): REST controllers, Bean Validation DTOs (a
+# record and a class), JPA entities checked against the Flyway schema (ddl-auto: validate), Spring
+# Data repositories, a @RestControllerAdvice, Spring Security (path rules, @PreAuthorize, HTTP
+# Basic, BCrypt) and a @Scheduled job whose cron comes from application.yml. H2 by default, so it
+# runs anywhere; the Spring Boot parent pins the dependency versions.
+name: spring-mini
+stack: { language: java, framework: spring, version: "3", db: h2 }
+expected_detection: { adapters: [spring], package_manager: maven }
+expected_commands: { install: ["mvn", "-B", "dependency:go-offline"], test: ["mvn", "-B", "test"] }
+features:
+  - { id: F-patients, name: "Patients (admins delete)", evidence: ["src/main/java/com/example/clinic/web/PatientController.java"] }
+  - { id: F-appointments, name: "Book and cancel appointments", evidence: ["src/main/java/com/example/clinic/web/AppointmentController.java"] }
+  - { id: F-doctors, name: "Doctors and their schedules (public)", evidence: ["src/main/java/com/example/clinic/web/DoctorController.java"] }
+endpoints_count: 12
+endpoints:
+  - "GET /api/admin/users"
+  - "GET /api/appointments"
+  - "POST /api/appointments"
+  - "POST /api/appointments/{id}/cancel"
+  - "GET /api/doctors"
+  - "GET /api/doctors/{id}/appointments"
+  - "GET /api/health"
+  - "GET /api/patients"
+  - "GET /api/patients/{id}"
+  - "POST /api/patients"
+  - "PUT /api/patients/{id}"
+  - "DELETE /api/patients/{id}"
+public: ["GET /api/doctors", "GET /api/doctors/{id}/appointments", "GET /api/health"]
+admin_only: ["GET /api/admin/users", "DELETE /api/patients/{id}"]
+entities: [Appointment, AppUser, Doctor, Patient]
+tables: [appointments, app_user, doctor, patients]
+framework_tables: [flyway_schema_history]
+schemas: [BookAppointment, CreatePatient]
+jobs: [ReminderJob.remindToday]
+password_hash: bcrypt
+bcrypt_cost: 12
+tests: 4

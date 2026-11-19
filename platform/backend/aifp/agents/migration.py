@@ -268,7 +268,10 @@ async def plan_migration(ctx: JobContext, org: UUID, run_id: UUID) -> None:
     stack = str(result["stack"] or "")
     if model is None:
         await fail(
-            ["No stack the migration reads was found (Laravel, ASP.NET Core, Express, Flask)."]
+            [
+                "No stack the migration reads was found "
+                "(Laravel, ASP.NET Core, Express, Flask, Spring Boot)."
+            ]
         )
         return
     matrix = compat.classify(model, stack)

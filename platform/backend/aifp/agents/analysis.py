@@ -185,7 +185,8 @@ async def _repository(
             "detected": detected,
             "instruction_files": instructions,
             "problem": (
-                "No stack the analysis reads was found (Laravel, ASP.NET Core, Express, Flask)."
+                "No stack the analysis reads was found "
+                "(Laravel, ASP.NET Core, Express, Flask, Spring Boot)."
             ),
         }
     summary = {

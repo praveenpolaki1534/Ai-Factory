@@ -41,7 +41,7 @@ FINAL_GATES = (
     "requirements_coverage",
 )
 STACK_NAMES = {"laravel": "Laravel", "aspnetcore": "ASP.NET Core", "express": "Express",
-               "flask": "Flask"}  # fmt: skip
+               "flask": "Flask", "spring": "Spring Boot"}  # fmt: skip
 # How errors look in the source, kept under strict preservation (15 §7.1, §7.3).
 ERROR_SHAPES = {
     "laravel": (
@@ -62,6 +62,12 @@ ERROR_SHAPES = {
         'the bodies its error handlers return (for example {"error": "..."} for 401, 403 and '
         '404, and {"errors": {"field": ["..."]}} with 422 for invalid input); without a '
         "handler Flask answers 404, 405 and 500 with HTML pages"
+    ),
+    "spring": (
+        "the bodies its @RestControllerAdvice handlers return, kept as they are; otherwise Spring "
+        'Boot\'s error JSON ({"timestamp", "status", "error", "path"}); Spring Security\'s 401 '
+        "and 403 come without the application's body, and a path variable of another type "
+        "answers 400"
     ),
 }
 
