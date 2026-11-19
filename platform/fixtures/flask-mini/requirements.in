@@ -1,0 +1,7 @@
+# The direct dependencies; requirements.txt pins the whole set (uv pip compile).
+Flask==3.0.3
+Flask-SQLAlchemy==3.1.1
+Flask-Login==0.6.3
+Flask-Migrate==4.0.7
+marshmallow==3.21.3
+pytest==8.3.2

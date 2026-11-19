@@ -40,7 +40,8 @@ FINAL_GATES = (
     "equivalence",
     "requirements_coverage",
 )
-STACK_NAMES = {"laravel": "Laravel", "aspnetcore": "ASP.NET Core", "express": "Express"}
+STACK_NAMES = {"laravel": "Laravel", "aspnetcore": "ASP.NET Core", "express": "Express",
+               "flask": "Flask"}  # fmt: skip
 # How errors look in the source, kept under strict preservation (15 §7.1, §7.3).
 ERROR_SHAPES = {
     "laravel": (
@@ -56,6 +57,11 @@ ERROR_SHAPES = {
         '{"error": "..."} for 401, 403 and 404, and the validation middleware\'s status and '
         '{"errors": [...]} for invalid input); Express itself answers an unknown route with 404 '
         "and an HTML page"
+    ),
+    "flask": (
+        'the bodies its error handlers return (for example {"error": "..."} for 401, 403 and '
+        '404, and {"errors": {"field": ["..."]}} with 422 for invalid input); without a '
+        "handler Flask answers 404, 405 and 500 with HTML pages"
     ),
 }
 

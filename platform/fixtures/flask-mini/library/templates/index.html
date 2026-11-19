@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}Books{% endblock %}
+{% block content %}
+<h1>Books</h1>
+<ul class="books">
+  {% for book in books %}
+    <li>{{ book.title }} <span class="author">by {{ book.author }}</span></li>
+  {% else %}
+    <li class="empty">No books yet.</li>
+  {% endfor %}
+</ul>
+{% endblock %}

@@ -304,7 +304,7 @@ function Migration({ compatibility }: { compatibility: Compatibility | null | un
   if (!compatibility) {
     return (
       <EmptyState title="No mapping for this stack yet">
-        Mappings exist for Laravel, ASP.NET Core and Express applications.
+        Mappings exist for Laravel, ASP.NET Core, Express and Flask applications.
       </EmptyState>
     );
   }

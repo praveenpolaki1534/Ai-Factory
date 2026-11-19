@@ -197,8 +197,8 @@ def cases(model: dict[str, Any]) -> list[dict[str, Any]]:
                              requirement=eid))  # fmt: skip
 
         route: dict[str, Any] = {"route": True}
-        if not laravel:
-            route["ignore_case"] = True  # ASP.NET Core routing ignores case
+        if stack in {"aspnetcore", "express"}:
+            route["ignore_case"] = True  # their routing ignores case; Laravel's and Flask's do not
         add("route", f"{label} exists on the target", "critical",
             {"method": method, "path": path}, route)  # fmt: skip
         if signed_in or method != "GET":

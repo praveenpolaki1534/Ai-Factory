@@ -198,8 +198,10 @@ def use_case(endpoint: dict[str, Any]) -> str:
     handler = str(endpoint.get("handler") or "")
     action = handler.rsplit("@", 1)[-1].rsplit(".", 1)[-1] if handler else ""
     named = action and action not in {"closure", "lambda"}
-    # A path named after its action (an [action] route, /reports/daily) is not a resource.
-    if named and resource.lower() == action.lower():
+    # A path named after its action (an [action] route, /reports/daily, /loans/{id}/return
+    # served by return_loan) is not a resource.
+    if named and (resource.lower() == action.lower()
+                  or resource.lower() in action.lower().split("_")[:1]):  # fmt: skip
         return _humanize(action)
     if not resource or resource.lower() in {"login", "logout", "health", "register"}:
         return _humanize(action) if named else _humanize(resource or "home")

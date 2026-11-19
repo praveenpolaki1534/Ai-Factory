@@ -44,6 +44,11 @@ _EJS_INCLUDE = re.compile(r"""<%[-=]?\s*include\(?\s*['"]?([\w./\-]+?)(?:\.ejs)?
 _EJS_SIGNED_IN = re.compile(
     r"<%[_\s]*if\s*\(\s*!?\s*(?:locals\.)?(?:user|currentUser|session\.user)\b"
 )
+_URL_FOR = re.compile(r"""url_for\(\s*['"]([\w.\-]+)['"]""")
+_JINJA_TAG = re.compile(r"\{%.*?%\}|\{#.*?#\}", re.S)
+_JINJA_EXTENDS = re.compile(r"""\{%-?\s*extends\s+['"]([\w./\-]+)['"]""")
+_JINJA_TITLE = re.compile(r"\{%-?\s*block\s+title\s*-?%\}(.*?)\{%-?\s*endblock", re.S)
+_JINJA_SIGNED_IN = re.compile(r"\{%-?\s*if\s+(?:not\s+)?current_user\.is_authenticated")
 
 
 def blade_template(root: Path, view: str) -> Path | None:
@@ -88,19 +93,30 @@ def _inner(text: str, tag: str, start: int) -> str:
 
 
 def _target(value: str) -> str | None:
-    """A form's or link's target: a literal path, or ``route:<name>`` for ``{{ route('x') }}``."""
+    """A form's or link's target: a literal path, or ``route:<name>`` for ``{{ route('x') }}``
+    (Blade) and ``{{ url_for('auth.login') }}`` (Jinja: the Flask endpoint's name)."""
     if not value:
         return None
-    named = _ROUTE.search(value)
+    named = _ROUTE.search(value) or _URL_FOR.search(value)
     if named:
-        return f"route:{named.group(1)}"
+        return None if named.group(1) == "static" else f"route:{named.group(1)}"
     value = _BLADE_ECHO.sub("", value).strip()
     return value or None
 
 
 def read(template: str, *, dialect: str = "blade") -> dict[str, Any]:
     """What a template shows: title, heading, fields, actions, links, and whether part of it is
-    for signed-in users only. ``dialect``: ``blade`` or ``ejs``."""
+    for signed-in users only. ``dialect``: ``blade``, ``ejs`` or ``jinja``."""
+    if dialect == "jinja":
+        extends = _JINJA_EXTENDS.search(template)
+        block = _JINJA_TITLE.search(template)
+        heading_title = _text(_JINJA_TAG.sub("", block.group(1))) if block else ""
+        signed_in = bool(_JINJA_SIGNED_IN.search(template))
+        # Statements and comments gone, lines kept; {{ }} stay for the targets (url_for).
+        template = _JINJA_TAG.sub(lambda m: "\n" * m.group(0).count("\n"), template)
+        return {**_read_html(template), "title": heading_title or None,
+                "extends": extends.group(1) if extends else None,
+                "signed_in_parts": signed_in}  # fmt: skip
     if dialect == "ejs":
         includes = _EJS_INCLUDE.findall(template)
         signed_in = bool(_EJS_SIGNED_IN.search(template))

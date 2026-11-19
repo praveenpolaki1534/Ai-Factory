@@ -1,0 +1,220 @@
+# Flask -> FastAPI + React (15 §7.5). Same format as laravel-fastapi.yaml: the first rule of the
+# element's kind whose `when` holds; every kind ends with a catch-all.
+# status: direct | adapted | manual | unsupported   risk: low | medium | high
+pair: flask->fastapi
+source: flask
+target: fastapi+react
+rules:
+  # --- endpoints ---------------------------------------------------------------------------
+  - rule_id: FL-EP-CONVERTER
+    kind: endpoint
+    when: {path_has_constraint: true}
+    status: adapted
+    risk: low
+    target: APIRouter route; a typed converter (<int:id>) becomes a typed path parameter
+    notes: >-
+      Flask answers 404 (through the application's 404 handler) to a value of another type;
+      FastAPI would answer 422, so the target answers 404 under strict preservation.
+    test_hint: Golden cases for a valid and an invalid parameter.
+  - rule_id: FL-EP-PARAM
+    kind: endpoint
+    when: {path_has_param: true}
+    status: adapted
+    risk: low
+    target: APIRouter route with a path parameter; get_or_404 becomes a dependency with the same 404 body
+    test_hint: Golden cases for an existing and a missing id.
+  - rule_id: FL-EP-VIEW
+    kind: endpoint
+    when: {}
+    status: direct
+    risk: low
+    target: >-
+      APIRouter route in the module's router (one router per blueprint, its url_prefix kept);
+      decorators become dependencies in the same order (login, role)
+    notes: Flask's routing is case-sensitive, and so is the target's.
+    test_hint: Contract test per endpoint.
+
+  # --- entities and special fields ---------------------------------------------------------
+  - rule_id: FL-ENT-MODEL
+    kind: entity
+    when: {has_model: true}
+    status: direct
+    risk: low
+    target: SQLAlchemy 2 model (typed Mapped columns) and an Alembic revision continuing the source's history
+    notes: >-
+      The source already uses SQLAlchemy and Alembic (Flask-Migrate); the models move from
+      Flask-SQLAlchemy's db.Model and db.session to a plain declarative base and a session
+      dependency. Table names stay as they are, including Flask-SQLAlchemy's generated ones.
+    test_hint: Schema diff = 0 against the source schema.
+  - rule_id: FL-ENT-TABLE
+    kind: entity
+    when: {}
+    status: adapted
+    risk: medium
+    target: A table without a model class, mapped as it is
+  - rule_id: FL-FLD-PASSWORD
+    kind: field
+    when: {semantic: password_hash}
+    status: adapted
+    risk: high
+    target: >-
+      A verifier for Werkzeug's hash format (method$salt$hash: scrypt or pbkdf2:sha256 with its
+      iterations) with hashlib, so existing passwords keep working
+    notes: Users log in with their existing passwords; new hashes may use the target's scheme.
+    test_hint: A hash written by the source's generate_password_hash verifies on the target.
+  - rule_id: FL-FLD-DECIMAL
+    kind: field
+    when: {type: decimal}
+    status: adapted
+    risk: medium
+    target: Numeric(precision, scale) read as Decimal; serialised as the source's views did
+    test_hint: Money golden cases.
+  - rule_id: FL-FLD-ENUM
+    kind: field
+    when: {has_enum: true}
+    status: adapted
+    risk: low
+    target: A SQLAlchemy Enum with the same values and type name, and a Literal type in the API
+  - rule_id: FL-FLD-JSON
+    kind: field
+    when: {type: json}
+    status: direct
+    risk: low
+    target: A JSON column
+  - rule_id: FL-FLD-OFFSET
+    kind: field
+    when: {timezone: offset}
+    status: adapted
+    risk: low
+    target: A timezone-aware timestamp
+  - rule_id: FL-FLD-OTHER
+    kind: field
+    when: {}
+    status: direct
+    risk: low
+    target: The column as declared
+
+  # --- request validation ------------------------------------------------------------------
+  - rule_id: FL-SCH-CUSTOM
+    kind: schema
+    when: {has_unexpressed_rules: true}
+    status: adapted
+    risk: medium
+    target: Pydantic request model; @validates methods and custom validators ported as field validators
+    test_hint: A validation golden case per custom check.
+  - rule_id: FL-SCH-MARSHMALLOW
+    kind: schema
+    when: {}
+    status: adapted
+    risk: low
+    target: >-
+      Pydantic request model from the Marshmallow schema (required, allow_none, Length, Range,
+      OneOf); a partial load becomes a model with every field optional
+    notes: >-
+      Marshmallow's errors ({field: [messages]}) and the status its handler gives are kept under
+      strict preservation, instead of FastAPI's default 422 detail; unknown fields are refused
+      as Marshmallow's RAISE default does.
+    test_hint: A validation golden case per field, and one with an unknown field.
+
+  # --- authentication and authorization ----------------------------------------------------
+  - rule_id: FL-AUTH-SESSION
+    kind: auth_scheme
+    when: {auth_kind: session}
+    status: adapted
+    risk: high
+    target: >-
+      A signed session cookie (itsdangerous with the same SECRET_KEY, or a new session) and a
+      current-user dependency; login_required becomes that dependency, with the 401 body of the
+      source's unauthorized handler
+    notes: >-
+      Sessions carry over only if the target reads Flask's cookie format with the same secret;
+      otherwise users sign in again after the cut-over.
+    test_hint: Log in, call a protected route, log out.
+  - rule_id: FL-AUTH-JWT
+    kind: auth_scheme
+    when: {auth_kind: bearer_jwt}
+    status: adapted
+    risk: medium
+    target: A bearer-token dependency with Flask-JWT-Extended's claims, lifetime and secret
+  - rule_id: FL-AUTH-OTHER
+    kind: auth_scheme
+    when: {}
+    status: manual
+    risk: high
+    target: An authentication design decision
+  - rule_id: FL-POL-DECORATOR
+    kind: policy
+    when: {}
+    status: direct
+    risk: low
+    target: A dependency per role decorator, with the 403 body of the source's handler
+    test_hint: An allow and a deny test per policy.
+  - rule_id: FL-ROLE
+    kind: role
+    when: {}
+    status: direct
+    risk: low
+    target: The role kept as the source stores it (a flag such as is_admin, or a role column)
+
+  # --- background work, configuration, framework tables ------------------------------------
+  - rule_id: FL-JOB-COMMAND
+    kind: job
+    when: {job_trigger: command}
+    status: adapted
+    risk: low
+    target: A command of the target's CLI (Typer or click) with the same name, run by the same scheduler
+    notes: The schedule lives outside the code (cron, a platform scheduler); the operator keeps it.
+  - rule_id: FL-JOB-QUEUE
+    kind: job
+    when: {job_trigger: queue}
+    status: adapted
+    risk: medium
+    target: A worker task (ARQ or a PostgreSQL queue) with the same arguments
+  - rule_id: FL-JOB-SCHEDULE
+    kind: job
+    when: {job_trigger: schedule}
+    status: adapted
+    risk: medium
+    target: A scheduled task in the worker process with the same schedule
+  - rule_id: FL-JOB-OTHER
+    kind: job
+    when: {}
+    status: manual
+    risk: medium
+    target: Background work the analysis could not classify
+  - rule_id: FL-CFG
+    kind: config
+    when: {}
+    status: direct
+    risk: low
+    target: pydantic-settings with the same environment variable names
+  - rule_id: FL-FW-ALEMBIC
+    kind: framework_table
+    when: {table: [alembic_version]}
+    status: direct
+    risk: low
+    target: Alembic's version table, kept; the target's first revision continues the source's history
+  - rule_id: FL-FW-OTHER
+    kind: framework_table
+    when: {}
+    status: manual
+    risk: medium
+    target: A framework table without a rule; decide whether the target needs it
+
+  # --- server-rendered pages (P6 UI slice 1) ------------------------------------------------
+  - rule_id: FL-SCREEN
+    kind: screen
+    when: {}
+    status: adapted
+    risk: medium
+    target: A React screen with the page's fields, labels and actions, as it is (strict) or in the chosen layout (rewrite_ui)
+    notes: The Jinja template can also stay server-rendered (Jinja2Templates) when the person asks for it.
+    test_hint: The screen renders every field of its template and submits to the same endpoint
+
+  # --- what static analysis could not read --------------------------------------------------
+  - rule_id: FL-GAP
+    kind: gap
+    when: {}
+    status: manual
+    risk: high
+    target: Reviewed by a person before the module is migrated
