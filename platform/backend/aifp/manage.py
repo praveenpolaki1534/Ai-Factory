@@ -2,6 +2,8 @@
 
 - ``seed``: insert missing registry and routing seed rows (idempotent).
 - ``platform-admin EMAIL``: grant platform-admin rights (``--revoke`` removes them).
+- ``false-pass-audit [--since ISO]``: every recorded ``pass`` without its evidence (SM-07,
+  :mod:`aifp.gates.audit`), one JSON line each and the count; exit 1 when there is one (for CI).
 
 Both connect with ``AIFP_DATABASE_SYSTEM_URL`` (``aifp_system``): platform registry rows are not
 writable through tenant RLS, and granting platform admin is an operator act, never an API one.
@@ -14,6 +16,7 @@ import argparse
 import asyncio
 import json
 import sys
+from datetime import datetime
 
 from sqlalchemy import func, select
 
@@ -21,6 +24,7 @@ from aifp.agents.definitions import seed_agent_definitions
 from aifp.core.db import create_engine, create_sessionmaker
 from aifp.core.logging import configure_logging, get_logger
 from aifp.core.settings import Settings
+from aifp.gates.audit import false_pass_count, false_passes
 from aifp.iam import audit
 from aifp.iam.audit import RequestMeta
 from aifp.iam.models import User
@@ -85,6 +89,21 @@ async def _platform_admin(settings: Settings, email: str, *, revoke: bool) -> in
     return 0
 
 
+async def _false_pass_audit(settings: Settings, since: datetime | None) -> int:
+    assert settings.database_system_url is not None
+    engine = create_engine(settings.database_system_url, pool_size=1, max_overflow=0)
+    try:
+        async with create_sessionmaker(engine)() as session, session.begin():
+            findings = await false_passes(session, since)
+    finally:
+        await engine.dispose()
+    for finding in findings:
+        sys.stdout.write(json.dumps(finding.as_dict()) + "\n")
+    count = false_pass_count(findings)
+    sys.stdout.write(json.dumps({"sm_07_false_passes": count}) + "\n")
+    return 1 if count else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m aifp.manage", description="AI Factory Platform operator commands."
@@ -94,6 +113,10 @@ def main(argv: list[str] | None = None) -> int:
     admin = commands.add_parser("platform-admin", help="grant or revoke platform-admin rights")
     admin.add_argument("email")
     admin.add_argument("--revoke", action="store_true")
+    audit_cmd = commands.add_parser(
+        "false-pass-audit", help="list recorded passes without their evidence (SM-07)"
+    )
+    audit_cmd.add_argument("--since", type=datetime.fromisoformat, default=None)
     args = parser.parse_args(argv)
 
     settings = Settings()
@@ -103,6 +126,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if args.command == "seed":
         return asyncio.run(_seed(settings))
+    if args.command == "false-pass-audit":
+        return asyncio.run(_false_pass_audit(settings, args.since))
     return asyncio.run(_platform_admin(settings, args.email, revoke=args.revoke))
 
 

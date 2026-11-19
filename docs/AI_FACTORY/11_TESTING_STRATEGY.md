@@ -650,6 +650,8 @@ Normative controls live in [09](09_SECURITY_ARCHITECTURE.md). These tests make t
 | **weekly** | Sunday | weekly eval set, golden agent tasks, k6 load profile | Informational, release input | budget cap |
 | **release** | tag `v*` | full suite + manual AS demos for the milestone (§8) | Release checklist | — |
 
+**False-pass audit (SM-07, since P8 slice 1).** `python -m aifp.manage false-pass-audit` lists every recorded gate or test `pass` without its evidence (an evidence exec missing or unfinished, no stored output, an exit code that is not 0, a judgement gate with nothing behind it, a passed test run with failures or wrong counts) and exits 1 on any (`aifp/gates/audit.py`). It belongs after the integration and scenario jobs, run on the database they leave; SM-07 = 0 is a release condition.
+
 GitHub-hosted `ubuntu-latest` runners provide Docker for `docker` and `scenario` jobs (runc). gVisor (`runsc`) jobs run nightly on a self-hosted runner that matches the production sandbox host ([12](12_DEPLOYMENT_ARCHITECTURE.md)). The CI config asserts `AIFP_LLM_PROVIDER_MODE=replay` for PR/main; any real-provider credential present in those jobs is a configuration error that fails the job.
 
 ## 13. Test data management and re-recording
