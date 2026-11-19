@@ -86,12 +86,8 @@ describe("the release board", () => {
     expect(moveBlocked(B, choiceOf(choices, B), 1, before)).toBe("It is already there");
 
     const after = { approved: true, lockedThrough: 1 };
-    expect(moveBlocked(B, choiceOf(choices, B), 2, after)).toBe(
-      "Release 1 is built or being built",
-    );
-    expect(moveBlocked(C, choiceOf(choices, C), 1, after)).toBe(
-      "Release 1 is built or being built",
-    );
+    expect(moveBlocked(B, choiceOf(choices, B), 2, after)).toBe("Phase 1 is built or being built");
+    expect(moveBlocked(C, choiceOf(choices, C), 1, after)).toBe("Phase 1 is built or being built");
     expect(moveBlocked(C, choiceOf(choices, C), NOT_PLANNED, after)).toMatch(
       /An approved feature stays in the plan/,
     );

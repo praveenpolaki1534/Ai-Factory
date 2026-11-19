@@ -109,7 +109,7 @@ async def test_a_stuck_run_is_triaged_and_the_reopened_task_completes(world: Wor
     ]
     assert await triage(w) == "applied"
     seen = request_text(w.provider.requests[-1])
-    assert "Triage round 1 of 2" in seen
+    assert "Triage round 1 of 6" in seen
     assert "- api [failed] backend_dev/implement_backend, attempts 3/3" in seen
     assert "last error: no_report: the model stopped calling tools" in seen
     api, client = await w.task("api"), await w.task("client")

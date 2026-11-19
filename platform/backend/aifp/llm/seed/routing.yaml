@@ -38,8 +38,10 @@ rules:
     implement_frontend: { role: frontend_dev, tier: t2_balanced, effort: [medium, medium, high], max_tokens: 32000 }
     implement_db_migration: { role: database, tier: t2_balanced, effort: [low, medium, high], max_tokens: 16000 }
     integrate: { role: integrator, tier: t2_balanced, effort: [medium, high, high], max_tokens: 32000 }
-    generate_tests: { role: testing, tier: t2_balanced, effort: [low, medium, medium], max_tokens: 32000 }
-    debug_failure: { role: debugging, tier: t2_balanced, effort: [medium, high, high], max_tokens: 32000 }
+    # Story tests in a browser are the phase's demo and its acceptance check: never at low effort.
+    generate_tests: { role: testing, tier: t2_balanced, effort: [medium, high, high], max_tokens: 32000 }
+    # A debugger fixes what other agents could not: the reasoning tier from the first attempt.
+    debug_failure: { role: debugging, tier: t3_reasoning, effort: [high, high, xhigh], max_tokens: 32000 }
     review_code: { role: code_review, tier: t2_balanced, effort: [medium, medium, high], max_tokens: 16000 }
     security_review: { role: security, tier: t3_reasoning, effort: [medium, high, high], max_tokens: 16000 }
     generate_devops: { role: devops, tier: t2_balanced, effort: [low, low, medium], max_tokens: 16000 }

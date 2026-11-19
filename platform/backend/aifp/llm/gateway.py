@@ -115,7 +115,7 @@ class _Tally:
     def add(self, usage_id: UUID, row: ledger.UsageRow) -> None:
         self.usage_ids.append(usage_id)
         self.cost += row.cost_usd
-        self.tokens += row.tokens
+        self.tokens += row.budget_tokens  # cache reads at their price (ledger)
         self.reported = self.reported or row.usage is not None
 
 

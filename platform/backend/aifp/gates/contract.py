@@ -85,6 +85,38 @@ def normalise(literal: str) -> str | None:
     return text
 
 
+def without_comments(text: str) -> str:
+    """``text`` with its ``//`` and ``/* */`` comments blanked (newlines kept, so line numbers
+    hold): an example in a doc comment (``api.post('/courses')``) is not a call."""
+    out = list(text)
+    i, n = 0, len(text)
+    quote: str | None = None
+    while i < n:
+        ch = text[i]
+        if quote is not None:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == quote or (ch == "\n" and quote != "`"):
+                quote = None
+            i += 1
+            continue
+        if ch in "'\"`":
+            quote = ch
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] in "/*":
+            end = text.find("\n", i) if text[i + 1] == "/" else text.find("*/", i + 2)
+            end = n if end == -1 else (end if text[i + 1] == "/" else end + 2)
+            for k in range(i, end):
+                if out[k] != "\n":
+                    out[k] = " "
+            i = end
+            continue
+        i += 1
+    return "".join(out)
+
+
 def frontend_calls(root: Path) -> list[Call]:
     """The API calls written as literals in the frontend's source under ``root``."""
     calls: list[Call] = []
@@ -100,7 +132,7 @@ def frontend_calls(root: Path) -> list[Call]:
         try:
             if path.stat().st_size > MAX_FILE_BYTES:
                 continue
-            text = path.read_text(encoding="utf-8", errors="replace")
+            text = without_comments(path.read_text(encoding="utf-8", errors="replace"))
         except OSError:
             continue
         files += 1

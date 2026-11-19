@@ -157,7 +157,10 @@ describe("inbox", () => {
                   task("signin", "Sign-in API", 1),
                   task("orders", "Orders API", 2),
                 ],
-                notes: [],
+                notes: [
+                  `V11 docs waits for the code: ${Array.from({ length: 40 }, (_, i) => `s1-task-${String(i)}`).join(", ")}`,
+                  "V14 added starter-kit",
+                ],
               },
             }),
           ],
@@ -182,6 +185,13 @@ describe("inbox", () => {
       expect.stringContaining("Orders screens"),
       expect.stringContaining("Orders API"),
     ]);
+    // The planner's notes are collapsed, and a note that lists every task names a few.
+    expect(within(plan).getByText("2 planner notes")).toBeInTheDocument();
+    expect(
+      within(plan).getByText(
+        "V11 docs waits for the code: s1-task-0, s1-task-1, s1-task-2, s1-task-3 and 36 more",
+      ),
+    ).toBeInTheDocument();
   });
 
   it("tells the approver of a migration plan how its golden cases were made", async () => {

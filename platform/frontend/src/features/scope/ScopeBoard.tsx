@@ -119,7 +119,7 @@ export function ScopeBoard({
   const visible = columns.reduce((sum, column) => sum + column.items.length, 0);
 
   return (
-    <section aria-label="Release board" className="space-y-3">
+    <section aria-label="Phase board" className="space-y-3">
       <BoardToolbar
         filter={filter}
         modules={modules}
@@ -653,7 +653,7 @@ function FeatureDrawer({
         <div className="flex-1 space-y-4 overflow-y-auto p-4">
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="block space-y-1">
-              <span className="text-xs font-medium text-muted-foreground">Release</span>
+              <span className="text-xs font-medium text-muted-foreground">Phase</span>
               <Select
                 value={String(here)}
                 disabled={readOnly || locked}

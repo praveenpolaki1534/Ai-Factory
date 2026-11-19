@@ -641,7 +641,17 @@ class GateRunner:
         try:
             for gate in wanted:
                 try:
-                    if gate == "requirements_coverage":
+                    if gate == "requirements_coverage" and scope == "task":
+                        # Coverage is the run's: one task does not implement and test every
+                        # requirement (a requirements task planned with it failed on the
+                        # features nobody had built yet). Its checkpoints compute it.
+                        outcome = GateOutcome(
+                            gate,
+                            "warn",
+                            reason="requirements coverage is checked at the run's checkpoints, "
+                            "not on one task",
+                        )
+                    elif gate == "requirements_coverage":
                         outcome = await self._coverage(
                             organization_id, project_id, run_id, commit_sha
                         )

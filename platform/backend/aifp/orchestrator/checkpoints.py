@@ -19,7 +19,8 @@ every task in ``after`` is done; ``final`` once every task is done. State lives 
   - a mandatory gate ``not_run`` (no sandbox, no adapter, …): ``failed``: a pass is never
     claimed without evidence;
   - ``fail``: stop on the same failure fingerprint as the previous cycle (``stagnation``) or after
-    three debugging cycles (``iteration_limit``); otherwise insert a ``debugging`` task with the
+    :data:`MAX_DEBUG_CYCLES` debugging cycles (``iteration_limit``); otherwise insert a
+    ``debugging`` task with the
     gate evidence and wait for it (08 §B5). It may change the files the evidence names and their
     neighbours in the code index (:mod:`aifp.orchestrator.grants`), or, when no file is named,
     the plan's owned paths;
@@ -65,7 +66,13 @@ from aifp.workspace.service import WorkspaceError, WorkspaceService
 
 log = get_logger(__name__)
 CHECKPOINT_JOB = "gate_run"
-MAX_DEBUG_CYCLES = 3  # 00 §3.5
+# 00 §3.5 set three; a large build fixes more at its checkpoints, and the same failure twice
+# (stagnation) still stops the loop at once.
+MAX_DEBUG_CYCLES = 5
+# Gates whose failures become warnings after SOFT_STORY_CYCLES debugging cycles: the stories'
+# browser tests (aifp.gates.e2e), which are written by an agent and can be wrong themselves.
+SOFT_GATES = frozenset({"e2e_tests"})
+SOFT_STORY_CYCLES = 2
 DEFAULT_FINAL_GATES = ("compile", "unit_tests", "backend_start")
 
 
@@ -113,14 +120,25 @@ async def advance(
         if state["status"] == "debugging":
             debug = by_key.get(state.get("debug_task", ""))
             if debug is not None and debug.status in TERMINAL_TASK:
-                if debug.status == "completed":
+                if debug.status in {"completed", "failed"}:
+                    # A debugging task that ran out of attempts may still have fixed part of it:
+                    # the gates run again, and the same failure again (stagnation) or the cycle
+                    # limit ends the loop, not one task.
                     state["status"] = "pending"
+                    if debug.status == "failed":
+                        state["last_debug"] = "failed"
                 else:
                     state.update(status="failed", reason=f"debugging task {debug.status}")
                 changed = True
         if state["status"] == "pending":
             if name == "final":
-                due = outcome == "completed"
+                # Not while a sprint's checkpoint is still validating or being fixed: both would
+                # work in the run's worktree, and a fix after the final tag would go unchecked.
+                due = outcome == "completed" and not any(
+                    s.get("status") in {"running", "debugging"}
+                    for n, s in states.items()
+                    if n != "final"
+                )
             else:
                 after = [by_key[k] for k in checkpoint.get("after", []) if k in by_key]
                 due = bool(after) and all(t.status in SATISFIED_TASK for t in after)
@@ -139,9 +157,14 @@ async def advance(
                 await emit_run(session, run, "gate.started", checkpoint=name, cycle=state["cycle"])
     if changed:
         _save(run, states)
-    if any(s["status"] == "failed" for s in states.values()):
+    has_final = any(c["name"] == "final" for c in checkpoints)
+    # A checkpoint before the final one (a sprint's) that stays failing does not stop the build:
+    # the final checkpoint checks everything again, with its own debugging cycles. Without a
+    # final checkpoint, any failed one decides.
+    deciding = {"final"} if has_final else set(states)
+    if any(s["status"] == "failed" for n, s in states.items() if n in deciding):
         return "failed"
-    if outcome == "completed" and any(c["name"] == "final" for c in checkpoints):
+    if outcome == "completed" and has_final:
         return "completed" if states.get("final", {}).get("status") == "passed" else "wait"
     return None
 
@@ -241,7 +264,7 @@ def _debug_task(
         gates=[o.gate_type for o in failed],
         priority=95,
         critical_path=1,
-        is_mandatory=True,
+        is_mandatory=False,  # its checkpoint decides; a failed one never blocks the run
         status="pending",
     )
 
@@ -266,6 +289,7 @@ async def gate_run(job: Job, ctx: JobContext) -> None:
             return
         checkpoint = next((c for c in gated_checkpoints(run) if c["name"] == name), None)
         state = _states(run).get(name, {})
+        base = int(state.get("cycle_base", 0))  # cycles since the run was (last) continued
         if checkpoint is None or state.get("status") != "running" or state.get("cycle") != cycle:
             log.info("checkpoint.stale_job", run_id=str(run_id), checkpoint=name)
             return
@@ -298,6 +322,23 @@ async def gate_run(job: Job, ctx: JobContext) -> None:
         raise RuntimeError(msg)  # retried with backoff (08 §B3 rule 4)
     failed = [o for o in outcomes if o.status == "fail"]
     not_run = [o for o in outcomes if o.status == "not_run"]
+    if (
+        failed
+        and not observing
+        and cycle - base >= SOFT_STORY_CYCLES
+        and all(o.gate_type in SOFT_GATES for o in failed)
+    ):
+        # Only the stories in a browser still fail, after their debugging cycles. Their tests are
+        # written by an agent and can be wrong themselves (a loose locator, data created after
+        # the page loaded): the build is done, and what is left is a warning a person reads on
+        # the Delivery page, not a delivery that never ends.
+        for o in failed:
+            o.status = "warn"
+            o.reason = (
+                f"{o.metrics.get('failed', len(o.blockers))} story test(s) still failing after "
+                f"{cycle} debugging cycles; listed for review"
+            )
+        failed = []
     summary: dict[str, str] = {o.gate_type: o.status for o in outcomes}
     tag = f"aif/cp/{run_no}/{name}"
     main_sha: str | None = None
@@ -392,7 +433,7 @@ async def gate_run(job: Job, ctx: JobContext) -> None:
             )
             if fingerprint == state.get("fingerprint"):
                 state.update(status="failed", reason="stagnation: the same failure again")
-            elif cycle >= MAX_DEBUG_CYCLES:
+            elif cycle - int(state.get("cycle_base", 0)) >= MAX_DEBUG_CYCLES:
                 state.update(
                     status="failed", reason=f"still failing after {cycle} debugging cycles"
                 )

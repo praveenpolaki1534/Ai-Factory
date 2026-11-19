@@ -329,9 +329,9 @@ export function complexityNote(item: Pick<ScopeItem, "size" | "tier">): string {
   return "Optional extra: AI, an integration or the like";
 }
 
-/** "the MVP, release 1", "release 3". */
+/** "the MVP, phase 1", "release 3". */
 export function phaseName(phase: number): string {
-  return phase === 1 ? "the MVP, release 1" : `release ${String(phase)}`;
+  return phase === 1 ? "the MVP, phase 1" : `phase ${String(phase)}`;
 }
 
 export function inPhase(choice: Choice, phase: number): boolean {

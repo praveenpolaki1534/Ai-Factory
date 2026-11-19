@@ -244,7 +244,7 @@ describe("product scope", () => {
     expect(screen.getByRole("checkbox", { name: "Invoices" })).toBeChecked();
     expect(screen.getByRole("checkbox", { name: "Refunds" })).toBeChecked();
     expect(billing).toBeChecked();
-    fireEvent.change(screen.getByRole("combobox", { name: "Release of Invoices" }), {
+    fireEvent.change(screen.getByRole("combobox", { name: "Phase of Invoices" }), {
       target: { value: "1" },
     });
     fireEvent.change(screen.getByRole("combobox", { name: "Priority of Refunds" }), {
@@ -279,7 +279,7 @@ describe("product scope", () => {
       ],
     });
     expect(
-      await screen.findByRole("button", { name: "Build MVP (release 1)" }),
+      await screen.findByRole("button", { name: "Build the MVP (phase 1)" }),
     ).toBeInTheDocument();
   });
 
@@ -333,8 +333,8 @@ describe("product scope", () => {
     );
     renderPage();
 
-    const build = await screen.findByRole("button", { name: "Build MVP (release 1)" });
-    expect(screen.getByRole("button", { name: "Build release 3" })).toBeInTheDocument();
+    const build = await screen.findByRole("button", { name: "Build the MVP (phase 1)" });
+    expect(screen.getByRole("button", { name: "Build phase 3" })).toBeInTheDocument();
     // Release totals come from what the API stored.
     const mvp = screen.getByRole("region", { name: "Phase 1 (MVP)" });
     expect(within(mvp).getByText("2 features · ~3 tasks · ~$3.50")).toBeInTheDocument();
@@ -342,7 +342,7 @@ describe("product scope", () => {
       expect(build).toBeEnabled();
     });
     fireEvent.click(build);
-    const dialog = await screen.findByRole("dialog", { name: "Build MVP (release 1)" });
+    const dialog = await screen.findByRole("dialog", { name: "Build the MVP (phase 1)" });
     fireEvent.click(within(dialog).getByRole("button", { name: "Start build" }));
 
     expect(await screen.findByText("Office page")).toBeInTheDocument();
@@ -381,14 +381,14 @@ describe("product scope", () => {
     expect(reviews).toBeChecked();
     // The feature list shows the same choice: selected, in release 1.
     expect(screen.getByRole("checkbox", { name: "Product reviews" })).toBeChecked();
-    expect(screen.getByRole("combobox", { name: "Release of Product reviews" })).toHaveValue("1");
+    expect(screen.getByRole("combobox", { name: "Phase of Product reviews" })).toHaveValue("1");
     // This phase: Browse products (M) and Product reviews (L).
     expect(within(panel).getByText("2 features · ~6 tasks · ~$8.50")).toBeInTheDocument();
 
     // Unticked, it goes back where the proposal had it.
     fireEvent.click(reviews);
     expect(screen.getByRole("checkbox", { name: "Product reviews" })).not.toBeChecked();
-    expect(screen.getByRole("combobox", { name: "Release of Product reviews" })).toHaveValue("3");
+    expect(screen.getByRole("combobox", { name: "Phase of Product reviews" })).toHaveValue("3");
 
     fireEvent.click(reviews);
     const summary = screen.getByRole("region", { name: "Selection summary" });
@@ -424,7 +424,7 @@ describe("product scope", () => {
       name: "Complex features: build now or later?",
     });
     // Release 1 is built: the phase being decided is release 2.
-    expect(within(panel).getByText(/build in this phase \(release 2\)/)).toBeInTheDocument();
+    expect(within(panel).getByText(/build in this phase \(phase 2\)/)).toBeInTheDocument();
     const reviews = within(panel).getByRole("checkbox", {
       name: "Build Product reviews in this phase",
     });
@@ -512,7 +512,7 @@ describe("product scope", () => {
     fireEvent.click(within(notPlanned).getByRole("button", { name: "Product reviews" }));
     const drawer = await screen.findByRole("dialog", { name: "Product reviews" });
     expect(within(drawer).getByText("Large optional extra")).toBeInTheDocument();
-    fireEvent.change(within(drawer).getByRole("combobox", { name: "Release" }), {
+    fireEvent.change(within(drawer).getByRole("combobox", { name: "Phase" }), {
       target: { value: "2" },
     });
     fireEvent.change(within(drawer).getByRole("combobox", { name: "Priority" }), {
@@ -528,7 +528,7 @@ describe("product scope", () => {
     // The bar under the board is one slim row: each column's header already shows its release.
     const summary = screen.getByRole("region", { name: "Selection summary" });
     expect(
-      within(summary).queryByRole("list", { name: "Selected features per release" }),
+      within(summary).queryByRole("list", { name: "Selected features per phase" }),
     ).not.toBeInTheDocument();
     expect(within(summary).getByText("3 features · ~7 tasks · ~$9.50")).toBeInTheDocument();
     fireEvent.click(within(summary).getByRole("button", { name: "Approve and build" }));
@@ -608,7 +608,7 @@ describe("product scope", () => {
     });
     // A built release would not be offered; before approval every release is.
     expect(
-      within(within(panel).getByRole("combobox", { name: "Release" })).getAllByRole("option"),
+      within(within(panel).getByRole("combobox", { name: "Phase" })).getAllByRole("option"),
     ).toHaveLength(10);
     fireEvent.click(within(panel).getByRole("button", { name: "Check and add" }));
 
@@ -676,7 +676,7 @@ describe("product scope", () => {
     );
     renderPage();
 
-    const build3 = await screen.findByRole("button", { name: "Build release 3" });
+    const build3 = await screen.findByRole("button", { name: "Build phase 3" });
     await waitFor(() => {
       expect(build3).toBeEnabled();
     });
@@ -693,11 +693,11 @@ describe("product scope", () => {
     expect(within(menu).getByRole("button", { name: "Phase 1 (MVP)" })).toBeDisabled();
     fireEvent.click(within(menu).getByRole("button", { name: "Phase 2" }));
 
-    expect(screen.getByText(/1 change to the release plan, not saved yet/)).toBeInTheDocument();
+    expect(screen.getByText(/1 change to the phase plan, not saved yet/)).toBeInTheDocument();
     // A release builds from the saved plan only.
     expect(build3).toBeDisabled();
-    expect(build3).toHaveAttribute("title", "Save or undo the release plan first");
-    fireEvent.click(screen.getByRole("button", { name: "Save the release plan" }));
+    expect(build3).toHaveAttribute("title", "Save or undo the phase plan first");
+    fireEvent.click(screen.getByRole("button", { name: "Save the phase plan" }));
     const isPlan = (r: { method: string; path: string }) =>
       r.method === "POST" && r.path === `${BASE}/scope/${SCOPE_ID}/releases`;
     await waitFor(() => {

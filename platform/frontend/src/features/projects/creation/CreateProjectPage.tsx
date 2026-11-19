@@ -120,13 +120,6 @@ const DEFAULT_STACK: StackChoice = {
   database: "postgresql",
 };
 
-/**
- * Tokens one task may use across its attempts. Retries may use 30% of it, and one retry needs
- * 100k-200k tokens (every turn sends the context again), so the API's default of 400k leaves no
- * room for a second attempt: the task blocks with `retry_budget_exhausted`.
- */
-const TASK_TOKEN_LIMIT = 1_500_000;
-
 function problemText(error: unknown): string {
   if (error instanceof ApiProblem) {
     // A field error says what is wrong; the title alone is only "Request validation failed".
@@ -281,10 +274,9 @@ export function CreateProjectPage() {
         visibility,
         ai_mode: aiMode,
         autonomy,
-        settings: {
-          require_plan_approval: autonomy === "supervised",
-          max_tokens_per_task: TASK_TOKEN_LIMIT,
-        },
+        // No per-task token limit: a large task takes what it needs; the AI budget (USD) pauses
+        // the run for approval, and the loop guards stop an agent that is getting nowhere.
+        settings: { require_plan_approval: autonomy === "supervised" },
         ...(budget ? { budget_usd: budget } : {}),
         ...(mode === "build" ? { tech_stack: stackToApi(stack, recommend) } : {}),
         ...(mode === "migrate"

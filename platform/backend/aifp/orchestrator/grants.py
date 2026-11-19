@@ -12,7 +12,8 @@
    secret files, at most :data:`MAX_GRANTS`, suspects first.
 
 When the evidence names no file (a compile error without a path, a start-up failure), the grants
-stay the plan's owned paths, as before.
+stay the plan's owned paths, as before. A failing end-to-end test (:data:`WHOLE_APP_GATES`) adds
+the plan's owned paths after the suspects: its test file imports nothing of the application.
 """
 
 from __future__ import annotations
@@ -34,6 +35,8 @@ from aifp.workspace.paths import covered, is_protected, is_secret
 from aifp.workspace.service import WorkspaceService, run_branch
 
 MAX_GRANTS = 30
+# Gates whose evidence names a test file but whose cause can be anywhere in the application.
+WHOLE_APP_GATES = frozenset({"e2e_tests"})
 
 
 def _named(blocker: dict[str, Any]) -> list[str]:
@@ -109,4 +112,9 @@ async def debug_grants(
         return (not owned or covered(path, tuple(owned))) and not is_protected(path)
 
     grants = [path for path in [*named, *neighbours] if allowed(path)][:MAX_GRANTS]
+    # An end-to-end test drives the whole application through a browser: the test file it names
+    # imports nothing of the app, so the screen or endpoint at fault is never a neighbour. The
+    # fix may be anywhere the plan owns (the test itself stays first).
+    if any(o.gate_type in WHOLE_APP_GATES for o in failed) and owned:
+        return list(dict.fromkeys([*grants, *owned])), named
     return (grants or list(owned)), named

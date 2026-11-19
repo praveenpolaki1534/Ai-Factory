@@ -3,9 +3,11 @@
 **Chain.** organization (monthly) → project (lifetime) → [run] → task (lifetime). Missing rows
 are created on first use with the 07 §7.1 defaults: organization no limit / ``stop``; project
 USD 25 (or ``organizations.settings.default_project_budget_usd``) / ``pause_for_approval``;
-task 400k tokens (or ``projects.settings.max_tokens_per_task``, 07 §7.2, when the task's row is
-created) / ``stop``. A run has a budget only when it was started with ``budget_usd``
-(:func:`create_run_budget`, 13 §2.9); it inherits the project's policy.
+task no token limit (or ``projects.settings.max_tokens_per_task``, 07 §7.2, when the task's row
+is created) / ``stop``: a large task takes what it needs, and the loop guards, not a token count,
+stop an agent that is not getting anywhere. Retries may use a task's whole budget. A run has a
+budget only when it was started with ``budget_usd`` (:func:`create_run_budget`, 13 §2.9); it
+inherits the project's policy.
 
 **Reserve.** Lock the chain rows in a fixed order (``scope_level``, ``id``) so concurrent callers
 never deadlock. Every row with a limit must have room (``limit - spent - reserved``) for the
@@ -48,11 +50,13 @@ from aifp.llm.types import BudgetDenied
 from aifp.projects.service import load_access, require
 
 DEFAULT_PROJECT_LIMIT_USD = Decimal(25)
-# Tokens one task may use across its attempts; retries get ``max_retry_budget_pct`` (30%) of it.
-# Every turn sends the context again, so one attempt uses 90k-130k tokens and a retry about the
-# same: with the earlier 400k (a 120k retry share) no task could finish a second attempt, and
-# real runs blocked on ``retry_budget_exhausted``. 1.5M leaves room for three retries.
-DEFAULT_TASK_LIMIT_TOKENS = 1_500_000
+# Tokens one task may use across its attempts when its project sets none: no limit. Large tasks
+# of enterprise builds (a PRD read chunk by chunk, a module of many screens) failed on a token
+# count while their cost was small and their work unfinished; the project's USD budget, which
+# pauses for approval, and the loop guards bound a task instead.
+DEFAULT_TASK_LIMIT_TOKENS: int | None = None
+# The share of a task's budget its automatic retries may use: all of it (07 §7.5).
+TASK_RETRY_BUDGET_PCT = 100
 RESERVATION_TTL = timedelta(minutes=15)
 BATCH_RESERVATION_TTL = timedelta(hours=24)
 WARN_LEVELS = (80, 90, 100)
@@ -167,9 +171,10 @@ async def _ensure(
     await session.execute(
         text(
             "INSERT INTO budgets (id, organization_id, project_id, scope_type, scope_id, "
-            "parent_budget_id, period, period_start, limit_usd, limit_tokens, policy) VALUES "
+            "parent_budget_id, period, period_start, limit_usd, limit_tokens, policy, "
+            "max_retry_budget_pct) VALUES "
             "(:id, :org, :project, :scope_type, :scope_id, :parent, :period, :period_start, "
-            ":limit_usd, :limit_tokens, :policy) "
+            ":limit_usd, :limit_tokens, :policy, :retry_pct) "
             "ON CONFLICT (scope_type, scope_id, period, COALESCE(period_start, '1970-01-01')) "
             "DO NOTHING"
         ),
@@ -185,6 +190,7 @@ async def _ensure(
             "limit_usd": limit_usd,
             "limit_tokens": limit_tokens,
             "policy": policy,
+            "retry_pct": TASK_RETRY_BUDGET_PCT if scope_type == "task" else 30,
         },
     )
     budget_id = await session.scalar(
@@ -222,8 +228,9 @@ async def default_project_limit(session: AsyncSession, org_id: UUID) -> Decimal:
         return DEFAULT_PROJECT_LIMIT_USD
 
 
-async def task_limit_tokens(session: AsyncSession, project_id: UUID) -> int:
-    """A new task budget's token limit: the project's ``max_tokens_per_task`` (07 §7.2)."""
+async def task_limit_tokens(session: AsyncSession, project_id: UUID) -> int | None:
+    """A new task budget's token limit: the project's ``max_tokens_per_task`` (07 §7.2), else
+    none."""
     raw = await session.scalar(
         text(
             "SELECT CASE WHEN jsonb_typeof(settings->'max_tokens_per_task') = 'number' "

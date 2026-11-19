@@ -137,6 +137,9 @@ class PlannedTask(BaseModel):
     kit: dict[str, Any] | None = None
     # Set by the platform only (aifp.orchestrator.sprints): the sprint of the release it is in.
     sprint: int | None = Field(default=None, ge=0, le=20)
+    # Set by the platform only: a document the platform writes without a model ("requirements":
+    # docs/requirements.md of a release build, from its approved scope).
+    document: Literal["requirements"] | None = None
 
 
 class Checkpoint(BaseModel):

@@ -92,13 +92,22 @@ def with_sprints(plan: ValidatedPlan, sprint_of_key: Mapping[str, int]) -> Valid
                     edges.append(Edge(task=start, depends_on=end, kind="order"))
                     linked.add((start, end))
 
-    named = {c.name for c in plan.checkpoints}
     checkpoints = list(plan.checkpoints)
     built = [n for n in numbers if n != FOUNDATION]
     for n in built[:-1]:
         name = checkpoint_name(n)
-        if name not in named:
+        own = next((i for i, c in enumerate(checkpoints) if c.name == name), None)
+        if own is None:
             checkpoints.append(Checkpoint(name=name, after=tuple(members[n]), gates=SPRINT_GATES))
+            continue
+        # The planner, told about the sprints, may name its own checkpoint after one, without
+        # gates: a gate-less checkpoint validates nothing, so the sprint's gates and tasks join it.
+        theirs = checkpoints[own]
+        checkpoints[own] = Checkpoint(
+            name=name,
+            after=tuple(dict.fromkeys([*theirs.after, *members[n]])),
+            gates=tuple(dict.fromkeys([*theirs.gates, *SPRINT_GATES])),
+        )
     notes = list(plan.notes)
     if built:
         notes.append(

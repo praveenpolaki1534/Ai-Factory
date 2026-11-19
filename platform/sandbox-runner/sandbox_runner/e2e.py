@@ -94,6 +94,21 @@ def e2e_args(
 E2E_SCRIPT = r"""
 import importlib.util, inspect, json, os, pathlib, shutil, sys, time, traceback
 from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import Frame, FrameLocator, Locator, Page
+
+# A role's name matches exactly unless a test asks otherwise (exact=False or a regex): by
+# default Playwright matches a substring, so the heading "Done" also found "No tasks in Done" and
+# the link "Board" also found "Team Task Board", and such tests failed while the screens worked.
+def _exact_names(original):
+    def get_by_role(self, role, **kwargs):
+        if isinstance(kwargs.get("name"), str) and "exact" not in kwargs:
+            kwargs["exact"] = True
+        return original(self, role, **kwargs)
+    return get_by_role
+
+
+for _cls in (Page, Frame, Locator, FrameLocator):
+    _cls.get_by_role = _exact_names(_cls.get_by_role)
 
 port, tests_dir, out = int(sys.argv[1]), sys.argv[2], pathlib.Path(sys.argv[3])
 options = json.loads(sys.argv[4])

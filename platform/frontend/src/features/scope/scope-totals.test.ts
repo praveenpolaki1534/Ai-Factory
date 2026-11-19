@@ -77,7 +77,7 @@ describe("complex features: now or later", () => {
   it("groups them by where the stored scope puts them, leaving built releases out", () => {
     const items = [LAST, AI_EXTRA, SMALL, LATER_WORKFLOW, MVP_WORKFLOW];
     expect(phaseGroups(items, 1).map((g) => [g.label, g.items.map((i) => i.id)])).toEqual([
-      ["Planned for this phase (the MVP, release 1)", ["a"]],
+      ["Planned for this phase (the MVP, phase 1)", ["a"]],
       ["Planned for release 2", ["b"]],
       ["Planned for release 3", ["e"]],
       ["Optional, not selected", ["c"]],

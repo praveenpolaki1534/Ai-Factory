@@ -72,6 +72,7 @@ from aifp.orchestrator.plan import (
 from aifp.orchestrator.service import PLAN_JOB
 from aifp.orchestrator.sprints import with_sprints
 from aifp.orchestrator.states import RunStatus
+from aifp.requirements import document as written_requirements
 from aifp.requirements import features
 from aifp.requirements import scope as product_scope
 from aifp.requirements import sprints as release_sprints
@@ -280,6 +281,9 @@ RELEASE_FRONTEND_TESTS = """\
 - each screen task writes the Vitest and Testing Library tests of its own screens next to
   them; plan no separate frontend test tasks;"""
 RELEASE_SIZE = """\
+- The release's requirements are approved already: the platform writes `docs/requirements.md`
+  (every feature with its story and acceptance criteria) before the design starts, without a
+  model. Plan no requirements extraction from the documents; the design reads that file.
 - This run builds a release of an approved product scope; its features are listed below by
   module. Plan it story by story, the way a team splits stories into tasks: for each module, a
   backend task (role `backend_dev`, task_type `implement_backend`) and a frontend task (role
@@ -321,8 +325,13 @@ E2E_RULES = """
 - The application has end-to-end tests in `e2e/` (read `e2e/README.md`): {when}, one task (role
   `testing`, task_type `generate_tests`) writes the end-to-end test of each of {whose} stories,
   one file per story (`e2e/test_<key>.py`). Its `requirements` are those stories' keys; it owns
-  `e2e/**`, depends on the frontend tasks of those stories and lists no gates: the checkpoint
-  runs the tests in a browser, and at the release's end they are recorded as its demo."""
+  `e2e/**`, depends on the screen design task below and lists no gates: the checkpoint runs the
+  tests in a browser, and at the release's end they are recorded as its demo.
+- {when_design}, one task (role `uiux`, task_type `design_ui`) polishes {whose} screens to the
+  screen design standard (page headers and toolbars, cards, avatars, chips, menus, states). It
+  depends on the frontend tasks of those screens, owns `frontend/src/features/**`,
+  `frontend/src/components/**` and `frontend/src/styles/**`, keeps every label and test id, and
+  lists the gates `build` and `unit_tests`."""
 
 
 def release_size(sprints: int, *, e2e: bool = False) -> str:
@@ -330,10 +339,18 @@ def release_size(sprints: int, *, e2e: bool = False) -> str:
     end-to-end tests' when the application has them."""
     if sprints < 2:
         text = RELEASE_SIZE.format(migration=RELEASE_MIGRATION)
-        tests = E2E_RULES.format(when="after the release's screens", whose="the release's")
+        tests = E2E_RULES.format(
+            when="after the release's screens",
+            whose="the release's",
+            when_design="After the release's screens",
+        )
     else:
         text = RELEASE_SIZE.format(migration=SPRINT_MIGRATION) + SPRINT_RULES
-        tests = E2E_RULES.format(when="in each sprint, after its screens", whose="the sprint's")
+        tests = E2E_RULES.format(
+            when="in each sprint, after its screens",
+            whose="the sprint's",
+            when_design="In each sprint, after its screens",
+        )
     return text + (tests if e2e else "")
 
 
@@ -604,13 +621,14 @@ async def _starter_kit(
 
 
 def _without_platform_fields(answer: Any) -> Any:
-    """The planner's graph without the fields only the platform sets (a task's ``kit`` and
-    ``sprint``)."""
+    """The planner's graph without the fields only the platform sets (a task's ``kit``,
+    ``sprint`` and ``document``)."""
     if isinstance(answer, dict):
         for task in answer.get("tasks") or []:
             if isinstance(task, dict):
                 task.pop("kit", None)
                 task.pop("sprint", None)
+                task.pop("document", None)
     return answer
 
 
@@ -799,29 +817,27 @@ class Planner:
             answer = result.response.text
             await self._artifact(org, run, answer, round_no)
             try:
-                return (
-                    with_sprints(
-                        validate(
-                            _without_platform_fields(json.loads(answer)),
-                            # A readiness round's fixes are checked again by the scorecard and the
-                            # gates: no review task per fix (V9), half the tasks of the round.
-                            reviews=not is_readiness_round(run.params),
-                            # A readiness round's findings are its impact analysis (no V10).
-                            feature=run.kind in IMPACT_KINDS and not is_readiness_round(run.params),
-                            # A new application goes through every delivery stage (V11); a
-                            # feature on existing code starts from its impact analysis instead.
-                            stages=run.kind in STAGED_KINDS,
-                            request=stage_request(project, run.params),
-                            write_scopes=role_scopes(),
-                            required=[f.key for f in planned],  # V3: every feature gets a task
-                            kit=kit_plan(*kit) if kit else None,  # V14: start from the kit
-                        ),
-                        # The release's sprints, built in order (aifp.orchestrator.sprints).
-                        sprints,
+                validated = with_sprints(
+                    validate(
+                        _without_platform_fields(json.loads(answer)),
+                        # A readiness round's fixes are checked again by the scorecard and the
+                        # gates: no review task per fix (V9), half the tasks of the round.
+                        reviews=not is_readiness_round(run.params),
+                        # A readiness round's findings are its impact analysis (no V10).
+                        feature=run.kind in IMPACT_KINDS and not is_readiness_round(run.params),
+                        # A new application goes through every delivery stage (V11); a
+                        # feature on existing code starts from its impact analysis instead.
+                        stages=run.kind in STAGED_KINDS,
+                        request=stage_request(project, run.params),
+                        write_scopes=role_scopes(),
+                        required=[f.key for f in planned],  # V3: every feature gets a task
+                        kit=kit_plan(*kit) if kit else None,  # V14: start from the kit
                     ),
-                    [],
-                    answer,
+                    # The release's sprints, built in order (aifp.orchestrator.sprints).
+                    sprints,
                 )
+                # A release's requirements are approved: the platform writes them.
+                return (with_written_requirements(validated) if planned else validated), [], answer
             except json.JSONDecodeError as exc:
                 problems = [f"the answer is not valid JSON: {exc.msg} at line {exc.lineno}"]
             except PlanRejectedError as exc:
@@ -863,6 +879,28 @@ class Planner:
                     "meta": json.dumps({"round": round_no}),
                 },
             )
+
+
+def with_written_requirements(plan: ValidatedPlan) -> ValidatedPlan:
+    """A release build's requirements task is the platform's (:mod:`aifp.requirements.document`):
+    every ``extract_requirements`` task (the planner's or the ``requirements-analysis`` stage)
+    writes ``docs/requirements.md`` from the approved scope, without a model."""
+    tasks = tuple(
+        t.model_copy(
+            update={
+                "document": "requirements",
+                "owned_paths": (written_requirements.PATH,),
+                "title": "Requirements from the approved scope",
+                "spec": "The platform writes docs/requirements.md from the release's approved "
+                "scope: every feature with its story and acceptance criteria.",
+                "gates": (),
+            }
+        )
+        if t.task_type == "extract_requirements"
+        else t
+        for t in plan.tasks
+    )
+    return replace(plan, tasks=tasks)
 
 
 def with_final_gates(plan: ValidatedPlan, run: ExecutionRun | None = None) -> ValidatedPlan:

@@ -142,7 +142,7 @@ export function AddFeaturePanel({
           <div className="flex flex-wrap items-end justify-between gap-3">
             <div className="space-y-1">
               <label htmlFor={releaseId} className="font-medium">
-                Release
+                Phase
               </label>
               <Select
                 id={releaseId}
@@ -240,13 +240,13 @@ function Outcome({
     case "exists":
       badge = { tone: "ok", label: "Already in the scope" };
       body = outcome.selected_now
-        ? `${outcome.title ?? "This feature"} was left out; it is now chosen for ${release ?? "a release"}.`
+        ? `${outcome.title ?? "This feature"} was left out; it is now chosen for ${release ?? "a phase"}.`
         : `${outcome.title ?? "A feature"} already does this${release ? `, in ${release}` : ""}.`;
       break;
     case "extended":
       badge = { tone: "ok", label: "Added to an existing feature" };
       body = outcome.extension_of_title
-        ? `${outcome.extension_of_title} is already built: the change becomes ${outcome.title ?? "a feature"} in ${release ?? "the next release"}.`
+        ? `${outcome.extension_of_title} is already built: the change becomes ${outcome.title ?? "a feature"} in ${release ?? "the next phase"}.`
         : `${outcome.title ?? "The feature"} now also does this${release ? ` (${release})` : ""}.`;
       break;
     case "added":

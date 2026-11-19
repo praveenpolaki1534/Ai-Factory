@@ -34,6 +34,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -76,6 +77,7 @@ from aifp.llm.types import (
     RoleTokenLimitReached,
     StopReason,
 )
+from aifp.orchestrator import followups
 from aifp.requirements import features
 from aifp.sandbox.service import SandboxService
 from aifp.scorecard import assess, selfcheck
@@ -88,6 +90,15 @@ CONTEXT_WINDOW = 200_000  # sized for the smallest routed window; caps are far b
 MAX_OUTPUT_TOKENS = 16_000
 NO_TOOL_NUDGE = "Submit your result by calling task.report."
 TRUNCATED_NUDGE = "Your output was cut off. Continue concisely; submit with task.report."
+# A tool call cut off by the output limit has lost the end of its input (a file's content): it
+# never runs, and the agent is told why and how to write large content.
+TRUNCATED_CALL = {
+    "error": "output_truncated",
+    "message": "Your answer reached the output limit while writing this call, so its input was "
+    "cut off and it did not run. Write large content in parts: split it into several smaller "
+    "files (docs/requirements/<area>.md and the like), or create the file with a first part "
+    "and add the rest with fs.apply_patch, keeping each call well under 6000 words.",
+}
 L2_KINDS = (MemoryKind.PROJECT_SUMMARY, MemoryKind.CONVENTION, MemoryKind.GLOSSARY)
 L3_KINDS = (MemoryKind.ARCHITECTURE_SUMMARY,)  # decisions enter L3 as an index (14 §4)
 
@@ -608,6 +619,35 @@ class AgentRuntime:
                 if b.data
             ]
             messages.append(Message(Role.ASSISTANT, response.content))
+            if calls and response.stop_reason is StopReason.MAX_TOKENS:
+                # The last call's input was cut off: running it would write a truncated file or
+                # fail its schema, and the agent would only try the same again.
+                truncations += 1
+                if truncations > 2:
+                    return finish(
+                        Outcome.FAILED, "output_truncated", "tool calls cut off three times"
+                    )
+                for cut in calls:
+                    await store.message(
+                        "tool_result",
+                        TRUNCATED_CALL,
+                        tool_name=cut.name,
+                        tool_call_id=cut.id,
+                        is_error=True,
+                    )
+                messages.append(
+                    Message(
+                        Role.USER,
+                        tuple(
+                            ContentBlock.of_tool_result(
+                                c.id, json.dumps(TRUNCATED_CALL), is_error=True
+                            )
+                            for c in calls
+                        ),
+                    )
+                )
+                result.tool_turns += 1
+                continue
             if not calls:
                 if response.stop_reason is StopReason.MAX_TOKENS:
                     truncations += 1
@@ -673,6 +713,36 @@ class AgentRuntime:
                 result.question = tool_result.content
                 return Outcome.NEEDS_HUMAN_INPUT
             if tool_result.control == "request_change":
+                made = sum(
+                    1
+                    for h in (ctx.spec or {}).get("change_requests") or []
+                    if isinstance(h, dict) and h.get("kind") == "change"
+                )
+                if made >= followups.MAX_CHANGE_REQUESTS:
+                    # Refused now, while the agent can still act on it: ending the attempt for a
+                    # request the platform will refuse failed the task (a security review that
+                    # found something new after every fix). What is left goes in its report.
+                    results[i] = ToolResult(
+                        calls[i].id,
+                        calls[i].name,
+                        {
+                            "error": "change_requests_used",
+                            "message": f"This task already made {made} change requests, the "
+                            "most a task may make. Put what is left in task.report: list "
+                            "each remaining finding under blockers (or warnings), and report "
+                            "completed with what you did.",
+                        },
+                        is_error=True,
+                        error_code="change_requests_used",
+                    )
+                    await store.message(
+                        "tool_result",
+                        results[i].content,
+                        tool_name=calls[i].name,
+                        tool_call_id=calls[i].id,
+                        is_error=True,
+                    )
+                    continue
                 result.change_request = tool_result.content
                 return Outcome.CHANGE_REQUEST
             if tool_result.control == "report":

@@ -48,3 +48,19 @@ white page.
 - Screens use only tokens: no component hard-codes a colour, a size or a shadow.
 - Plain CSS (or CSS modules) with the tokens. Do not add a CSS framework the scaffold did not
   install; if a package is missing, ask for it with `task.request_change`.
+
+## Polishing a sprint's screens (projects started from the starter kit)
+When the project was started from the platform's kit (`frontend/src/components/index.ts` and the
+theme in `frontend/src/styles/theme.css` exist), the design system is there already: do not
+rebuild it. Your task is to make the sprint's screens look and feel like a polished product,
+following the screen design standard above:
+- Open every screen the sprint built (`frontend/src/features/<module>/`) and bring it to the
+  standard for its kind of screen (board, list, detail, dashboard, form): page header and
+  toolbar, cards and spacing, avatars beside people, chips for status, priority and dates, "…"
+  menus for secondary actions, empty, loading and error states, hover and focus states.
+- A pattern two screens need (an action menu, a chip, a property row, an activity item) becomes a
+  typed component in `frontend/src/components/`, exported from its `index.ts`, styled with the
+  theme's tokens. No hard-coded colours or fonts.
+- Change how screens look, not what they do: keep every label, accessible name, link and button
+  text, route and `data-testid` as it is, because the tests find the screens by them. Run the
+  frontend's build and unit tests before you report.

@@ -4,12 +4,13 @@ sprint (aifp.orchestrator.sprints)."""
 
 from __future__ import annotations
 
+import dataclasses
 from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
 from aifp.agents.planner import brief, release_size, with_final_gates
-from aifp.orchestrator.plan import validate
+from aifp.orchestrator.plan import Checkpoint, validate
 from aifp.orchestrator.sprints import FOUNDATION, SPRINT_GATES, task_sprints, with_sprints
 from aifp.requirements.features import Feature, release_brief
 from aifp.requirements.sprints import (
@@ -216,3 +217,16 @@ def test_a_sprint_is_sized_to_the_phase_unless_a_person_chose() -> None:
     assert capacity_for(9, None) == 8  # never smaller than eight points
     assert capacity_for(1000, None) == 40  # never larger than the cap
     assert capacity_for(97, 5) == 5  # a person's choice stands
+
+
+def test_a_sprint_checkpoint_the_planner_named_gets_the_sprint_gates() -> None:
+    """Told about the sprints, the planner names a checkpoint after one, without gates: it would
+    validate nothing (a real build's sprints went unchecked until the final checkpoint)."""
+    raw = plan()
+    named = dataclasses.replace(
+        raw,
+        checkpoints=(*raw.checkpoints, Checkpoint(name="sprint-1", after=("orders",))),
+    )
+    [sprint_one] = [c for c in with_sprints(named, SPRINT_OF).checkpoints if c.name == "sprint-1"]
+    assert sprint_one.gates == SPRINT_GATES
+    assert set(sprint_one.after) == {"orders", "signin", "orders-ui", "migration-1"}

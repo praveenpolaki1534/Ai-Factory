@@ -38,8 +38,19 @@ def test_place_an_order(page, app, step):
   to create what a test needs before it starts.
 - `step(text)`: starts the next acceptance criterion. Begin the text with its key (`AC-0003.1`)
   and say what a person sees happen; it is the caption of the demo.
-- The database is new and empty but for the administrator: a test creates its own data, through
-  the screens or the API, and does not depend on another test.
+- The database is new for each run of the tests, empty but for the administrator, and shared by
+  all of them: a test creates its own data, through the screens or the API, and does not depend
+  on another test.
 - A test checks behaviour a person sees; unit and API tests (`tests/`) check the rest.
+
+Three mistakes fail these tests while the screens work:
+- A name matches by substring: `get_by_role("link", name="Board")` also finds "Team Task Board",
+  and the heading "In progress" also finds "No tasks in In progress". Pass `exact=True` for short
+  names, or narrow the search to a region (`get_by_test_id("column-todo").get_by_...`).
+- Data created through `page.request` after a page loaded is not on that page: the app shows what
+  it fetched (and caches it). Create the data first, then open the page with
+  `page.goto(app.url(...))`, or `page.reload()` after creating it.
+- The tests share one database and run one after another: give what a test creates its own email
+  and title (add a short random suffix), and never count rows another test may have added.
 
 The unit tests never collect this folder (`testpaths = ["tests"]`).

@@ -236,3 +236,43 @@ async def test_the_final_review_gate_follows_the_latest_task_reviews(world: Worl
         "AND scope = 'final' ORDER BY created_at",
     )
     assert [s[0] for s in stored] == ["not_run", "fail", "pass"]
+
+
+async def test_past_the_fix_rounds_a_code_review_warns_and_a_security_review_still_fails(
+    world: World,  # noqa: F811
+) -> None:
+    """After as many fix rounds as a task may ask for, what a code reviewer still finds is a
+    warning for the owners; a security finding stays blocking until it is fixed."""
+    w = world
+    security_review = task(
+        "security-review",
+        role="security",
+        task_type="security_review",
+        owned_paths=[],
+        read_paths=["app/**"],
+        depends_on=["api"],
+    )
+    await plan(w, task("api", owned_paths=["app/api/**"]), REVIEW, security_review)
+    w.provider.turns = [
+        [("fs.write_new", {"path": "app/api/routes.py", "content": ROUTES})],
+        [report("Routes.", ["app/api/routes.py"])],
+    ]
+    assert await w.execute("api") is Outcome.REPORTED
+    await w.tick()
+    rounds = '[{"kind": "change"}, {"kind": "change"}, {"kind": "change"}]'
+    await owner_sql(
+        w.owner_url,
+        "UPDATE execution_tasks SET spec = jsonb_set(spec, '{change_requests}', "
+        "CAST(:c AS jsonb)) WHERE task_key IN ('review', 'security-review')",
+        {"c": rounds},
+    )
+    w.provider.turns = [review("Still one defect.", [BLOCKING])]
+    await w.execute("review")
+    w.provider.turns = [review("Still one hole.", [{**BLOCKING, "id": "sec-1"}])]
+    await w.execute("security-review")
+    rows = await owner_sql(
+        w.owner_url,
+        "SELECT t.task_key, g.status FROM quality_gate_results g JOIN execution_tasks t "
+        "ON t.id = g.task_id WHERE g.gate_type = 'code_review' ORDER BY t.task_key",
+    )
+    assert [tuple(r) for r in rows] == [("review", "warn"), ("security-review", "fail")]

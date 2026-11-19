@@ -99,6 +99,7 @@ from aifp.orchestrator.models import ExecutionRun, ExecutionTask, FileLease
 from aifp.orchestrator.service import TASK_EXECUTE_JOB, AttemptOutcome
 from aifp.orchestrator.states import InvalidTransitionError
 from aifp.requirements import architecture, coverage
+from aifp.requirements import document as written_requirements
 from aifp.tools.gateway import LeaseHolder
 from aifp.workspace.service import (
     MergeResult,
@@ -113,6 +114,8 @@ LEASE_RENEW_S = 20.0
 FAILED_REPORT = {"partial", "blocked", "failed"}
 # Judges whose findings become a review gate result: blocking ones go to the files' owners.
 REVIEWER_ROLES = frozenset({"code_review", "security"})
+# Reviewers whose blocking findings stay blocking past the change-request limit.
+STRICT_REVIEWERS = frozenset({"security"})
 NOT_RETRYABLE = frozenset({"provider_refusal", tasktime.TASK_TIMEOUT})
 FREE_WORKER_LOSSES = 2  # 08 §A14: an attempt's first worker losses continue without counting
 MAX_CONTEXT_CHECKPOINTS = 2  # 07 §5.7: continuations after a full history, per attempt
@@ -447,7 +450,15 @@ class TaskExecutor:
             if ctx.task_type == "scaffold" and isinstance(ctx.spec.get("kit"), dict):
                 result = await self._kit_attempt(ctx, store)  # V14: no model runs
             else:
-                result = await self.runtime.run_attempt(ctx, store, stop)
+                # A release build's requirements are approved: the platform writes them, for
+                # tasks planned before this rule and re-planned ones too.
+                written = (
+                    await self._requirements_attempt(ctx, store)
+                    if ctx.task_type == "extract_requirements"
+                    or ctx.spec.get("document") == "requirements"
+                    else None
+                )
+                result = written or await self.runtime.run_attempt(ctx, store, stop)
         finally:
             renew.cancel()
         if not await self._still_current(org, task_id, execution_id):
@@ -531,6 +542,44 @@ class TaskExecutor:
         )
         await store.message("assistant", [{"type": "text", "text": summary}])
         log.info("executor.starter_kit", task=ctx.task_key, kit=kit.key, files=len(written))
+        return AttemptResult(
+            Outcome.REPORTED,
+            report={"status": "completed", "summary": summary, "changed_files": changed},
+        )
+
+    async def _requirements_attempt(
+        self, ctx: AttemptContext, store: ExecutionStore
+    ) -> AttemptResult | None:
+        """A release build's requirements task (:mod:`aifp.requirements.document`): the approved
+        scope of the release written to ``docs/requirements.md``. No model runs. None outside a
+        release build: the documents are read by the model as before."""
+        async with (
+            self.sessions() as session,
+            tenant_transaction(session, user_id=None, org_id=ctx.organization_id),
+        ):
+            release = await session.scalar(
+                text("SELECT params -> 'release' FROM execution_runs WHERE id = :r"),
+                {"r": ctx.run_id},
+            )
+            body = (
+                await written_requirements.render(session, ctx.project_id, release)
+                if isinstance(release, int)
+                else None
+            )
+        if body is None:
+            return None
+        target = ctx.worktree.path / written_requirements.PATH
+        await asyncio.to_thread(target.parent.mkdir, parents=True, exist_ok=True)
+        await asyncio.to_thread(target.write_text, body, "utf-8")
+        changed = await changed_files(self.workspace, ctx.worktree)
+        count = body.count("\n#### ")
+        summary = (
+            f"Wrote {written_requirements.PATH} from the approved scope of release {release}: "
+            f"{count} features with their stories and acceptance criteria, and their "
+            "traceability. No model was used."
+        )
+        await store.message("assistant", [{"type": "text", "text": summary}])
+        log.info("executor.requirements", task=ctx.task_key, release=release, features=count)
         return AttemptResult(
             Outcome.REPORTED,
             report={"status": "completed", "summary": summary, "changed_files": changed},
@@ -975,6 +1024,25 @@ class TaskExecutor:
             await self._failed(org, ctx, result)
             return None
         outcome = review.outcome(findings, reviewed_commit=worktree.base_commit)
+        made = sum(
+            1
+            for h in (ctx.spec or {}).get("change_requests") or []
+            if isinstance(h, dict) and h.get("kind") == "change"
+        )
+        if (
+            outcome.status == "fail"
+            and made >= followups.MAX_CHANGE_REQUESTS
+            and ctx.definition.role not in STRICT_REVIEWERS
+        ):
+            # The owners already fixed what this review asked for, as often as a task may ask: a
+            # reviewer that finds something new after every fix would otherwise fail the build.
+            # What is left is recorded as a warning (the Delivery page lists it), and the review
+            # is done. A security finding never softens: it fails until it is fixed.
+            outcome.status = "warn"
+            outcome.reason = (
+                f"{len(outcome.blockers)} finding(s) left after {made} rounds of fixes; "
+                "recorded for the owners"
+            )
         runner = self.gates or GateRunner(self.sessions, None)
         await runner.record(
             organization_id=org,

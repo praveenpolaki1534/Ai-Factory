@@ -15,7 +15,8 @@ Performance
 - Pages load on demand (kit: `lazyPage(() => import('./Page'), 'Page')`). Heavy libraries
   (charts, editors, PDF viewers, maps) are imported only by the lazily loaded code that uses them.
 - Fetch through the query cache (one key per resource) and invalidate the keys a mutation changes;
-  no fetching in `useEffect`.
+  no fetching in `useEffect`. Data other people change (a team's board, shared lists) refetches
+  when its screen opens (`refetchOnMount: 'always'`): a cached copy hides their work.
 
 Quality
 - Strict TypeScript, no `any`. Every async state is visible: loading, empty, error with a retry.

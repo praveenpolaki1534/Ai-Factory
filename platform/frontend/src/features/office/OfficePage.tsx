@@ -97,8 +97,10 @@ export function OfficeLayout({
         <ErrorBoundary area="Virtual office">
           <OfficeStage pairs={pairs} className="min-h-[320px] flex-1">
             {overlay ? (
-              <div className="pointer-events-none absolute inset-x-0 top-4 z-10 flex justify-center px-4">
-                <div className="pointer-events-auto max-w-md">{overlay}</div>
+              <div className="pointer-events-none absolute inset-x-0 top-4 bottom-4 z-10 flex items-start justify-center px-4">
+                <div className="pointer-events-auto flex max-h-full w-full max-w-md min-h-0 flex-col shadow-lg">
+                  {overlay}
+                </div>
               </div>
             ) : null}
           </OfficeStage>

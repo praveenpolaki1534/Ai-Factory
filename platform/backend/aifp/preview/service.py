@@ -181,6 +181,28 @@ async def request_start(
             {"p": project.id},
         )
     if commit is None:
+        # No validated version yet (a build's final checkpoint sets it): the newest version a
+        # sprint's checkpoint validated, else what the latest build merged, even one that stopped.
+        # Half an application is still worth looking at.
+        commit = await session.scalar(
+            text(
+                "SELECT commit_sha FROM project_versions WHERE project_id = :p "
+                "ORDER BY version_no DESC LIMIT 1"
+            ),
+            {"p": project.id},
+        )
+    if commit is None:
+        latest = await session.scalar(
+            text(
+                "SELECT t.merged_commit FROM execution_tasks t JOIN execution_runs r "
+                "ON r.id = t.run_id WHERE r.project_id = :p AND t.merged_commit IS NOT NULL "
+                "ORDER BY r.run_no DESC, t.completed_at DESC NULLS LAST LIMIT 1"
+            ),
+            {"p": project.id},
+        )
+        if latest is not None:
+            source, commit = "run_head", str(latest).strip()
+    if commit is None:
         raise conflict(
             "Nothing to preview yet: the project has no checkpoint and its build has not "
             "merged any work",

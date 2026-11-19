@@ -309,7 +309,7 @@ function Header({ actions }: { actions?: ReactNode }) {
         <p className="text-sm text-muted-foreground">
           The whole product, proposed from the PRD: what the documents ask for, what a production
           application of this kind normally has, and optional extras. Choose what to build and in
-          which release; release 1 is the MVP.
+          which phase; phase 1 is the MVP.
         </p>
       </div>
       {/* Right-aligned even when wrapped under the title, so its popover opens on screen. */}
@@ -1036,7 +1036,7 @@ const FeatureRow = memo(function FeatureRow({ item, choice, readOnly, onChoice }
             ))}
           </Select>
           <Select
-            aria-label={`Release of ${item.title}`}
+            aria-label={`Phase of ${item.title}`}
             className="h-8 w-auto py-0 text-xs"
             value={String(choice.release)}
             disabled={readOnly}
@@ -1100,7 +1100,7 @@ function SummaryBar({
       >
         {board ? null : (
           <ul
-            aria-label="Selected features per release"
+            aria-label="Selected features per phase"
             // More releases than fit scroll sideways and fade at the edge; the end padding lets
             // the last one scroll clear of the fade.
             className="flex min-w-0 flex-1 gap-2 overflow-x-auto pr-8 [mask-image:linear-gradient(to_right,black_calc(100%_-_2rem),transparent)] [scrollbar-width:thin]"
@@ -1432,12 +1432,12 @@ function ApprovedBoard({
       {
         onSuccess: () => {
           toast.ok(
-            "Release plan saved",
-            "The features are confirmed requirements in their new releases.",
+            "Phase plan saved",
+            "The features are confirmed requirements in their new phases.",
           );
         },
         onError: (error) => {
-          toast.error("Could not save the release plan", readableProblem(error));
+          toast.error("Could not save the phase plan", readableProblem(error));
         },
       },
     );
@@ -1450,7 +1450,7 @@ function ApprovedBoard({
           className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accent/40 bg-accent-soft/40 px-4 py-2.5"
         >
           <p className="text-sm">
-            {`${count(moves.length, "change")} to the release plan, not saved yet. Saved changes become confirmed requirements in their new releases.`}
+            {`${count(moves.length, "change")} to the phase plan, not saved yet. Saved changes become confirmed requirements in their new phases.`}
           </p>
           <div className="flex gap-2">
             <Button
@@ -1469,7 +1469,7 @@ function ApprovedBoard({
               ) : (
                 <Check aria-hidden="true" className="size-4" />
               )}
-              Save the release plan
+              Save the phase plan
             </Button>
           </div>
         </div>
@@ -1488,9 +1488,7 @@ function ApprovedBoard({
           return group ? (
             <BuildButton
               group={group}
-              disabledReason={
-                moves.length > 0 ? "Save or undo the release plan first" : buildReason
-              }
+              disabledReason={moves.length > 0 ? "Save or undo the phase plan first" : buildReason}
               busy={busy}
               pending={pendingRelease === release}
               onBuild={onBuild}
@@ -1595,7 +1593,7 @@ function ApprovedPhasePlanner({
         onSuccess: () => {
           toast.ok(
             "Phase plan saved",
-            `The features are confirmed requirements in their new releases. Build ${phaseName(phase)} when you are ready.`,
+            `The features are confirmed requirements in their new phases. Build ${phaseName(phase)} when you are ready.`,
           );
         },
         onError: (error) => {

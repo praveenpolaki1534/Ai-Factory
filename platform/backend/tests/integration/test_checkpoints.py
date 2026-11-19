@@ -12,7 +12,7 @@ from aifp.agents.runtime import Outcome
 from aifp.context import memory
 from aifp.context.memory import MemoryKind
 from aifp.core.db import tenant_transaction
-from aifp.gates.runner import GateRunner
+from aifp.gates.runner import GateOutcome, GateRunner
 from aifp.jobs.queue import Job
 from aifp.jobs.worker import JobContext
 from aifp.orchestrator import service
@@ -251,3 +251,135 @@ async def test_gates_that_cannot_run_fail_the_run(world: World) -> None:  # noqa
     assert (run.status, run.failure_reason) == ("failed", "mandatory_gate_failed")
     tags = await owner_sql(w.owner_url, "SELECT count(*) FROM project_versions")
     assert tags[0][0] == 0  # never claimed a pass
+
+
+async def run_checkpoint(w: World, runner: GateRunner, name: str) -> dict[str, Any]:
+    state = (await run_row(w)).summary["checkpoints"][name]
+    assert state["status"] == "running"
+    payload = {"run_id": str(w.run_id), "checkpoint": name, "cycle": state["cycle"]}
+    job = Job(1, w.org, "gates", "gate_run", payload, 1, 5, 0)
+    ctx = JobContext(
+        app_sessions=w.sessions, services={"gates": runner, "workspace": w.executor.workspace}
+    )
+    await gate_run(job, ctx)
+    result: dict[str, Any] = (await run_row(w)).summary["checkpoints"][name]
+    return result
+
+
+async def test_a_sprint_checkpoint_that_fails_does_not_stop_the_build(world: World) -> None:  # noqa: F811
+    """Only the final checkpoint decides the run: a sprint's checkpoint that stays failing is
+    recorded and the build goes on to the final one, which checks everything again. Continuing
+    a failed run gives its failed checkpoints fresh debugging cycles."""
+    w = world
+    graph = {
+        "schema_version": 1,
+        "tasks": [task("service", owned_paths=["app/**", "tests/**"], gates=[])],
+        "checkpoints": [
+            {"name": "sprint-1", "after": ["service"], "gates": ["unit_tests"]},
+            {"name": "final", "after": ["service"], "gates": FINAL_GATES},
+        ],
+    }
+    async with w.sessions() as s, tenant_transaction(s, user_id=None, org_id=w.org):
+        run = await service.get_run(s, w.project, w.run_id, lock=True)
+        await service.insert_plan(s, run, validate(graph))
+    await w.tick()
+    w.provider.turns = turns(201)
+    assert await w.execute("service") is Outcome.REPORTED
+    await w.tick()
+    # The final checkpoint waits while a sprint's is still validating: one worktree at a time.
+    assert (await run_row(w)).summary["checkpoints"].get("final", {}).get("status") in {
+        None,
+        "pending",
+    }
+    sprint = await run_checkpoint(w, GateRunner(w.sessions, None), "sprint-1")  # cannot run
+    assert sprint["status"] == "failed"
+    await w.tick()
+    run = await run_row(w)
+    assert run.status == "running"  # the build goes on: the final checkpoint decides
+    assert run.summary["checkpoints"]["final"]["status"] == "running"
+
+    final = await run_checkpoint(w, GateRunner(w.sessions, None), "final")
+    assert final["status"] == "failed"
+    await w.tick()
+    run = await run_row(w)
+    assert (run.status, run.failure_reason) == ("failed", "mandatory_gate_failed")
+    # A run stopped in the middle of a cycle leaves a checkpoint debugging (its task cancelled).
+    await owner_sql(
+        w.owner_url,
+        "UPDATE execution_runs SET summary = jsonb_set(summary, '{checkpoints,sprint-1}', "
+        "CAST(:c AS jsonb)) WHERE id = :r",
+        {
+            "c": '{"status": "debugging", "cycle": 1, "debug_task": "debug-sprint-1-1"}',
+            "r": w.run_id,
+        },
+    )
+    async with w.sessions() as s, tenant_transaction(s, user_id=None, org_id=w.org):
+        continued = await service.continue_run(
+            s, await service.get_run(s, w.project, w.run_id, lock=True)
+        )
+        states = continued.summary["checkpoints"]
+    # Fresh cycles from here, numbered on (each cycle's debugging task has its own key).
+    assert states["final"] == {"status": "pending", "cycle": 0, "cycle_base": 0}
+    assert states["sprint-1"] == {"status": "pending", "cycle": 1, "cycle_base": 1}
+
+
+class StoriesFail:
+    """A gate runner whose stories in a browser fail (and, when asked, a unit test too)."""
+
+    def __init__(self, *, units_fail: bool = False) -> None:
+        self.units_fail = units_fail
+
+    async def run(self, **kwargs: Any) -> list[GateOutcome]:
+        story = [{"id": "e2e-1", "summary": "REQ-0015 board"}]
+        stories = GateOutcome("e2e_tests", "fail", metrics={"failed": 1}, blockers=story)
+        unit = [{"id": "u-1", "summary": "test_x"}] if self.units_fail else []
+        units = GateOutcome("unit_tests", "fail" if unit else "pass", blockers=unit)
+        return [units, stories]
+
+
+async def test_stories_still_failing_after_their_cycles_are_warnings_not_a_stuck_build(
+    world: World,  # noqa: F811
+) -> None:
+    w = world
+    graph = {
+        "schema_version": 1,
+        "tasks": [task("service", owned_paths=["app/**", "tests/**"], gates=[])],
+        "checkpoints": [
+            {"name": "final", "after": ["service"], "gates": ["unit_tests", "e2e_tests"]}
+        ],
+    }
+    async with w.sessions() as s, tenant_transaction(s, user_id=None, org_id=w.org):
+        run = await service.get_run(s, w.project, w.run_id, lock=True)
+        await service.insert_plan(s, run, validate(graph))
+    await w.tick()
+    w.provider.turns = turns(201)
+    assert await w.execute("service") is Outcome.REPORTED
+    await w.tick()
+    two_cycles = '{"final": {"status": "running", "cycle": 2}}'
+    await owner_sql(
+        w.owner_url,
+        "UPDATE execution_runs SET summary = jsonb_set(summary, '{checkpoints}', "
+        "CAST(:c AS jsonb)) WHERE id = :r",
+        {"c": two_cycles, "r": w.run_id},
+    )
+    # A unit test failing too keeps the checkpoint failing: only the stories are lenient.
+    strict = await run_checkpoint(w, StoriesFail(units_fail=True), "final")  # type: ignore[arg-type]
+    assert strict["status"] != "passed"
+    await owner_sql(
+        w.owner_url,
+        "UPDATE execution_runs SET summary = jsonb_set(summary, '{checkpoints}', "
+        "CAST(:c AS jsonb)) WHERE id = :r",
+        {"c": two_cycles, "r": w.run_id},
+    )
+    lenient = await run_checkpoint(w, StoriesFail(), "final")  # type: ignore[arg-type]
+    assert lenient["status"] == "passed", lenient
+    assert lenient["gates"]["e2e_tests"] == "warn"
+    # After a continue the cycles count from there: the stories get their debugging first.
+    await owner_sql(
+        w.owner_url,
+        "UPDATE execution_runs SET summary = jsonb_set(summary, '{checkpoints}', "
+        "CAST(:c AS jsonb)) WHERE id = :r",
+        {"c": '{"final": {"status": "running", "cycle": 4, "cycle_base": 4}}', "r": w.run_id},
+    )
+    continued = await run_checkpoint(w, StoriesFail(), "final")  # type: ignore[arg-type]
+    assert continued["status"] != "passed"

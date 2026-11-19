@@ -362,6 +362,7 @@ async def insert_plan(
                 "seq": seq,
                 **({"kit": planned.kit} if planned.kit else {}),
                 **({"sprint": planned.sprint} if planned.sprint is not None else {}),
+                **({"document": planned.document} if planned.document else {}),
             },
             requirement_keys=list(planned.requirements),
             owned_paths=list(planned.owned_paths),
@@ -521,7 +522,8 @@ async def continue_run(
     )
     reopened = 0
     for task in tasks:
-        if task.status not in CONTINUED_TASKS:
+        # A checkpoint's debugging task stays as it ended: the checkpoint starts a new one.
+        if task.status not in CONTINUED_TASKS or task.inserted_cause == "debug":
             continue
         if task.attempt_count >= task.max_attempts:
             task.max_attempts = min(task.attempt_count + 1, MAX_ATTEMPTS_CAP)
@@ -556,10 +558,29 @@ async def continue_run(
     run.pause_mode = None
     run.paused_reason = None
     run.phase = "developing"
-    run.summary = {
-        **{k: v for k, v in (run.summary or {}).items() if k != "paused_limit"},
-        "continued": int((run.summary or {}).get("continued", 0)) + 1,
-    }
+    # A checkpoint that failed gets fresh debugging cycles: continuing is a person's decision to
+    # try again, and a failed state would fail the run again at once.
+    summary = {k: v for k, v in (run.summary or {}).items() if k != "paused_limit"}
+    states = summary.get("checkpoints")
+    if isinstance(states, dict):
+        # The cycle count goes on (each cycle's debugging task has its own key); the limit
+        # counts from here.
+        summary["checkpoints"] = {
+            name: (
+                {
+                    "status": "pending",
+                    "cycle": int(state.get("cycle", 0)),
+                    "cycle_base": int(state.get("cycle", 0)),
+                }
+                # A run stopped (cancelled, timed out) in the middle of a cycle left its checkpoint
+                # debugging or running with a task or gate job that is gone: it starts over too.
+                if isinstance(state, dict)
+                and state.get("status") in {"failed", "debugging", "running"}
+                else state
+            )
+            for name, state in states.items()
+        }
+    run.summary = {**summary, "continued": int(summary.get("continued", 0)) + 1}
     await emit_run(
         session,
         run,

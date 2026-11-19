@@ -51,7 +51,7 @@ export function InboxList({ projectId, myRole, limit }: InboxProps & { limit?: n
     )),
   ];
   return (
-    <div className="space-y-3">
+    <div className="flex max-h-full min-h-0 flex-col gap-3">
       {error ? (
         <ProblemAlert
           error={error}
@@ -121,7 +121,7 @@ export function InboxInline({ projectId, myRole }: InboxProps) {
   const { count } = useInbox(projectId);
   if (count === 0) return null;
   return (
-    <section aria-label="Waiting for your decision" className="space-y-2">
+    <section aria-label="Waiting for your decision" className="flex max-h-full min-h-0 flex-col">
       <InboxList projectId={projectId} myRole={myRole} limit={1} />
     </section>
   );

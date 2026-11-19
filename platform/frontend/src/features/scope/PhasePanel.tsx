@@ -76,7 +76,7 @@ export function PhasePanel({
             Complex features: build now or later?
           </h2>
           <p className="max-w-3xl text-sm text-muted-foreground">
-            {`These ${count(all.length, "feature")} take the most work: workflows across several screens, integrations and AI. Tick the ones to build in this phase (${phaseName(phase)}); the rest wait for a later release. `}
+            {`These ${count(all.length, "feature")} take the most work: workflows across several screens, integrations and AI. Tick the ones to build in this phase (${phaseName(phase)}); the rest wait for a later phase. `}
             <span className="tabular">{`${String(ticked)} of ${String(all.length)} ticked.`}</span>
           </p>
         </div>

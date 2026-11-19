@@ -81,3 +81,25 @@ async def test_grants_follow_the_evidence_and_the_import_graph(world: World) -> 
             failed=[GateOutcome("backend_start", "fail", blockers=[{"summary": "exit 1"}])],
             owned=owned,
         ) == (owned, [])
+
+    # A failing end-to-end test names only its test file, which imports nothing of the app: the
+    # screen or endpoint at fault can be anywhere, so the plan's owned paths follow the suspects.
+    e2e = GateOutcome(
+        "e2e_tests",
+        "fail",
+        blockers=[{"file": "tests/test_items.py", "summary": "REQ-0001 at step 'AC-0001.1'"}],
+    )
+    async with w.sessions() as s, tenant_transaction(s, user_id=None, org_id=w.org):
+        grants, named = await debug_grants(
+            s,
+            ws,
+            org_id=w.org,
+            project_id=w.project,
+            run_no=5,
+            head=head,
+            failed=[e2e],
+            owned=owned,
+        )
+    assert named == ["tests/test_items.py"]
+    assert grants[0] == "tests/test_items.py"
+    assert grants[-2:] == owned

@@ -123,7 +123,7 @@ export interface BuildProps {
 /** Build one release, after a confirmation that says what it costs. */
 export function BuildButton({ group, disabledReason, busy, pending, onBuild }: BuildProps) {
   const label =
-    group.release === 1 ? "Build MVP (release 1)" : `Build release ${String(group.release)}`;
+    group.release === 1 ? "Build the MVP (phase 1)" : `Build phase ${String(group.release)}`;
   return (
     <Popover
       label={label}
@@ -159,7 +159,7 @@ export function BuildButton({ group, disabledReason, busy, pending, onBuild }: B
             }}
           >
             <p className="font-medium">
-              {group.release === 1 ? "Build the MVP?" : `Build release ${String(group.release)}?`}
+              {group.release === 1 ? "Build the MVP?" : `Build phase ${String(group.release)}?`}
             </p>
             <p className="text-muted-foreground">
               A run plans and builds the {count(group.features, "feature")} of{" "}

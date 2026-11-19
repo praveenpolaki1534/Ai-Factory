@@ -31,3 +31,13 @@ or text and assert with `expect(...)`. The database starts empty but for the adm
 (`app.sign_in(page)`): create the data a test needs through the screens or `page.request`. These
 tests are the phase's demo video: each step is a caption, so keep them in a person's order and
 free of waits on fixed times. Read the screens' code to use their real labels and texts.
+
+Three mistakes fail these tests while the screens work:
+- A name matches by substring: `get_by_role("link", name="Board")` also finds "Team Task Board",
+  and the heading "In progress" also finds "No tasks in In progress". Pass `exact=True` for short
+  names, or narrow the search to a region (`get_by_test_id("column-todo").get_by_...`).
+- Data created through `page.request` after a page loaded is not on that page: the app shows what
+  it fetched (and caches it). Create the data first, then open the page with
+  `page.goto(app.url(...))`, or `page.reload()` after creating it.
+- The tests share one database and run one after another: give what a test creates its own email
+  and title (add a short random suffix), and never count rows another test may have added.

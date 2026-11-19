@@ -115,12 +115,12 @@ export function boardColumns(
       title: release === null ? "Not planned" : releaseLabel(release),
       hint:
         release === null
-          ? "Proposed, but built only when moved into a release."
+          ? "Proposed, but built only when moved into a phase."
           : release === 1
             ? "What ships first: the core journey."
             : release <= lockedThrough
               ? "Built or being built."
-              : "Built after the releases before it.",
+              : "Built after the phases before it.",
       items: all.filter((item) => shown.has(item.id)),
       features: all.length,
       tasks,
@@ -168,14 +168,14 @@ export function moveBlocked(
   if (from === target) return "It is already there";
   if (!rules.approved) return null;
   if (from !== NOT_PLANNED && from <= rules.lockedThrough) {
-    return `Release ${String(from)} is built or being built`;
+    return `Phase ${String(from)} is built or being built`;
   }
   if (target === NOT_PLANNED) {
     return item.selected
-      ? "An approved feature stays in the plan: move it to a later release instead"
+      ? "An approved feature stays in the plan: move it to a later phase instead"
       : null;
   }
-  if (target <= rules.lockedThrough) return `Release ${String(target)} is built or being built`;
+  if (target <= rules.lockedThrough) return `Phase ${String(target)} is built or being built`;
   return null;
 }
 

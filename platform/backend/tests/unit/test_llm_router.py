@@ -207,8 +207,8 @@ def test_retention_and_local_only_policies() -> None:
 
 def test_ties_are_broken_deterministically() -> None:
     twins = [candidate("model-a"), candidate("model-b")]
-    first = select(task("debug_failure"), AttemptCtx(), rules(), twins).decision
-    again = select(task("debug_failure"), AttemptCtx(), rules(), list(reversed(twins))).decision
+    first = select(task("integrate"), AttemptCtx(), rules(), twins).decision
+    again = select(task("integrate"), AttemptCtx(), rules(), list(reversed(twins))).decision
     assert first.model_config_id == again.model_config_id
 
 

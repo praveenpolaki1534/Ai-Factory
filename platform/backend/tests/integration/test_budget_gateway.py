@@ -174,12 +174,16 @@ async def test_retry_budget_and_innermost_policy(
     org, task = user.org_id, uuid.uuid4()
     chain = await chain_for(app_sessions, org, project, task)
     task_row = (await rows(app_sessions, org, chain))[2]
-    assert (task_row.scope_type, task_row.limit_tokens, task_row.policy) == (
-        "task",
-        budget.DEFAULT_TASK_LIMIT_TOKENS,
-        "stop",
+    # By default a task has no token limit, and its retries may use all of its budget.
+    assert (task_row.scope_type, task_row.limit_tokens, task_row.policy) == ("task", None, "stop")
+    assert task_row.max_retry_budget_pct == 100
+    # A project that chooses a limit (max_tokens_per_task) and a retry share gets them enforced:
+    # 30% of 1.5M is 450k for retries.
+    await owner_sql(
+        db_urls[1],
+        "UPDATE budgets SET limit_tokens = 1500000, max_retry_budget_pct = 30 WHERE id = :id",
+        {"id": task_row.id},
     )
-    assert budget.DEFAULT_TASK_LIMIT_TOKENS == 1_500_000  # the retry share below is 450k
 
     async def reserve(tokens: int, *, is_retry: bool, usd: str = "0.01") -> budget.Reservation:
         async with app_sessions() as s, tenant_transaction(s, user_id=None, org_id=org):

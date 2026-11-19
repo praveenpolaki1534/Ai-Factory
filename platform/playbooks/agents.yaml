@@ -74,7 +74,9 @@ agents:
     # illustrations, icons); generated applications looked plain and dated.
     # v3: the sidebar is viewport-tall and sticky; it stopped short on long pages.
     # v5: production standards (standards/frontend.md).
-    version: 5
+    # v6: shared lists refetch when their screen opens (frontend standard)
+    # v7: polishing a sprint's screens of a kit project (standards/design.md)
+    version: 7
     name: UI/UX Designer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -91,7 +93,9 @@ agents:
     # v5: every navigation item opens a real page; text built from data is a whole sentence.
     # v7: the starter kit's conventions (defineFeature, @/components, @/test/utils).
     # v8: production standards (standards/frontend.md): SafeHtml, no per-item requests, lazy pages.
-    version: 8
+    # v9: shared lists refetch when their screen opens (frontend standard)
+    # v10: the screen design standard (standards/design.md)
+    version: 10
     name: Frontend Developer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -117,7 +121,8 @@ agents:
     # v2: a backend scaffold serves GET /health (the backend_start gate probes it).
     # v3: frontend routes: no route that only redirects to fill a menu entry.
     # v5: production standards (backend and frontend).
-    version: 5
+    # v6: shared lists refetch when their screen opens (frontend standard)
+    version: 6
     name: Integrator
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -131,7 +136,8 @@ agents:
     # what equivalence means (paths, statuses, fields, logic in services, decisions recorded).
     # v4: the golden cases the equivalence gate replays; sign-in before loading; error bodies.
     # v5: production standards (backend and frontend) for the migrated code.
-    version: 5
+    # v6: shared lists refetch when their screen opens (frontend standard)
+    version: 6
     name: Migration Engineer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -143,7 +149,8 @@ agents:
   testing:
     # v4: end-to-end tests of a story (e2e/), the phase's demo; v3: test what production
     # breaks: authorization, paging, sanitizing, limits, failures.
-    version: 4
+    # v5: end-to-end pitfalls (exact names, reload after API data, unique data)
+    version: 5
     name: Test Engineer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -156,7 +163,8 @@ agents:
                   "**/test_*.py", "**/*_test.py", "**/*_test.go", "e2e/**"]
   debugging:
     # v3: production standards (backend and frontend): a fix must not break them.
-    version: 3
+    # v4: a failing end-to-end test can be wrong itself
+    version: 4
     name: Debugger
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.

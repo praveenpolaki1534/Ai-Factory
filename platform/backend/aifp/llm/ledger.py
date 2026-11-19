@@ -36,6 +36,10 @@ _INSERT = text(
 )
 
 
+# A cache read is priced at a tenth of an input token (07 §6): budgets count it so.
+CACHE_READ_DIVISOR = 10
+
+
 @dataclass(frozen=True, slots=True)
 class UsageRow:
     organization_id: UUID
@@ -76,6 +80,22 @@ class UsageRow:
         if self.usage is None:
             return 0
         return self.usage.prompt_tokens + self.usage.output_tokens
+
+    @property
+    def budget_tokens(self) -> int:
+        """The tokens a budget counts: cache reads at a tenth, as they are priced. Every turn of
+        an agent re-sends its conversation from the cache; counted in full, a long task (a PRD
+        read chunk by chunk) ran out of its token budget with most of it spent on cache reads
+        that cost a tenth of an input token."""
+        if self.usage is None:
+            return 0
+        u = self.usage
+        return (
+            u.input_tokens
+            + u.cache_write_input_tokens
+            + u.cache_read_input_tokens // CACHE_READ_DIVISOR
+            + u.output_tokens
+        )
 
 
 async def record_usage(session: AsyncSession, row: UsageRow) -> UUID:

@@ -68,7 +68,9 @@ from aifp.orchestrator.states import (
 
 T = TaskStatus
 TRIAGE_JOB = "run_triage"
-MAX_TRIAGES = 2
+# Re-plan rounds per run: a large build (hundreds of tasks) meets more than two failures it can
+# re-plan around; each round still needs a new failing task (or a new attempt of one).
+MAX_TRIAGES = 6
 LAYER_SHARE = 0.3
 TRIAGE_TIMEOUT = timedelta(minutes=15)
 FRESH_ATTEMPTS = 3

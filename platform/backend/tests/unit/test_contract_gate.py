@@ -11,6 +11,7 @@ from aifp.gates.contract import (
     frontend_calls,
     missing,
     normalise,
+    without_comments,
 )
 
 CLIENT = """
@@ -45,6 +46,24 @@ def test_literal_calls_are_read_and_unresolvable_ones_left_out(tmp_path: Path) -
         ("DELETE", "/lessons/{}"),
         ("PUT", "/api/v1/answers/{}/grade"),
     }
+
+
+COMMENTED = """/**
+ * The API client:
+ *   await api.post('/courses', { title });
+ */
+// http.get('/old')
+const BASE = (import.meta.env.VITE_API_URL ?? '').replace(/\\/+$/, '');
+export const me = () => http.get('/users/me'); // not http.get('/x')
+export const url = 'http://host/a'; export const x = () => http.del(`/tasks/${id}`);
+"""
+
+
+def test_calls_in_comments_are_examples_not_calls(tmp_path: Path) -> None:
+    assert without_comments(COMMENTED).count("\n") == COMMENTED.count("\n")  # lines hold
+    (tmp_path / "client.ts").write_text(COMMENTED)
+    calls = {(c.method, c.path, c.line) for c in frontend_calls(tmp_path)}
+    assert calls == {("GET", "/users/me", 7), ("DELETE", "/tasks/{}", 8)}
 
 
 def test_a_call_matches_a_route_with_a_prefix_or_a_parameter() -> None:

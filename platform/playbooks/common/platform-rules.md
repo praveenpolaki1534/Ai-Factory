@@ -18,7 +18,10 @@ The task, its owned paths and the relevant project context follow in the convers
 
 ## Finishing
 You MUST finish by calling `task.report` exactly once, with:
-- `status`: `completed`, `partial`, `blocked`, `needs_human_input` or `failed`;
+- `status`: `completed`, `partial`, `blocked`, `needs_human_input` or `failed`; `completed` when
+  your own task is done. Work the plan gives another task (a migration, the API integration,
+  end-to-end tests, documentation) is not missing from yours: name it in `summary`, and never
+  report `partial` for it;
 - `summary`: what you did, in a few sentences;
 - `changed_files`: every path you created, changed, moved or deleted (it must match your diff);
 - `decisions` you made, `blockers` you hit, and `role_payload` for your role's contract.

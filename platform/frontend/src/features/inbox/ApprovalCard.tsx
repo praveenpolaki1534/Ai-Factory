@@ -71,7 +71,7 @@ export function ApprovalCard({ projectId, approval, myRole }: Props) {
   return (
     <article
       aria-label={approval.title}
-      className="space-y-3 rounded-lg border border-warning-fill/50 bg-card p-4 text-sm"
+      className="flex max-h-full min-h-0 flex-col gap-3 rounded-lg border border-warning-fill/50 bg-card p-4 text-sm"
     >
       <header className="space-y-1">
         <p className="text-xs font-medium text-warning">
@@ -84,13 +84,15 @@ export function ApprovalCard({ projectId, approval, myRole }: Props) {
         </p>
       </header>
 
-      {approval.kind === "plan" ? <PlanDetails details={details} /> : null}
-      {budget ? <BudgetDetails details={details} /> : null}
-      {approval.kind !== "plan" && !budget ? <GenericDetails details={details} /> : null}
+      <div className="min-h-0 flex-1 overflow-y-auto pr-1">
+        {approval.kind === "plan" ? <PlanDetails details={details} /> : null}
+        {budget ? <BudgetDetails details={details} /> : null}
+        {approval.kind !== "plan" && !budget ? <GenericDetails details={details} /> : null}
+      </div>
 
       {allowed ? (
         <form
-          className="space-y-2"
+          className="shrink-0 space-y-2 border-t border-border pt-3"
           onSubmit={(event) => {
             event.preventDefault();
             approve.mutation.mutate(
@@ -251,14 +253,42 @@ function PlanDetails({ details }: { details: Record<string, unknown> }) {
         <MigrationEquivalence info={isRecord(details.equivalence) ? details.equivalence : {}} />
       ) : null}
       {notes.length > 0 ? (
-        <ul className="list-disc space-y-0.5 pl-5 text-muted-foreground">
-          {notes.slice(0, 4).map((n) => (
-            <li key={n}>{n}</li>
-          ))}
-        </ul>
+        <details className="text-muted-foreground">
+          <summary className="cursor-pointer text-xs font-medium">
+            {notes.length} planner note{notes.length === 1 ? "" : "s"}
+          </summary>
+          <ul className="mt-1 list-disc space-y-0.5 pl-5 text-xs">
+            {notes.map((n, i) => (
+              <li
+                key={`${String(i)}-${n.slice(0, 40)}`}
+                title={n.length > NOTE_MAX ? n : undefined}
+              >
+                {shortNote(n)}
+              </li>
+            ))}
+          </ul>
+        </details>
       ) : null}
     </div>
   );
+}
+
+const NOTE_MAX = 160;
+const NOTE_LISTED = 4;
+
+/**
+ * A planner note, short: one that lists task keys ("V11 docs waits for the code: a, b, c, ...")
+ * names the first few and counts the rest; the whole note is the item's tooltip.
+ */
+function shortNote(note: string): string {
+  if (note.length <= NOTE_MAX) return note;
+  const colon = note.indexOf(": ");
+  const items = colon > 0 ? note.slice(colon + 2).split(", ") : [];
+  if (items.length > NOTE_LISTED) {
+    const rest = items.length - NOTE_LISTED;
+    return `${note.slice(0, colon + 2)}${items.slice(0, NOTE_LISTED).join(", ")} and ${String(rest)} more`;
+  }
+  return `${note.slice(0, NOTE_MAX - 1)}…`;
 }
 
 function strings(value: unknown): string[] {
