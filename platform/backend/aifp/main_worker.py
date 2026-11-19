@@ -253,7 +253,16 @@ def build_worker(
     sandbox = create_sandbox_client(settings.sandbox_backend, settings)
     if sandbox is not None and not sandbox.isolated:
         log.warning("worker.sandbox_unisolated", backend=settings.sandbox_backend)
-    sandboxes = SandboxService(app_sessions, sandbox) if sandbox is not None else None
+    sandboxes = (
+        SandboxService(
+            app_sessions,
+            sandbox,
+            max_per_org=settings.org_max_concurrent_sandboxes,
+            wait_s=settings.sandbox_quota_wait_s,
+        )
+        if sandbox is not None
+        else None
+    )
     # Gates and agent exec.* share one service; agents get exec.* only when it is isolated.
     services["sandboxes"] = sandboxes
     services["gates"] = GateRunner(app_sessions, sandboxes, store=object_store)

@@ -8,7 +8,9 @@ model text (08 §B3).
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -19,12 +21,13 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from aifp.core.db import tenant_transaction
 from aifp.core.ids import uuid7
-from aifp.core.logging import redact_text
+from aifp.core.logging import get_logger, redact_text
 from aifp.events import service as events
 from aifp.sandbox.client import ExecResult, SandboxClient, SandboxUnavailableError
 from aifp.sandbox.runner import UnknownSandboxError
 
 SANDBOX_TTL = timedelta(hours=4)
+log = get_logger(__name__)
 EXCERPT_CHARS = 16_000
 
 
@@ -39,9 +42,28 @@ class SandboxRef:
 
 
 class SandboxService:
-    def __init__(self, sessions: async_sessionmaker[AsyncSession], client: SandboxClient) -> None:
+    """Opens sandboxes with their records. With ``max_per_org`` (the worker passes SC-21's
+    ``org_max_concurrent_sandboxes``, P8 slice 3), at most that many sandboxes of an organisation
+    run at once: an ``open`` beyond it waits for one to close, checking every ``poll_s`` under a
+    per-organisation transaction lock, and after ``wait_s`` raises :class:`SandboxUnavailableError`
+    with the reason (the transient error every caller already handles). A sandbox counts while
+    its record is open (``provisioning``, ``ready`` or ``running``) and has not expired, so one
+    a crashed worker never closed stops counting at its ``expires_at``."""
+
+    def __init__(
+        self,
+        sessions: async_sessionmaker[AsyncSession],
+        client: SandboxClient,
+        *,
+        max_per_org: int | None = None,
+        wait_s: float = 600.0,
+        poll_s: float = 2.0,
+    ) -> None:
         self.sessions = sessions
         self.client = client
+        self.max_per_org = max_per_org
+        self.wait_s = wait_s
+        self.poll_s = poll_s
 
     async def open(
         self,
@@ -55,34 +77,88 @@ class SandboxService:
         agent_execution_id: UUID | None = None,
     ) -> SandboxRef:
         sandbox_id = uuid7()
-        now = datetime.now(UTC)
-        async with (
-            self.sessions() as session,
-            tenant_transaction(session, user_id=None, org_id=organization_id),
-        ):
-            await session.execute(
-                text(
-                    "INSERT INTO sandbox_environments (id, organization_id, project_id, run_id, "
-                    "task_id, agent_execution_id, kind, image, runner_host, status, "
-                    "workspace_path, started_at, expires_at) VALUES (:id, :org, :project, :run, "
-                    ":task, :exec, :kind, :image, :host, 'ready', :path, :now, :expires)"
-                ),
-                {
-                    "id": sandbox_id,
-                    "org": organization_id,
-                    "project": project_id,
-                    "run": run_id,
-                    "task": task_id,
-                    "exec": agent_execution_id,
-                    "kind": kind,
-                    "image": "local-process" if not self.client.isolated else "aifp/sbx-python312",
-                    "host": self.client.host,
-                    "path": str(workdir),
-                    "now": now,
-                    "expires": now + SANDBOX_TTL,
-                },
-            )
-        return SandboxRef(sandbox_id, organization_id, project_id, run_id, task_id, workdir)
+        deadline = time.monotonic() + self.wait_s
+        waited = False
+        while True:
+            now = datetime.now(UTC)
+            async with (
+                self.sessions() as session,
+                tenant_transaction(session, user_id=None, org_id=organization_id),
+            ):
+                running = await self._running(session, organization_id)
+                if running is None or self.max_per_org is None or running < self.max_per_org:
+                    await self._record(session, sandbox_id, organization_id, project_id, run_id,
+                                       task_id, agent_execution_id, kind, workdir, now)  # fmt: skip
+                    if waited:
+                        log.info("sandbox.quota_slot", organization_id=str(organization_id),
+                                 running=running, limit=self.max_per_org)  # fmt: skip
+                    return SandboxRef(
+                        sandbox_id, organization_id, project_id, run_id, task_id, workdir
+                    )
+            if time.monotonic() >= deadline:
+                msg = (
+                    f"the organization already has {running} sandboxes running (the limit is "
+                    f"{self.max_per_org}) and none closed within {round(self.wait_s)} s"
+                )
+                raise SandboxUnavailableError(msg)
+            if not waited:
+                log.info("sandbox.quota_wait", organization_id=str(organization_id),
+                         running=running, limit=self.max_per_org)  # fmt: skip
+                waited = True
+            await asyncio.sleep(self.poll_s)
+
+    async def _running(self, session: AsyncSession, organization_id: UUID) -> int | None:
+        """The organisation's open sandboxes, counted under its lock; None without a quota."""
+        if self.max_per_org is None:
+            return None
+        await session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+            {"key": f"aifp:sandboxes:{organization_id}"},
+        )
+        count = await session.scalar(
+            text(
+                "SELECT count(*) FROM sandbox_environments WHERE organization_id = :org "
+                "AND status IN ('provisioning', 'ready', 'running') AND expires_at > now()"
+            ),
+            {"org": organization_id},
+        )
+        return int(count or 0)
+
+    async def _record(
+        self,
+        session: AsyncSession,
+        sandbox_id: UUID,
+        organization_id: UUID,
+        project_id: UUID,
+        run_id: UUID | None,
+        task_id: UUID | None,
+        agent_execution_id: UUID | None,
+        kind: str,
+        workdir: Path,
+        now: datetime,
+    ) -> None:
+        await session.execute(
+            text(
+                "INSERT INTO sandbox_environments (id, organization_id, project_id, run_id, "
+                "task_id, agent_execution_id, kind, image, runner_host, status, "
+                "workspace_path, started_at, expires_at) VALUES (:id, :org, :project, :run, "
+                ":task, :exec, :kind, :image, :host, 'ready', :path, :now, :expires)"
+            ),
+            {
+                "id": sandbox_id,
+                "org": organization_id,
+                "project": project_id,
+                "run": run_id,
+                "task": task_id,
+                "exec": agent_execution_id,
+                "kind": kind,
+                "image": "local-process" if not self.client.isolated else "aifp/sbx-python312",
+                "host": self.client.host,
+                "path": str(workdir),
+                "now": now,
+                "expires": now + SANDBOX_TTL,
+            },
+        )
 
     async def close(self, ref: SandboxRef) -> None:
         # An unreachable runner's reaper removes the sandbox; one the runner no longer knows (it
