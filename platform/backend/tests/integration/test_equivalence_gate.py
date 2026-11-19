@@ -14,7 +14,7 @@ from aifp.core.db import tenant_transaction
 from aifp.core.ids import uuid7
 from aifp.core.objectstore import LocalObjectStore
 from aifp.gates.runner import GateOutcome, GateRunner
-from aifp.migration import golden, recording
+from aifp.migration import golden, recording, snapshot
 from aifp.migration import progress as migration_progress
 from aifp.sandbox.client import LocalProcessSandbox
 from aifp.sandbox.service import SandboxService
@@ -285,3 +285,117 @@ async def test_the_golden_cases_fail_a_wrong_target_and_warn_on_a_faithful_one(
         "SELECT payload->>'migration_job_id' FROM jobs WHERE job_type = 'migration_report'",
     )
     assert [r[0] for r in queued] == [str(job_id)]
+
+
+ALEMBIC_INI = "[alembic]\nscript_location = migrations\n"
+ENV_PY = """import os
+
+from alembic import context
+from sqlalchemy import create_engine
+
+with create_engine(os.environ["DATABASE_URL"]).connect() as connection:
+    context.configure(connection=connection)
+    with context.begin_transaction():
+        context.run_migrations()
+"""
+REVISION = """import sqlalchemy as sa
+from alembic import op
+
+revision = "0001"
+down_revision = None
+
+
+def upgrade() -> None:
+    op.create_table(
+        "users",
+        sa.Column("id", sa.Integer, primary_key=True),
+        sa.Column("email", sa.String(255), nullable=False),
+        {password}
+        sa.Column("is_admin", sa.Boolean, nullable=False),
+        sa.Column("created_at", sa.DateTime),
+    )
+    op.create_table(
+        "posts",
+        sa.Column("id", sa.Integer, primary_key=True),
+        sa.Column("user_id", sa.Integer, sa.ForeignKey("users.id"), nullable=False),
+        sa.Column("slug", sa.String(255), nullable=False),
+    )
+
+
+def downgrade() -> None:
+    op.drop_table("posts")
+    op.drop_table("users")
+"""
+SEEDED = [
+    {"table": "migrations", "columns": ["id", "migration"], "key": ["id"], "total": 1,
+     "rows": [{"id": 1, "migration": "0001_01_01_000000_create_users_table"}],
+     "truncated": False},
+    {"table": "posts", "columns": ["id", "user_id", "slug"], "key": ["id"], "total": 1,
+     "rows": [{"id": 1, "user_id": 1, "slug": "hello"}], "truncated": False},
+    {"table": "users", "columns": ["id", "email", "password", "is_admin", "created_at"],
+     "key": ["id"], "total": 1,
+     "rows": [{"id": 1, "email": "admin@example.test", "password": "$2y$12$seeded",
+               "is_admin": True, "created_at": "2026-11-19T10:00:00"}],
+     "truncated": False},
+]  # fmt: skip
+
+
+async def test_the_source_seed_data_is_loaded_into_the_target_and_verified(
+    world: World,  # noqa: F811 - fixture
+    tmp_path: Path,
+) -> None:
+    """P6 slice 9 (15 §5.6 steps 3a and 4): before the target starts, the gate loads the seed
+    data the run kept into its migrated database, the entities' tables only, and verifies the
+    copy; a target whose schema cannot hold the source's data fails with that blocker."""
+    w = world
+    store = LocalObjectStore(OBJECT_ROOT)
+    cases = golden.cases(laravel.extract(FIXTURES / "laravel-mini"))
+    await store_report(
+        w.sessions, store, w.org, w.project, w.run_id, golden.to_jsonl(cases),
+        golden.summary(cases), kind="golden_cases", name="golden-cases.jsonl",
+        media_type="application/x-ndjson",
+    )  # fmt: skip
+    meta = {**snapshot.summary(SEEDED), "entity_tables": ["comments", "posts", "users"]}
+    await store_report(
+        w.sessions, store, w.org, w.project, w.run_id, snapshot.to_json(SEEDED), meta,
+        kind=snapshot.ARTIFACT_KIND, name=snapshot.ARTIFACT_NAME,
+    )  # fmt: skip
+    target = tmp_path / "target"
+    (target / "app").mkdir(parents=True)
+    (target / "app" / "__init__.py").write_text("", encoding="utf-8")
+    (target / "app" / "main.py").write_text(RIGHT, encoding="utf-8")
+    (target / "alembic.ini").write_text(ALEMBIC_INI, encoding="utf-8")
+    (target / "migrations" / "versions").mkdir(parents=True)
+    (target / "migrations" / "env.py").write_text(ENV_PY, encoding="utf-8")
+    runner = GateRunner(
+        w.sessions, SandboxService(w.sessions, LocalProcessSandbox()), probe_timeout_s=60,
+        store=store,
+    )  # fmt: skip
+
+    async def replay(password: str) -> GateOutcome:
+        revision = REVISION.replace("{password}", password)
+        (target / "migrations" / "versions" / "0001.py").write_text(revision, encoding="utf-8")
+        [outcome] = await runner.run(
+            organization_id=w.org, project_id=w.project, run_id=w.run_id, task_id=None,
+            gates=["equivalence"], workdir=target, commit_sha="6" * 40, scope="final",
+        )  # fmt: skip
+        return outcome
+
+    faithful = await replay('sa.Column("password", sa.String(255), nullable=False),')
+    assert faithful.status == "warn", faithful.blockers  # the cases are still static
+    data = faithful.metrics["data"]
+    assert (data["snapshot_id"], data["verified"], data["rows"]) == (meta["snapshot_id"], True, 2)
+    assert data["per_table"]["users"] == {
+        "source_rows": 1, "carried": 1, "target_rows": 1, "checksum_equal": True, "orphans": 0,
+        "truncated": False, "missing_columns": [],
+    }  # fmt: skip
+    assert sorted(data["per_table"]) == ["posts", "users"]  # Laravel's `migrations` stays behind
+    assert data["dialect"] == "sqlite"
+
+    lossy = await replay("")
+    assert lossy.status == "fail"
+    assert [b["id"] for b in lossy.blockers] == ["data-users-columns"]
+    assert lossy.blockers[0]["summary"] == "`users` lacks the source's `password`"
+    assert lossy.metrics["data"]["verified"] is False
+    # The loader's files and the target's database are gone; the report reads the verification.
+    assert sorted(p.name for p in target.iterdir()) == ["alembic.ini", "app", "migrations"]

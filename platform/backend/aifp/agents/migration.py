@@ -49,7 +49,7 @@ from aifp.core.objectstore import ObjectStore, project_key
 from aifp.gates.runner import SourceRun
 from aifp.jobs.queue import Job
 from aifp.jobs.worker import Handler, JobContext, PermanentJobError
-from aifp.migration import compat, golden, recording, snapshot
+from aifp.migration import compat, dataload, golden, recording, snapshot
 from aifp.migration import plan as migration_plan
 from aifp.migration import report as migration_report
 from aifp.migration import ui as ui_choice
@@ -331,7 +331,9 @@ async def plan_migration(ctx: JobContext, org: UUID, run_id: UUID) -> None:
         # The seed data a migration verifies itself on (15 §5.6); a run artifact only.
         await analysis_run.store_report(
             sessions, store, org, project_id, run_id, snapshot.to_json(seed["tables"]),
-            seed_summary, kind=snapshot.ARTIFACT_KIND, name=snapshot.ARTIFACT_NAME,
+            # the tables the target is loaded with: the entities' (P6 slice 9)
+            {**seed_summary, "entity_tables": dataload.entity_tables(model)},
+            kind=snapshot.ARTIFACT_KIND, name=snapshot.ARTIFACT_NAME,
         )  # fmt: skip
     await analysis_run.store_report(
         sessions, store, org, project_id, run_id, golden.to_jsonl(cases), golden_summary,

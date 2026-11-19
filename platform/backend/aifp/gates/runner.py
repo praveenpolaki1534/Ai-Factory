@@ -86,7 +86,7 @@ from aifp.core.ids import uuid7
 from aifp.core.objectstore import ObjectStore
 from aifp.exports import rules
 from aifp.gates import contract, equivalence, logscan, markers, regression, security
-from aifp.migration import golden, recording, visual
+from aifp.migration import dataload, golden, recording, snapshot, visual
 from aifp.migration.ui import SCREENS_DIR  # where planning commits the source's pages
 from aifp.requirements import coverage
 from aifp.sandbox.client import ExecResult, SandboxUnavailableError, ServiceHandle
@@ -128,6 +128,7 @@ NEEDS_COMPILE = frozenset(
     }
 )
 MAX_GOLDEN_BYTES = 32 * 1024 * 1024
+MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024  # the source's seed data (P6 slice 9)
 # test gate -> the suite it runs (test_runs.suite_kind)
 SUITES: dict[str, SuiteKind] = {
     "unit_tests": "unit",
@@ -1206,6 +1207,74 @@ class GateRunner:
             content = (await self.store.read_head(row.object_key, MAX_GOLDEN_BYTES)).decode()
         return golden.from_jsonl(content)
 
+    async def _seed_snapshot(
+        self, organization_id: UUID, run_id: UUID
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]] | None:
+        """The source's seed data the run kept (P6 slice 8): its rows and metadata, or None."""
+        async with (
+            self.sessions() as session,
+            tenant_transaction(session, user_id=None, org_id=organization_id),
+        ):
+            row = (
+                await session.execute(
+                    text(
+                        "SELECT inline_content, object_key, metadata FROM task_artifacts "
+                        "WHERE run_id = :r AND type = :kind AND name = :name "
+                        "ORDER BY created_at DESC LIMIT 1"
+                    ),
+                    {"r": run_id, "kind": snapshot.ARTIFACT_KIND, "name": snapshot.ARTIFACT_NAME},
+                )
+            ).one_or_none()
+        if row is None:
+            return None
+        content = row.inline_content
+        if content is None:
+            if self.store is None or row.object_key is None:
+                return None
+            content = (await self.store.read_head(row.object_key, MAX_SNAPSHOT_BYTES)).decode()
+        return json.loads(content), dict(row.metadata or {})
+
+    async def _load_seed(
+        self,
+        ref: SandboxRef,
+        adapter: TechnologyAdapter,
+        env: dict[str, str],
+        seed: tuple[list[dict[str, Any]], dict[str, Any]],
+        scope: str,
+    ) -> tuple[dict[str, Any], UUID | None]:
+        """The seed data loaded into the target's migrated database and verified there
+        (:mod:`aifp.migration.dataload`): the script's result, and its exec."""
+        assert self.sandboxes is not None
+        tables, meta = seed
+        plan = await asyncio.to_thread(adapter.migration, ref.workdir)
+        key = plan.env_key if plan is not None else "DATABASE_URL"
+        if key not in env:
+            return {"error": "the target has no migrated database to load the seed data into"}, None
+        token = uuid7().hex
+        args_name = dataload.ARGS_FILE.format(token=token)
+        out_name = dataload.OUT_FILE.format(token=token)
+        document = dataload.args_document(tables, list(meta.get("entity_tables") or []))
+        try:
+            await asyncio.to_thread((ref.workdir / args_name).write_text, document, "utf-8")
+            exec_id, result = await self.sandboxes.exec(
+                ref,
+                ["python", "-c", dataload.LOAD_SCRIPT, key, args_name, out_name],
+                origin="gate",
+                timeout_s=TIMEOUTS["db_migration"],
+                gate_type="equivalence",
+                gate_scope=scope,
+                env=env,
+                image=adapter.image,
+            )
+            found = await asyncio.to_thread(_read_json, ref.workdir / out_name)
+        finally:
+            for name in (args_name, out_name):
+                await asyncio.to_thread((ref.workdir / name).unlink, missing_ok=True)
+        if found is None:
+            tail = result.output_tail.strip()[-400:]
+            return {"error": f"the loader did not finish: {tail or result.status}"}, exec_id
+        return found, exec_id
+
     async def _equivalence(
         self,
         organization_id: UUID,
@@ -1232,6 +1301,13 @@ class GateRunner:
         env, migrated, failed = await self._migrated(ref, adapter, scope, gate)
         if failed is not None:
             return failed
+        # The source's seed data in the target before it starts, and the copy verified (P6
+        # slice 9, 15 §5.6): a difference is a blocker like a differing answer.
+        seed = await self._seed_snapshot(organization_id, run_id)
+        loaded: dict[str, Any] | None = None
+        if seed is not None:
+            loaded, load_exec = await self._load_seed(ref, adapter, env, seed, scope)
+            migrated = [*migrated, *([load_exec] if load_exec is not None else [])]
         port = _free_port()
         argv = adapter.dev_cmd(port)
         server_id = await self.sandboxes.record_start(
@@ -1326,6 +1402,9 @@ class GateRunner:
             metrics=equivalence.metrics(verdicts),
             blockers=equivalence.blockers(verdicts, ref.workdir),
         )
+        if seed is not None and loaded is not None:
+            outcome.metrics["data"] = dataload.metrics(loaded, seed[1].get("snapshot_id"))
+            outcome.blockers.extend(dataload.blockers(loaded))
         missing = outcome.metrics["endpoints_total"] - outcome.metrics["endpoints_recorded"]
         if outcome.blockers:
             outcome.status = "fail"

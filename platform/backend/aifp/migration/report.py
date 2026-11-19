@@ -194,6 +194,33 @@ async def gather(
 # --- the report ---------------------------------------------------------------------------------
 
 
+def _verification(data: Any) -> str:
+    """The copy of the seed data in the target, as the `equivalence` gate verified it (15 §5.6
+    step 4, P6 slice 9)."""
+    if not isinstance(data, dict):
+        return "not verified (the equivalence gate has not loaded it yet)."
+    if data.get("error"):
+        return f"not loaded: {data['error']}."
+    tables = data.get("per_table") or {}
+    counts = ", ".join(
+        f"`{name}` {t.get('target_rows')} of {t.get('carried')}" for name, t in tables.items()
+    )
+    if data.get("verified"):
+        return (
+            f"{data.get('rows', 0)} rows in {len(tables)} tables loaded and verified: row counts "
+            f"and checksums equal, no orphan rows ({counts or 'no tables'})."
+        )
+    wrong = sorted(
+        name
+        for name, t in tables.items()
+        if t.get("target_rows") != t.get("carried")
+        or t.get("checksum_equal") is False
+        or t.get("orphans")
+        or t.get("missing_columns")
+    ) + list(data.get("missing_tables") or [])
+    return "loaded with differences in " + ", ".join(f"`{n}`" for n in wrong) + f" ({counts})."
+
+
 def _kind_of(element_id: str | None) -> str:
     prefix = str(element_id or "").split("-", 1)[0]
     return ELEMENT_KINDS.get(prefix, "other")
@@ -408,7 +435,10 @@ def build(inputs: ReportInputs) -> tuple[dict[str, Any], str]:
         "database": {
             "db_migration": db_gate,
             "data_migration": job["data_migration"],
-            "verification": "not_run",
+            "verification": ((inputs.gates.get("equivalence") or {}).get("metrics") or {}).get(
+                "data"
+            )
+            or "not_run",
             "seed": inputs.seed,
         },
         "known_differences": [],
@@ -531,6 +561,7 @@ def _markdown(body: dict[str, Any], source_name: str) -> str:
            "the source's seed data)." if database["data_migration"] in {"none", "schema_only"}
            else ""),
         f"- Seed data: {snapshot.describe(database.get('seed'))}",
+        f"- Seed data in the target: {_verification(database.get('verification'))}",
         "", "## 7. Known differences", "",
         "None approved.",
         "", "## 8. Limitations", "",

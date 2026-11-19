@@ -173,3 +173,34 @@ def test_the_report_says_whether_the_seed_data_was_captured() -> None:
     )
     inputs.seed = None
     assert "- Seed data: The source's seed data was not captured." in build(inputs)[1]
+
+
+def test_the_report_says_how_the_seed_data_fared_in_the_target() -> None:
+    """P6 slice 9: the copy the `equivalence` gate loaded and verified (15 §5.6 step 4)."""
+    loaded = {
+        "snapshot_id": "snap_1", "tables": 2, "rows": 2, "verified": True, "error": None,
+        "missing_tables": [], "sequences": {"users": 1, "posts": 1},
+        "per_table": {
+            "posts": {"carried": 1, "target_rows": 1, "checksum_equal": True, "orphans": 0,
+                      "missing_columns": []},
+            "users": {"carried": 1, "target_rows": 1, "checksum_equal": True, "orphans": 0,
+                      "missing_columns": []},
+        },
+    }  # fmt: skip
+    body, markdown = build(_inputs("completed", {"equivalence": _gate("pass", data=loaded)}))
+    assert body["database"]["verification"] == loaded
+    assert (
+        "- Seed data in the target: 2 rows in 2 tables loaded and verified: row counts and "
+        "checksums equal, no orphan rows (`posts` 1 of 1, `users` 1 of 1)." in markdown
+    )
+    posts = {**loaded["per_table"]["posts"], "checksum_equal": False}
+    wrong = {**loaded, "verified": False, "per_table": {**loaded["per_table"], "posts": posts}}
+    markdown = build(_inputs("completed", {"equivalence": _gate("fail", data=wrong)}))[1]
+    assert "- Seed data in the target: loaded with differences in `posts`" in markdown
+    failed = {**loaded, "verified": False, "error": "IntegrityError: NOT NULL slug"}
+    markdown = build(_inputs("completed", {"equivalence": _gate("fail", data=failed)}))[1]
+    assert "- Seed data in the target: not loaded: IntegrityError: NOT NULL slug." in markdown
+    markdown = build(_inputs("completed", {}))[1]
+    assert (
+        "- Seed data in the target: not verified (the equivalence gate has not loaded" in markdown
+    )
