@@ -860,9 +860,11 @@ async def test_golden_cases_are_recorded_on_the_running_laravel_source(
     assert (listing["missing"], listing["static_only"]) == ([], [])
     recorded = [c for c in cases if c["origin"] == "recorded"]
     assert {c["kind"] for c in recorded} == {
-        "listing", "missing", "anonymous", "existing", "sign_in",
+        "listing", "missing", "anonymous", "existing", "sign_in", "signed_in",
     }  # fmt: skip
-    assert len(recorded) == 9  # 6 static ones, and 3 only the seed data answers (P6 slice 10)
+    # 6 static ones, 3 only the seed data answers (P6 slice 10), 7 as the seeded user (slice 11).
+    assert len(recorded) == 16
+    assert summary["source_errors"] == []  # no answer was the source failing
     assert {c["snapshot_id"] for c in recorded} == {snapshot.snapshot_id(ran.snapshot or [])}
     # P6 slice 10: the seeded admin signs in through the login form (CSRF token, session cookie)
     # with the seeder's password, its `$2y$` hash verified by Laravel, and is refused with a
@@ -878,6 +880,24 @@ async def test_golden_cases_are_recorded_on_the_running_laravel_source(
     assert shown["expected"]["body"]["slug"] == "hello"
     assert shown["expected"]["body"]["author"]["email"] == "admin@example.test"
     assert "password" not in shown["expected"]["body"]["author"]  # $hidden
+    # P6 slice 11: the writes as the seeded admin, each in its own signed-in session, in order:
+    # Laravel's validation errors, then the store, the update and the comment, the delete last.
+    signed = [c for c in recorded if c["kind"] == "signed_in"]
+    assert [(c["case_id"], c["expected"]["status"]) for c in signed] == [
+        ("GC-post-store-invalid-signed_in", 422),
+        ("GC-post-update-invalid-signed_in", 422),
+        ("GC-comment-store-invalid-signed_in", 422),
+        ("GC-post-store-valid-signed_in", 201),
+        ("GC-post-update-valid-signed_in", 200),
+        ("GC-comment-store-valid-signed_in", 201),
+        ("GC-post-destroy-valid-signed_in", 204),
+    ], [c.get("expected") for c in signed]
+    invalid = signed[0]["expected"]["body"]
+    assert (invalid["message"], sorted(invalid["errors"])) == ("<any:string>", ["body", "title"])
+    stored = signed[3]["expected"]["body"]
+    assert (stored["title"], stored["id"], stored["user_id"]) == (
+        "Golden case", "<any:integer>", "<any:integer>",
+    )  # fmt: skip
     assert (summary["unanswered"], summary["disagreed"]) == ([], [])
     anonymous = [c for c in recorded if c["kind"] == "anonymous"]
     assert {c["expected"]["status"] for c in anonymous} == {401}

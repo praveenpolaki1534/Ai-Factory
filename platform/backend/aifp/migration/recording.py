@@ -50,7 +50,7 @@ RECORD_SCRIPT = (
 # credentials posted as JSON, then the probe that needs sign-in sent with the same session.
 # Writes "<sign-in status> <probe status>" to $8. Arguments are positional: nothing taken from the
 # source code is ever part of the command.
-SIGN_IN_SCRIPT = (
+_SESSION = (
     "base=$1; page=$2; login=$3; creds=$4; pmethod=$5; ppath=$6; pbody=$7; out=$8; jar=$9; "
     'token=""; '
     'if [ -n "$page" ]; then token=$(curl -s -c "$jar" -b "$jar" --max-time 20 '
@@ -68,11 +68,22 @@ SIGN_IN_SCRIPT = (
     '-X POST -H "Accept: application/json" -H "Content-Type: application/json" -H "$hdr" '
     '-H "Referer: $base$page" --data-binary "@$creds" "$base$login"); '
     "csrf; "
+)
+SIGN_IN_SCRIPT = _SESSION + (
     'probe=$(curl -s -o /dev/null -w \'%{http_code}\' -c "$jar" -b "$jar" --max-time 20 '
     '-X "$pmethod" -H "Accept: application/json" -H "Content-Type: application/json" '
     '-H "$hdr" -H "Referer: $base/" -H "Origin: $base" --data-binary "@$pbody" "$base$ppath"); '
     'printf "%s %s\\n" "$signed" "$probe" > "$out"'
 )
+# A request made as the seeded user (golden.seeded ``signed_in``): the same sign-in, then the
+# case's request in that session, its answer written as a plain case's (``$8.meta``, ``$8.body``).
+SIGNED_SCRIPT = _SESSION + (
+    'curl -s -o "$out.body" -w \'%{http_code} %{content_type}\' -c "$jar" -b "$jar" '
+    '--max-time 20 -X "$pmethod" -H "Accept: application/json" '
+    '-H "Content-Type: application/json" -H "$hdr" -H "Referer: $base/" -H "Origin: $base" '
+    '--data-binary "@$pbody" "$base$ppath" > "$out.meta"'
+)
+SESSION_KINDS = frozenset({"sign_in", "signed_in"})  # the cases sent in a signed-in session
 REFUSED = frozenset({401, 419})  # the probe's answers that mean "not signed in"
 
 
@@ -114,7 +125,7 @@ def recordable(case: dict[str, Any]) -> bool:
 
 def plain(case: dict[str, Any]) -> bool:
     """A case one request records (every recordable one but a sign-in)."""
-    return recordable(case) and case.get("kind") != "sign_in"
+    return recordable(case) and case.get("kind") not in SESSION_KINDS
 
 
 def curl_config(
@@ -153,6 +164,21 @@ def strip_base(value: Any, base: str) -> Any:
     if isinstance(value, dict):
         return {k: strip_base(v, base) for k, v in value.items()}
     return value
+
+
+def answer_of(meta: str, raw: bytes, base: str) -> dict[str, Any]:
+    """One answer from curl's ``"<status> <content type>"`` and the body it saved."""
+    code, _, content_type = meta.strip().partition(" ")
+    if not code.isdigit() or code == "000":
+        return {"error": "the source gave no answer"}
+    answer: dict[str, Any] = {"status": int(code), "content_type": content_type or None}
+    text = raw[:MAX_BODY].decode("utf-8", "replace")
+    if text.strip():
+        try:
+            answer["body"], answer["json"] = strip_base(json.loads(text), base), True
+        except ValueError:
+            answer["text"] = text[:500]
+    return answer
 
 
 def read_answers(folder: Path, cases: list[dict[str, Any]], base: str) -> dict[str, dict[str, Any]]:
@@ -219,6 +245,7 @@ def merge(
     out: list[dict[str, Any]] = []
     disagreed: list[dict[str, Any]] = []
     unanswered: list[str] = []
+    source_errors: list[dict[str, Any]] = []
     for case in cases:
         answer = answers.get(case["case_id"])
         if not recordable(case) or answer is None:
@@ -241,6 +268,13 @@ def merge(
                         "recorded_statuses": statuses})  # fmt: skip
             continue
         status = int(answer["status"])
+        if status >= 500:
+            # The source failing (a missing table, a bad setting) is no behaviour to preserve:
+            # the case keeps its static expectation and the failure is reported.
+            source_errors.append({"case_id": case["case_id"], "statement": case["statement"],
+                                  "status": status})  # fmt: skip
+            out.append(case)
+            continue
         expected: dict[str, Any] = {"status": status}
         if answer.get("json"):
             expected["body"] = normalize(answer["body"], static.get("body"), error=status >= 400)
@@ -260,6 +294,7 @@ def merge(
         "recorded": sum(1 for c in out if c.get("origin") == ORIGIN),
         "unanswered": unanswered,
         "disagreed": disagreed,
+        "source_errors": source_errors,
         "snapshot_id": snapshot_id,
     }
     return out, summary

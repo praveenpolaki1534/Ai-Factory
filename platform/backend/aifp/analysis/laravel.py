@@ -682,7 +682,8 @@ def _sign_in(root: Path, model: AppModel) -> None:
             continue
         wanted = (endpoint.get("request") or {}).get("schema_ref")
         schema = next((x for x in model.schemas if x["id"] == wanted), None)
-        names = list(((schema or {}).get("schema") or {}).get("properties") or {})
+        shape = (schema or {}).get("json_schema") or (schema or {}).get("schema") or {}
+        names = list(shape.get("properties") or {})
         password = next((n for n in names if "password" in n), "password")
         identity = next((n for n in names if n != password and n not in {"remember"}), "email")
         page = next((e["path"] for e in model.endpoints

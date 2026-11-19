@@ -416,6 +416,10 @@ def _tracked_files(workdir: Path) -> dict[str, bytes]:
     return files
 
 
+def _read_bytes(path: Path) -> bytes:
+    return path.read_bytes() if path.is_file() else b""
+
+
 def _read_text(path: Path) -> str:
     return path.read_text("utf-8", "replace") if path.is_file() else ""
 
@@ -1682,7 +1686,7 @@ class GateRunner:
                 shots, shots_reason = await self._screenshots(
                     ref, adapter, port, pages, shots_folder
                 )
-            signing = [c for c in cases if c.get("kind") == "sign_in"]
+            signing = [c for c in cases if c.get("kind") in recording.SESSION_KINDS]
             cases = [c for c in cases if recording.plain(c)]
             if status_code == 200 and cases:
                 await asyncio.to_thread(_write_requests, ref.workdir / folder, cases, base, folder)
@@ -1742,16 +1746,29 @@ class GateRunner:
         for index, case in enumerate(cases):
             stem = f"{folder}/sign-{index:02d}"
             files = {
-                f"{stem}.creds.json": json.dumps(case["request"].get("json") or {}),
-                f"{stem}.probe.json": json.dumps(case["probe"].get("json") or {}),
+                f"{stem}.creds.json": json.dumps(
+                    (case["session"] if case["kind"] == "signed_in" else case["request"]).get(
+                        "json"
+                    )
+                    or {}
+                ),
+                f"{stem}.probe.json": json.dumps(
+                    (case["request"] if case["kind"] == "signed_in" else case["probe"]).get("json")
+                    or {}
+                ),
             }
             for name, body in files.items():
                 await asyncio.to_thread((ref.workdir / name).write_text, body, "utf-8")
-            request, probe = case["request"], case["probe"]
+            # A sign-in posts its own request and probes; a signed-in case signs in with its
+            # session and sends its request (recording.SIGNED_SCRIPT).
+            signed_in = case["kind"] == "signed_in"
+            login = case["session"] if signed_in else case["request"]
+            probe = case["request"] if signed_in else case["probe"]
+            script = recording.SIGNED_SCRIPT if signed_in else recording.SIGN_IN_SCRIPT
             _, done = await self.sandboxes.exec(
                 ref,
-                ["sh", "-c", recording.SIGN_IN_SCRIPT, "sign-in", base,
-                 str(request.get("page") or ""), str(request["path"]), f"{stem}.creds.json",
+                ["sh", "-c", script, "sign-in", base,
+                 str(login.get("page") or ""), str(login["path"]), f"{stem}.creds.json",
                  str(probe["method"]), str(probe["path"]), f"{stem}.probe.json",
                  f"{stem}.out", f"{stem}.jar"],
                 origin="gate",
@@ -1761,12 +1778,16 @@ class GateRunner:
                 image=adapter.image,
             )  # fmt: skip
             out = ref.workdir / f"{stem}.out"
-            text_ = await asyncio.to_thread(_read_text, out)
-            answers[case["case_id"]] = (
-                recording.sign_in_answer(text_)
-                if done.status == "exited"
-                else {"error": f"the sign-in {done.status}"}
-            )
+            if done.status != "exited":
+                answers[case["case_id"]] = {"error": f"the sign-in {done.status}"}
+            elif signed_in:
+                meta = await asyncio.to_thread(_read_text, ref.workdir / f"{stem}.out.meta")
+                raw = await asyncio.to_thread(_read_bytes, ref.workdir / f"{stem}.out.body")
+                answers[case["case_id"]] = recording.answer_of(meta, raw, base)
+            else:
+                answers[case["case_id"]] = recording.sign_in_answer(
+                    await asyncio.to_thread(_read_text, out)
+                )
         return answers
 
     async def _screenshots(

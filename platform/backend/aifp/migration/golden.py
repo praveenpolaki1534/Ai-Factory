@@ -38,8 +38,9 @@ ORIGIN = "static"
 # Replay order: what cannot change data first, then the requests a wrong target would act on.
 KINDS = (
     "route", "literal", "listing", "missing", "constraint", "anonymous", "existing",
-    "sign_in",
+    "sign_in", "signed_in",
 )  # fmt: skip
+WRITES = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 MISSING_ID = "999999"
 VALID_ID = "1"
 INVALID_VALUE = "not-a-number"
@@ -357,6 +358,88 @@ def seeded(model: dict[str, Any], tables: list[dict[str, Any]]) -> list[dict[str
             case["as_user"] = user["identity"]
             case["probe"] = {"method": probe["method"], "path": probe["path"], "json": {}}
             out.append(case)
+        out += _signed_in(model, rows, entities, modules, scheme, sign_in, user)
+    return out
+
+
+def _seeded_path(path: str, rows: dict[str, dict[str, Any]],
+                 entities: dict[str, dict[str, Any]]) -> str | None:  # fmt: skip
+    """``path`` with every parameter set to the first seeded record of the entity it names."""
+    for param in _PARAM.findall(path):
+        entity = entities.get(param.strip("{}").split(":")[0].lstrip("*").lower())
+        table = rows.get(str((entity or {}).get("table")))
+        if entity is None or table is None or not table["rows"]:
+            return None
+        value = table["rows"][0].get((table.get("key") or ["id"])[0])
+        if value is None:
+            return None
+        path = path.replace(param, str(value))
+    return path
+
+
+def _signed_in(
+    model: dict[str, Any],
+    rows: dict[str, dict[str, Any]],
+    entities: dict[str, dict[str, Any]],
+    modules: dict[str, str],
+    scheme: dict[str, Any],
+    sign_in: dict[str, Any],
+    user: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Requests made as the seeded user (P6 slice 11), each in its own signed-in session: for
+    every write that needs sign-in (pages excepted), one with an empty body where the endpoint
+    validates a schema (the validation failure) and one with a valid body on the seeded records
+    (the happy path). Valid writes run after every invalid one and deletes last, as they change
+    the data the next case sees; the replay keeps the same order."""
+    schemas = {s["id"]: s.get("json_schema") or s.get("schema") or s
+               for s in model.get("schemas") or []}  # fmt: skip
+    fields = sign_in["fields"]
+    session = {
+        "page": sign_in.get("page"),
+        "path": sign_in["path"],
+        "json": {fields["identity"]: user["identity"], fields["password"]: user["password"]},
+    }
+    invalid: list[dict[str, Any]] = []
+    valid: list[dict[str, Any]] = []
+    for ep in model.get("endpoints") or []:
+        if not ep["auth"]["required"] or ep["method"] not in WRITES or _web(ep):
+            continue
+        path = _seeded_path(str(ep["path"]), rows, entities)
+        if path is None:
+            continue
+        schema_ref = (ep.get("request") or {}).get("schema_ref")
+        schema = schemas.get(schema_ref) if schema_ref else None
+        ok = next(
+            (int(r["status"]) for r in ep.get("responses") or []
+             if 200 <= int(r.get("status") or 0) < 300 and not r.get("when")),
+            200,
+        )  # fmt: skip
+        refs = [str(r) for r in ep["provenance"]["source_refs"]]
+        label = f"{ep['method']} {path}"
+        module = modules.get(ep["id"])
+        if schema and schema.get("required"):
+            invalid.append(_case(
+                ep["id"], "signed_in", f"{label} as {user['identity']} without its fields "
+                "answers 422", class_="standard",
+                request={"method": ep["method"], "path": path, "headers": dict(ACCEPT),
+                         "json": {}},
+                expected={"status": 422}, name=f"{ep['id'].split('-', 1)[-1]}-invalid",
+                module=module, refs=refs,
+            ))  # fmt: skip
+        valid.append(_case(
+            ep["id"], "signed_in", f"{label} as {user['identity']} with a valid body",
+            class_="critical" if ep["method"] == "DELETE" else "standard",
+            request={"method": ep["method"], "path": path, "headers": dict(ACCEPT),
+                     "json": _sample(schema)},
+            expected={"status": ok}, name=f"{ep['id'].split('-', 1)[-1]}-valid",
+            module=module, refs=refs,
+        ))  # fmt: skip
+    valid.sort(key=lambda c: c["request"]["method"] == "DELETE")
+    out = [*invalid, *valid]
+    for case in out:
+        case["as_user"] = user["identity"]
+        case["session"] = session
+        case["requirement_element"] = case.get("requirement_element") or str(scheme["id"])
     return out
 
 

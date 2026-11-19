@@ -103,15 +103,30 @@ def sign_in(case):
             response = e
         with response:
             raw = response.read(65536)
-            return (getattr(response, "status", None) or response.code), raw
+            kind = response.headers.get("content-type")
+            return (getattr(response, "status", None) or response.code), raw, kind
 
+    if case.get("kind") == "signed_in":  # sign in with the case's session, then its request
+        req = case["session"]
     if req.get("page"):
-        _, page = send("GET", req["page"], None, req["page"], "text/html")
+        _, page, _ = send("GET", req["page"], None, req["page"], "text/html")
         found = re.search(r'name="_token"[^>]*value="([^"]*)"', page.decode("utf-8", "replace"))
         token = found.group(1) if found else ""
-    signed, _ = send("POST", req["path"], req.get("json") or {}, req.get("page") or "/")
+    signed, _, _ = send("POST", req["path"], req.get("json") or {}, req.get("page") or "/")
+    if case.get("kind") == "signed_in":
+        own = case["request"]
+        status, raw, kind = send(own["method"], own["path"], own.get("json"), "/")
+        result = {"case_id": case["case_id"], "status": status, "content_type": kind,
+                  "login_status": signed}
+        text = raw.decode("utf-8", "replace")
+        if text.strip():
+            try:
+                result["body"], result["json"] = strip(json.loads(text)), True
+            except ValueError:
+                result["text"] = text[:500]
+        return result
     probe = case["probe"]
-    status, _ = send(probe["method"], probe["path"], probe.get("json") or {}, "/")
+    status, _, _ = send(probe["method"], probe["path"], probe.get("json") or {}, "/")
     return {"case_id": case["case_id"], "login_status": signed, "probe_status": status,
             "signed_in": status not in (401, 419)}
 
@@ -120,7 +135,7 @@ results = []
 for case in cases:
     if case.get("kind") == "route":
         continue
-    if case.get("kind") == "sign_in":
+    if case.get("kind") in ("sign_in", "signed_in"):
         try:
             results.append(sign_in(case))
         except Exception as e:

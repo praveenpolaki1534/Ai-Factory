@@ -439,8 +439,23 @@ def signing_target(check: str) -> str:
         '    answer.set_cookie("session", token, httponly=True)\n'
         "    return answer",
     )
+    # P6 slice 11: a signed-in store validates its body as the source's StorePostRequest does.
+    app = app.replace(
+        '@app.post("/api/posts")\ndef store(request: Request) -> JSONResponse:\n'
+        "    return JSONResponse({}, 201) if signed_in(request) else unauthenticated()",
+        '@app.post("/api/posts")\nasync def store(request: Request) -> JSONResponse:\n'
+        "    if not signed_in(request):\n"
+        "        return unauthenticated()\n"
+        "    body = await request.json()\n"
+        '    missing = [f for f in ("title", "body") if not body.get(f)]\n'
+        "    if missing:\n"
+        '        errors = {f: [f"The {f} field is required."] for f in missing}\n'
+        '        return JSONResponse({"message": "Invalid.", "errors": errors}, 422)\n'
+        '    return JSONResponse({"id": 2, "title": body["title"], "user_id": 1}, 201)',
+    )
     assert "SESSIONS" in app
     assert "async def login" in app
+    assert "async def store" in app
     return app + SIGN_IN_TARGET.replace("CHECK", check)
 
 
@@ -467,14 +482,25 @@ async def test_the_seeded_user_signs_in_on_the_target_as_on_the_source(
              "rows": [{"id": 1, "user_id": 1, "slug": "hello"}], "truncated": False}  # fmt: skip
     tables = [posts, users]
     signing = [c for c in golden.seeded(model, tables) if c["kind"] == "sign_in"]
+    stores = [c for c in golden.seeded(model, tables)
+              if c["kind"] == "signed_in" and c["endpoint_id"] == "EP-post-store"]  # fmt: skip
     # As the source answered them (the Laravel docker test records exactly these outcomes).
     answers = {c["case_id"]: {"signed_in": c["expected"]["signed_in"], "login_status": 302,
                               "probe_status": 422 if c["expected"]["signed_in"] else 401}
                for c in signing}  # fmt: skip
+    # The store as the seeded user, as Laravel answered it (P6 slice 11).
+    errors = {"title": ["The title field is required."], "body": ["The body field is required."]}
+    answers["GC-post-store-invalid-signed_in"] = {
+        "status": 422, "json": True,
+        "body": {"message": "The title field is required. (and 1 more error)", "errors": errors},
+    }  # fmt: skip
+    answers["GC-post-store-valid-signed_in"] = {
+        "status": 201, "json": True, "body": {"id": 2, "title": "Golden case", "user_id": 1},
+    }  # fmt: skip
     cases, recorded = recording.merge(
-        [*golden.cases(model), *signing], answers, snapshot.snapshot_id(tables)
+        [*golden.cases(model), *signing, *stores], answers, snapshot.snapshot_id(tables)
     )
-    assert recorded["recorded"] == 2
+    assert recorded["recorded"] == 4
     await store_report(
         w.sessions, store, w.org, w.project, w.run_id, golden.to_jsonl(cases),
         golden.summary(cases), kind="golden_cases", name="golden-cases.jsonl",
@@ -514,7 +540,7 @@ async def test_the_seeded_user_signs_in_on_the_target_as_on_the_source(
     assert faithful.metrics["data"]["verified"] is True
     assert not faithful.blockers, faithful.blockers
     assert faithful.status == "warn"  # the other endpoints still have static cases only
-    assert faithful.metrics["runtime_cases"] == 2
+    assert faithful.metrics["runtime_cases"] == 4
     careless = await replay(signing_target("True"))
     assert careless.status == "fail"
     [blocker] = careless.blockers

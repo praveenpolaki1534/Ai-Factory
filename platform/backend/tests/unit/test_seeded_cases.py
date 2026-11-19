@@ -63,7 +63,7 @@ def test_seed_users_are_read_from_the_usual_seeder_forms(tmp_path: Path) -> None
 
 def test_the_cases_built_from_the_seed_data() -> None:
     model = extract(FIXTURES / "laravel-mini")
-    built = {c["case_id"]: c for c in golden.seeded(model, TABLES)}
+    built = {c["case_id"]: c for c in golden.seeded(model, TABLES) if c["kind"] != "signed_in"}
     assert set(built) == {"GC-post-show-existing", "GC-seeded-user-sign_in",
                           "GC-wrong-password-sign_in"}  # fmt: skip
     existing = built["GC-post-show-existing"]
@@ -82,7 +82,11 @@ def test_the_cases_built_from_the_seed_data() -> None:
     assert good["probe"] == {"method": "POST", "path": "/api/posts", "json": {}}
     assert good["requirement_element"] == "AUTH-session"
     # Without seed data, or without users in it, nothing is built.
-    assert [c["kind"] for c in golden.seeded(model, [])] == ["sign_in", "sign_in"]
+    # Without seeded records only what needs none is built: the sign-ins, and a store as the user.
+    assert [(c["kind"], c["request"]["path"]) for c in golden.seeded(model, [])] == [
+        ("sign_in", "/login"), ("sign_in", "/login"),
+        ("signed_in", "/api/posts"), ("signed_in", "/api/posts"),
+    ]  # fmt: skip
     assert golden.seeded({**model, "auth_schemes": []}, []) == []
 
 
@@ -126,3 +130,56 @@ def test_sign_ins_are_recorded_and_compared_by_outcome() -> None:
     ]
     assert not recording.plain(merged[0])
     assert recording.recordable(merged[0])
+
+
+def test_requests_made_as_the_seeded_user() -> None:
+    """P6 slice 11: every write that needs sign-in, made as the seeded user in a session of its
+    own: an empty body where a schema is validated, then a valid one on the seeded records, the
+    delete last (it removes the record the others use)."""
+    model = extract(FIXTURES / "laravel-mini")
+    signed = [c for c in golden.seeded(model, TABLES) if c["kind"] == "signed_in"]
+    assert [(c["case_id"], c["request"]["method"], c["request"]["path"], c["expected"]) for c in
+            signed] == [
+        ("GC-post-store-invalid-signed_in", "POST", "/api/posts", {"status": 422}),
+        ("GC-post-update-invalid-signed_in", "PUT", "/api/posts/4", {"status": 422}),
+        ("GC-comment-store-invalid-signed_in", "POST", "/api/posts/4/comments", {"status": 422}),
+        ("GC-post-store-valid-signed_in", "POST", "/api/posts", {"status": 201}),
+        ("GC-post-update-valid-signed_in", "PUT", "/api/posts/4", {"status": 200}),
+        ("GC-comment-store-valid-signed_in", "POST", "/api/posts/4/comments", {"status": 201}),
+        ("GC-post-destroy-valid-signed_in", "DELETE", "/api/posts/4", {"status": 204}),
+    ]  # fmt: skip
+    store = signed[3]
+    assert store["request"]["json"] == {"title": "Golden case", "body": "Golden case"}
+    assert signed[0]["request"]["json"] == {}
+    assert {c["class"] for c in signed[:-1]} == {"standard"}
+    assert signed[-1]["class"] == "critical"  # data deletion (15 §5.8 step 4)
+    assert {c["as_user"] for c in signed} == {"admin@example.test"}
+    assert store["session"]["path"] == "/login"
+    assert store["session"]["page"] == "/login"
+    assert store["session"]["json"]["email"] == "admin@example.test"
+    assert not recording.plain(store)
+    # Recorded like a plain case: the answer's status and body become the expectation.
+    answer = recording.answer_of(
+        "201 application/json", b'{"id": 7, "title": "Golden case", "user_id": 1}', "http://h"
+    )
+    merged, _ = recording.merge([store], {store["case_id"]: answer}, "snap_1")
+    assert merged[0]["expected"] == {
+        "status": 201,
+        "body": {"id": "<any:integer>", "title": "Golden case", "user_id": "<any:integer>"},
+    }
+    assert recording.answer_of("000 ", b"", "http://h") == {"error": "the source gave no answer"}
+
+
+def test_a_source_that_fails_is_not_recorded_as_the_behaviour() -> None:
+    """A 5xx from the source (a missing table, a wrong setting) is reported, never preserved."""
+    model = extract(FIXTURES / "laravel-mini")
+    store = next(
+        c for c in golden.seeded(model, TABLES) if c["case_id"].endswith("store-valid-signed_in")
+    )
+    answer = recording.answer_of("500 application/json", b'{"message": "Server Error"}', "http://h")
+    merged, summary = recording.merge([store], {store["case_id"]: answer}, "snap_1")
+    assert merged == [store]  # the static expectation stays
+    assert summary["recorded"] == 0
+    assert summary["source_errors"] == [
+        {"case_id": store["case_id"], "statement": store["statement"], "status": 500}
+    ]
