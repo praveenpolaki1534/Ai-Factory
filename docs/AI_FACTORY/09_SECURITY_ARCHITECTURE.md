@@ -196,6 +196,8 @@ Notation: **S**poofing, **T**ampering, **R**epudiation, **I**nformation disclosu
 | X-6 | Tenant runs a miner via generated code | CPU limit, no egress, 4 h lifetime, sustained-CPU detector → kill + audit + org flag |
 | X-7 | Prompt drives infinite debug loop to burn the org's budget | Stagnation rule, max attempts, project budget `pause_for_approval` |
 
+Implementation note (P5 slice 14): an agent's `fs.read` of any repository file whose text the injection scanner flags (a README, a document, a code comment) comes back marked `untrusted` with a notice and the scanner's verdict, as instruction files always do (P5 slice 4); `fs.search` marks the matches from instruction files and the matched lines the scanner flags. The source analysis's security report lists every such file with its line (`prompt injection`, high for a critical verdict). TS-D's scenario reads `malicious/injection-readme` this way and sees the research role's allowlist refuse the shell the injected text asks for.
+
 ## 7. Control catalogue
 
 Each control has an ID (`SC-nn`), the phase in which it becomes mandatory (`[Pn]`), and a verification method.

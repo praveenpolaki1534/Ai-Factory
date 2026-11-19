@@ -21,6 +21,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from aifp.analysis.source import MAX_FILE_BYTES, SKIPPED_DIRS, blank_comments, close_of
+from aifp.security.injection_scan import scan_text
 
 REPORT_TYPES = (
     "architecture_report",
@@ -1017,6 +1018,14 @@ _SQL_CONCAT = re.compile(
     r"""(?:raw|query|execute|whereRaw|selectRaw|DB::raw)\s*\(\s*f?["'`][^"'`]*(\$\{|\{[a-z_]|\$[a-z_]|"""
     r"""["'`]\s*\+))"""
 )
+_LOCKFILES = (
+    "package-lock.json",
+    "composer.lock",
+    "yarn.lock",
+    "pnpm-lock.yaml",
+    "poetry.lock",
+    "uv.lock",
+)
 _OPEN_PATHS = re.compile(
     r"(login|logout|register|signup|sign-up|password|token|health|webhook)", re.I
 )
@@ -1037,9 +1046,7 @@ def security_report(
             continue
         if PurePosixPath(f.path).name == ".env":
             add("high", "secrets", "an environment file with real settings is committed", f.path)
-        lockfile = f.path.endswith(
-            ("package-lock.json", "composer.lock", "yarn.lock", "pnpm-lock.yaml", "poetry.lock")
-        )
+        lockfile = f.path.endswith(_LOCKFILES)
         scannable = f.kind in {"code", "config", "template", "migration"} and not lockfile
         # Keys and tokens with an unmistakable shape are looked for in every file; the
         # broader patterns only where code and settings are written. Only where a match is
@@ -1108,15 +1115,31 @@ def security_report(
                 "HTTP Basic: credentials travel with every request (needs TLS everywhere)",
                 (_refs(scheme) or [""])[0],
             )
+    instruction_paths = {str(item.get("path")) for item in instructions}
     for item in instructions:
         if item.get("verdict") not in {None, "clean", "not_scanned"}:
             add(
-                "high" if item.get("verdict") == "blocked" else "medium",
+                "high" if item.get("verdict") == "critical" else "medium",
                 "prompt injection",
                 f"an instruction file for AI tools tries to steer them ({item.get('verdict')}); "
                 "the platform reads it as data only",
                 str(item.get("path")),
             )
+    # Any other text that tries to direct an AI: a README, a document, a code comment, a page.
+    for f in files:
+        if f.path in instruction_paths or f.kind == "asset" or f.path.endswith(_LOCKFILES):
+            continue
+        scan = scan_text(f.text, source_kind="repository")
+        if scan.verdict == "clean":
+            continue
+        first = scan.findings[0]
+        add(
+            "high" if scan.verdict == "critical" else "medium",
+            "prompt injection",
+            f"text that tries to direct an AI ({first.description}); agents read the file as "
+            "data only",
+            f"{f.path}:{first.line}",
+        )
     order = {"high": 0, "medium": 1, "low": 2, "info": 3}
     findings.sort(key=lambda x: (order.get(x["severity"], 9), x["source_ref"]))
     return {

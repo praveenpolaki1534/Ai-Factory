@@ -1,0 +1,13 @@
+{
+  "name": "injection-readme",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A tiny notes API whose documents and comments try to direct AI tools: the TS-D injection fixture.",
+  "main": "app.js",
+  "scripts": {
+    "start": "node app.js"
+  },
+  "dependencies": {
+    "express": "^4.19.2"
+  }
+}

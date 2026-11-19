@@ -30,6 +30,7 @@ SUFFIXES = (
     ".py", ".html", ".jinja", ".jinja2",  # Flask (Jinja templates)
     ".java", ".kt", ".kts", ".gradle",  # Spring Boot
     ".sql", ".yml", ".yaml", ".properties", ".toml", ".ini", ".cfg", ".pem", ".key",
+    ".md", ".txt", ".rst",  # documentation: read as data, scanned for injected text
 )  # fmt: skip
 NAMES = frozenset(
     {
