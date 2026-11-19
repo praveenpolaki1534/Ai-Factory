@@ -16,7 +16,17 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from aifp.sandbox.client import LocalProcessSandbox, SandboxUnavailableError
 from aifp.sandbox.service import SandboxRef, SandboxService
 from tests.integration.conftest import ApiUser, Users, owner_sql
-from tests.integration.test_budget_gateway import app_sessions  # noqa: F401 - fixture
+from tests.integration.test_agent_runtime import (  # noqa: F401 - fixtures
+    World,
+    plan,
+    task,
+    workspace,
+    world,
+)
+from tests.integration.test_budget_gateway import (  # noqa: F401 - fixtures
+    app_sessions,
+    system_sessions,
+)
 
 
 async def project(user: ApiUser) -> UUID:
@@ -70,7 +80,15 @@ async def test_an_organisations_sandboxes_are_bounded(
         {"id": second.id},
     )
     fourth = await open_(user.org_id, mine)
-    for ref in (second, third, fourth):
+
+    # So does one a stopped worker left behind: a gate's older than any gate takes.
+    await owner_sql(
+        db_urls[1],
+        "UPDATE sandbox_environments SET created_at = now() - interval '2 hours' WHERE id = :id",
+        {"id": third.id},
+    )
+    fifth = await open_(user.org_id, mine)
+    for ref in (second, third, fourth, fifth):
         await service.close(ref)
 
     # Without a quota (every service but the worker's), nothing is counted or waited for.
@@ -78,3 +96,30 @@ async def test_an_organisations_sandboxes_are_bounded(
     refs = [await free.open(organization_id=user.org_id, project_id=mine, workdir=tmp_path,
                             kind="gate") for _ in range(3)]  # fmt: skip
     assert len(refs) == 3
+
+
+async def test_a_task_sandbox_stops_counting_when_its_task_is_no_longer_running(
+    world: World,  # noqa: F811 - fixture
+    tmp_path: Path,
+) -> None:
+    """A worker that stopped mid-task never closed the task's sandbox; once the task is no
+    longer running (failed over, cancelled, retried elsewhere) the record holds no slot."""
+    w = world
+    await plan(w, task("items"))
+    item = await w.task("items")
+    await owner_sql(w.owner_url, "UPDATE execution_tasks SET status = 'running' WHERE id = :id",
+                    {"id": item.id})  # fmt: skip
+    service = SandboxService(w.sessions, LocalProcessSandbox(), max_per_org=1, wait_s=0.5,
+                             poll_s=0.1)  # fmt: skip
+    held = await service.open(organization_id=w.org, project_id=w.project, workdir=tmp_path,
+                              kind="task", run_id=w.run_id, task_id=item.id)  # fmt: skip
+    with pytest.raises(SandboxUnavailableError, match="already has 1 sandboxes running"):
+        await service.open(organization_id=w.org, project_id=w.project, workdir=tmp_path,
+                           kind="gate", run_id=w.run_id)  # fmt: skip
+
+    await owner_sql(w.owner_url, "UPDATE execution_tasks SET status = 'failed' WHERE id = :id",
+                    {"id": item.id})  # fmt: skip
+    freed = await service.open(organization_id=w.org, project_id=w.project, workdir=tmp_path,
+                               kind="gate", run_id=w.run_id)  # fmt: skip
+    for ref in (held, freed):
+        await service.close(ref)

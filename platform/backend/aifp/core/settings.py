@@ -164,7 +164,8 @@ class Settings(BaseSettings):
     sandbox_egress: bool = False
     # SC-21 (09 §7.6, P8 slice 3): an organisation's sandboxes running at once; an open beyond it
     # waits up to sandbox_quota_wait_s for one to close.
-    org_max_concurrent_sandboxes: int = Field(default=6, ge=1, le=1000)
+    # 12: one checkpoint alone opens the backend's, the frontend's and a database sandbox.
+    org_max_concurrent_sandboxes: int = Field(default=12, ge=1, le=1000)
     sandbox_quota_wait_s: int = Field(default=600, ge=1, le=86_400)
 
     # --- Git import (09 SC-29, SC-30; P5) ---

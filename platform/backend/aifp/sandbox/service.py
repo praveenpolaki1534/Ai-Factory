@@ -41,6 +41,11 @@ class SandboxRef:
     workdir: Path
 
 
+# A checkpoint's gates (the longest: build, start and the stories in a browser) finish well within
+# this; an open gate sandbox older than it belongs to a worker that stopped.
+GATE_SANDBOX_MAX_S = 90 * 60
+
+
 class SandboxService:
     """Opens sandboxes with their records. With ``max_per_org`` (the worker passes SC-21's
     ``org_max_concurrent_sandboxes``, P8 slice 3), at most that many sandboxes of an organisation
@@ -115,12 +120,20 @@ class SandboxService:
             text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
             {"key": f"aifp:sandboxes:{organization_id}"},
         )
+        # A worker that stops in the middle of a task or a gate never closes its sandbox: such a
+        # record stops counting once its task is no longer running, or, for a gate, once it is
+        # older than any gate takes, instead of holding the organisation's slots for hours.
         count = await session.scalar(
             text(
-                "SELECT count(*) FROM sandbox_environments WHERE organization_id = :org "
-                "AND status IN ('provisioning', 'ready', 'running') AND expires_at > now()"
+                "SELECT count(*) FROM sandbox_environments s WHERE s.organization_id = :org "
+                "AND s.status IN ('provisioning', 'ready', 'running') AND s.expires_at > now() "
+                "AND NOT (s.kind = 'task' AND s.task_id IS NOT NULL AND NOT EXISTS ("
+                "  SELECT 1 FROM execution_tasks t WHERE t.id = s.task_id "
+                "  AND t.status = 'running')) "
+                "AND NOT (s.kind = 'gate' AND s.created_at < now() - make_interval("
+                "  secs => :gate_s))"
             ),
-            {"org": organization_id},
+            {"org": organization_id, "gate_s": GATE_SANDBOX_MAX_S},
         )
         return int(count or 0)
 
