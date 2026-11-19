@@ -81,6 +81,7 @@ from aifp.orchestrator import quota_resume
 from aifp.orchestrator import readiness as orchestrator_readiness
 from aifp.orchestrator.service import WAKEUP_CHANNEL
 from aifp.preview import service as preview_service
+from aifp.projects import versions as project_versions
 from aifp.requirements import structured as structured_requirements
 from aifp.requirements import unify as unify_requirements
 from aifp.sandbox.client import create_sandbox_client
@@ -113,6 +114,7 @@ HANDLERS: dict[str, Handler] = {
     **agent_modernize.HANDLERS,  # change_report: a modernize or feature run's (15 §20)
     **scorecard_service.HANDLERS,  # scorecard_assess: a checkpoint's production readiness
     **orchestrator_readiness.HANDLERS,  # readiness_review: score a delivery, fix up to the target
+    **project_versions.HANDLERS,  # version_checkpoint, version_restore (13 §2.16)
 }
 # Handlers that unseal credentials: registered only when the worker holds a KEK private key, so
 # a worker without one leaves those jobs queued for a worker that has it.

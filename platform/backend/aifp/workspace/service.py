@@ -35,6 +35,8 @@ PROTECTED_TAG = "aif/baseline"
 MIGRATION_SOURCE_DIR = "source"
 AGENT_EMAIL = "agents@aifactory.invalid"
 _REF_PART = re.compile(r"^[a-z0-9][a-z0-9._:-]{0,120}$")
+# Characters git refuses or misreads in an author name.
+_PERSON_NAME = re.compile(r"[<>\x00-\x1f\x7f]+")
 
 
 class WorkspaceError(Exception):
@@ -106,13 +108,15 @@ class WorkspaceService:
 
     # --- git ------------------------------------------------------------------------------------
 
-    def _env(self, author: str | None = None) -> dict[str, str]:
+    def _env(self, author: str | None = None, person: str | None = None) -> dict[str, str]:
         env = {
             key: value
             for key, value in os.environ.items()
             if key in {"PATH", "SYSTEMROOT", "TEMP", "TMP", "LANG", "LC_ALL", "COMSPEC"}
         }
         name = f"AI Factory {author}" if author else "AI Factory"
+        if person:  # a person's own action (a restore): their display name (13 §2.16)
+            name = _PERSON_NAME.sub(" ", person).strip()[:100] or name
         env.update(
             {
                 "GIT_TERMINAL_PROMPT": "0",
@@ -128,9 +132,14 @@ class WorkspaceService:
         return env
 
     async def git(
-        self, cwd: Path, *args: str, author: str | None = None, check: bool = True
+        self,
+        cwd: Path,
+        *args: str,
+        author: str | None = None,
+        person: str | None = None,
+        check: bool = True,
     ) -> tuple[int, str, str]:
-        code, out, err = await self._run(cwd, args, author=author)
+        code, out, err = await self._run(cwd, args, author=author, person=person)
         stdout, stderr = out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
         if check and code != 0:
             raise WorkspaceError(f"git {args[0]} failed", stderr=stderr[-2000:])
@@ -150,6 +159,7 @@ class WorkspaceService:
         args: Sequence[str],
         *,
         author: str | None = None,
+        person: str | None = None,
         stdin: bytes | None = None,
     ) -> tuple[int, bytes, bytes]:
         hooks = self.root / ".no-hooks"
@@ -168,7 +178,7 @@ class WorkspaceService:
             "advice.detachedHead=false",
             *args,
             cwd=str(cwd),
-            env=self._env(author),
+            env=self._env(author, person),
             stdin=asyncio.subprocess.PIPE if stdin is not None else None,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -674,6 +684,29 @@ class WorkspaceService:
             sha, author, subject, when = line.split("\x1f")
             commits.append(Commit(sha, author, subject, when))
         return commits
+
+    async def restore_main(
+        self, org_id: UUID, project_id: UUID, commit: str, *, message: str, person: str
+    ) -> str:
+        """Bring ``main`` back to ``commit``'s files with a **new** commit on top of it, authored
+        by ``person`` (08 §A15.5): ``main`` only moves forward, so no history is lost and the
+        restore can itself be restored. Returns the new commit."""
+        repo = self.repo_dir(org_id, project_id)
+        key = (UUID(str(org_id)), UUID(str(project_id)))
+        lock = self._merge_locks.setdefault(key, asyncio.Lock())
+        async with lock:
+            head = await self.rev_parse(repo, "main")
+            _, tree, _ = await self.git(repo, "rev-parse", "--verify", f"{commit}^{{tree}}")
+            if head is None:
+                msg = "the repository has no main branch"
+                raise WorkspaceError(msg)
+            _, new, _ = await self.git(
+                repo, "commit-tree", tree.strip(), "-p", head, "-m", message, person=person
+            )
+            new = new.strip()
+            # ``repo`` has ``main`` checked out: a fast-forward moves the branch and its files.
+            await self.git(repo, "merge", "--ff-only", "--quiet", new)
+            return new
 
     async def tag(
         self, org_id: UUID, project_id: UUID, name: str, commit: str, message: str

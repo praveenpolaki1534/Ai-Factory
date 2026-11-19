@@ -802,9 +802,16 @@ Agent commits follow 08 §A15.2: message `"[<role>] <title>"` with trailers `Tas
 
 **Implementation notes (P4 slice 37).**
 
-- **Served:** `GET /versions`, `GET /versions/{version_id}` and `GET /versions/compare`. `POST /versions` and `POST /versions/{version_id}/restore` are not served yet.
+- **Served:** `GET /versions`, `GET /versions/{version_id}` and `GET /versions/compare`; since P9 slice 1 also `POST /versions` and `POST /versions/{version_id}/restore` (below).
 - **Version body:** `id`, `version_no`, `kind`, `label`, `description`, `git_ref`, `commit_sha`, `run_id`, `run_no`, `parent_version_id`, `is_current` (the checkpoint the project points at, which an export without `version_id` takes), `stats`, `gate_summary`, `created_by`, `created_at`. `GET /versions` returns `{items}` with up to `limit` (default 100, at most 200) checkpoints.
 - **Compare:** `from` and `to` are both required; each is a version id or a ref of §2.15 (`empty` only as `from`). The body is `{from, to, stats: {files_changed, insertions, deletions}, files: [{path, status, additions, deletions}], truncated}`; a binary file has null line counts. It needs `project:view_code` and is served where the file endpoints are (`AIFP_API_WORKSPACE_ACCESS`).
+
+**Implementation notes (P9 slice 1).**
+
+- **Checkpoint:** `POST /versions` takes `{label (1–120), description (≤ 2000, optional)}` and needs `project:edit_code` (editors and maintainers). **Restore** needs `project:restore` (maintainers). Both answer `202 {status: "queued", restoring_version_no}` (`null` for a checkpoint), `409 run_already_active` while a run of the project is active, and a restore `404` for an unknown version and `409` while another restore of the project is queued. The request is in the audit log (`project.checkpoint_request`, `project.restore_request`).
+- **The worker does the git work** (the repository is the worker's, 12 §3), under the project row lock that `create_run` also takes, checking again for an active run. A checkpoint tags `main` `aif/cp/manual/<version_no>` and records a `manual` version whose parent is the current one. A restore first tags `main` `aif/cp/pre-restore/<version_no>` (a `pre_restore` version labelled `before restoring v<n>`), then adds a commit on `main` whose tree is the version's, authored by the person's display name with the message `Restore v<n>`, and records it as a `manual` version labelled `restored from v<n>`. That version becomes the project's current one (what exports and the scorecard take); its parent is the version restored, whose gate summary it keeps, and `stats` names the restored and the `pre_restore` versions. The code index is queued for the new `main`.
+- **Results** arrive as `project.checkpoint_created` for each version recorded, or as `project.checkpoint_failed` (`action`, `version_id`, `reason`) when the worker cannot carry it out (a run started in between, the project deleted, git failing on the last attempt).
+- **Not yet:** memory revisions are recorded with each checkpoint (`memory_snapshot`) but not restored with the files (FR-MEM-05); the compare and restore screens (E9.4 UI).
 
 ### 2.17 Features, modernization, migration [P6]
 
@@ -1209,6 +1216,7 @@ data: {"type":"task.status_changed","ts":"2026-11-03T10:15:30.123Z","project_id"
 | `project.status_changed` | `from`, `to`, `reason` |
 | `project.updated` | `fields[]` (names of changed fields) |
 | `project.checkpoint_created` | `version_id`, `version_no`, `git_ref`, `commit_sha`, `kind` |
+| `project.checkpoint_failed` | `action` (`checkpoint`/`restore`), `version_id` (a restore's), `reason` |
 | `document.uploaded` | `document_id`, `filename`, `size_bytes` |
 | `document.status_changed` | `document_id`, `from`, `to`, `error` (problem detail or null) |
 | `document.ingested` | `document_id`, `chunks`, `token_count`, `page_count`, `injection_verdict` |

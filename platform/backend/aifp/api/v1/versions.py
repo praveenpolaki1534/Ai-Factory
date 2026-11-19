@@ -11,7 +11,15 @@
   ``run:2``, ``empty`` for ``from``, …). Served where the file endpoints are
   (``AIFP_API_WORKSPACE_ACCESS``).
 
-Not served yet: ``POST /versions`` (a manual checkpoint) and ``POST /versions/{id}/restore``.
+- ``POST /versions`` (``project:edit_code``) → ``202``: a manual checkpoint of ``main``,
+  ``{label, description}``.
+- ``POST /versions/{version_id}/restore`` (``project:restore``, maintainers) → ``202``: ``main``
+  gets a new commit with that version's files, after a ``pre_restore`` checkpoint of the current
+  state.
+
+Both answer ``409 run_already_active`` while a run is active; the worker does the git work
+(:mod:`aifp.projects.versions`) and the result arrives as ``project.checkpoint_created`` (or
+``project.checkpoint_failed``) and in ``GET /versions``.
 """
 
 from __future__ import annotations
@@ -20,14 +28,15 @@ from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 
-from aifp.api.deps import DbDep, PrincipalDep
+from aifp.api.deps import DbDep, MetaDep, PrincipalDep
 from aifp.api.v1.files import RefOut, _open
 from aifp.core.db import tenant_transaction
 from aifp.core.errors import not_found
+from aifp.projects import versions
 from aifp.projects.service import load_access
 
 router = APIRouter(tags=["versions"])
@@ -90,6 +99,18 @@ class VersionCompareOut(BaseModel):
     stats: CompareStats
     files: list[CompareFileOut]
     truncated: bool
+
+
+class CheckpointIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    label: str = Field(min_length=1, max_length=120)
+    description: str | None = Field(default=None, max_length=2000)
+
+
+class VersionQueuedOut(BaseModel):
+    status: Literal["queued"] = "queued"
+    restoring_version_no: int | None = None  # a restore: the version whose files come back
 
 
 def _out(row: Any) -> VersionOut:
@@ -189,3 +210,40 @@ async def get_version(
     if row is None:
         raise not_found()
     return _out(row)
+
+
+@router.post(
+    "/projects/{project_id}/versions",
+    response_model=VersionQueuedOut,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def create_checkpoint(
+    project_id: UUID, body: CheckpointIn, db: DbDep, principal: PrincipalDep, meta: MetaDep
+) -> VersionQueuedOut:
+    async with tenant_transaction(db, user_id=principal.user_id):
+        access = await load_access(db, user_id=principal.user_id, project_id=project_id)
+        await versions.request_checkpoint(
+            db,
+            access,
+            user_id=principal.user_id,
+            label=body.label.strip(),
+            description=body.description,
+            meta=meta,
+        )
+    return VersionQueuedOut()
+
+
+@router.post(
+    "/projects/{project_id}/versions/{version_id}/restore",
+    response_model=VersionQueuedOut,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def restore_version(
+    project_id: UUID, version_id: UUID, db: DbDep, principal: PrincipalDep, meta: MetaDep
+) -> VersionQueuedOut:
+    async with tenant_transaction(db, user_id=principal.user_id):
+        access = await load_access(db, user_id=principal.user_id, project_id=project_id)
+        number = await versions.request_restore(
+            db, access, user_id=principal.user_id, version_id=version_id, meta=meta
+        )
+    return VersionQueuedOut(restoring_version_no=number)

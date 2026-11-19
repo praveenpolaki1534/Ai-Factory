@@ -2942,7 +2942,8 @@ export interface paths {
         /** List Versions */
         get: operations["list_versions_api_v1_projects__project_id__versions_get"];
         put?: never;
-        post?: never;
+        /** Create Checkpoint */
+        post: operations["create_checkpoint_api_v1_projects__project_id__versions_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2977,6 +2978,23 @@ export interface paths {
         get: operations["get_version_api_v1_projects__project_id__versions__version_id__get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/versions/{version_id}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Restore Version */
+        post: operations["restore_version_api_v1_projects__project_id__versions__version_id__restore_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3755,6 +3773,13 @@ export interface components {
              * @enum {string}
              */
             status: "ok" | "fail";
+        };
+        /** CheckpointIn */
+        CheckpointIn: {
+            /** Description */
+            description?: string | null;
+            /** Label */
+            label: string;
         };
         /** ChoiceIn */
         ChoiceIn: {
@@ -8674,6 +8699,17 @@ export interface components {
             };
             /** Version No */
             version_no: number;
+        };
+        /** VersionQueuedOut */
+        VersionQueuedOut: {
+            /** Restoring Version No */
+            restoring_version_no?: number | null;
+            /**
+             * Status
+             * @default queued
+             * @constant
+             */
+            status: "queued";
         };
         /** ApproveIn */
         aifp__api__v1__inbox__ApproveIn: {
@@ -15103,6 +15139,41 @@ export interface operations {
             };
         };
     };
+    create_checkpoint_api_v1_projects__project_id__versions_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CheckpointIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VersionQueuedOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     compare_versions_api_v1_projects__project_id__versions_compare_get: {
         parameters: {
             query: {
@@ -15156,6 +15227,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["VersionOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    restore_version_api_v1_projects__project_id__versions__version_id__restore_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                version_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VersionQueuedOut"];
                 };
             };
             /** @description Validation Error */
