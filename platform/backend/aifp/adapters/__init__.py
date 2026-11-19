@@ -15,6 +15,7 @@ from aifp.adapters.aspnetcore import AspNetCoreAdapter
 from aifp.adapters.base import TechnologyAdapter
 from aifp.adapters.express import ExpressAdapter
 from aifp.adapters.fastapi import FastAPIAdapter
+from aifp.adapters.flask import FlaskAdapter
 from aifp.adapters.laravel import LaravelAdapter
 from aifp.adapters.nestjs import NestAdapter
 from aifp.adapters.nextjs import NextAdapter
@@ -27,6 +28,7 @@ from aifp.workspace.paths import FRONTEND_DIRS
 BACKENDS: tuple[TechnologyAdapter, ...] = (
     LaravelAdapter(),
     AspNetCoreAdapter(),
+    FlaskAdapter(),
     FastAPIAdapter(),
     NestAdapter(),
     ExpressAdapter(),

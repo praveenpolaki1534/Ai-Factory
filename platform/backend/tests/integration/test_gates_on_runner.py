@@ -26,7 +26,7 @@ from typing import Any
 import pytest
 
 from aifp.agents.runtime import Outcome
-from aifp.analysis import aspnet, express, introspection
+from aifp.analysis import aspnet, express, flaskapp, introspection
 from aifp.analysis.laravel import extract as laravel_extract
 from aifp.gates.runner import GateOutcome, GateRunner, SourceRun
 from aifp.migration import golden, recording
@@ -909,6 +909,55 @@ async def test_golden_cases_are_recorded_on_the_running_express_source(
     assert all(s["png"].startswith(bytes([0x89, 0x50, 0x4E, 0x47])) for s in ran.shots)
     header = next(o for o in shots["UI-login"]["outline"] if o["tag"] == "header")
     assert header["style"]["background"] == "rgb(11, 110, 79)"  # #0b6e4f, public/style.css
+    assert not _project_containers(world.project)
+    assert not list(project.glob(".aifp-*"))
+
+
+FLASK = Path(__file__).resolve().parents[3] / "fixtures" / "flask-mini"
+PYTHON_IMAGE = "aifp/sbx-python312:latest"
+
+
+async def test_golden_cases_are_recorded_on_the_running_flask_source(
+    world: World,  # noqa: F811
+    runner: str,
+    egress_network: str | None,
+) -> None:
+    """P5 slice 11 on flask-mini, Flask 3 written the older way, in the python312 image with its
+    PostgreSQL sidecar: pip installs it through the proxy, Flask-Migrate upgrades the sidecar,
+    ``app.url_map`` is listed and checked against the static AppModel, the application's error
+    handlers' bodies are recorded, and its Jinja pages are photographed in the same session."""
+    docker = shutil.which("docker") or "docker"
+    for image in (PYTHON_IMAGE, PLAYWRIGHT_IMAGE):
+        if subprocess.run([docker, "image", "inspect", image], capture_output=True).returncode:  # noqa: ASYNC221
+            pytest.skip(f"needs the {image} image")
+    if egress_network is None:
+        pytest.skip(f"needs the egress proxy image {PROXY_IMAGE}")
+    model = flaskapp.extract(FLASK)
+    cases, summary, project, listing, ran = await _record(
+        world, runner, FLASK, "flask-rec", model,
+        pages=[{"key": "UI-auth-login", "path": "/auth/login"}, {"key": "UI-index", "path": "/"}],
+    )  # fmt: skip
+    # Flask's own routes cover the AppModel: GET and POST of /auth/login are one rule.
+    assert (listing["status"], listing["tool"]) == ("checked", "flask url_map"), listing
+    assert (listing["routes"], listing["covered"], listing["complete"]) == (13, 13, True)
+    assert (listing["missing"], listing["static_only"]) == ([], [])
+    recorded = [c for c in cases if c["origin"] == "recorded"]
+    by_kind: dict[str, int] = {}
+    for case in recorded:
+        by_kind[case["kind"]] = by_kind.get(case["kind"], 0) + 1
+    assert by_kind == {"literal": 1, "listing": 1, "missing": 1, "constraint": 5, "anonymous": 7}
+    assert (summary["unanswered"], summary["disagreed"]) == ([], [])
+    missing = next(c for c in recorded if c["kind"] == "missing")
+    assert missing["expected"] == {"status": 404, "body": {"error": "Not found"}}
+    anonymous = {json.dumps(c["expected"]) for c in recorded if c["kind"] == "anonymous"}
+    assert anonymous == {'{"status": 401, "body": {"error": "Login required"}}'}
+    assert ran.shots is not None, ran.shots_reason
+    shots = {s["key"]: s for s in ran.shots}
+    assert (shots["UI-auth-login"]["status"], shots["UI-auth-login"]["title"]) == (
+        200, "Log in · Library")  # fmt: skip
+    assert shots["UI-index"]["title"] == "Books · Library"
+    header = next(o for o in shots["UI-auth-login"]["outline"] if o["tag"] == "header")
+    assert header["style"]["background"] == "rgb(107, 45, 45)"  # #6b2d2d, static/style.css
     assert not _project_containers(world.project)
     assert not list(project.glob(".aifp-*"))
 
