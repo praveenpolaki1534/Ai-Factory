@@ -124,6 +124,14 @@ class SandboxClient(Protocol):
         has no database service (08 §C5)."""
         ...
 
+    async def snapshot(
+        self, workdir: Path, url: str, image: str | None = None, *, max_rows: int = 1000
+    ) -> list[dict[str, Any]] | None:
+        """The rows of a database :meth:`database` made (its ``public`` tables with their
+        columns, primary key, row count and at most ``max_rows`` rows), read without changing
+        it; None when the backend has no database service (15 §5.6, §5.8)."""
+        ...
+
     async def browse(
         self,
         workdir: Path,
@@ -311,6 +319,11 @@ class LocalProcessSandbox:
 
     async def database(self, workdir: Path, image: str | None = None) -> str | None:
         return None  # the development backend has no database service
+
+    async def snapshot(
+        self, workdir: Path, url: str, image: str | None = None, *, max_rows: int = 1000
+    ) -> list[dict[str, Any]] | None:
+        return None
 
     async def browse(
         self,

@@ -56,6 +56,7 @@ from sandbox_runner.spec import (
     ExecRequest,
     ProbeRequest,
     ServiceRequest,
+    SnapshotRequest,
     network_name,
 )
 from sandbox_runner.tty import MAX_WAIT_S as TTY_MAX_WAIT_S
@@ -268,6 +269,13 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
             "name": name,
             "url": state.url(name),
         }
+
+    @app.post("/v1/sandboxes/{sandbox_id}/databases/{database_id}/snapshot")
+    async def snapshot_database(
+        sandbox_id: UUID, database_id: UUID, body: SnapshotRequest, _: Signed
+    ) -> dict[str, Any]:
+        tables = await manager.snapshot_database(sandbox_id, database_id, body)
+        return {"database_id": str(database_id), "tables": tables}
 
     @app.post("/v1/sandboxes/{sandbox_id}/browse")
     async def browse(sandbox_id: UUID, body: BrowseRequest, _: Signed) -> dict[str, Any]:

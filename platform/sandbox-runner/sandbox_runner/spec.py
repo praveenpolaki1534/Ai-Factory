@@ -140,6 +140,12 @@ class DatabaseRequest(_Model):
     engine: Literal["postgres"] = "postgres"
 
 
+class SnapshotRequest(_Model):
+    """The rows of one of the sandbox's databases, read-only (15 §5.6, §5.8)."""
+
+    max_rows: int = Field(default=1000, ge=1, le=10_000)  # per table
+
+
 class ProbeRequest(_Model):
     path: str = Field(default="/", max_length=512, pattern=r"^/[A-Za-z0-9._~/%?=&-]*$")
     timeout_s: int = Field(default=3, ge=1, le=10)

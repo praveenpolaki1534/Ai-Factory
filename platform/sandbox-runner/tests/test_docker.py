@@ -19,13 +19,14 @@ from uuid import uuid4
 import pytest
 
 from sandbox_runner.engine import DockerCli
-from sandbox_runner.manager import SandboxManager
+from sandbox_runner.manager import NotFound, SandboxManager
 from sandbox_runner.settings import Environment, SandboxRuntime, Settings
 from sandbox_runner.spec import (
     CreateSandbox,
     DatabaseRequest,
     ExecRequest,
     ServiceRequest,
+    SnapshotRequest,
     container_name,
     database_container,
     sandbox_network,
@@ -355,3 +356,86 @@ async def test_database_sidecar_is_private_to_its_sandbox(docker: str, tmp_path:
     assert sidecar not in names
     assert container_name(spec.sandbox_id) not in names
     assert network not in _docker(docker, "network", "ls", "--format", "{{.Name}}")
+
+
+SEED = (
+    "import os, psycopg\n"
+    "with psycopg.connect(os.environ['DATABASE_URL'], connect_timeout=10) as c:\n"
+    "    c.execute('create table users (id serial primary key, email text, born date)')\n"
+    "    c.execute(\"insert into users (email, born) values ('b@x.test', '2001-02-03'), \"\n"
+    "              \"('a@x.test', null), ('c@x.test', null)\")\n"
+    "    c.execute('create table \"odd \"\"name\" (label text, n numeric(8,2))')\n"
+    "    c.execute(\"insert into \\\"odd \\\"\\\"name\\\" values ('z', 1.50), ('y', 2)\")\n"
+)
+
+
+async def test_a_database_is_read_back_without_being_changed(
+    docker: str, tmp_path: Path
+) -> None:
+    """15 §5.6/§5.8: the seeded rows of a sandbox database, read through the sidecar's own
+    psql: ordered by primary key (or by the whole row), bounded per table, read-only."""
+    if subprocess.run([docker, "image", "inspect", DB_IMAGE], capture_output=True).returncode:  # noqa: ASYNC221
+        pytest.skip(f"needs the {DB_IMAGE} image")
+    workspace = tmp_path / "org" / "project"
+    workspace.mkdir(parents=True)
+    workspace.chmod(0o777)
+    settings = Settings(
+        env=Environment.LOCAL, sandbox_runtime=SandboxRuntime.RUNC, workspace_root=tmp_path
+    )
+    manager = SandboxManager(DockerCli(docker), settings)
+    spec = CreateSandbox(
+        sandbox_id=uuid4(),
+        org_id=uuid4(),
+        project_id=uuid4(),
+        kind="gate",
+        image="python312",
+        workspace_path="org/project",
+    )
+    await manager.create(spec)
+    try:
+        database_id = uuid4()
+        state, name, _ = await manager.create_database(
+            spec.sandbox_id, DatabaseRequest(database_id=database_id)
+        )
+        request = ExecRequest(
+            exec_id=uuid4(),
+            argv=["python", "-c", SEED],
+            env={"DATABASE_URL": state.url(name)},
+            timeout_s=60,
+        )
+        seeded = manager.start_exec(spec.sandbox_id, request)
+        await asyncio.wait_for(seeded.done.wait(), 100)
+        assert seeded.exit_code == 0, (seeded.stdout + seeded.stderr).decode()
+
+        tables = await manager.snapshot_database(
+            spec.sandbox_id, database_id, SnapshotRequest(max_rows=2)
+        )
+        assert tables == [
+            {
+                "table": 'odd "name',
+                "columns": ["label", "n"],
+                "key": [],
+                "total": 2,
+                "rows": [{"label": "y", "n": 2}, {"label": "z", "n": 1.50}],
+                "truncated": False,
+            },
+            {
+                "table": "users",
+                "columns": ["id", "email", "born"],
+                "key": ["id"],
+                "total": 3,
+                "rows": [
+                    {"id": 1, "email": "b@x.test", "born": "2001-02-03"},
+                    {"id": 2, "email": "a@x.test", "born": None},
+                ],
+                "truncated": True,
+            },
+        ]
+        again = await manager.snapshot_database(
+            spec.sandbox_id, database_id, SnapshotRequest(max_rows=10)
+        )
+        assert [t["total"] for t in again] == [2, 3]
+        with pytest.raises(NotFound):
+            await manager.snapshot_database(spec.sandbox_id, uuid4(), SnapshotRequest())
+    finally:
+        await manager.destroy(spec.sandbox_id)

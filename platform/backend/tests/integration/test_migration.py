@@ -394,7 +394,14 @@ class PhotographsThePages:
              "error": None, "console_errors": [], "png": PNG, "outline": [HEADER]}
             for p in pages or []
         ]  # fmt: skip
-        return SourceRun(reason="not recorded in this test", shots=shots)
+        seeded = [
+            {"table": "users", "columns": ["id", "email", "password"], "key": ["id"], "total": 1,
+             "rows": [{"id": 1, "email": "admin@example.test", "password": "$2y$12$x"}],
+             "truncated": False},
+            {"table": "posts", "columns": ["id", "slug"], "key": ["id"], "total": 1,
+             "rows": [{"id": 1, "slug": "hello"}], "truncated": False},
+        ]  # fmt: skip
+        return SourceRun(reason="not recorded in this test", shots=shots, snapshot=seeded)
 
 
 async def test_the_sources_pages_go_to_the_ui_tasks(
@@ -404,7 +411,9 @@ async def test_the_sources_pages_go_to_the_ui_tasks(
     workspace: WorkspaceService,  # noqa: F811
 ) -> None:
     """P6 UI slice 3: planning photographs and measures the source's pages, commits them under
-    docs/migration/screens/ on the run branch, and briefs the UI tasks with them."""
+    docs/migration/screens/ on the run branch, and briefs the UI tasks with them. P6 slice 8: the
+    source's seed data, read back in the same session, is kept as a run artifact (never committed)
+    and summarised in the report."""
     users.app.state.workspace = workspace
     ctx = JobContext(
         app_sessions=app_sessions,
@@ -443,3 +452,22 @@ async def test_the_sources_pages_go_to_the_ui_tasks(
     )
     assert "header 42 px tall across the top, background #2c3e50" in specs["ui-shell"]
     assert "docs/migration/screens/UI-auth-login.png" in specs["screens-auth"]
+    [(meta_text, inline)] = await owner_sql(
+        db_urls[1],
+        "SELECT metadata::text, inline_content FROM task_artifacts WHERE run_id = :r "
+        "AND type = 'other' AND name = 'source-snapshot.json'",
+        {"r": run_id},
+    )
+    meta = json.loads(meta_text)
+    assert (meta["status"], meta["rows"], meta["row_counts"]) == (
+        "captured",
+        2,
+        {"users": 1, "posts": 1},
+    )
+    assert [t["table"] for t in json.loads(inline)] == ["users", "posts"]
+    assert not list(tree.rglob("source-snapshot*"))  # the rows stay on the platform
+    [job] = (await user.get(f"{base}/migrations")).json()["items"]
+    report = (await user.get(f"{base}/migrations/{job['id']}/report")).json()
+    assert report["body"]["database"]["seed"] == meta
+    assert f"captured as `{meta['snapshot_id']}`: 2 tables, 2 rows" in report["markdown"]
+    assert "$2y$12$x" not in report["markdown"]

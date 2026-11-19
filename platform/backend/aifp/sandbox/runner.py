@@ -33,6 +33,7 @@ import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 from uuid import UUID
 
 import httpx
@@ -50,6 +51,7 @@ WAIT_S = 25
 # Creating a sandbox's first database starts a PostgreSQL sidecar and waits for it: the runner
 # tries for up to a minute (``database_ready_s``), longer than an ordinary call may take.
 DATABASE_WAIT_S = 180
+SNAPSHOT_WAIT_S = 90  # two read-only statements of at most 30 s each, plus the engine
 KILL_MARGIN_S = 60
 SANDBOX_TTL_S = 2 * 3600
 
@@ -373,6 +375,28 @@ class RunnerSandbox:
             ),
         )
         return str(answer["url"])
+
+    async def snapshot(
+        self, workdir: Path, url: str, image: str | None = None, *, max_rows: int = 1000
+    ) -> list[dict[str, Any]] | None:
+        # The database's name is ``d_<database_id hex>`` (the runner's create_database).
+        name = urlsplit(url).path.lstrip("/")
+        if not name.startswith("d_"):
+            msg = f"not a database the runner made: {name!r}"
+            raise ValueError(msg)
+        database_id = UUID(hex=name[2:])
+        _, answer = await self._in_sandbox(
+            workdir,
+            image,
+            lambda sid: self._call(
+                "POST",
+                f"/v1/sandboxes/{sid}/databases/{database_id}/snapshot",
+                {"max_rows": max_rows},
+                wait_s=SNAPSHOT_WAIT_S,
+            ),
+        )
+        tables: list[dict[str, Any]] = answer["tables"]
+        return tables
 
     async def browse(
         self,

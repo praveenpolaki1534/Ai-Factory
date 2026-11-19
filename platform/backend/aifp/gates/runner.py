@@ -174,6 +174,10 @@ class SourceRun:
     # console_errors, png, error}`` per page, ``png`` the picture's bytes; or why none were taken.
     shots: list[dict[str, Any]] | None = None
     shots_reason: str | None = None
+    # The source's own seed data (P6 slice 8): its database after the seeder ran, read back
+    # table by table (``{table, columns, key, total, rows, truncated}``); or why not.
+    snapshot: list[dict[str, Any]] | None = None
+    snapshot_reason: str | None = None
 
 
 @dataclass
@@ -1359,6 +1363,7 @@ class GateRunner:
         cases: list[dict[str, Any]] | None = None,
         introspect: bool = False,
         pages: list[dict[str, str]] | None = None,
+        seed: bool = False,
     ) -> SourceRun:
         """The source application in ``workdir``, installed in its own sandbox image once:
 
@@ -1368,7 +1373,9 @@ class GateRunner:
           :mod:`aifp.migration.recording`): built and started as a deployment runs it, on a
           freshly migrated empty database;
         - with ``pages`` (``{key, path}``), screenshots of them in that same session, by the
-          runner's browser companion (P6 UI slice 2).
+          runner's browser companion (P6 UI slice 2);
+        - with ``seed``, its own seeder run on that database once the recording is done, and
+          the seeded rows read back (P6 slice 8, 15 §5.6/§5.8): the data a migration carries.
 
         Nothing it does is a gate result: the recording's commands are the ``equivalence``
         gate's evidence, the listing's the orchestrator's. Each part says why it did not happen."""
@@ -1382,6 +1389,8 @@ class GateRunner:
                 result.routes_reason = result.routes_reason or reason
             if pages and result.shots is None:
                 result.shots_reason = result.shots_reason or reason
+            if seed and result.snapshot is None:
+                result.snapshot_reason = result.snapshot_reason or reason
             return result
 
         if cases is not None and not wanted:
@@ -1394,7 +1403,11 @@ class GateRunner:
             return stop("no sandbox backend is configured")
         if adapter is None:
             return stop("no adapter runs the source application")
-        if not wanted and not pages and (not introspect or lister is None):
+        seed_cmd = getattr(adapter, "seed_cmd", None) if seed else None
+        seeder: list[str] | None = seed_cmd(workdir) if seed_cmd is not None else None
+        if seed and adapter is not None and seeder is None:
+            result.snapshot_reason = "the source has no seeder the platform runs"
+        if not wanted and not pages and seeder is None and (not introspect or lister is None):
             return stop("nothing to do")
         install = adapter.install_cmd(workdir)
         if install is not None and not self.sandboxes.client.egress:
@@ -1426,7 +1439,7 @@ class GateRunner:
             if introspect and lister is not None and not late:
                 result.routes, result.routes_reason = await self._list_routes(ref, adapter, lister)
                 result.tool = str(getattr(adapter, "introspection_tool", "") or "") or None
-            if not wanted and not pages and not late:
+            if not wanted and not pages and not late and seeder is None:
                 return result
             build = adapter.build_cmd()
             if build is not None:
@@ -1441,18 +1454,61 @@ class GateRunner:
                     ref, adapter, lister, env
                 )
                 result.tool = str(getattr(adapter, "introspection_tool", "") or "") or None
-                if not wanted and not pages:
+                if not wanted and not pages and seeder is None:
                     await self._drop_sqlite(ref, env)
                     return result
-            served = await self._serve(ref, adapter, env, wanted, pages or [], scope)
-            result.answers, served_reason, result.shots, result.shots_reason = served
-            if cases is not None and result.answers is None:
-                result.reason = result.reason or served_reason
+            if wanted or pages:
+                served = await self._serve(ref, adapter, env, wanted, pages or [], scope)
+                result.answers, served_reason, result.shots, result.shots_reason = served
+                if cases is not None and result.answers is None:
+                    result.reason = result.reason or served_reason
+            if seeder is not None:
+                result.snapshot, result.snapshot_reason = await self._seeded(
+                    ref, adapter, env, seeder, scope
+                )
+            await self._drop_sqlite(ref, env)
             return result
         except SandboxUnavailableError as exc:
             return stop(f"the sandbox was unavailable: {exc}")
         finally:
             await self.sandboxes.close(ref)
+
+    async def _seeded(
+        self,
+        ref: SandboxRef,
+        adapter: TechnologyAdapter,
+        env: dict[str, str],
+        seeder: list[str],
+        scope: str,
+    ) -> tuple[list[dict[str, Any]] | None, str | None]:
+        """The source's seeder run on its migrated database, and the rows it left, read back
+        by the sandbox-runner (P6 slice 8); or None and why not."""
+        assert self.sandboxes is not None
+        url = next(
+            (v for v in env.values() if v.startswith(("postgres://", "postgresql://"))), None
+        )
+        if url is None:
+            return None, "reading the seed data needs the sandbox's database service"
+        _, seeded = await self.sandboxes.exec(
+            ref,
+            seeder,
+            origin="gate",
+            timeout_s=TIMEOUTS["db_migration"],
+            gate_type="equivalence",
+            gate_scope=scope,
+            env={**env, **adapter.service_env(0, "prod")},
+            image=adapter.image,
+        )
+        if seeded.status != "exited" or seeded.exit_code != 0:
+            tail = seeded.output_tail.strip()[-300:]
+            return None, f"the seeder failed: {tail or seeded.status}"
+        try:
+            tables = await self.sandboxes.client.snapshot(ref.workdir, url, adapter.image)
+        except (SandboxUnavailableError, RuntimeError, ValueError, KeyError) as exc:
+            return None, f"the seeded database could not be read: {exc}"[:300]
+        if tables is None:
+            return None, "reading the seed data needs the sandbox's database service"
+        return tables, None
 
     async def _list_routes(
         self,

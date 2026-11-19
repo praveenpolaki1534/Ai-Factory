@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from aifp.analysis.extract import analyse
-from aifp.migration import compat, golden, plan
+from aifp.migration import compat, golden, plan, snapshot
 from aifp.migration.report import ReportInputs, build
 
 FIXTURES = Path(__file__).resolve().parents[3] / "fixtures"
@@ -124,3 +124,52 @@ def test_a_report_before_the_final_checkpoint_says_what_has_not_run() -> None:
     assert "the final checkpoint has not replayed the cases yet" in markdown
     assert "No gate has run yet." in markdown
     assert body["next_steps"][0].startswith("The migration is at stage 'fix_loop'")
+
+
+SEEDED = [
+    {
+        "table": "users",
+        "columns": ["id", "email", "password"],
+        "key": ["id"],
+        "total": 1,
+        "rows": [{"id": 1, "email": "admin@example.test", "password": "$2y$12$hash"}],
+        "truncated": False,
+    },
+    {"table": "comments", "columns": ["id"], "key": ["id"], "total": 0, "rows": [],
+     "truncated": False},
+    {"table": "posts", "columns": ["id"], "key": ["id"], "total": 1200,
+     "rows": [{"id": n} for n in range(1, 1001)], "truncated": True},
+]  # fmt: skip
+
+
+def test_the_report_says_whether_the_seed_data_was_captured() -> None:
+    """P6 slice 8: the snapshot's tables and row counts in section 6, never its rows."""
+    seed = snapshot.summary(SEEDED)
+    assert seed == {
+        "status": "captured",
+        "snapshot_id": snapshot.snapshot_id(SEEDED),
+        "tables": 3,
+        "rows": 1201,
+        "row_counts": {"users": 1, "comments": 0, "posts": 1200},
+        "truncated": ["posts"],
+    }
+    assert seed["snapshot_id"].startswith("snap_")
+    assert snapshot.snapshot_id(list(SEEDED)) == seed["snapshot_id"]  # content-addressed
+    changed = [{**SEEDED[0], "total": 2}, *SEEDED[1:]]
+    assert snapshot.snapshot_id(changed) != seed["snapshot_id"]
+    inputs = _inputs("completed", {})
+    inputs.seed = seed
+    body, markdown = build(inputs)
+    assert body["database"]["seed"] == seed
+    assert (
+        f"- Seed data: The source's seed data was captured as `{seed['snapshot_id']}`: 3 tables, "
+        "1201 rows (`posts` 1200, `users` 1). Read only in part: `posts`." in markdown
+    )
+    assert "$2y$12$hash" not in markdown  # the rows stay in the artifact
+    inputs.seed = snapshot.summary(None, "the seeder failed: no such table")
+    assert (
+        "- Seed data: The source's seed data was not captured: the seeder failed: "
+        "no such table." in build(inputs)[1]
+    )
+    inputs.seed = None
+    assert "- Seed data: The source's seed data was not captured." in build(inputs)[1]

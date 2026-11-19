@@ -29,7 +29,7 @@ from aifp.agents.runtime import Outcome
 from aifp.analysis import aspnet, express, flaskapp, introspection, spring
 from aifp.analysis.laravel import extract as laravel_extract
 from aifp.gates.runner import GateOutcome, GateRunner, SourceRun
-from aifp.migration import golden, recording
+from aifp.migration import golden, recording, snapshot
 from aifp.migration import ui as ui_choice
 from aifp.sandbox.runner import RunnerSandbox
 from aifp.sandbox.service import SandboxService
@@ -760,6 +760,7 @@ async def _record(
     name: str,
     model: dict[str, Any],
     pages: list[dict[str, str]] | None = None,
+    seed: bool = False,
 ) -> tuple[list[dict[str, Any]], dict[str, Any], Path, dict[str, Any], SourceRun]:
     """The fixture's static golden cases recorded on the fixture running in its own image, its
     framework's route listing checked against the AppModel (15 §5.2), and with ``pages`` their
@@ -775,7 +776,7 @@ async def _record(
     try:
         ran = await gates.run_source(
             organization_id=w.org, project_id=w.project, run_id=w.run_id, workdir=project,
-            cases=cases, introspect=True, pages=pages,
+            cases=cases, introspect=True, pages=pages, seed=seed,
         )  # fmt: skip
     finally:
         await client.aclose()
@@ -822,15 +823,16 @@ async def test_golden_cases_are_recorded_on_the_running_laravel_source(
     laravel_runner: str,
 ) -> None:
     """15 §5.8 on laravel-mini, in the php83 image with its PostgreSQL sidecar: Laravel's own
-    401 and 404 bodies and its paginator, as the source answers them; and its login page
-    photographed in the same session (P6 UI slice 2)."""
+    401 and 404 bodies and its paginator, as the source answers them; its login page
+    photographed in the same session (P6 UI slice 2); and its own seeder run after the recording,
+    the seeded rows read back by the runner (P6 slice 8)."""
     inspect = [shutil.which("docker") or "docker", "image", "inspect", PLAYWRIGHT_IMAGE]
     if subprocess.run(inspect, capture_output=True).returncode:  # noqa: ASYNC221
         pytest.skip(f"needs the {PLAYWRIGHT_IMAGE} image")
     model = laravel_extract(LARAVEL)
     cases, summary, project, listing, ran = await _record(
         world, laravel_runner, LARAVEL, "laravel-rec", model,
-        pages=[{"key": "UI-auth-login", "path": "/login"}],
+        pages=[{"key": "UI-auth-login", "path": "/login"}], seed=True,
     )  # fmt: skip
     # P6 UI slice 2: the login page as the running source shows it, taken by the runner's
     # browser companion in the source's network namespace, in the same session.
@@ -861,6 +863,23 @@ async def test_golden_cases_are_recorded_on_the_running_laravel_source(
     assert {json.dumps(c["expected"]["body"]) for c in anonymous} == {'{"message": "<any:string>"}'}
     page = next(c for c in recorded if c["kind"] == "listing")["expected"]["body"]
     assert (page["per_page"], page["current_page"], page["data"]) == (15, 1, "<any:array>")
+    # P6 slice 8: DatabaseSeeder's admin and first post, as the source's own database holds them
+    # (the password as Laravel's `hashed` cast stored it: bcrypt, `$2y$`).
+    assert ran.snapshot is not None, ran.snapshot_reason
+    tables = {t["table"]: t for t in ran.snapshot}
+    assert {"users", "posts", "comments", "migrations"} <= set(tables)
+    seeded = snapshot.summary(ran.snapshot)
+    assert seeded["row_counts"]["users"] == 1
+    assert seeded["row_counts"]["posts"] == 1
+    assert seeded["row_counts"]["comments"] == 0
+    assert seeded["truncated"] == []
+    [admin] = tables["users"]["rows"]
+    assert (admin["email"], admin["is_admin"]) == ("admin@example.test", True)
+    assert str(admin["password"]).startswith("$2y$")
+    assert tables["users"]["key"] == ["id"]
+    [post] = tables["posts"]["rows"]
+    assert (post["user_id"], post["slug"]) == (admin["id"], "hello")
+    assert seeded["snapshot_id"] == snapshot.snapshot_id(ran.snapshot)
     assert not _project_containers(world.project)
     assert not list(project.glob(".aifp-*"))
 
@@ -982,9 +1001,7 @@ async def test_golden_cases_are_recorded_on_the_running_spring_source(
     if egress_network is None:
         pytest.skip(f"needs the egress proxy image {PROXY_IMAGE}")
     model = spring.extract(SPRING)
-    cases, summary, project, listing, _ = await _record(
-        world, runner, SPRING, "spring-rec", model
-    )
+    cases, summary, project, listing, _ = await _record(world, runner, SPRING, "spring-rec", model)
     assert (listing["status"], listing["tool"]) == ("checked", "spring handler mappings"), listing
     assert (listing["routes"], listing["covered"], listing["complete"]) == (12, 12, True)
     assert (listing["missing"], listing["static_only"]) == ([], [])

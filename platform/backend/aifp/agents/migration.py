@@ -49,7 +49,7 @@ from aifp.core.objectstore import ObjectStore, project_key
 from aifp.gates.runner import SourceRun
 from aifp.jobs.queue import Job
 from aifp.jobs.worker import Handler, JobContext, PermanentJobError
-from aifp.migration import compat, golden, recording
+from aifp.migration import compat, golden, recording, snapshot
 from aifp.migration import plan as migration_plan
 from aifp.migration import report as migration_report
 from aifp.migration import ui as ui_choice
@@ -164,6 +164,7 @@ async def _run_source(
     model: dict[str, Any],
     cases: list[dict[str, Any]],
     pictures: list[dict[str, Any]] | None = None,
+    seed: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
     """The source application run once in its sandbox (:meth:`GateRunner.run_source`): the
     static cases with what it answered (15 §5.8) and how the recording went, and its framework's
@@ -192,7 +193,11 @@ async def _run_source(
         ran = await gates.run_source(
             organization_id=org, project_id=project_id, run_id=run_id, workdir=tree,
             cases=cases, introspect=True, pages=analysis_run.screen_pages(model) or None,
+            seed=seed is not None,
         )  # fmt: skip
+        if seed is not None:
+            # The source's own seed data, read back after the recording (P6 slice 8).
+            seed["tables"], seed["reason"] = ran.snapshot, ran.snapshot_reason
         if pictures is not None:
             # The source's pages as a browser showed them, for the UI tasks (P6 UI slice 3).
             pictures.extend(s for s in ran.shots or [] if s.get("png"))
@@ -285,10 +290,12 @@ async def plan_migration(ctx: JobContext, org: UUID, run_id: UUID) -> None:
     model["source"]["commit"] = commit
     # The source, run once: its answers to the golden cases, and its framework's own routes.
     pictures: list[dict[str, Any]] = []
+    seed: dict[str, Any] = {"tables": None, "reason": "the source was not run"}
     cases, recorded, listing = await _run_source(
         ctx, workspace, org, project_id, run_id, run_no, commit, model, golden.cases(model),
-        pictures,
+        pictures, seed,
     )  # fmt: skip
+    seed_summary = snapshot.summary(seed["tables"], seed["reason"])
     summary = {
         "stack": stack,
         "source_stack": model["source"]["stack"],
@@ -296,6 +303,7 @@ async def plan_migration(ctx: JobContext, org: UUID, run_id: UUID) -> None:
         "coverage": model["coverage"],
         "compatibility": {"pair": matrix["pair"], **matrix["summary"]},
         "introspection": introspection.summary(listing),
+        "seed": seed_summary,
     }
     body = json.dumps(
         {"detected": result["detected"], "stack": stack, "commit": commit,
@@ -319,6 +327,12 @@ async def plan_migration(ctx: JobContext, org: UUID, run_id: UUID) -> None:
     # The oracle the `equivalence` gate replays is the platform's copy; the tasks read the one
     # committed under docs/migration/.
     golden_summary = {**golden.summary(cases), "recording": recorded}
+    if seed["tables"] is not None:
+        # The seed data a migration verifies itself on (15 §5.6); a run artifact only.
+        await analysis_run.store_report(
+            sessions, store, org, project_id, run_id, snapshot.to_json(seed["tables"]),
+            seed_summary, kind=snapshot.ARTIFACT_KIND, name=snapshot.ARTIFACT_NAME,
+        )  # fmt: skip
     await analysis_run.store_report(
         sessions, store, org, project_id, run_id, golden.to_jsonl(cases), golden_summary,
         kind="golden_cases", name="golden-cases.jsonl", media_type="application/x-ndjson",

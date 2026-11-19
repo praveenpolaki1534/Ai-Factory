@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import secrets
 import time
@@ -35,6 +36,7 @@ from dataclasses import dataclass, field
 from typing import Literal
 from uuid import UUID
 
+from sandbox_runner import snapshot
 from sandbox_runner.engine import Completed, Engine, EngineError
 from sandbox_runner.settings import Settings
 from sandbox_runner.spec import (
@@ -44,6 +46,7 @@ from sandbox_runner.spec import (
     DatabaseRequest,
     ExecRequest,
     ServiceRequest,
+    SnapshotRequest,
     browse_args,
     container_args,
     container_name,
@@ -603,6 +606,56 @@ class SandboxManager:
                 )
             state.names[request.database_id] = name
             return state, name, True
+
+    async def snapshot_database(
+        self, sandbox_id: UUID, database_id: UUID, request: SnapshotRequest
+    ) -> list[dict[str, object]]:
+        """The rows of one of the sandbox's databases (:mod:`sandbox_runner.snapshot`): per
+        ``public`` table its columns, primary key, row count and at most ``max_rows`` rows,
+        read in read-only transactions."""
+        sandbox = self._ready(sandbox_id)
+        state = sandbox.database
+        name = state.names.get(database_id) if state is not None else None
+        if state is None or name is None or not state.ready:
+            raise NotFound("no such database in this sandbox")
+
+        async def run(sql: str) -> str:
+            done = await self.engine.exec(
+                state.container,
+                snapshot.psql(name, POSTGRES_USER, sql),
+                workdir="/",
+                env={"PGOPTIONS": snapshot.PGOPTIONS},
+                timeout_s=snapshot.STATEMENT_TIMEOUT_MS / 1000 + 30,
+            )
+            if done.exit_code != 0:
+                raise EngineError(
+                    "the database could not be read", done.stderr.decode("utf-8", "replace")
+                )
+            if done.stdout_bytes > len(done.stdout):
+                raise ValueError("the database holds more than a snapshot can carry")
+            return done.stdout.decode("utf-8", "replace")
+
+        tables: list[dict[str, object]] = json.loads((await run(snapshot.CATALOG)).strip() or "[]")
+        if len(tables) > snapshot.MAX_TABLES:
+            raise ValueError(f"the database has more than {snapshot.MAX_TABLES} tables")
+        if not tables:
+            return []
+        read = {}
+        for line in (await run(snapshot.rows_sql(tables, request.max_rows))).splitlines():
+            if line.strip():
+                entry = json.loads(line)
+                read[entry["table"]] = entry
+        return [
+            {
+                "table": t["table"],
+                "columns": t["columns"],
+                "key": t["key"],
+                "total": read[str(t["table"])]["total"],
+                "rows": read[str(t["table"])]["rows"],
+                "truncated": read[str(t["table"])]["total"] > request.max_rows,
+            }
+            for t in tables
+        ]
 
     async def _drop_network(self, network: str) -> None:
         """Remove a sandbox's own network. The preview gateway may still be attached to it (a

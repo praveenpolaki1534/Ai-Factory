@@ -98,3 +98,11 @@ def test_report_paths_inside_the_sandbox_become_repository_paths(tmp_path: Path)
         "Tests.Feature.PostTest::test_x",
         "tests/Feature/PostTest.php",
     )
+
+
+def test_the_seeder_a_migration_runs(tmp_path: Path) -> None:
+    """P6 slice 8: Laravel's own DatabaseSeeder, when the application has one."""
+    assert LARAVEL.seed_cmd(FIXTURES / "laravel-mini") == [
+        "php", "artisan", "db:seed", "--force", "--no-interaction",
+    ]  # fmt: skip
+    assert LARAVEL.seed_cmd(tmp_path) is None

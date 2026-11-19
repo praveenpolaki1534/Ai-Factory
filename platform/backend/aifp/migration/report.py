@@ -29,6 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from aifp.core.objectstore import ObjectStore
 from aifp.migration import golden as golden_cases
+from aifp.migration import snapshot
 
 REPORT_JOB = "migration_report"  # the worker job that stores the final report
 MAX_ARTIFACT_BYTES = 32 * 1024 * 1024
@@ -56,6 +57,7 @@ class ReportInputs:
     cost_usd: float
     tests: list[dict[str, Any]]
     generated_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    seed: dict[str, Any] | None = None  # the snapshot's summary (aifp.migration.snapshot)
 
 
 async def _artifact(row: Any, store: ObjectStore | None) -> str | None:
@@ -112,6 +114,13 @@ async def gather(
         )
     ).one_or_none()
     cases_text = await _artifact(cases_row, store)
+    seed = await session.scalar(
+        text(
+            "SELECT metadata FROM task_artifacts WHERE run_id = :r AND type = :kind "
+            "AND name = :name ORDER BY created_at DESC LIMIT 1"
+        ),
+        {"r": run_id, "kind": snapshot.ARTIFACT_KIND, "name": snapshot.ARTIFACT_NAME},
+    )
     gates: dict[str, dict[str, Any]] = {}
     for row in await session.execute(
         text(
@@ -178,6 +187,7 @@ async def gather(
         requirements=requirements,
         cost_usd=float(cost or 0),
         tests=tests,
+        seed=dict(seed) if isinstance(seed, dict) else None,
     )
 
 
@@ -399,6 +409,7 @@ def build(inputs: ReportInputs) -> tuple[dict[str, Any], str]:
             "db_migration": db_gate,
             "data_migration": job["data_migration"],
             "verification": "not_run",
+            "seed": inputs.seed,
         },
         "known_differences": [],
         "limitations": limitations,
@@ -519,6 +530,7 @@ def _markdown(body: dict[str, Any], source_name: str) -> str:
         + ("No source data was migrated or verified (row counts and checksums need a dump or "
            "the source's seed data)." if database["data_migration"] in {"none", "schema_only"}
            else ""),
+        f"- Seed data: {snapshot.describe(database.get('seed'))}",
         "", "## 7. Known differences", "",
         "None approved.",
         "", "## 8. Limitations", "",

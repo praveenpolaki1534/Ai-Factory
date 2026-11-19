@@ -131,6 +131,13 @@ class LaravelAdapter:
             tool="artisan",
         )  # fmt: skip
 
+    # The source's own seed data (P6 slice 8), an optional adapter capability: the seeder a
+    # migration runs on the source's migrated database before reading the rows back.
+    def seed_cmd(self, root: Path) -> list[str] | None:
+        if not (root / "database" / "seeders" / "DatabaseSeeder.php").is_file():
+            return None
+        return ["php", "artisan", "db:seed", "--force", "--no-interaction"]
+
     # Runtime introspection (15 §5.2), an optional adapter capability: the application's own
     # routes as Laravel registers them (packages' routes excluded), written to ``$1``.
     introspection_tool = "artisan route:list"
