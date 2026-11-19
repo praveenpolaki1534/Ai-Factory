@@ -307,8 +307,7 @@ def seeded(model: dict[str, Any], tables: list[dict[str, Any]]) -> list[dict[str
         params = _PARAM.findall(str(ep["path"]))
         if ep["method"] != "GET" or len(params) != 1 or ep["auth"]["required"] or _page(ep):
             continue
-        name = params[0].strip("{}").split(":")[0].lstrip("*").lower()
-        entity = entities.get(name)
+        entity = _param_entity(str(ep["path"]), params[0], entities)
         table = rows.get(str((entity or {}).get("table")))
         if entity is None or table is None or not table["rows"]:
             continue
@@ -346,6 +345,8 @@ def seeded(model: dict[str, Any], tables: list[dict[str, Any]]) -> list[dict[str
             }
             if sign_in.get("page"):
                 request["page"] = sign_in["page"]
+            if sign_in.get("token"):  # a bearer token in the answer (ASP.NET Identity's API)
+                request["token"] = sign_in["token"]
             case = _case(
                 str(sign_in["endpoint_id"]), "sign_in",
                 f"the seeded user {user['identity']} "
@@ -366,7 +367,7 @@ def _seeded_path(path: str, rows: dict[str, dict[str, Any]],
                  entities: dict[str, dict[str, Any]]) -> str | None:  # fmt: skip
     """``path`` with every parameter set to the first seeded record of the entity it names."""
     for param in _PARAM.findall(path):
-        entity = entities.get(param.strip("{}").split(":")[0].lstrip("*").lower())
+        entity = _param_entity(path, param, entities)
         table = rows.get(str((entity or {}).get("table")))
         if entity is None or table is None or not table["rows"]:
             return None
@@ -401,6 +402,7 @@ def _signed_in(
             "page": sign_in.get("page"),
             "path": sign_in["path"],
             "json": {fields["identity"]: who["identity"], fields["password"]: who["password"]},
+            **({"token": sign_in["token"]} if sign_in.get("token") else {}),
         }
 
     session = session_of(user)
@@ -461,7 +463,8 @@ def _signed_in(
             ep["id"], "signed_in", f"{label} as {user['identity']} with a valid body",
             class_="critical" if ep["method"] == "DELETE" else "standard",
             request={"method": ep["method"], "path": path, "headers": dict(ACCEPT),
-                     "json": _sample(schema)},
+                     "json": _changed(_sample(schema)) if ep["method"] in {"PUT", "PATCH"}
+                     else _sample(schema)},
             expected={"status": ok}, name=f"{ep['id'].split('-', 1)[-1]}-valid",
             module=module, refs=refs,
         ))  # fmt: skip
@@ -475,6 +478,12 @@ def _signed_in(
     return out
 
 
+def _changed(body: dict[str, Any]) -> dict[str, Any]:
+    """An update's body: the sample with every text changed, so the record really changes and
+    cannot collide with the one the store created (a unique name, dotnet-mini's Products)."""
+    return {k: f"{v} (updated)" if isinstance(v, str) else v for k, v in body.items()}
+
+
 def _record(
     path: str, rows: dict[str, dict[str, Any]], entities: dict[str, dict[str, Any]]
 ) -> dict[str, Any] | None:
@@ -482,9 +491,25 @@ def _record(
     params = _PARAM.findall(path)
     if not params:
         return None
-    entity = entities.get(params[-1].strip("{}").split(":")[0].lstrip("*").lower())
+    entity = _param_entity(path, params[-1], entities)
     table = rows.get(str((entity or {}).get("table")))
     return table["rows"][0] if table and table["rows"] else None
+
+
+def _param_entity(
+    path: str, param: str, entities: dict[str, dict[str, Any]]
+) -> dict[str, Any] | None:
+    """The entity a path parameter names: by its own name (Laravel's ``{post}``), else by the
+    segment before it, singular (ASP.NET's ``/api/products/{id:int}`` names a Product)."""
+    name = param.strip("{}").split(":")[0].lstrip("*").lower()
+    if name in entities:
+        return entities[name]
+    segments = [s for s in path.split("/") if s]
+    index = segments.index(param) if param in segments else -1
+    if index <= 0:
+        return None
+    before = segments[index - 1].lower()
+    return entities.get(before[:-1] if before.endswith("s") else before)
 
 
 def _user_rows(model: dict[str, Any], rows: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:

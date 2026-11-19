@@ -576,3 +576,77 @@ async def test_the_seeded_user_signs_in_on_the_target_as_on_the_source(
     [blocker] = unsaved.blockers
     assert blocker["id"] == "eq-GC-post-store-valid-signed_in"
     assert "data changed: {}" in str(blocker)
+
+
+async def test_a_bearer_token_from_the_sign_in_is_sent_on(
+    world: World,  # noqa: F811 - fixture
+    tmp_path: Path,
+) -> None:
+    """P6 slice 15: a sign-in whose answer carries a bearer token (ASP.NET Identity's API answers
+    {"accessToken": ...}) is replayed with that token on what follows; the target below accepts
+    nothing else (no session cookie), so the seeded user gets in only through it."""
+    w = world
+    store = LocalObjectStore(OBJECT_ROOT)
+    model = laravel.extract(FIXTURES / "laravel-mini")
+    secret = model["auth_schemes"][0]["seed_users"][0]["password"]
+    users = {
+        "table": "users", "columns": ["id", "email", "password", "is_admin", "created_at"],
+        "key": ["id"], "total": 1, "truncated": False,
+        "rows": [{"id": 1, "email": "admin@example.test", "is_admin": True,
+                  "created_at": "2026-11-19T10:00:00",
+                  "password": "sha256$" + hashlib.sha256(secret.encode()).hexdigest()}],
+    }  # fmt: skip
+    tables = [users]
+    signing = [c for c in golden.seeded(model, tables) if c["kind"] == "sign_in"]
+    for case in signing:
+        case["request"].pop("page", None)
+        case["request"]["token"] = "accessToken"
+    answers = {c["case_id"]: {"signed_in": c["expected"]["signed_in"], "login_status": 200,
+                              "probe_status": 422 if c["expected"]["signed_in"] else 401}
+               for c in signing}  # fmt: skip
+    cases, _ = recording.merge(signing, answers, snapshot.snapshot_id(tables))
+    await store_report(
+        w.sessions, store, w.org, w.project, w.run_id, golden.to_jsonl(cases),
+        golden.summary(cases), kind="golden_cases", name="golden-cases.jsonl",
+        media_type="application/x-ndjson",
+    )  # fmt: skip
+    meta = {**snapshot.summary(tables), "entity_tables": ["users"]}
+    await store_report(
+        w.sessions, store, w.org, w.project, w.run_id, snapshot.to_json(tables), meta,
+        kind=snapshot.ARTIFACT_KIND, name=snapshot.ARTIFACT_NAME,
+    )  # fmt: skip
+    target = tmp_path / "target"
+    (target / "app").mkdir(parents=True)
+    (target / "app" / "__init__.py").write_text("", encoding="utf-8")
+    (target / "alembic.ini").write_text(ALEMBIC_INI, encoding="utf-8")
+    (target / "migrations" / "versions").mkdir(parents=True)
+    (target / "migrations" / "env.py").write_text(ENV_PY, encoding="utf-8")
+    revision = REVISION.replace(
+        "{password}", 'sa.Column("password", sa.String(255), nullable=False),'
+    )
+    (target / "migrations" / "versions" / "0001.py").write_text(revision, encoding="utf-8")
+    app = (
+        signing_target('stored == "sha256$" + hashlib.sha256(password.encode()).hexdigest()')
+        # Tokens only: the sign-in answers {"accessToken": ...} and sets no cookie.
+        .replace(
+            'request.cookies.get("session") in SESSIONS',
+            'request.headers.get("authorization", "").removeprefix("Bearer ") in SESSIONS',
+        )
+        .replace('return request.headers.get("authorization", "").startswith("Bearer ") or ',
+                 "return ")
+        .replace('    answer = JSONResponse({"id": user[0]})\n'
+                 '    answer.set_cookie("session", token, httponly=True)\n',
+                 '    answer = JSONResponse({"tokenType": "Bearer", "accessToken": token})\n')
+    )  # fmt: skip
+    assert 'JSONResponse({"tokenType": "Bearer"' in app
+    (target / "app" / "main.py").write_text(app, encoding="utf-8")
+    runner = GateRunner(
+        w.sessions, SandboxService(w.sessions, LocalProcessSandbox()), probe_timeout_s=60,
+        store=store,
+    )  # fmt: skip
+    [outcome] = await runner.run(
+        organization_id=w.org, project_id=w.project, run_id=w.run_id, task_id=None,
+        gates=["equivalence"], workdir=target, commit_sha="8" * 40, scope="final",
+    )  # fmt: skip
+    assert not outcome.blockers, outcome.blockers
+    assert outcome.metrics["runtime_cases"] == 2

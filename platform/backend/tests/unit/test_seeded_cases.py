@@ -237,3 +237,52 @@ def test_a_session_whose_sign_in_failed_is_no_answer() -> None:
     sign_in = next(c for c in golden.seeded(model, TABLES) if c["kind"] == "sign_in")
     assert recording.sign_in_failed(sign_in, {"login_status": 419, "signed_in": False})
     assert not recording.sign_in_failed(sign_in, {"login_status": 302, "signed_in": False})
+
+
+def test_aspnet_identity_signs_in_with_a_bearer_token() -> None:
+    """P6 slice 15: ASP.NET Identity's API signs in at POST /login with JSON and answers a bearer
+    token; dotnet-mini's seeder creates its administrator through UserManager."""
+    from aifp.analysis import aspnet
+
+    model = aspnet.extract(FIXTURES / "dotnet-mini")
+    identity = model["auth_schemes"][0]
+    assert identity["sign_in"] == {
+        "endpoint_id": "AUTH-identity", "path": "/login", "page": None,
+        "fields": {"identity": "email", "password": "password"}, "token": "accessToken",
+    }  # fmt: skip
+    [admin] = identity["seed_users"]
+    assert (admin["identity"], admin["source_ref"]) == ("admin@example.test", "Program.cs:35")
+    assert admin["password"].lower().startswith("aifp_test_")  # the fixture's fake test value
+    products = [{"table": "Products", "columns": ["Id"], "key": ["Id"], "total": 1,
+                 "rows": [{"Id": 1}], "truncated": False}]  # fmt: skip
+    built = {c["case_id"]: c for c in golden.seeded(model, products)}
+    # ASP.NET's {id:int} names the entity by the segment before it.
+    assert built["GC-get-api-products-id-int-existing"]["request"]["path"] == "/api/products/1"
+    good = built["GC-seeded-user-sign_in"]
+    assert (good["request"]["path"], good["request"]["token"]) == ("/login", "accessToken")
+    assert "page" not in good["request"]
+    assert good["probe"]["path"] == "/api/products"
+    delete = built["GC-delete-api-products-id-int-valid-signed_in"]
+    assert delete["session"]["token"] == "accessToken"
+    assert delete["request"]["path"] == "/api/products/1"
+
+
+def test_seed_users_from_csharp(tmp_path: Path) -> None:
+    from aifp.analysis.aspnet import _seed_users
+    from aifp.analysis.source import load
+
+    (tmp_path / "Seed.cs").write_text(
+        'var a = new AppUser { UserName = "a", Email = "a@x.test" };\n'
+        'await users.CreateAsync(a, "Pw-a1!");\n'
+        'var b = new AppUser { UserName = "b@x.test" };\n'
+        'await users.CreateAsync(b, "Pw-b1!");\n'
+        'var c = new AppUser { Email = "c@x.test" };\n'
+        "await users.CreateAsync(c, password);\n",  # not a literal: skipped
+        encoding="utf-8",
+    )
+    source = load(tmp_path, tmp_path / "Seed.cs")
+    assert source is not None
+    assert [(u["identity"], u["password"], u["source_ref"]) for u in _seed_users([source])] == [
+        ("a@x.test", "Pw-a1!", "Seed.cs:1"),
+        ("b@x.test", "Pw-b1!", "Seed.cs:3"),
+    ]

@@ -52,7 +52,7 @@ RECORD_SCRIPT = (
 # source code is ever part of the command.
 _SESSION = (
     "base=$1; page=$2; login=$3; creds=$4; pmethod=$5; ppath=$6; pbody=$7; out=$8; jar=$9; "
-    'token=""; '
+    'tfield="${10}"; token=""; '
     'if [ -n "$page" ]; then token=$(curl -s -c "$jar" -b "$jar" --max-time 20 '
     '-H "Accept: text/html" "$base$page" | '
     'sed -n \'s/.*name="_token"[^>]*value="\\([^"]*\\)".*/\\1/p\' | head -n 1); fi; '
@@ -64,15 +64,21 @@ _SESSION = (
     'if [ -n "$x" ]; then hdr="X-XSRF-TOKEN: $x"; elif [ -n "$token" ]; '
     'then hdr="X-CSRF-TOKEN: $token"; else hdr="X-Aifp-Sign-In: 1"; fi; }; '
     "csrf; "
-    'signed=$(curl -s -o /dev/null -w \'%{http_code}\' -c "$jar" -b "$jar" --max-time 20 '
-    '-X POST -H "Accept: application/json" -H "Content-Type: application/json" -H "$hdr" '
-    '-H "Referer: $base$page" --data-binary "@$creds" "$base$login"); '
+    'signed=$(curl -s -o "$out.login.json" -w \'%{http_code}\' -c "$jar" -b "$jar" '
+    '--max-time 20 -X POST -H "Accept: application/json" -H "Content-Type: application/json" '
+    '-H "$hdr" -H "Referer: $base$page" --data-binary "@$creds" "$base$login"); '
+    # A bearer token the sign-in answered with ($10 names its field: ASP.NET Identity's API
+    # answers {"accessToken": ...}), sent on every request that follows (P6 slice 15).
+    'auth="X-Aifp-Auth: 1"; if [ -n "$tfield" ]; then '
+    'tok=$(sed -n "s/.*\\"$tfield\\":\\"\\([^\\"]*\\)\\".*/\\1/p" "$out.login.json" | head -n 1); '
+    '[ -n "$tok" ] && auth="Authorization: Bearer $tok"; fi; '
     "csrf; "
 )
 SIGN_IN_SCRIPT = _SESSION + (
     'probe=$(curl -s -o /dev/null -w \'%{http_code}\' -c "$jar" -b "$jar" --max-time 20 '
     '-X "$pmethod" -H "Accept: application/json" -H "Content-Type: application/json" '
-    '-H "$hdr" -H "Referer: $base/" -H "Origin: $base" --data-binary "@$pbody" "$base$ppath"); '
+    '-H "$hdr" -H "$auth" -H "Referer: $base/" -H "Origin: $base" '
+    '--data-binary "@$pbody" "$base$ppath"); '
     'printf "%s %s\\n" "$signed" "$probe" > "$out"'
 )
 # A request made as the seeded user (golden.seeded ``signed_in``): the same sign-in, then the
@@ -80,7 +86,8 @@ SIGN_IN_SCRIPT = _SESSION + (
 SIGNED_SCRIPT = _SESSION + (
     'curl -s -o "$out.body" -w \'%{http_code} %{content_type}\' -c "$jar" -b "$jar" '
     '--max-time 20 -X "$pmethod" -H "Accept: application/json" '
-    '-H "Content-Type: application/json" -H "$hdr" -H "Referer: $base/" -H "Origin: $base" '
+    '-H "Content-Type: application/json" -H "$hdr" -H "$auth" -H "Referer: $base/" '
+    '-H "Origin: $base" '
     '--data-binary "@$pbody" "$base$ppath" > "$out.meta"; '
     'printf "%s\n" "$signed" > "$out.login"'
 )

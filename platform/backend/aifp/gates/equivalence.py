@@ -122,12 +122,14 @@ def sign_in(case):
     import http.cookiejar, re, urllib.parse
     jar = http.cookiejar.CookieJar()
     session = urllib.request.build_opener(Keep, urllib.request.HTTPCookieProcessor(jar))
-    req, token = case["request"], ""
+    req, token, bearer = case["request"], "", []
 
     def send(method, path, body, referer, accept="application/json"):
         headers = {"Accept": accept, "Referer": base + referer, "Origin": base}
         if body is not None:
             headers["Content-Type"] = "application/json"
+        if bearer:  # the token the sign-in answered with (ASP.NET Identity's API)
+            headers["Authorization"] = "Bearer " + bearer[0]
         # The current CSRF cookie when the server sets one (a sign-in may renew it), else the
         # page's token; never both, as Laravel reads X-CSRF-TOKEN first.
         cookies = {c.name.lower(): urllib.parse.unquote(c.value) for c in jar}
@@ -154,7 +156,15 @@ def sign_in(case):
         _, page, _ = send("GET", req["page"], None, req["page"], "text/html")
         found = re.search(r'name="_token"[^>]*value="([^"]*)"', page.decode("utf-8", "replace"))
         token = found.group(1) if found else ""
-    signed, _, _ = send("POST", req["path"], req.get("json") or {}, req.get("page") or "/")
+    signed, answered, _ = send("POST", req["path"], req.get("json") or {},
+                               req.get("page") or "/")
+    if req.get("token"):
+        try:
+            found = json.loads(answered.decode("utf-8", "replace")).get(req["token"])
+        except (ValueError, AttributeError):
+            found = None
+        if isinstance(found, str) and found:
+            bearer.append(found)
     if case.get("kind") == "signed_in":
         own = case["request"]
         status, raw, kind = send(own["method"], own["path"], own.get("json"), "/")

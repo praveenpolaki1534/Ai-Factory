@@ -223,6 +223,8 @@ async def _run_source(
     merged, summary = recording.merge(
         [*cases, *ran.seeded_cases], ran.answers, snapshot_id or recording.SNAPSHOT
     )
+    if summary["source_errors"] and ran.source_log:
+        summary["source_log"] = ran.source_log  # why the source failed, as it said
     log.info("migration.recorded", run_id=str(run_id), recorded=summary["recorded"],
              disagreed=len(summary["disagreed"]))  # fmt: skip
     return merged, {"status": "recorded", **summary}, listing

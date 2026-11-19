@@ -183,6 +183,8 @@ class SourceRun:
     snapshot_reason: str | None = None
     # The cases built from that seed data and recorded with the others (P6 slice 10).
     seeded_cases: list[dict[str, Any]] = field(default_factory=list)
+    # The tail of the source server's own output when it answered 500 or more: why it failed.
+    source_log: str | None = None
 
 
 @dataclass
@@ -415,6 +417,19 @@ def _tracked_files(workdir: Path) -> dict[str, bytes]:
         except OSError:
             continue
     return files
+
+
+def _failures(output: str, limit: int = 4000) -> str:
+    """What a server said about its failures: each ``fail:``/``error`` line (ASP.NET Core's and most
+    loggers' marks) or exception line with the few lines after it, else the output's tail."""
+    lines = output.splitlines()
+    picked: list[str] = []
+    for index, line in enumerate(lines):
+        lowered = line.lstrip().lower()
+        if lowered.startswith(("fail:", "error", "crit:")) or "exception:" in lowered:
+            picked += [*lines[index : index + 5], "..."]
+    text = "\n".join(picked) if picked else output
+    return text[-limit:]
 
 
 def _read_bytes(path: Path) -> bytes:
@@ -1580,7 +1595,8 @@ class GateRunner:
                 served = await self._serve(
                     ref, adapter, env, wanted, pages or [], scope, effect_tables or []
                 )
-                result.answers, served_reason, result.shots, result.shots_reason = served
+                result.answers, served_reason, result.shots, result.shots_reason = served[:4]
+                result.source_log = served[4]
                 if cases is not None and result.answers is None:
                     result.reason = result.reason or served_reason
             await self._drop_sqlite(ref, env)
@@ -1678,10 +1694,15 @@ class GateRunner:
         scope: str,
         effect_tables: list[str] | None = None,
     ) -> tuple[
-        dict[str, dict[str, Any]] | None, str | None, list[dict[str, Any]] | None, str | None
+        dict[str, dict[str, Any]] | None,
+        str | None,
+        list[dict[str, Any]] | None,
+        str | None,
+        str | None,
     ]:
         """The source started once: the golden cases' answers recorded and the pages
-        photographed, each with why it did not happen."""
+        photographed, each with why it did not happen; and the server's output when it answered
+        500 or more."""
         assert self.sandboxes is not None
         gate = "equivalence"
         port = _free_port()
@@ -1758,7 +1779,8 @@ class GateRunner:
             # What the server itself said: the reason a person can act on.
             tail = " ".join(output.strip().splitlines()[-6:])[-400:]
             reason = shots_reason = f"{reason}; its output: {tail}"
-        return answers, reason, shots, shots_reason
+        failed = any(int(a.get("status") or 0) >= 500 for a in (answers or {}).values())
+        return answers, reason, shots, shots_reason, _failures(output) if failed else None
 
     async def _sign_ins(
         self,
@@ -1836,7 +1858,7 @@ class GateRunner:
                     ["sh", "-c", script, "sign-in", base,
                      str(login.get("page") or ""), str(login["path"]), f"{stem}.creds.json",
                      str(probe["method"]), str(probe["path"]), f"{stem}.probe.json",
-                     f"{stem}.out", f"{stem}.jar"],
+                     f"{stem}.out", f"{stem}.jar", str(login.get("token") or "")],
                     origin="gate",
                     timeout_s=TIMEOUTS["equivalence"],
                     gate_type="equivalence",

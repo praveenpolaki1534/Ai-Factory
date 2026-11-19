@@ -816,6 +816,17 @@ def extract(root: Path) -> dict[str, Any]:
                                          0.8),
             }
         )  # fmt: skip
+        if api:
+            # P6 slice 15: Identity's API signs in at POST /login with JSON and answers a bearer
+            # token; the users a seeder creates through UserManager with a literal password.
+            scheme = model.auth_schemes[-1]
+            scheme["sign_in"] = {
+                "endpoint_id": "AUTH-identity", "path": "/login", "page": None,
+                "fields": {"identity": "email", "password": "password"}, "token": "accessToken",
+            }  # fmt: skip
+            users = _seed_users(sources)
+            if users:
+                scheme["seed_users"] = users
     if "AddJwtBearer" in everything:
         model.auth_schemes.append(
             {
@@ -896,3 +907,25 @@ def _config(root: Path, model: AppModel) -> None:
         model.config.append(entry)
 
     walk("", data)
+
+
+_NEW_USER = re.compile(r"\bvar\s+(\w+)\s*=\s*new\s+\w+\s*\{([^{}]*)\}")
+
+
+def _seed_users(sources: list[Source]) -> list[dict[str, Any]]:
+    """The users a seeder creates: ``var u = new AppUser { Email = "..." }`` then
+    ``UserManager.CreateAsync(u, "<password>")`` with a literal password (P6 slice 15)."""
+    users: list[dict[str, Any]] = []
+    for src in sources:
+        for made in _NEW_USER.finditer(src.text):
+            name, body = made.group(1), made.group(2)
+            email = re.search(r'\bEmail\s*=\s*"([^"]+)"', body) or re.search(
+                r'\bUserName\s*=\s*"([^"]+)"', body
+            )
+            created = re.search(
+                r"CreateAsync\(\s*" + re.escape(name) + r'\s*,\s*"([^"]*)"\s*\)', src.text
+            )
+            if email is not None and created is not None:
+                users.append({"identity": email.group(1), "password": created.group(1),
+                              "source_ref": src.ref(made.start())})  # fmt: skip
+    return users

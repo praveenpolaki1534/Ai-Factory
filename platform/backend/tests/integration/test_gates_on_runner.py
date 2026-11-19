@@ -825,8 +825,35 @@ async def test_golden_cases_are_recorded_on_the_running_dotnet_source(
     for case in cases:
         if case["origin"] == "recorded":
             by_kind[case["kind"]] = by_kind.get(case["kind"], 0) + 1
-    assert by_kind == {"literal": 1, "listing": 1, "missing": 1, "constraint": 3, "anonymous": 6}
-    assert (summary["unanswered"], summary["disagreed"]) == ([], [])
+    seeded_kinds = {"existing", "sign_in", "signed_in"}
+    seeded = {c["case_id"]: c for c in cases if c["kind"] in ("existing", "sign_in", "signed_in")}
+    statuses = [(k, c["expected"].get("status", c["expected"].get("signed_in")),
+                 c.get("recorded_statuses")) for k, c in seeded.items()]  # fmt: skip
+    # dotnet-mini does not validate its product body: {} saves a nameless product, and a second
+    # one breaks the unique name (the sign-in's probe made the first). The source failing is
+    # reported with what its server said, never kept as the behaviour.
+    assert [e["case_id"] for e in summary["source_errors"]] == [
+        "GC-post-api-products-invalid-signed_in",
+        "GC-put-api-products-id-int-invalid-signed_in",
+    ], statuses
+    assert ran.source_log  # what the server printed (best effort: a tail of its log)
+    assert {k: v for k, v in by_kind.items() if k not in seeded_kinds} == {
+        "literal": 1, "listing": 1, "missing": 1, "constraint": 3, "anonymous": 6,
+    }, statuses  # fmt: skip
+    # P6 slice 15: the seeded administrator signs in at Identity's POST /login with the
+    # seeder's password and is sent on with the bearer token it answered; a wrong password is
+    # refused. The writes as the administrator follow, the delete last (its Admin role).
+    assert seeded["GC-seeded-user-sign_in"]["expected"] == {"signed_in": True}, statuses
+    assert seeded["GC-wrong-password-sign_in"]["expected"] == {"signed_in": False}, statuses
+    shown = seeded["GC-get-api-products-id-int-existing"]["expected"]
+    assert (shown["status"], shown["body"]["name"]) == (200, "Seeded kettle"), statuses
+    made = seeded["GC-post-api-products-valid-signed_in"]["expected"]
+    assert made["status"] == 201, statuses
+    assert [len(e["added"]) for e in made["db_effects"].values()] == [1], made["db_effects"]
+    gone = seeded["GC-delete-api-products-id-int-valid-signed_in"]["expected"]
+    assert gone["status"] == 204, statuses
+    assert gone["db_effects"]["Products"]["removed"] == 1, gone["db_effects"]
+    assert summary["unanswered"] == []  # predictions may disagree (ASP.NET answers 400)
     health = next(c for c in cases if c["kind"] == "literal")
     assert health["expected"] == {"status": 200, "body": {"status": "ok"}}
     products = next(c for c in cases if c["kind"] == "listing")
@@ -922,7 +949,7 @@ async def test_golden_cases_are_recorded_on_the_running_laravel_source(
         "Golden case", "golden-case", "<any:integer>",
     )  # fmt: skip
     [edit] = changed["GC-post-update-valid-signed_in"]["posts"]["changed"]
-    assert edit["columns"] == {"body": "Golden case", "title": "Golden case"}
+    assert edit["columns"] == {"body": "Golden case (updated)", "title": "Golden case (updated)"}
     assert [t for t, e in changed["GC-comment-store-valid-signed_in"].items() if e["added"]] == [
         "comments"
     ]
