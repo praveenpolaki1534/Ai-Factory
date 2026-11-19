@@ -7,8 +7,8 @@ their real handlers, and everything is read back through the public API or the t
 No model is called: the analysis and its reports are static. Asserted, as TS-D lists them:
 
 - the baseline commit exists and is unchanged at the end;
-- ``codebase_indexes.status = ready`` at the baseline and ``code_files`` holds the fixture's
-  controllers and models (``code_symbols`` for PHP waits for the PHP symbol extractor);
+- ``codebase_indexes.status = ready`` at the baseline and ``code_symbols`` has the fixture's
+  controllers and models (the brace-language extractor, P5 slice 15);
 - the feature inventory covers >= 90% of ``fixture.yaml`` ``features`` by evidence path;
 - the architecture, dependency, API, DB, feature, technical debt, security and code quality
   reports exist;
@@ -138,8 +138,8 @@ async def test_an_imported_repository_is_indexed_analysed_and_reported_untouched
     assert repository["commit"] == baseline
     assert baseline in imported
 
-    # The code index is ready at the baseline and holds the fixture's controllers and models.
-    # (Symbols: the index parses Python and TS/JS today; PHP files are indexed, not yet parsed.)
+    # The code index is ready at the baseline and knows the fixture's controllers and models,
+    # by the file each is declared in.
     [(status, head)] = await table(
         r,
         user,
@@ -147,20 +147,24 @@ async def test_an_imported_repository_is_indexed_analysed_and_reported_untouched
         project,
     )
     assert (status, head) == ("ready", baseline)
-    files = {
+    classes = {
         row[0]: row[1]
         for row in await table(
             r,
             user,
-            "SELECT path, language FROM code_files WHERE project_id = :p AND indexed",
+            "SELECT s.qualified_name, f.path FROM code_symbols s JOIN code_files f "
+            "ON f.id = s.file_id WHERE s.project_id = :p AND s.kind = 'class'",
             project,
         )
     }
-    controllers = [f"app/Http/Controllers/{c}Controller.php" for c in ("Post", "Comment", "Auth")]
-    models = [f"app/Models/{m}.php" for m in expected["entities"]]
-    assert {path: files.get(path) for path in [*controllers, *models]} == dict.fromkeys(
-        [*controllers, *models], "php"
-    )
+    expected_classes = {
+        **{
+            f"App.Http.Controllers.{c}Controller": f"app/Http/Controllers/{c}Controller.php"
+            for c in ("Post", "Comment", "Auth")
+        },
+        **{f"App.Models.{m}": f"app/Models/{m}.php" for m in expected["entities"]},
+    }
+    assert {name: classes.get(name) for name in expected_classes} == expected_classes
 
     # Every report exists; the feature inventory covers the fixture's features (>= 90%).
     assert set(repository["reports"]) == set(REPORT_TYPES)

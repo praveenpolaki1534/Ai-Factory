@@ -3,10 +3,11 @@
 :func:`analyse` turns one file's bytes into a :class:`FileFacts`: its language, the
 vendored/generated/test/instruction flags, whether it is indexed at all, and its symbols.
 
-The basic P3 extractors cover Python (the standard library's ``ast``, :mod:`.pysymbols`) and
-TypeScript/JavaScript (a lexical scanner, :mod:`.scripts`). Other languages are recorded without
-symbols (``parse_status = 'skipped'``); tree-sitter grammars and the framework extractors arrive
-with the full index in P5. Pure functions: no I/O, safe to run in a thread.
+The basic extractors cover Python (the standard library's ``ast``, :mod:`.pysymbols`),
+TypeScript/JavaScript (a lexical scanner, :mod:`.scripts`) and, since P5 slice 15, PHP, C# and
+Java (a lexical scanner for brace languages, :mod:`.braces`). Other languages are recorded without
+symbols (``parse_status = 'skipped'``); tree-sitter grammars can replace the scanners later. Pure
+functions: no I/O, safe to run in a thread.
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Literal
 
-from aifp.indexing import pysymbols, scripts
+from aifp.indexing import braces, pysymbols, scripts
 from aifp.indexing.symbols import Import, Parsed, Symbol, sha256
 from aifp.workspace.paths import is_instruction_file
 
@@ -31,6 +32,9 @@ PARSERS: dict[str, Parser] = {
     "python": pysymbols.parse,
     "typescript": scripts.parse,
     "javascript": scripts.parse,
+    "php": braces.parse_php,
+    "csharp": braces.parse_csharp,
+    "java": braces.parse_java,
 }
 LANGUAGES = {
     ".py": "python",
