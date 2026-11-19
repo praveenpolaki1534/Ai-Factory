@@ -26,7 +26,7 @@ from typing import Any
 import pytest
 
 from aifp.agents.runtime import Outcome
-from aifp.analysis import aspnet, express, flaskapp, introspection
+from aifp.analysis import aspnet, express, flaskapp, introspection, spring
 from aifp.analysis.laravel import extract as laravel_extract
 from aifp.gates.runner import GateOutcome, GateRunner, SourceRun
 from aifp.migration import golden, recording
@@ -783,7 +783,7 @@ async def _record(
     assert ran.answers is not None, ran.reason
     merged, summary = recording.merge(cases, ran.answers)
     listing = (
-        introspection.coverage(model, introspection.laravel_routes(ran.routes), ran.tool or "")
+        introspection.coverage(model, introspection.listed_routes(ran.routes), ran.tool or "")
         if ran.routes is not None
         else introspection.not_checked(ran.routes_reason or "")
     )
@@ -958,6 +958,47 @@ async def test_golden_cases_are_recorded_on_the_running_flask_source(
     assert shots["UI-index"]["title"] == "Books · Library"
     header = next(o for o in shots["UI-auth-login"]["outline"] if o["tag"] == "header")
     assert header["style"]["background"] == "rgb(107, 45, 45)"  # #6b2d2d, static/style.css
+    assert not _project_containers(world.project)
+    assert not list(project.glob(".aifp-*"))
+
+
+SPRING = Path(__file__).resolve().parents[3] / "fixtures" / "spring-mini"
+JDK_IMAGE = "aifp/sbx-jdk21:latest"
+
+
+async def test_golden_cases_are_recorded_on_the_running_spring_source(
+    world: World,  # noqa: F811
+    runner: str,
+    egress_network: str | None,
+) -> None:
+    """P5 slice 12 on spring-mini, Spring Boot 3.3 with Maven, in the jdk21 image with its
+    PostgreSQL sidecar: Maven packages it through the proxy (the image's ``mvn`` gives Maven the
+    proxy), Flyway migrates the sidecar as the application starts, the handler mappings Spring
+    logs at startup are checked against the static AppModel, and the golden cases are recorded
+    on the started application."""
+    docker = shutil.which("docker") or "docker"
+    if subprocess.run([docker, "image", "inspect", JDK_IMAGE], capture_output=True).returncode:  # noqa: ASYNC221
+        pytest.skip(f"needs the {JDK_IMAGE} image")
+    if egress_network is None:
+        pytest.skip(f"needs the egress proxy image {PROXY_IMAGE}")
+    model = spring.extract(SPRING)
+    cases, summary, project, listing, _ = await _record(
+        world, runner, SPRING, "spring-rec", model
+    )
+    assert (listing["status"], listing["tool"]) == ("checked", "spring handler mappings"), listing
+    assert (listing["routes"], listing["covered"], listing["complete"]) == (12, 12, True)
+    assert (listing["missing"], listing["static_only"]) == ([], [])
+    recorded = [c for c in cases if c["origin"] == "recorded"]
+    by_kind: dict[str, int] = {}
+    for case in recorded:
+        by_kind[case["kind"]] = by_kind.get(case["kind"], 0) + 1
+    assert by_kind == {"literal": 1, "listing": 1, "missing": 1, "anonymous": 9}
+    assert (summary["unanswered"], summary["disagreed"]) == ([], [])
+    health = next(c for c in recorded if c["kind"] == "literal")
+    assert health["expected"] == {"status": 200, "body": {"status": "ok"}}
+    missing = next(c for c in recorded if c["kind"] == "missing")
+    assert missing["expected"] == {"status": 404, "body": {"error": "Not found"}}
+    assert {c["expected"]["status"] for c in recorded if c["kind"] == "anonymous"} == {401}
     assert not _project_containers(world.project)
     assert not list(project.glob(".aifp-*"))
 

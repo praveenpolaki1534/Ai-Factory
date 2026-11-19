@@ -20,6 +20,7 @@ from aifp.adapters.laravel import LaravelAdapter
 from aifp.adapters.nestjs import NestAdapter
 from aifp.adapters.nextjs import NextAdapter
 from aifp.adapters.react_vite import ReactViteAdapter
+from aifp.adapters.spring_boot import SpringBootAdapter
 from aifp.workspace.paths import FRONTEND_DIRS
 
 # The first match wins: a NestJS project also depends on express. Laravel's and ASP.NET Core's
@@ -28,6 +29,7 @@ from aifp.workspace.paths import FRONTEND_DIRS
 BACKENDS: tuple[TechnologyAdapter, ...] = (
     LaravelAdapter(),
     AspNetCoreAdapter(),
+    SpringBootAdapter(),
     FlaskAdapter(),
     FastAPIAdapter(),
     NestAdapter(),

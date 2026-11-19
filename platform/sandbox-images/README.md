@@ -6,6 +6,7 @@ Base images that run untrusted project code inside sandboxes (03 §6, [08 §C4](
 |---|---|---|
 | `aifp/sbx-python312` | `python312/` | FastAPI adapter gates and agent `exec.*` |
 | `aifp/sbx-node22` | `node22/` | React, Next.js, Express and NestJS (adapters arrive in P4) |
+| `aifp/sbx-jdk21` | `jdk21/` | Spring Boot sources with Maven (P5 slice 12); its `mvn` gives Maven the sandbox's proxy |
 
 Every image:
 

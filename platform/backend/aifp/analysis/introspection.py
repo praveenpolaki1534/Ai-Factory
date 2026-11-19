@@ -61,7 +61,45 @@ def laravel_routes(raw: str) -> list[dict[str, Any]]:
     return routes
 
 
-listed_routes = laravel_routes
+# Spring MVC's handler mapping at TRACE (Spring 6): the controller on one line, then
+# "{GET [/api/patients/{id}]}: show(Long)" per mapping; several paths are comma-separated.
+_SPRING_CONTROLLER = re.compile(r"^\s*([\w.$]+):\s*$")
+_SPRING_MAPPING = re.compile(r"^\s*\{([A-Z, ]*?)\s*\[([^\]]*)\][^}]*\}:\s*([\w$]+)\(")
+_FRAMEWORK_PATHS = frozenset({"/error"})
+
+
+def spring_routes(raw: str) -> list[dict[str, Any]]:
+    """The mappings Spring MVC logged at startup as ``[{methods, path, name, action}]``; the
+    framework's own ``/error`` is left out, and a mapping without a method stands for all."""
+    routes: list[dict[str, Any]] = []
+    controller = ""
+    for line in raw.splitlines():
+        if (m := _SPRING_CONTROLLER.match(line)) is not None:
+            controller = m.group(1).rsplit(".", 1)[-1]
+            continue
+        m = _SPRING_MAPPING.match(line)
+        if m is None:
+            continue
+        methods = [x.strip() for x in m.group(1).split(",") if x.strip() and x.strip() != "HEAD"]
+        for path in (p.strip() for p in m.group(2).split(",")):
+            if not path or path in _FRAMEWORK_PATHS:
+                continue
+            routes.append({
+                "methods": methods or ["GET", "POST", "PUT", "PATCH", "DELETE"],
+                "path": "/" + path.strip("/"),
+                "name": None,
+                "action": f"{controller}.{m.group(3)}" if controller else m.group(3),
+            })  # fmt: skip
+    return routes
+
+
+def listed_routes(raw: str) -> list[dict[str, Any]]:
+    """A route listing in whichever form the stack's lister wrote it: the JSON list (Laravel's
+    ``route:list``, Express, Flask), or Spring MVC's startup log."""
+    text = raw.lstrip()
+    if text.startswith("["):
+        return laravel_routes(raw)
+    return spring_routes(raw)
 
 
 def coverage(model: dict[str, Any], routes: list[dict[str, Any]], tool: str) -> dict[str, Any]:

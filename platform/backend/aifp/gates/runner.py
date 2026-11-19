@@ -962,6 +962,14 @@ class GateRunner:
                 last_error = f"the server exited with code {exited}"
                 break
             status_code = await client.probe(handle, adapter.health_path)
+            if (
+                status_code is not None
+                and status_code < 500
+                and getattr(adapter, "health_any_answer", False)
+            ):
+                # A stack whose probe path sits behind sign-in (Spring Boot's /): answering at
+                # all, without a server error, is being up.
+                status_code = 200
             if status_code == 200:
                 break
             if status_code is None:
@@ -1408,10 +1416,17 @@ class GateRunner:
                 )  # fmt: skip
                 if installed.status != "pass":
                     return stop(_why("the dependencies could not be installed", installed))
-            if introspect and lister is not None:
+            # A stack that cannot start without its database (Spring Boot) lists its routes
+            # once the database is migrated; the others list them right after the install.
+            late = (
+                introspect
+                and lister is not None
+                and bool(getattr(adapter, "introspect_with_database", False))
+            )
+            if introspect and lister is not None and not late:
                 result.routes, result.routes_reason = await self._list_routes(ref, adapter, lister)
                 result.tool = str(getattr(adapter, "introspection_tool", "") or "") or None
-            if not wanted and not pages:
+            if not wanted and not pages and not late:
                 return result
             build = adapter.build_cmd()
             if build is not None:
@@ -1421,6 +1436,14 @@ class GateRunner:
             env, _, failed = await self._migrated(ref, adapter, scope, gate)
             if failed is not None:
                 return stop(_why("the migrations failed", failed))
+            if late:
+                result.routes, result.routes_reason = await self._list_routes(
+                    ref, adapter, lister, env
+                )
+                result.tool = str(getattr(adapter, "introspection_tool", "") or "") or None
+                if not wanted and not pages:
+                    await self._drop_sqlite(ref, env)
+                    return result
             served = await self._serve(ref, adapter, env, wanted, pages or [], scope)
             result.answers, served_reason, result.shots, result.shots_reason = served
             if cases is not None and result.answers is None:
@@ -1432,18 +1455,24 @@ class GateRunner:
             await self.sandboxes.close(ref)
 
     async def _list_routes(
-        self, ref: SandboxRef, adapter: TechnologyAdapter, lister: Any
+        self,
+        ref: SandboxRef,
+        adapter: TechnologyAdapter,
+        lister: Any,
+        database: dict[str, str] | None = None,
     ) -> tuple[str | None, str | None]:
-        """The framework's route listing, as it printed it; or None and why not."""
+        """The framework's route listing, as it printed it; or None and why not. ``database``:
+        the migrated database's environment, for a stack that lists by starting itself."""
         assert self.sandboxes is not None
         name = f".aifp-routes-{uuid7().hex}.json"
+        env = {**(database or {}), **adapter.service_env(0, "prod")}
         try:
             _, result = await self.sandboxes.exec(
                 ref,
                 lister(name),
                 origin="orchestrator",
                 timeout_s=TIMEOUTS["compile"],
-                env=adapter.service_env(0, "prod") or None,
+                env=env or None,
                 image=adapter.image,
             )
             path = ref.workdir / name

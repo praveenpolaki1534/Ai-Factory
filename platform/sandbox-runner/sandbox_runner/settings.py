@@ -26,6 +26,7 @@ DEFAULT_IMAGES = {
     "node22": "aifp/sbx-node22:latest",
     "php83": "aifp/sbx-php83:latest",  # Laravel (10 E7.8)
     "dotnet8": "aifp/sbx-dotnet8:latest",  # ASP.NET Core (10 E7.8)
+    "jdk21": "aifp/sbx-jdk21:latest",  # Spring Boot with Maven (P5 slice 12)
     # Screenshots of a sandbox's pages, in a companion that shares its network (P6 UI slice 2).
     "playwright": "aifp/sbx-playwright:latest",
 }
@@ -39,6 +40,8 @@ DEFAULT_ENV_KEYS = (
     "DB_DATABASE",
     "DB_URL",
     "DOTNET_ENVIRONMENT",
+    # Flask's debug switch and Flask-SQLAlchemy's database (P5 slice 11).
+    "FLASK_DEBUG",
     "HOST",
     "LANG",
     "LC_ALL",
@@ -47,6 +50,11 @@ DEFAULT_ENV_KEYS = (
     "PYTHONDONTWRITEBYTECODE",
     "PYTHONPATH",
     "PYTHONUNBUFFERED",
+    # Spring Boot binds these to spring.datasource.* over the application's own settings.
+    "SPRING_DATASOURCE_PASSWORD",
+    "SPRING_DATASOURCE_URL",
+    "SPRING_DATASOURCE_USERNAME",
+    "SQLALCHEMY_DATABASE_URI",
     "TZ",
     # A preview's frontend learns its backend's address here: the preview's own origin, where
     # the gateway serves the backend at /api. A public URL, never a secret.

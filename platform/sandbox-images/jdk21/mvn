@@ -1,0 +1,23 @@
+#!/bin/sh
+# Maven in a sandbox: the local repository in /tmp (the root filesystem is read-only) and, when the
+# runner gave this command the egress proxy (HTTPS_PROXY), that proxy for every download. Maven
+# reads proxies only from a settings file, never from the environment.
+set -eu
+settings=/tmp/aifp-maven-settings.xml
+proxy="${HTTPS_PROXY:-${https_proxy:-}}"
+{
+  echo '<settings><localRepository>/tmp/m2/repository</localRepository>'
+  if [ -n "$proxy" ]; then
+    hostport=${proxy#*://}
+    hostport=${hostport%%/*}
+    hostport=${hostport##*@}
+    host=${hostport%:*}
+    port=${hostport##*:}
+    [ "$port" = "$hostport" ] && port=80
+    echo "<proxies><proxy><id>sandbox</id><active>true</active><protocol>http</protocol>"
+    echo "<host>$host</host><port>$port</port><nonProxyHosts>localhost|127.0.0.1</nonProxyHosts>"
+    echo "</proxy></proxies>"
+  fi
+  echo '</settings>'
+} > "$settings"
+exec /usr/share/maven/bin/mvn -s "$settings" "$@"

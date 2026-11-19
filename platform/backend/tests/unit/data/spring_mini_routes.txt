@@ -1,0 +1,29 @@
+Picked up JAVA_TOOL_OPTIONS: -XX:+UseSerialGC -Xss512k -XX:MaxRAMPercentage=50 -Djava.io.tmpdir=/tmp
+2026-11-19T04:12:05.829Z TRACE 113 --- [           main] s.w.s.m.m.a.RequestMappingHandlerMapping : 
+	c.e.c.w.AdminController:
+	{GET [/api/admin/users]}: listUsers()
+2026-11-19T04:12:05.841Z TRACE 113 --- [           main] s.w.s.m.m.a.RequestMappingHandlerMapping : 
+	c.e.c.w.AppointmentController:
+	{GET [/api/appointments]}: list(Pageable)
+	{POST [/api/appointments/{id}/cancel]}: cancel(Long)
+	{POST [/api/appointments]}: book(BookAppointment)
+2026-11-19T04:12:05.861Z TRACE 113 --- [           main] s.w.s.m.m.a.RequestMappingHandlerMapping : 
+	c.e.c.w.DoctorController:
+	{GET [/api/doctors]}: list()
+	{GET [/api/doctors/{id}/appointments]}: schedule(Long)
+2026-11-19T04:12:05.864Z TRACE 113 --- [           main] s.w.s.m.m.a.RequestMappingHandlerMapping : 
+	c.e.c.w.HealthController:
+	{GET [/api/health]}: health()
+2026-11-19T04:12:05.869Z TRACE 113 --- [           main] s.w.s.m.m.a.RequestMappingHandlerMapping : 
+	c.e.c.w.PatientController:
+	{PUT [/api/patients/{id}]}: update(Long,CreatePatient)
+	{GET [/api/patients]}: list()
+	{DELETE [/api/patients/{id}]}: delete(Long)
+	{POST [/api/patients]}: create(CreatePatient)
+	{GET [/api/patients/{id}]}: show(Long)
+2026-11-19T04:12:05.880Z TRACE 113 --- [           main] s.w.s.m.m.a.RequestMappingHandlerMapping : 
+	o.s.b.a.w.s.e.BasicErrorController:
+	{ [/error]}: error(HttpServletRequest)
+	{ [/error], produces [text/html]}: errorHtml(HttpServletRequest,HttpServletResponse)
+2026-11-19T04:12:05.886Z DEBUG 113 --- [           main] s.w.s.m.m.a.RequestMappingHandlerMapping : 14 mappings in 'requestMappingHandlerMapping'
+2026-11-19T04:12:07.758Z  INFO 113 --- [           main] com.example.clinic.ClinicApplication     : Started ClinicApplication in 31.314 seconds (process running for 34.27)

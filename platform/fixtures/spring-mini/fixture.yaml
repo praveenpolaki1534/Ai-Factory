@@ -3,11 +3,13 @@
 # record and a class), JPA entities checked against the Flyway schema (ddl-auto: validate), Spring
 # Data repositories, a @RestControllerAdvice, Spring Security (path rules, @PreAuthorize, HTTP
 # Basic, BCrypt) and a @Scheduled job whose cron comes from application.yml. H2 by default, so it
-# runs anywhere; the Spring Boot parent pins the dependency versions.
+# runs anywhere; the Spring Boot parent pins the dependency versions. Since P5 slice 12 it also runs
+# as a migration's source in the jdk21 image on a PostgreSQL sidecar (its driver and Flyway's
+# PostgreSQL module are dependencies): `source_run` below is what that session finds.
 name: spring-mini
-stack: { language: java, framework: spring, version: "3", db: h2 }
+stack: { language: java, framework: spring, version: "3", db: [h2, postgresql] }  # H2 by default, PostgreSQL from SPRING_DATASOURCE_*
 expected_detection: { adapters: [spring], package_manager: maven }
-expected_commands: { install: ["mvn", "-B", "dependency:go-offline"], test: ["mvn", "-B", "test"] }
+expected_commands: { install: ["mvn", "-B", "-q", "-DskipTests", "package"], test: ["mvn", "-B", "-o", "test"] }
 features:
   - { id: F-patients, name: "Patients (admins delete)", evidence: ["src/main/java/com/example/clinic/web/PatientController.java"] }
   - { id: F-appointments, name: "Book and cancel appointments", evidence: ["src/main/java/com/example/clinic/web/AppointmentController.java"] }
@@ -36,3 +38,6 @@ jobs: [ReminderJob.remindToday]
 password_hash: bcrypt
 bcrypt_cost: 12
 tests: 4
+source_run:
+  route_listing: { tool: spring handler mappings, routes: 12, covered: 12, missing: 0, static_only: 0 }
+  recorded_cases: { literal: 1, listing: 1, missing: 1, anonymous: 9 }
