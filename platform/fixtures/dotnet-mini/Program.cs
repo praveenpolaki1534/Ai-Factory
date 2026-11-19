@@ -1,6 +1,7 @@
 using DotnetMini.Contracts;
 using DotnetMini.Data;
 using DotnetMini.Models;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -22,6 +23,22 @@ builder.Services.AddIdentityApiEndpoints<AppUser>()
 builder.Services.AddControllers();
 
 var app = builder.Build();
+
+// `dotnet run -- --seed`: the data a fresh install starts with (an administrator and a product).
+if (args.Contains("--seed"))
+{
+    using var scope = app.Services.CreateScope();
+    var users = scope.ServiceProvider.GetRequiredService<UserManager<AppUser>>();
+    var roles = scope.ServiceProvider.GetRequiredService<RoleManager<IdentityRole>>();
+    var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+    await roles.CreateAsync(new IdentityRole("Admin"));
+    var admin = new AppUser { UserName = "admin@example.test", Email = "admin@example.test" };
+    await users.CreateAsync(admin, "Aifp_test_password1!");
+    await users.AddToRoleAsync(admin, "Admin");
+    db.Products.Add(new Product { Name = "Seeded kettle", Price = 24.50m, Stock = 3 });
+    await db.SaveChangesAsync();
+    return;
+}
 
 app.MapIdentityApi<AppUser>();
 app.MapControllers();

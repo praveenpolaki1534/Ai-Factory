@@ -61,6 +61,7 @@ import os
 import re
 import shutil
 import socket
+import sqlite3
 import subprocess
 import time
 from collections.abc import Callable
@@ -957,6 +958,15 @@ class GateRunner:
                 await asyncio.to_thread((ref.workdir / f"{name}{suffix}").unlink, missing_ok=True)
 
     @staticmethod
+    def _sqlite_file(ref: SandboxRef, env: dict[str, str]) -> Path | None:
+        """The SQLite file ``_migrated`` made for this work directory, when it made one."""
+        for value in env.values():
+            found = SQLITE_FILE.search(value)
+            if found is not None:
+                return ref.workdir / found.group(0)
+        return None
+
+    @staticmethod
     def _database_kind(env: dict[str, str]) -> str | None:
         if not env:
             return None
@@ -1594,7 +1604,8 @@ class GateRunner:
         url = next(
             (v for v in env.values() if v.startswith(("postgres://", "postgresql://"))), None
         )
-        if url is None:
+        file = self._sqlite_file(ref, env)
+        if url is None and file is None:
             return None, "reading the seed data needs the sandbox's database service"
         _, seeded = await self.sandboxes.exec(
             ref,
@@ -1610,8 +1621,16 @@ class GateRunner:
             tail = seeded.output_tail.strip()[-300:]
             return None, f"the seeder failed: {tail or seeded.status}"
         try:
-            tables = await self.sandboxes.client.snapshot(ref.workdir, url, adapter.image)
-        except (SandboxUnavailableError, RuntimeError, ValueError, KeyError) as exc:
+            if (
+                url is None and file is not None
+            ):  # a SQLite file in the work directory (P6 slice 14)
+                tables: list[dict[str, Any]] | None = await asyncio.to_thread(
+                    snapshot.read_sqlite, file
+                )
+            else:
+                assert url is not None
+                tables = await self.sandboxes.client.snapshot(ref.workdir, url, adapter.image)
+        except (SandboxUnavailableError, RuntimeError, ValueError, KeyError, sqlite3.Error) as exc:
             return None, f"the seeded database could not be read: {exc}"[:300]
         if tables is None:
             return None, "reading the seed data needs the sandbox's database service"
@@ -1763,13 +1782,21 @@ class GateRunner:
             None,
         )
 
+        file = self._sqlite_file(ref, env or {})
+
         async def read() -> dict[str, dict[str, Any]] | None:
-            if url is None or not effect_tables:
+            if (url is None and file is None) or not effect_tables:
                 return None
             assert self.sandboxes is not None
             try:
-                tables = await self.sandboxes.client.snapshot(ref.workdir, url, adapter.image)
-            except (SandboxUnavailableError, RuntimeError, ValueError, KeyError):
+                if url is None and file is not None:
+                    tables: list[dict[str, Any]] | None = await asyncio.to_thread(
+                        snapshot.read_sqlite, file
+                    )
+                else:
+                    assert url is not None
+                    tables = await self.sandboxes.client.snapshot(ref.workdir, url, adapter.image)
+            except (SandboxUnavailableError, RuntimeError, ValueError, KeyError, sqlite3.Error):
                 return None
             return effects.reading(tables, effect_tables) if tables is not None else None
 

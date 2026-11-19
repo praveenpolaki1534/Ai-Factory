@@ -163,6 +163,17 @@ class AspNetCoreAdapter:
         return _on_project("run", "--no-build", "-c", "Release", "--no-launch-profile",
                            "--urls", f"http://127.0.0.1:{port}")  # fmt: skip
 
+    # The source's own seed data (P6 slice 14), an optional adapter capability: the application
+    # started with ``--seed`` once its database is migrated (dotnet-mini creates its
+    # administrator and a product, then stops). Only a project whose startup reads that switch.
+    def seed_cmd(self, root: Path) -> list[str] | None:
+        if not any(
+            '"--seed"' in p.read_text("utf-8", "replace") for p in _sources(root, "Program.cs")
+        ):
+            return None
+        return _on_project("run", "--no-build", "-c", "Release", "--no-launch-profile", "--",
+                           "--seed")  # fmt: skip
+
     def service_env(self, port: int, mode: Literal["dev", "prod"]) -> dict[str, str]:
         environment = "Production" if mode == "prod" else "Development"
         return {"ASPNETCORE_ENVIRONMENT": environment, "DOTNET_ENVIRONMENT": environment}

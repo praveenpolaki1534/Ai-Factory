@@ -13,12 +13,53 @@ password hashes included, which is why it stays a run artifact and is never show
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
+import sqlite3
+from pathlib import Path
 from typing import Any
 
 ARTIFACT_KIND = "other"  # no dedicated artifact type yet (05 task_artifacts.type)
 ARTIFACT_NAME = "source-snapshot.json"
+
+
+MAX_ROWS = 1000  # per table, as the runner's snapshot reads PostgreSQL
+
+
+def read_sqlite(path: Path, max_rows: int = MAX_ROWS) -> list[dict[str, Any]]:
+    """A SQLite database's rows in the runner snapshot's shape (``{table, columns, key, total,
+    rows, truncated}``, P6 slice 14): a source without the PostgreSQL service (ASP.NET Core on
+    SQLite) keeps its database as a file in the work directory, which the worker reads itself,
+    read-only. Bytes become hex; SQLite's own tables are left out."""
+    uri = f"file:{path.as_posix()}?mode=ro"
+    tables: list[dict[str, Any]] = []
+    with contextlib.closing(sqlite3.connect(uri, uri=True)) as db:
+        names = [r[0] for r in db.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' "
+            "ORDER BY name"
+        )]  # fmt: skip
+        for name in names:
+            quoted = '"' + name.replace('"', '""') + '"'
+            info = db.execute(f"PRAGMA table_info({quoted})").fetchall()
+            columns = [str(c[1]) for c in info]
+            key = [str(c[1]) for c in sorted((c for c in info if c[5]), key=lambda c: c[5])]
+            order = ", ".join('"' + k.replace('"', '""') + '"' for k in key) or "rowid"
+            total = int(db.execute(f"SELECT count(*) FROM {quoted}").fetchone()[0])  # noqa: S608
+            found = db.execute(
+                f"SELECT * FROM {quoted} ORDER BY {order} LIMIT ?",  # noqa: S608 - quoted names
+                (max_rows,),
+            ).fetchall()
+            rows = [
+                {
+                    c: (v.hex() if isinstance(v, bytes) else v)
+                    for c, v in zip(columns, r, strict=True)
+                }
+                for r in found
+            ]
+            tables.append({"table": name, "columns": columns, "key": key, "total": total,
+                           "rows": rows, "truncated": total > max_rows})  # fmt: skip
+    return tables
 
 
 def to_json(tables: list[dict[str, Any]]) -> str:

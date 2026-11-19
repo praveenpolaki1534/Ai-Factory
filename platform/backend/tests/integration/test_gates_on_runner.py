@@ -802,9 +802,21 @@ async def test_golden_cases_are_recorded_on_the_running_dotnet_source(
 ) -> None:
     """15 §5.8 on dotnet-mini: its static cases sent to the application started in production in
     the dotnet8 image on a migrated empty database; what it answers becomes the expectation."""
-    cases, summary, project, listing, _ = await _record(
-        world, dotnet_runner, DOTNET, "dotnet-rec", aspnet.extract(DOTNET)
+    cases, summary, project, listing, ran = await _record(
+        world, dotnet_runner, DOTNET, "dotnet-rec", aspnet.extract(DOTNET), seed=True
     )
+    # P6 slice 14: the application started with --seed on its migrated SQLite database, and the
+    # file read back by the worker: the administrator with an Identity v3 hash, their role and the
+    # product, the data TS-H's migration carries.
+    assert ran.snapshot is not None, ran.snapshot_reason
+    tables = {t["table"]: t for t in ran.snapshot}
+    [admin] = tables["AspNetUsers"]["rows"]
+    assert (admin["Email"], admin["UserName"]) == ("admin@example.test", "admin@example.test")
+    assert str(admin["PasswordHash"]).startswith("AQAAAA")  # 0x01: the v3 PBKDF2 format
+    assert [r["Name"] for r in tables["AspNetRoles"]["rows"]] == ["Admin"]
+    assert len(tables["AspNetUserRoles"]["rows"]) == 1
+    [kettle] = tables["Products"]["rows"]
+    assert (kettle["Name"], kettle["Stock"]) == ("Seeded kettle", 3)
     # No runtime route listing for ASP.NET Core yet (the Roslyn extractor, 15 §5.2).
     assert listing == introspection.not_checked(
         "the framework's route listing is not available for this stack"
