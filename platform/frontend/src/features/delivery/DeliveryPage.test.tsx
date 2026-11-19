@@ -464,6 +464,29 @@ describe("delivery", () => {
     expect(await screen.findByRole("region", { name: "Production-ready" })).toBeInTheDocument();
   });
 
+  it("says when the fix round waits for an approval, such as a budget increase", async () => {
+    stubApi(
+      scorecardRoutes("editor", {
+        ...CARD,
+        readiness: {
+          status: "fixing",
+          reason: null,
+          target: 8.5,
+          max_rounds: 3,
+          round: 1,
+          fix_run_no: 1,
+          rounds: [{ round: 0, run_no: null, version_no: 1, score: 6.4, scored_at: null }],
+          updated_at: null,
+        },
+      }),
+    );
+    renderPage(run("waiting_approval"));
+    const loop = await screen.findByRole("region", { name: "Automatic fixes" });
+    expect(within(loop).getByText("Paused: run #1 waits for an approval")).toBeInTheDocument();
+    expect(within(loop).getByText(/usually for a budget increase/)).toBeInTheDocument();
+    expect(within(loop).queryByText(/Nothing waits for an approval/)).not.toBeInTheDocument();
+  });
+
   it.each([
     [{ status: "pending", commit_sha: "c".repeat(40), version_no: 3 }, "Scoring version 3"],
     [

@@ -16,6 +16,7 @@ import {
   findingKey,
   fixRequest,
   loopActive,
+  type LoopSummary,
   loopSummary,
   place,
   type Readiness,
@@ -284,6 +285,26 @@ function ReadyCard({
   );
 }
 
+/** A fix round's run that stopped to wait: what it waits for, and what moves it again. */
+const FIX_RUN_WAITING: Record<string, (runNo: number) => LoopSummary> = {
+  waiting_approval: (runNo) => ({
+    tone: "warn",
+    label: `Paused: run #${String(runNo)} waits for an approval`,
+    detail:
+      "The fix round waits in the Inbox, usually for a budget increase (the project's budget is used up). Approve it and the round goes on by itself.",
+  }),
+  budget_exhausted: (runNo) => ({
+    tone: "warn",
+    label: `Stopped: run #${String(runNo)} ran out of budget`,
+    detail: "Raise the project's budget and resume the run; the round then goes on by itself.",
+  }),
+  paused: (runNo) => ({
+    tone: "warn",
+    label: `Paused: run #${String(runNo)} is paused`,
+    detail: "Resume the run and the round goes on by itself.",
+  }),
+};
+
 /**
  * The automatic loop (04 §10.8): after a build the platform scores the version and starts fix
  * rounds by itself until the target is met. Shown while it works and after it stopped; editors
@@ -304,7 +325,10 @@ function LoopPanel({
   const target = card.target;
   const below = (card.overall ?? 0) < target;
   if (loop === null && !below) return null;
-  const summary = loop ? loopSummary(loop) : null;
+  // The fix run itself may be waiting (a budget used up, an approval): say so, not "fixing".
+  const fixRun = loop?.status === "fixing" && run && run.run_no === loop.fix_run_no ? run : null;
+  const waiting = fixRun ? FIX_RUN_WAITING[fixRun.status] : undefined;
+  const summary = fixRun && waiting ? waiting(fixRun.run_no) : loop ? loopSummary(loop) : null;
   const rounds = loop?.rounds ?? [];
   const offer = canEdit && below && !loopActive(loop) && canTry(start.available);
   const busy = run ? `Run #${String(run.run_no)} is going on; start when it ends.` : null;
