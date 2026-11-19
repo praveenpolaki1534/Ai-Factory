@@ -15,14 +15,36 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 from uuid import UUID
 
+from aifp.analysis import reports
 from aifp.analysis.extract import analyse
 from aifp.analysis.source import MAX_FILE_BYTES, SKIPPED_DIRS
 from aifp.security.injection_scan import scan_text
 from aifp.workspace.paths import is_instruction_file
 from aifp.workspace.service import TreeFile, WorkspaceService
 
-SUFFIXES = (".php", ".cs", ".csproj")
-NAMES = frozenset({"composer.json", ".env.example", "appsettings.json", "artisan"})
+# What the extractors and the reports read: the source of every stack the analysers know, its
+# templates, schema scripts and settings, and the manifests and lockfiles of its dependencies.
+SUFFIXES = (
+    ".php", ".cs", ".csproj", ".cshtml", ".sln",  # Laravel, ASP.NET Core
+    ".js", ".cjs", ".mjs", ".ts", ".tsx", ".jsx", ".ejs",  # Node
+    ".py", ".html", ".jinja", ".jinja2",  # Flask (Jinja templates)
+    ".java", ".kt", ".kts", ".gradle",  # Spring Boot
+    ".sql", ".yml", ".yaml", ".properties", ".toml", ".ini", ".cfg", ".pem", ".key",
+)  # fmt: skip
+NAMES = frozenset(
+    {
+        "composer.json", "composer.lock", ".env", ".env.example", ".env.sample", ".flaskenv",
+        "appsettings.json", "packages.lock.json", "artisan", "package.json",
+        "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml",
+        "tsconfig.json", "requirements.txt", "requirements-dev.txt", "Pipfile", "Pipfile.lock",
+        "pyproject.toml", "poetry.lock", "uv.lock", "setup.py", "pom.xml", "Dockerfile",
+        ".editorconfig", ".eslintrc", ".eslintrc.json", ".eslintrc.js", "eslint.config.js",
+        "eslint.config.mjs", ".prettierrc", ".prettierrc.json", "phpstan.neon",
+        "phpstan.neon.dist", "pint.json", "phpunit.xml", "phpunit.xml.dist", "mypy.ini",
+        "ruff.toml", ".ruff.toml", "checkstyle.xml", "Directory.Build.props",
+        "jest.config.js", "vitest.config.ts", "pytest.ini", "tox.ini",
+    }
+)  # fmt: skip
 MAX_FILES = 20_000
 MAX_TOTAL_BYTES = 64 * 1024 * 1024
 BATCH = 500
@@ -104,10 +126,16 @@ async def instruction_files(
 async def analyse_commit(
     workspace: WorkspaceService, org: UUID, project: UUID, commit: str
 ) -> dict[str, Any]:
-    """``analyse()`` of the commit, with ``files`` (what was read)."""
+    """``analyse()`` of the commit, with ``files`` (what was read) and, when a stack was
+    read into an AppModel, the analysis reports of 15 §15 that need no model (``reports``)."""
+    instructions = await instruction_files(workspace, org, project, commit)
     with tempfile.TemporaryDirectory(prefix="aifp-analysis-") as tmp:
         root = Path(tmp)
         files = await materialize(workspace, org, project, commit, root)
         result = await asyncio.to_thread(analyse, root)
-    instructions = await instruction_files(workspace, org, project, commit)
-    return {**result, "files": files, "instruction_files": instructions}
+        built = (
+            await asyncio.to_thread(reports.build, root, result, instructions)
+            if result.get("app_model") is not None
+            else {}
+        )
+    return {**result, "files": files, "instruction_files": instructions, "reports": built}

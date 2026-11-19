@@ -22,6 +22,7 @@ import { Link, useParams } from "react-router";
 import { projectUrl } from "@/app/shell/current-project";
 
 import { WaitingOnBackend } from "@/components/EndpointGate";
+import { AnalysisReports } from "@/features/analysis/Reports";
 import { UiChoicePanel } from "@/features/analysis/UiChoice";
 import { Markdown } from "@/features/architecture/Markdown";
 import { EmptyState, ProblemAlert, Skeleton } from "@/components/status";
@@ -39,6 +40,7 @@ import {
   useMigrationReport,
   useMigrations,
   useStartMigration,
+  type AnalysisReportType,
   type AppModel,
   type Compatibility,
   type CompatibilityRow,
@@ -47,13 +49,14 @@ import {
   type Endpoint,
   type Entity,
   type SourceAnalysis,
+  reportIds,
   useAnalyseSource,
   useSourceAnalysis,
 } from "@/features/analysis/queries";
 import { formatDateTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
-type View = "use_cases" | "endpoints" | "data" | "migration" | "gaps";
+type View = "use_cases" | "endpoints" | "data" | "migration" | "gaps" | "reports";
 
 const STACKS: Record<string, string> = { laravel: "Laravel", aspnetcore: "ASP.NET Core" };
 
@@ -513,7 +516,17 @@ function InstructionFiles({ files }: { files: InstructionFile[] }) {
   );
 }
 
-function Result({ analysis, at }: { analysis: SourceAnalysis; at: string }) {
+function Result({
+  analysis,
+  at,
+  projectId,
+  reports,
+}: {
+  analysis: SourceAnalysis;
+  at: string;
+  projectId: string;
+  reports: Partial<Record<AnalysisReportType, string>>;
+}) {
   const [view, setView] = useState<View>("use_cases");
   const model = analysis.app_model;
   const gaps =
@@ -564,6 +577,7 @@ function Result({ analysis, at }: { analysis: SourceAnalysis; at: string }) {
                 : undefined,
           },
           { id: "gaps", label: "Gaps", badge: gaps > 0 ? gaps : undefined },
+          { id: "reports", label: "Reports" },
         ]}
       />
       <div
@@ -576,6 +590,7 @@ function Result({ analysis, at }: { analysis: SourceAnalysis; at: string }) {
         {view === "data" ? <Data model={model} /> : null}
         {view === "migration" ? <Migration compatibility={analysis.compatibility} /> : null}
         {view === "gaps" ? <Gaps model={model} listing={analysis.introspection} /> : null}
+        {view === "reports" ? <AnalysisReports projectId={projectId} ids={reports} /> : null}
       </div>
     </div>
   );
@@ -957,7 +972,12 @@ export function AnalysisPage() {
             onRetry={() => void analysis.detail.refetch()}
           />
         ) : analysis.newest && analysis.detail.data ? (
-          <Result analysis={analysis.detail.data} at={analysis.newest.created_at} />
+          <Result
+            analysis={analysis.detail.data}
+            at={analysis.newest.created_at}
+            projectId={projectId}
+            reports={reportIds(analysis.newest)}
+          />
         ) : (
           <EmptyState title="No analysis yet">
             Import the application's source (a ZIP of a Laravel or ASP.NET Core project), then

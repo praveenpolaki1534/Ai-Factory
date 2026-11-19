@@ -285,6 +285,52 @@ export function useSourceAnalysis(projectId: string, waitingFor: string | null) 
   return { served, list, newest, detail };
 }
 
+/** The analysis reports of 15 §15 that need no model, in the order the page lists them. */
+export const ANALYSIS_REPORTS = [
+  { type: "feature_inventory", label: "Features" },
+  { type: "api_inventory", label: "API" },
+  { type: "db_inventory", label: "Database" },
+  { type: "dependency_inventory", label: "Dependencies" },
+  { type: "architecture_report", label: "Architecture" },
+  { type: "security_report", label: "Security" },
+  { type: "tech_debt_report", label: "Technical debt" },
+  { type: "code_quality_report", label: "Code quality" },
+] as const;
+
+export type AnalysisReportType = (typeof ANALYSIS_REPORTS)[number]["type"];
+
+/** One analysis report's content: its summary, what it did not check and why, and its own
+ * sections (findings, tables, features...). */
+export interface AnalysisReport {
+  report_type: AnalysisReportType;
+  summary: Record<string, unknown>;
+  not_checked: { what: string; why: string }[];
+  [section: string]: unknown;
+}
+
+/** The reports a source analysis stored beside it (`metadata.reports`: type → artifact id). */
+export function reportIds(report: Report | null): Partial<Record<AnalysisReportType, string>> {
+  const metadata = (report?.metadata ?? {}) as { reports?: Record<string, string> };
+  return metadata.reports ?? {};
+}
+
+export function useAnalysisReport(projectId: string, artifactId: string | undefined) {
+  return useQuery({
+    queryKey: [...key(projectId), "analysis-report", artifactId],
+    queryFn: async ({ signal }) =>
+      (
+        await call(
+          api.GET("/api/v1/projects/{project_id}/reports/{report_id}", {
+            params: { path: { project_id: projectId, report_id: `ta_${artifactId ?? ""}` } },
+            signal,
+          }),
+        )
+      ).content as AnalysisReport,
+    enabled: artifactId !== undefined && projectId !== "",
+    staleTime: Infinity, // a report never changes
+  });
+}
+
 export function useAnalyseSource(projectId: string) {
   const client = useQueryClient();
   const served = useServed(ANALYSIS_OPS.analyze);

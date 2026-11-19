@@ -15,8 +15,10 @@ from pathlib import Path
 
 MAX_FILE_BYTES = 512 * 1024
 SKIPPED_DIRS = frozenset(
-    {".git", "vendor", "node_modules", "bin", "obj", "storage", ".idea", ".vs", "dist", "build"}
-)
+    {".git", "vendor", "node_modules", "bin", "obj", "storage", ".idea", ".vs", "dist", "build",
+     "target", ".gradle", ".venv", "venv", "__pycache__", ".mypy_cache", ".pytest_cache",
+     "coverage", ".next", ".nuxt"}
+)  # fmt: skip
 _OPEN = {"(": ")", "[": "]", "{": "}"}
 # String delimiters. The backtick is for JavaScript's template literals; PHP and C# sources
 # the extractors read have no backtick outside a string.

@@ -226,8 +226,54 @@ async def _repository(
         },
         separators=(",", ":"),
     )
+    # The analysis reports (15 §15) before the source analysis, which marks the step done: a
+    # retried job finds them all, and stores only what a crash left out.
+    summary["reports"] = await _store_reports(
+        sessions, store, org, project_id, run_id, commit, result.get("reports") or {}, listing
+    )
     artifact_id = await store_report(sessions, store, org, project_id, run_id, body, summary)
     return {"status": "completed", "artifact_id": str(artifact_id), **summary}
+
+
+async def _store_reports(
+    sessions: async_sessionmaker[AsyncSession],
+    store: ObjectStore,
+    org: UUID,
+    project_id: UUID,
+    run_id: UUID,
+    commit: str,
+    built: dict[str, dict[str, Any]],
+    listing: dict[str, Any],
+) -> dict[str, str]:
+    """Each report of 15 §15 as a ``task_artifacts`` row of its type; returns their IDs by type.
+    The API inventory gains the framework's own route listing when the source ran."""
+    async with sessions() as session, tenant_transaction(session, user_id=None, org_id=org):
+        rows = (
+            await session.execute(
+                text("SELECT type, id FROM task_artifacts WHERE run_id = :r AND type = ANY(:t)"),
+                {"r": run_id, "t": list(built)},
+            )
+        ).all()
+    stored = {str(row[0]): str(row[1]) for row in rows}
+    for kind, report in built.items():
+        if kind in stored:
+            continue
+        if kind == "api_inventory":
+            report = {**report, "runtime_listing": listing}
+            if listing.get("status") == "checked":
+                report["not_checked"] = []
+            else:
+                why = listing.get("reason") or "the source did not run"
+                report["not_checked"] = [{"what": "the framework's own route listing", "why": why}]
+        meta = {"summary": report.get("summary") or {}, "commit": commit}
+        stored[kind] = str(
+            await store_report(
+                sessions, store, org, project_id, run_id,
+                json.dumps(report, separators=(",", ":")), meta,
+                kind=kind, name=f"{kind.replace('_', '-')}.json",
+            )
+        )  # fmt: skip
+    return stored
 
 
 def screen_pages(model: dict[str, Any]) -> list[dict[str, str]]:

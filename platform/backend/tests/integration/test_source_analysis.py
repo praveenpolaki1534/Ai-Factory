@@ -1,6 +1,7 @@
-"""Source analysis of an imported application (P5): a ZIP of a Laravel or ASP.NET Core project
-is imported, an ``analyze`` run with ``include_repository`` reads it into the AppModel, and the
-result is served as a ``source_analysis`` report. Real git, PostgreSQL and object store; no
+"""Source analysis of an imported application (P5): a ZIP of a Laravel, Express, Flask or
+Spring project is imported, an ``analyze`` run with ``include_repository`` reads it into the
+AppModel, the result is served as a ``source_analysis`` report, and the analysis reports of
+15 §15 beside it. Real git, PostgreSQL and object store; no
 model call is made (the analysis is static)."""
 
 from __future__ import annotations
@@ -11,9 +12,12 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+import pytest
+import yaml
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from aifp.agents.analysis import run_analyze
+from aifp.analysis.reports import REPORT_TYPES, covered_features
 from aifp.core.db import tenant_transaction
 from aifp.core.objectstore import LocalObjectStore
 from aifp.gates.runner import GateRunner
@@ -159,6 +163,26 @@ async def test_an_imported_laravel_app_is_read_into_the_app_model(
         "DELETE /api/posts/{post}",
     }
     assert {e["name"] for e in app_model["entities"]} == {"User", "Post", "Comment"}
+    # The analysis reports of 15 §15, computed without a model (P5 slice 13, TS-D).
+    assert set(repository["reports"]) == set(REPORT_TYPES)
+    contents = {}
+    for kind, artifact in repository["reports"].items():
+        [item] = (await user.get(f"{base}/reports", params={"type": kind})).json()["items"]
+        assert item["id"] == f"ta_{artifact}"
+        contents[kind] = (await user.get(f"{base}/reports/{item['id']}")).json()["content"]
+        assert contents[kind]["report_type"] == kind
+    truth = yaml.safe_load((FIXTURES / "laravel-mini" / "fixture.yaml").read_text("utf-8"))
+    covered = covered_features(contents["feature_inventory"], truth["features"])
+    assert len(covered) >= 0.9 * len(truth["features"])  # TS-D: >= 90% by evidence path
+    assert contents["api_inventory"]["summary"]["endpoints"] == 9
+    assert contents["api_inventory"]["runtime_listing"]["status"] == "not_checked"
+    assert contents["db_inventory"]["summary"]["tables"] == 3
+    assert contents["dependency_inventory"]["summary"]["ecosystems"] == ["composer"]
+    assert contents["code_quality_report"]["summary"]["tests"] == truth["tests"]
+    injected = [f for f in contents["security_report"]["findings"]
+                if f["category"] == "prompt injection"]  # fmt: skip
+    assert [f["source_ref"] for f in injected] == ["AGENTS.md"]
+    assert model.calls == 0  # still no model call
     assert (await user.get(f"{base}/reports/ta_not-an-id")).status_code == 404
     assert (await user.get(f"{base}/reports", params={"type": "bogus"})).status_code == 422
 
@@ -188,3 +212,72 @@ async def test_an_imported_laravel_app_is_read_into_the_app_model(
         "(Laravel, ASP.NET Core, Express, Flask, Spring Boot)."
     ]
     assert (await second.get(f"{plain_base}/reports")).json() == {"items": []}
+
+
+@pytest.mark.parametrize(
+    ("fixture", "stack", "endpoints", "ecosystem"),
+    [
+        ("express-mini", "express", 17, "npm"),
+        ("flask-mini", "flask", 14, "pip"),
+        ("spring-mini", "spring", 12, "maven"),
+    ],
+)
+async def test_express_flask_and_spring_imports_are_read_with_their_reports(
+    users: Users,
+    db_urls: tuple[str, str],
+    app_sessions: async_sessionmaker[AsyncSession],  # noqa: F811
+    workspace: WorkspaceService,  # noqa: F811
+    system_url: str,
+    fixture: str,
+    stack: str,
+    endpoints: int,
+    ecosystem: str,
+) -> None:
+    """The analysis job takes each stack's own files out of git (JavaScript, Python, Java,
+    templates, settings, manifests), reads them into the AppModel and stores the reports."""
+    await seed(system_url)
+    await verify_all(db_urls[1])
+    users.app.state.workspace = workspace
+    store = LocalObjectStore(OBJECT_ROOT)
+    model = JsonAnswer()
+    context = JobContext(
+        app_sessions=app_sessions,
+        services={
+            "workspace": workspace, "object_store": store,
+            "llm_gateway": gateway(app_sessions, {"claude-haiku-5-5": model}),
+            "gates": GateRunner(app_sessions, SandboxService(app_sessions, LocalProcessSandbox())),
+        },
+    )  # fmt: skip
+    user, project = await org_with_project(users, f"{fixture}@analysis.test")
+    base = f"/api/v1/projects/{project}"
+    data = zipped(FIXTURES / fixture, f"{fixture}-main")
+    accepted = await user.post(
+        f"{base}/repository/upload", files={"file": ("app.zip", data, "application/zip")}
+    )
+    assert accepted.status_code == 202, accepted.text
+    payload = {"source_id": accepted.json()["id"], "project_id": str(project)}
+    await source_import(Job(1, user.org_id, "ingestion", IMPORT_JOB, payload, 1, 3, 0), context)
+    started = await user.post(f"{base}/analyze", json={"include_repository": True})
+    assert started.status_code == 202, started.text
+    run_id = UUID(started.json()["id"])
+    async with app_sessions() as s, tenant_transaction(s, user_id=None, org_id=user.org_id):
+        await tick(s, run_id)
+    await run_analyze(Job(7, user.org_id, "agents", ANALYZE_JOB, {"run_id": str(run_id)},
+                          1, 5, 0), context)  # fmt: skip
+    async with app_sessions() as s, tenant_transaction(s, user_id=None, org_id=user.org_id):
+        await tick(s, run_id)
+    run = (await user.get(f"{base}/runs/{run_id}")).json()
+    assert run["status"] == "completed", run["summary"]
+    repository = run["summary"]["analysis"]["repository"]
+    assert (repository["status"], repository["stack"]) == ("completed", stack)
+    assert repository["coverage"]["endpoints"] == endpoints
+    assert repository["coverage"]["unmapped"] == []
+    assert repository["compatibility"]["complete"] is True
+    assert set(repository["reports"]) == set(REPORT_TYPES)
+    features = await user.get(f"{base}/reports/ta_{repository['reports']['feature_inventory']}")
+    truth = yaml.safe_load((FIXTURES / fixture / "fixture.yaml").read_text("utf-8"))
+    covered = covered_features(features.json()["content"], truth["features"])
+    assert covered == [f["id"] for f in truth["features"]]
+    deps = await user.get(f"{base}/reports/ta_{repository['reports']['dependency_inventory']}")
+    assert deps.json()["content"]["summary"]["ecosystems"] == [ecosystem]
+    assert model.calls == 0

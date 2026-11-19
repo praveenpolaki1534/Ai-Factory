@@ -263,6 +263,88 @@ describe("source analysis", () => {
     expect(screen.getByText("Nothing left unread")).toBeInTheDocument();
   });
 
+  it("shows the analysis reports one at a time, with what each did not check", async () => {
+    const FEATURES = "01a1a7f7-4444-7000-8000-000000000004";
+    const SECURITY = "01a1a7f7-5555-7000-8000-000000000005";
+    const withReports = {
+      ...REPORT,
+      metadata: {
+        stack: "laravel",
+        reports: { feature_inventory: FEATURES, security_report: SECURITY },
+      },
+    };
+    stubApi({
+      ...catalogRoute(OPS),
+      [`GET ${BASE}/reports`]: { status: 200, body: { items: [withReports] } },
+      [`GET ${BASE}/reports/${REPORT.id}`]: {
+        status: 200,
+        body: { ...withReports, content: CONTENT },
+      },
+      [`GET ${BASE}/reports/ta_${FEATURES}`]: {
+        status: 200,
+        body: {
+          ...REPORT,
+          id: `ta_${FEATURES}`,
+          type: "feature_inventory",
+          content: {
+            report_type: "feature_inventory",
+            summary: { features: 1, use_cases: 2 },
+            features: [
+              {
+                id: "F-post",
+                name: "Post",
+                endpoints: ["GET /api/posts", "POST /api/posts"],
+                evidence: ["routes/api.php", "app/Policies/PostPolicy.php"],
+              },
+            ],
+            not_checked: [
+              { what: "feature names in the business's words", why: "needs a model call" },
+            ],
+          },
+        },
+      },
+      [`GET ${BASE}/reports/ta_${SECURITY}`]: {
+        status: 200,
+        body: {
+          ...REPORT,
+          id: `ta_${SECURITY}`,
+          type: "security_report",
+          content: {
+            report_type: "security_report",
+            summary: { findings: 1, by_severity: { low: 1 } },
+            findings: [
+              {
+                severity: "low",
+                category: "secrets",
+                finding: "a credential assigned a literal value",
+                source_ref: "database/seeders/DatabaseSeeder.php:16",
+              },
+            ],
+            not_checked: [],
+          },
+        },
+      },
+    });
+    renderPage();
+    fireEvent.click(await screen.findByRole("tab", { name: "Reports" }));
+    // Only the reports this analysis stored are offered; the first opens.
+    const nav = screen.getByRole("navigation", { name: "Analysis reports" });
+    expect(
+      within(nav)
+        .getAllByRole("button")
+        .map((b) => b.textContent),
+    ).toEqual(["Features", "Security"]);
+    expect(await screen.findByText("GET /api/posts, POST /api/posts")).toBeInTheDocument();
+    expect(screen.getByText("routes/api.php, app/Policies/PostPolicy.php")).toBeInTheDocument();
+    expect(screen.getByText("feature names in the business's words")).toBeInTheDocument();
+
+    fireEvent.click(within(nav).getByRole("button", { name: "Security" }));
+    expect(await screen.findByText("a credential assigned a literal value")).toBeInTheDocument();
+    expect(screen.getByText("database/seeders/DatabaseSeeder.php:16")).toBeInTheDocument();
+    expect(screen.getByText("low: 1")).toBeInTheDocument();
+    expect(screen.queryByText("Not checked")).not.toBeInTheDocument();
+  });
+
   it("shows the framework's own route listing checked against the inventory", async () => {
     const complete = {
       status: "checked",
