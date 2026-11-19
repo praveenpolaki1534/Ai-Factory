@@ -75,6 +75,7 @@ import {
   parseRoles,
   phaseName,
   phasePatch,
+  phaseSizeNote,
   priorityOptions,
   type ReleaseGroup,
   type ReleaseTotal,
@@ -1114,7 +1115,17 @@ function SummaryBar({
                   className="flex shrink-0 items-baseline gap-1.5 rounded-full border border-border px-2.5 py-1 text-xs whitespace-nowrap"
                 >
                   <span className="font-medium">{releaseLabel(r.release)}</span>
-                  <span className="tabular text-muted-foreground">{summaryLine(r)}</span>
+                  <span
+                    className={cn(
+                      "tabular",
+                      phaseSizeNote(r.features)
+                        ? "text-amber-700 dark:text-amber-400"
+                        : "text-muted-foreground",
+                    )}
+                    title={phaseSizeNote(r.features) ?? undefined}
+                  >
+                    {summaryLine(r)}
+                  </span>
                 </li>
               ))
             )}
@@ -1667,6 +1678,11 @@ function ReleaseSection({ group, disabledReason, busy, pending, onBuild }: Relea
             {releaseLabel(group.release)}
           </h2>
           <p className="tabular text-xs text-muted-foreground">{summaryLine(group)}</p>
+          {phaseSizeNote(group.features) ? (
+            <p className="mt-1 text-xs text-amber-700 dark:text-amber-400">
+              {phaseSizeNote(group.features)}
+            </p>
+          ) : null}
         </div>
         <BuildButton
           group={group}

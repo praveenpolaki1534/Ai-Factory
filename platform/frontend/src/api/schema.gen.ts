@@ -2350,6 +2350,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/runs/{run_id}/progress": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Run Progress
+         * @description What the run is doing now, in plain language, with its task counts and an estimate of the
+         *     time left. A completed delivery also says how its production readiness review is going.
+         */
+        get: operations["get_run_progress_api_v1_projects__project_id__runs__run_id__progress_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/runs/{run_id}/resume": {
         parameters: {
             query?: never;
@@ -3756,6 +3777,30 @@ export interface components {
              */
             status: "ok" | "fail";
         };
+        /** CheckpointProgressOut */
+        CheckpointProgressOut: {
+            /**
+             * Failing
+             * @description What the last failed check found, one line a gate
+             */
+            failing: string[];
+            /**
+             * Label
+             * @description 'Final check', 'Sprint 2 check'...
+             */
+            label: string;
+            /** Max Rounds */
+            max_rounds: number;
+            /** Name */
+            name: string;
+            /**
+             * Round
+             * @description Fix rounds started since the run was (last) continued
+             */
+            round: number;
+            /** Status */
+            status: string;
+        };
         /** ChoiceIn */
         ChoiceIn: {
             /**
@@ -4585,6 +4630,12 @@ export interface components {
              * @default true
              */
             include_ai_factory_context: boolean;
+            /**
+             * Include Delivery
+             * @description A delivery/ folder with the proof: the phase demo videos and step screenshots of the run that produced the version, and its production readiness report (READINESS.md and the raw JSON). Clips past the export's size limits are left out and named in delivery/README.md
+             * @default true
+             */
+            include_delivery: boolean;
             /**
              * Include Reports
              * @default true
@@ -7301,6 +7352,55 @@ export interface components {
              */
             updated_at: string;
         };
+        /**
+         * RunProgressOut
+         * @description What the run is doing, in plain language (:mod:`aifp.orchestrator.progress`).
+         */
+        RunProgressOut: {
+            checkpoint: components["schemas"]["CheckpointProgressOut"] | null;
+            /** Detail */
+            detail: string | null;
+            /**
+             * Headline
+             * @description One line, e.g. 'Final check, fix round 1 of 5: REQ-0016 story failing'
+             */
+            headline: string;
+            /**
+             * Managed Tasks
+             * @description Keys of the debugging tasks the platform manages: they are never retried by hand
+             */
+            managed_tasks: string[];
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+            /** Run No */
+            run_no: number;
+            /**
+             * Sprint
+             * @description The sprint being built (0: the foundation)
+             */
+            sprint: number | null;
+            /**
+             * Sprints
+             * @description The release's last sprint
+             */
+            sprints: number | null;
+            /**
+             * Stage
+             * @enum {string}
+             */
+            stage: "queued" | "planning" | "building" | "checking" | "fixing" | "readiness" | "waiting" | "paused" | "done" | "failed" | "cancelled";
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "queued" | "running" | "paused" | "waiting_approval" | "completed" | "failed" | "cancelled" | "budget_exhausted";
+            tasks: components["schemas"]["TaskCountsOut"];
+            /** @description An estimate from the finished tasks' durations; None without enough of them */
+            time_left: components["schemas"]["TimeLeftOut"] | null;
+        };
         /** SandboxOut */
         SandboxOut: {
             /** Agent Execution Id */
@@ -7423,6 +7523,12 @@ export interface components {
             id: string | null;
             /** Items */
             items: components["schemas"]["ScopeItemOut"][];
+            /**
+             * Max Phase Features
+             * @description The most features the platform proposes in one phase; a larger phase is split into consecutive phases when the proposal is stored
+             * @default 25
+             */
+            max_phase_features: number;
             /** Modules */
             modules: {
                 [key: string]: unknown;
@@ -7976,6 +8082,28 @@ export interface components {
             /** Kind */
             kind: string;
         };
+        /** TaskCountsOut */
+        TaskCountsOut: {
+            /**
+             * Done
+             * @description Completed or skipped
+             */
+            done: number;
+            /**
+             * Left
+             * @description Not started yet, ready, waiting or retrying
+             */
+            left: number;
+            /** Running */
+            running: number;
+            /**
+             * Stopped
+             * @description Failed, blocked or cancelled
+             */
+            stopped: number;
+            /** Total */
+            total: number;
+        };
         /** TaskDetailOut */
         TaskDetailOut: {
             /** Attempt Count */
@@ -8335,6 +8463,24 @@ export interface components {
             expires_in: number;
             /** Ticket */
             ticket: string;
+        };
+        /** TimeLeftOut */
+        TimeLeftOut: {
+            /**
+             * Is Estimate
+             * @default true
+             * @constant
+             */
+            is_estimate: true;
+            /** Note */
+            note: string;
+            /**
+             * Samples
+             * @description The finished tasks the estimate is drawn from
+             */
+            samples: number;
+            /** Seconds */
+            seconds: number;
         };
         /** TimelineEvent */
         TimelineEvent: {
@@ -13930,6 +14076,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PlanOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_run_progress_api_v1_projects__project_id__runs__run_id__progress_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunProgressOut"];
                 };
             };
             /** @description Validation Error */

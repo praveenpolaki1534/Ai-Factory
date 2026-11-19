@@ -12,6 +12,11 @@ point 3, ``project:override_export_finding``, audited): a new export of the same
 options, whose ``options.override`` names each file by the SHA-256 of the content reviewed. An
 export blocked by an issued credential (a private key, a provider's key or token) has no
 override.
+
+With ``include_delivery`` the ZIP also carries a ``delivery/`` folder
+(:mod:`aifp.exports.delivery`):
+the phase demo and the readiness report of the run that produced the checkpoint, within the
+export's size limits.
 """
 
 from __future__ import annotations
@@ -21,6 +26,7 @@ import hashlib
 import json
 import tempfile
 import zipfile
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, fields
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -34,9 +40,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from aifp.core.db import tenant_transaction
 from aifp.core.errors import ProblemCode, conflict, field_error, not_found
 from aifp.core.ids import uuid7
-from aifp.core.objectstore import ObjectStore, project_key
+from aifp.core.objectstore import ObjectStore, ObjectStoreError, project_key
 from aifp.events.service import emit
-from aifp.exports import rules
+from aifp.exports import delivery, rules
 from aifp.iam import audit
 from aifp.iam.audit import RequestMeta
 from aifp.iam.policy import ProjectPermission
@@ -538,6 +544,12 @@ async def export_build(job: Job, ctx: JobContext) -> None:
     files.append(("SECURITY_REPORT.md", report.encode("utf-8")))
     if options.include_reports:
         files += await _readiness_reports(ctx, org_id, project_id, export)
+    if options.include_delivery:
+        room = MAX_TOTAL_BYTES - sum(len(content) for _, content in files)
+        added, summary["delivery"] = await _delivery(
+            ctx, org_id, project_id, export, files, room=room
+        )
+        files += added
     key = project_key(org_id, project_id, "exports", f"{export_id}.zip")
     with tempfile.TemporaryDirectory(prefix="aifp-export-") as tmp:
         archive = Path(tmp) / "export.zip"
@@ -571,14 +583,8 @@ class ReadinessReports(Protocol):
 DEFAULT_READINESS_TARGET = 8.5
 
 
-async def _readiness_reports(
-    ctx: JobContext, org_id: UUID, project_id: UUID, export: ExportRow
-) -> list[tuple[str, bytes]]:
-    """The readiness report and scorecard of the exported commit (04 §10.8). A report that cannot
-    be built leaves the ZIP without it, never fails the export."""
-    reports: ReadinessReports | None = ctx.services.get("readiness_reports")
-    if reports is None:
-        return []
+async def _readiness_target(ctx: JobContext, org_id: UUID, project_id: UUID) -> float:
+    """The project's readiness target (``settings.readiness.target``), else the default."""
     async with (
         ctx.app_sessions() as session,
         tenant_transaction(session, user_id=None, org_id=org_id),
@@ -587,11 +593,22 @@ async def _readiness_reports(
             text("SELECT settings FROM projects WHERE id = :p"), {"p": project_id}
         )
     raw = ((settings or {}).get("readiness") or {}).get("target")
-    target = (
+    return (
         float(raw)
         if isinstance(raw, int | float) and not isinstance(raw, bool) and 0 < raw <= 10
         else DEFAULT_READINESS_TARGET
     )
+
+
+async def _readiness_reports(
+    ctx: JobContext, org_id: UUID, project_id: UUID, export: ExportRow
+) -> list[tuple[str, bytes]]:
+    """The readiness report and scorecard of the exported commit (04 §10.8). A report that cannot
+    be built leaves the ZIP without it, never fails the export."""
+    reports: ReadinessReports | None = ctx.services.get("readiness_reports")
+    if reports is None:
+        return []
+    target = await _readiness_target(ctx, org_id, project_id)
     try:
         return await reports(
             ctx.services["workspace"],
@@ -605,6 +622,137 @@ async def _readiness_reports(
     except (WorkspaceError, ValueError, OSError) as exc:
         log.warning("export.readiness_report_failed", export_id=str(export.id), error=str(exc))
         return []
+
+
+class DeliverySources(Protocol):
+    """The worker's ``delivery_sources`` service (``aifp.orchestrator.delivery.gather``): the
+    demo, scorecard and readiness review of a version, from the layers above this one."""
+
+    async def __call__(
+        self,
+        workspace: WorkspaceService,
+        store: ObjectStore,
+        org_id: UUID,
+        project_id: UUID,
+        commit: str,
+        *,
+        runs: Sequence[tuple[UUID, int]],
+        target: float,
+    ) -> delivery.DeliveryInputs: ...
+
+
+# A readiness fix run's parent is the build it raised: how far back its demo is looked for.
+MAX_RUN_ANCESTORS = 6
+
+
+async def _producing_runs(
+    ctx: JobContext, org_id: UUID, export: ExportRow
+) -> list[tuple[UUID, int]]:
+    """The run that produced the exported version, then the runs it came from."""
+    async with (
+        ctx.app_sessions() as session,
+        tenant_transaction(session, user_id=None, org_id=org_id),
+    ):
+        rows = await session.execute(
+            text(
+                "WITH RECURSIVE chain AS ("
+                "SELECT r.id, r.run_no, r.parent_run_id, 0 AS depth FROM execution_runs r "
+                "JOIN project_versions v ON v.run_id = r.id WHERE v.id = :v "
+                "UNION ALL SELECT p.id, p.run_no, p.parent_run_id, c.depth + 1 "
+                "FROM execution_runs p JOIN chain c ON p.id = c.parent_run_id "
+                "WHERE c.depth < :n) SELECT id, run_no FROM chain ORDER BY depth"
+            ),
+            {"v": export.version_id, "n": MAX_RUN_ANCESTORS - 1},
+        )
+        return [(row.id, row.run_no) for row in rows]
+
+
+async def _delivery(
+    ctx: JobContext,
+    org_id: UUID,
+    project_id: UUID,
+    export: ExportRow,
+    files: list[tuple[str, bytes]],
+    *,
+    room: int,
+) -> tuple[list[tuple[str, bytes]], dict[str, Any]]:
+    """The ``delivery/`` folder (:mod:`aifp.exports.delivery`) and its summary for the export's
+    record. Media past the size limits are skipped and named in the folder's README; a folder
+    that cannot be built leaves the ZIP without it, never fails the export."""
+    sources: DeliverySources | None = ctx.services.get("delivery_sources")
+    if sources is None:
+        return [], {"included": False, "reason": "not available on this worker"}
+    store: ObjectStore = ctx.services["object_store"]
+    root = delivery.root_for([path for path, _ in files])
+    try:
+        inputs = await sources(
+            ctx.services["workspace"],
+            store,
+            org_id,
+            project_id,
+            export.commit_sha,
+            runs=await _producing_runs(ctx, org_id, export),
+            target=await _readiness_target(ctx, org_id, project_id),
+        )
+    except (WorkspaceError, ObjectStoreError, ValueError, OSError) as exc:
+        log.warning("export.delivery_failed", export_id=str(export.id), error=str(exc))
+        return [], {"included": False, "reason": "the delivery folder could not be built"}
+    budget = min(delivery.MAX_DELIVERY_BYTES, max(0, room))
+    used = 0
+    included: list[delivery.MediaFile] = []
+    media: list[tuple[str, bytes]] = []
+    skipped: list[delivery.Skipped] = []
+    for item in delivery.media_files(inputs, root):
+        try:
+            _, size = await store.read_range(item.key, 0, 0)
+        except (ObjectStoreError, OSError):
+            skipped.append(delivery.Skipped(item.path, "the recording is no longer stored"))
+            continue
+        if size > delivery.MAX_MEDIA_FILE_BYTES:
+            limit = delivery.megabytes(delivery.MAX_MEDIA_FILE_BYTES)
+            skipped.append(
+                delivery.Skipped(
+                    item.path, f"{delivery.megabytes(size)}, over the {limit} one file may add"
+                )
+            )
+            continue
+        if used + size > budget:
+            skipped.append(
+                delivery.Skipped(
+                    item.path,
+                    f"{delivery.megabytes(size)} would take the export past its size limit "
+                    f"({delivery.megabytes(budget)} for the delivery folder)",
+                )
+            )
+            continue
+        try:
+            content, _ = await store.read_range(item.key, 0, size)
+        except (ObjectStoreError, OSError):
+            skipped.append(delivery.Skipped(item.path, "the recording could not be read"))
+            continue
+        used += len(content)
+        included.append(item)
+        media.append((item.path, content))
+    texts = delivery.text_files(
+        inputs,
+        version_no=export.version_no,
+        commit=export.commit_sha,
+        root=root,
+        included=included,
+        skipped=skipped,
+    )
+    added = [*texts, *media]
+    return added, {
+        "included": True,
+        "root": root,
+        "files": len(added),
+        "bytes": used + sum(len(content) for _, content in texts),
+        "videos": sum(1 for m in included if m.kind == "video"),
+        "screenshots": sum(1 for m in included if m.kind == "screenshot"),
+        "demo_run_no": inputs.demo_run_no,
+        "readiness_score": (inputs.scorecard or {}).get("overall"),
+        "skipped": [{"path": s.path, "reason": s.reason} for s in skipped[: rules.MAX_REPORTED]],
+    }
 
 
 HANDLERS: dict[str, Handler] = {EXPORT_JOB: export_build}

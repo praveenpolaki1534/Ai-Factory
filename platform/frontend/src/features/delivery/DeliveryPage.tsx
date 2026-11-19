@@ -609,7 +609,12 @@ function Downloads({ projectId }: { projectId: string }) {
               disabled={create.mutation.isPending}
               onClick={() => {
                 create.mutation.mutate(
-                  { includeContext: true, includeReports: true, includeTests: true },
+                  {
+                    includeContext: true,
+                    includeReports: true,
+                    includeTests: true,
+                    includeDelivery: true,
+                  },
                   {
                     onSuccess: () => {
                       toast.ok(

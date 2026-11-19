@@ -1,4 +1,4 @@
-import { ArrowRightLeft, GripVertical, Lock, Scale, Search, X } from "lucide-react";
+import { AlertTriangle, ArrowRightLeft, GripVertical, Lock, Scale, Search, X } from "lucide-react";
 import {
   memo,
   type ReactNode,
@@ -37,6 +37,8 @@ import {
   complexityNote,
   isComplex,
   type ModuleInfo,
+  phaseCount,
+  phaseSizeNote,
   priorityOptions,
   summaryLine,
   TIER_FILTERS,
@@ -369,10 +371,21 @@ function Column({
             ) : null}
             {column.title}
           </h2>
-          <span className="tabular rounded-full bg-background px-2 py-0.5 text-xs font-medium text-muted-foreground">
+          <span
+            title={(planned ? phaseSizeNote(column.features) : null) ?? undefined}
+            className={cn(
+              "tabular inline-flex items-center gap-1 rounded-full bg-background px-2 py-0.5 text-xs font-medium whitespace-nowrap",
+              planned && phaseSizeNote(column.features)
+                ? "text-amber-700 dark:text-amber-400"
+                : "text-muted-foreground",
+            )}
+          >
+            {planned && phaseSizeNote(column.features) ? (
+              <AlertTriangle aria-hidden="true" className="size-3" />
+            ) : null}
             {filtered
-              ? `${String(column.items.length)} of ${String(column.features)}`
-              : column.features}
+              ? `${String(column.items.length)} of ${phaseCount(column.features)}`
+              : phaseCount(column.features)}
           </span>
         </div>
         <p className="tabular text-xs text-muted-foreground">

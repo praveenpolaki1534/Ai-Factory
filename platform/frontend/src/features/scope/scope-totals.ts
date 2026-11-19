@@ -510,6 +510,27 @@ export function failureText(error: string | null): string {
 }
 
 /** `1 feature`, `3 features`. */
+/**
+ * The most features the platform proposes in one phase (the API's `max_phase_features`,
+ * aifp.requirements.phases): a larger phase is split when the proposal is made. A person may still
+ * put more in one; the page then says so next to the phase's count.
+ */
+export const MAX_PHASE_FEATURES = 25;
+
+/** `12 features`, or `31 features (over 25)` for a phase larger than the platform proposes. */
+export function phaseCount(features: number, cap: number = MAX_PHASE_FEATURES): string {
+  const text = count(features, "feature");
+  return features > cap ? `${text} (over ${String(cap)})` : text;
+}
+
+/** Why a phase this size is worth a second look, or null. */
+export function phaseSizeNote(features: number, cap: number = MAX_PHASE_FEATURES): string | null {
+  return features > cap
+    ? `More than the ${String(cap)} features the platform proposes per phase: a phase this large ` +
+        "is one long build; consider moving some features to a later phase."
+    : null;
+}
+
 export function count(n: number, noun: string): string {
   return `${String(n)} ${n === 1 ? noun : `${noun}s`}`;
 }

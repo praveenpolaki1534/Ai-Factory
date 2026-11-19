@@ -4,6 +4,7 @@ answer is stored directly (the model call is covered by the unit tests of its pa
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any
 from uuid import UUID
 
@@ -275,3 +276,61 @@ async def test_the_analyst_waits_for_the_documents_still_being_read(
     monkeypatch.setattr(analyst, "INGEST_WAIT_S", 0.05)
     await asyncio.wait_for(analyst.wait_for_documents(ctx, user.org_id, scope_id), timeout=10)
     assert await analyst._ingesting(ctx, user.org_id, scope_id) == 1
+
+
+async def test_a_large_proposal_gets_phases_of_a_sensible_size(
+    users: Users,
+    app_sessions: async_sessionmaker[AsyncSession],  # noqa: F811
+) -> None:
+    """A phase the analyst made too large becomes consecutive phases in build order, the
+    foundation first, and the later phases move up (aifp.requirements.phases)."""
+    user, project = await org_with_project(users, "scope-phases@product.test")
+    base = f"/api/v1/projects/{project}/scope"
+    body = (await user.post(f"{base}/propose")).json()
+    modules = [
+        {"key": "boards", "name": "Boards", "purpose": "work", "release": 1},
+        {"key": "accounts", "name": "Accounts", "purpose": "sign in", "release": 1},
+        {"key": "reports", "name": "Reports", "purpose": "insight", "release": 2},
+    ]
+
+    def feature(title: str, module: str, release: int) -> dict[str, Any]:
+        return {
+            "module": module, "title": title, "story": f"As a user, I want {title}.",
+            "description": "", "roles": [], "acceptance": [f"{title} works"], "tier": "prd",
+            "priority": "must", "size": "S", "rationale": "PRD", "sources": [],
+            "release": release,
+        }  # fmt: skip
+
+    features = [feature(f"Board feature {n:02d}", "boards", 1) for n in range(1, 31)]
+    features += [feature("Sign in", "accounts", 1), feature("Reset a password", "accounts", 1)]
+    features += [feature(f"Report {n}", "reports", 2) for n in range(1, 4)]
+    answer = {
+        "domain": "Boards",
+        "summary": "Kanban boards.",
+        "roles": [],
+        "modules": modules,
+        "features": features,
+    }
+    async with app_sessions() as s, tenant_transaction(s, user_id=None, org_id=user.org_id):
+        await scope.store(
+            s,
+            organization_id=user.org_id,
+            project_id=project,
+            scope_id=UUID(body["id"]),
+            proposal=parse(json.dumps(answer), {}),
+            cost_usd=0.1,
+        )
+    proposed = (await user.get(base)).json()
+    assert proposed["max_phase_features"] == 25
+    phase_of = {i["title"]: i["release_no"] for i in proposed["items"]}
+    assert (phase_of["Sign in"], phase_of["Reset a password"]) == (1, 1)  # the foundation first
+    assert phase_of["Board feature 23"] == 1
+    assert phase_of["Board feature 24"] == 2  # past the cap, in order
+    assert {phase_of[f"Report {n}"] for n in range(1, 4)} == {3}  # the later phase moved up
+    assert {r: v["features"] for r, v in proposed["releases"].items()} == {
+        "1": 25,
+        "2": 7,
+        "3": 3,
+    }
+    assert [m["release"] for m in proposed["modules"]] == [1, 1, 3]
+    assert len(proposed["items"]) == 35  # no feature lost or split

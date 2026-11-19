@@ -142,6 +142,9 @@ export interface ExportOptions {
   includeContext: boolean;
   includeReports: boolean;
   includeTests: boolean;
+  /** The delivery/ folder: the phase demo videos and screenshots and the readiness
+   * report of the run that produced the version. */
+  includeDelivery: boolean;
   /** A maintainer's override of a blocked export's findings (09 SC-44): the new export is of
    * that export's checkpoint and options, with the reviewed files. */
   override?: { exportId: string; justification: string };
@@ -163,6 +166,7 @@ export function useCreateExport(projectId: string) {
               include_ai_factory_context: options.includeContext,
               include_reports: options.includeReports,
               include_tests: options.includeTests,
+              include_delivery: options.includeDelivery,
             },
             ...(options.override
               ? {

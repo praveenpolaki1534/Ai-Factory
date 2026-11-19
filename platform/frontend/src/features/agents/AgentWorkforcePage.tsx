@@ -8,6 +8,7 @@ import { DEPARTMENTS, type DepartmentId } from "@/features/execution/roles";
 import { useExecution } from "@/features/execution/store";
 import { useOfficeUi } from "@/features/office/office-ui";
 import { isActiveState } from "@/features/office/robot-state";
+import { RunProgress } from "@/features/office/RunProgress";
 import { RunSummary } from "@/features/office/RunSummary";
 import { cn } from "@/lib/utils";
 
@@ -70,6 +71,7 @@ export function AgentWorkforcePage() {
             ))}
           </Select>
         </div>
+        <RunProgress />
         <RunSummary />
         <div role="radiogroup" aria-label="Agent status" className="flex flex-wrap gap-1.5">
           {FILTERS.map((f) => (
