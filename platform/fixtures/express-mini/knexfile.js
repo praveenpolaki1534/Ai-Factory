@@ -1,18 +1,16 @@
 'use strict';
 
-var path = require('path');
+// PostgreSQL through the pure-JavaScript pg driver: nothing native to build on install.
+function settings() {
+  return {
+    client: 'pg',
+    connection: process.env.DATABASE_URL || 'postgres://localhost:5432/express_mini',
+    migrations: { directory: './migrations' }
+  };
+}
 
 module.exports = {
-  development: {
-    client: 'sqlite3',
-    connection: { filename: process.env.DB_FILE || path.join(__dirname, 'data', 'dev.sqlite3') },
-    useNullAsDefault: true,
-    migrations: { directory: './migrations' }
-  },
-  test: {
-    client: 'sqlite3',
-    connection: { filename: ':memory:' },
-    useNullAsDefault: true,
-    migrations: { directory: './migrations' }
-  }
+  development: settings(),
+  test: settings(),
+  production: settings()
 };

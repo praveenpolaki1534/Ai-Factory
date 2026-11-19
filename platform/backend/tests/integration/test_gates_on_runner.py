@@ -26,7 +26,7 @@ from typing import Any
 import pytest
 
 from aifp.agents.runtime import Outcome
-from aifp.analysis import aspnet, introspection
+from aifp.analysis import aspnet, express, introspection
 from aifp.analysis.laravel import extract as laravel_extract
 from aifp.gates.runner import GateOutcome, GateRunner, SourceRun
 from aifp.migration import golden, recording
@@ -861,6 +861,54 @@ async def test_golden_cases_are_recorded_on_the_running_laravel_source(
     assert {json.dumps(c["expected"]["body"]) for c in anonymous} == {'{"message": "<any:string>"}'}
     page = next(c for c in recorded if c["kind"] == "listing")["expected"]["body"]
     assert (page["per_page"], page["current_page"], page["data"]) == (15, 1, "<any:array>")
+    assert not _project_containers(world.project)
+    assert not list(project.glob(".aifp-*"))
+
+
+EXPRESS = Path(__file__).resolve().parents[3] / "fixtures" / "express-mini"
+NODE_IMAGE = "aifp/sbx-node22:latest"
+
+
+async def test_golden_cases_are_recorded_on_the_running_express_source(
+    world: World,  # noqa: F811
+    runner: str,
+    egress_network: str | None,
+) -> None:
+    """P5 slice 10 on express-mini, legacy CommonJS Express 4, in the node22 image with its
+    PostgreSQL sidecar: npm installs it through the proxy, Knex migrates the sidecar, the
+    application's router stack is listed and checked against the static AppModel, its own 401
+    bodies are recorded, and its EJS pages are photographed in the same session."""
+    docker = shutil.which("docker") or "docker"
+    for image in (NODE_IMAGE, PLAYWRIGHT_IMAGE):
+        if subprocess.run([docker, "image", "inspect", image], capture_output=True).returncode:  # noqa: ASYNC221
+            pytest.skip(f"needs the {image} image")
+    if egress_network is None:
+        pytest.skip(f"needs the egress proxy image {PROXY_IMAGE}")
+    model = express.extract(EXPRESS)
+    cases, summary, project, listing, ran = await _record(
+        world, runner, EXPRESS, "express-rec", model,
+        pages=[{"key": "UI-login", "path": "/login"}, {"key": "UI-home", "path": "/"}],
+    )  # fmt: skip
+    # The router stack as Express built it covers the AppModel: nothing missing, nothing extra.
+    assert (listing["status"], listing["tool"]) == ("checked", "express router stack"), listing
+    assert (listing["routes"], listing["covered"], listing["complete"]) == (15, 15, True)
+    assert (listing["missing"], listing["static_only"]) == ([], [])
+    recorded = [c for c in cases if c["origin"] == "recorded"]
+    assert {c["kind"] for c in recorded} == {"literal", "anonymous"}
+    assert len(recorded) == 13
+    # The static expectations (the sign-in middleware's own body) are what the source answers.
+    assert (summary["unanswered"], summary["disagreed"]) == ([], [])
+    anonymous = [c for c in recorded if c["kind"] == "anonymous"]
+    assert {json.dumps(c["expected"]) for c in anonymous} == {
+        '{"status": 401, "body": {"error": "Unauthorized"}}'}  # fmt: skip
+    # The pages as the running source shows them.
+    assert ran.shots is not None, ran.shots_reason
+    shots = {s["key"]: s for s in ran.shots}
+    assert (shots["UI-login"]["status"], shots["UI-login"]["title"]) == (200, "Log in · Task board")
+    assert shots["UI-home"]["title"] == "Task board · Task board"
+    assert all(s["png"].startswith(bytes([0x89, 0x50, 0x4E, 0x47])) for s in ran.shots)
+    header = next(o for o in shots["UI-login"]["outline"] if o["tag"] == "header")
+    assert header["style"]["background"] == "rgb(11, 110, 79)"  # #0b6e4f, public/style.css
     assert not _project_containers(world.project)
     assert not list(project.glob(".aifp-*"))
 

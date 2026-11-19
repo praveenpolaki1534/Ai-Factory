@@ -288,7 +288,7 @@ async def _source_session(
         await workspace.remove_worktree(org, project_id, tree)
     listing = (
         introspection.coverage(
-            model, introspection.laravel_routes(ran.routes), ran.tool or "route listing"
+            model, introspection.listed_routes(ran.routes), ran.tool or "route listing"
         )
         if ran.routes is not None
         else introspection.not_checked(ran.routes_reason or "the routes were not listed")

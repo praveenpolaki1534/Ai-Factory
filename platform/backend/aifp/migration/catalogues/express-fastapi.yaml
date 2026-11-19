@@ -77,8 +77,9 @@ rules:
     risk: medium
     target: Numeric(precision, scale) column read as Decimal
     notes: >-
-      The source returns decimals as JavaScript numbers (and SQLite stores them as REAL); the
-      target serialises them as JSON numbers too under strict preservation.
+      What the source answers depends on its driver: node-postgres returns NUMERIC as a string
+      ("12.50"), SQLite and MySQL drivers as a JavaScript number. The target serialises the value
+      as the source did under strict preservation (the recorded golden cases show which).
     test_hint: Money golden cases, including a value with two decimals.
   - rule_id: EX-FLD-JSON
     kind: field

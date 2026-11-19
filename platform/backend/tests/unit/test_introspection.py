@@ -100,3 +100,36 @@ def test_the_laravel_adapter_lists_the_applications_own_routes() -> None:
     assert argv[:2] == ["sh", "-c"]
     assert "route:list --json --except-vendor" in argv[2]
     assert argv[3:] == ["route-list", ".aifp-routes-1.json"]  # the file is "$1", never inline
+
+
+# --- Express (P5 slice 10) ---------------------------------------------------------------------
+
+EXPRESS = Path(__file__).resolve().parents[3] / "fixtures" / "express-mini"
+# As aifp/adapters/express_routes.cjs printed it for express-mini (Express 4.22, 2026-11-19).
+EXPRESS_LIST = (Path(__file__).parent / "data" / "express_mini_routes.json").read_text("utf-8")
+
+
+def test_express_lists_its_router_stack_with_a_script_it_does_not_write() -> None:
+    from aifp.adapters import detect
+    from aifp.adapters.express import ExpressAdapter
+
+    adapter = detect(EXPRESS)
+    assert isinstance(adapter, ExpressAdapter)
+    argv = adapter.introspect_cmd(".aifp-routes-x.json")
+    assert argv[:2] == ["node", "-e"]
+    assert argv[-1] == ".aifp-routes-x.json"
+    # The sandbox-runner takes arguments up to 8,192 characters.
+    assert len(argv[2]) < 8192
+    assert adapter.introspection_tool == "express router stack"
+
+
+def test_express_mini_routes_match_its_app_model() -> None:
+    from aifp.analysis import express
+
+    routes = introspection.listed_routes(EXPRESS_LIST)
+    assert len(routes) == 15
+    assert {"methods": ["GET", "PUT", "DELETE"], "path": "/api/projects/{id}", "name": None,
+            "action": "validate"} in routes  # fmt: skip
+    listing = introspection.coverage(express.extract(EXPRESS), routes, "express router stack")
+    assert (listing["routes"], listing["covered"], listing["complete"]) == (15, 15, True)
+    assert (listing["missing"], listing["static_only"]) == ([], [])

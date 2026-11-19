@@ -32,8 +32,8 @@ exports.create = function (req, res, next) {
         due_on: req.body.due_on || null,
         priority: req.body.priority || 0
       };
-      return db('tasks').insert(row).then(function (ids) {
-        return db('tasks').where({ id: ids[0] }).first().then(function (task) {
+      return db('tasks').returning('id').insert(row).then(function (rows) {
+        return db('tasks').where({ id: rows[0].id }).first().then(function (task) {
           res.status(201).json(task);
         });
       });

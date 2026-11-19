@@ -1,10 +1,12 @@
 # The expected truth tests assert against (11 §5). Static extraction (P5) reads the source only.
 # A task board in Express 4 written as legacy CommonJS (var, callbacks, promise chains): routers
 # mounted under prefixes with middleware, express-validator, JWT sign-in with bcryptjs, Knex
-# migrations on SQLite, a node-cron job and two EJS pages. package-lock.json is committed,
-# node_modules/ is not.
+# migrations on PostgreSQL (the pure-JavaScript pg driver: nothing native to build), a node-cron
+# job and two EJS pages. package-lock.json is committed, node_modules/ is not. Since P5 slice 10
+# it also runs as a migration's source in the node22 image with a PostgreSQL sidecar
+# (tests/integration/test_gates_on_runner.py): `source_run` below is what that session finds.
 name: express-mini
-stack: { language: javascript, framework: express, version: "4", db: sqlite }
+stack: { language: javascript, framework: express, version: "4", db: postgresql }
 expected_detection: { adapters: [express], package_manager: npm }
 expected_commands: { install: ["npm", "ci"], test: ["npm", "test"], migrate: ["npx", "knex", "migrate:latest"] }
 features:
@@ -44,3 +46,7 @@ jobs: [purgeDoneTasks]
 screens: [home, login]
 password_hash: bcrypt
 tests: 2
+source_run:
+  route_listing: { tool: express router stack, routes: 15, covered: 15, missing: 0, static_only: 0 }
+  recorded_cases: { literal: 1, anonymous: 12 }
+  pages: { "/login": "Log in · Task board", "/": "Task board · Task board" }

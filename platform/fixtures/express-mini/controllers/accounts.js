@@ -13,9 +13,9 @@ exports.register = function (req, res, next) {
         return res.status(409).json({ error: 'Email already registered' });
       }
       return bcrypt.hash(req.body.password, 10).then(function (hash) {
-        return db('users').insert({ email: email, name: req.body.name, password_hash: hash, role: 'member' })
-          .then(function (ids) {
-            res.status(201).json({ id: ids[0], email: email, name: req.body.name, role: 'member' });
+        return db('users').returning('id').insert({ email: email, name: req.body.name, password_hash: hash, role: 'member' })
+          .then(function (rows) {
+            res.status(201).json({ id: rows[0].id, email: email, name: req.body.name, role: 'member' });
           });
       });
     })

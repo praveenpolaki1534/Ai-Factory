@@ -25,9 +25,9 @@ exports.show = function (req, res, next) {
 
 exports.create = function (req, res, next) {
   var row = { name: req.body.name, budget: req.body.budget || null, owner_id: req.user.id };
-  db('projects').insert(row)
-    .then(function (ids) {
-      return db('projects').where({ id: ids[0] }).first();
+  db('projects').returning('id').insert(row)
+    .then(function (rows) {
+      return db('projects').where({ id: rows[0].id }).first();
     })
     .then(function (project) { res.status(201).json(project); })
     .catch(next);

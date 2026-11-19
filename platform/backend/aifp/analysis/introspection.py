@@ -1,10 +1,11 @@
 """Runtime introspection of the source's routes, and the extraction coverage check (15 §5.2).
 
-Static extraction (:mod:`aifp.analysis.laravel`) reads route files as text and can miss what
-only running code knows: a route registered by a package, a loop, a macro, a file the reader
-does not know. With the application installed in its sandbox, the framework itself lists its
-routes (Laravel: ``php artisan route:list --json --except-vendor``, the application's own routes
-without the packages'), and every route it lists must map to an AppModel endpoint. A route the
+Static extraction (:mod:`aifp.analysis.laravel`, :mod:`aifp.analysis.express`...) reads route
+files as text and can miss what only running code knows: a route registered by a package, a
+loop, a macro, a file the reader does not know. With the application installed in its sandbox,
+the framework itself lists its routes (Laravel: ``php artisan route:list --json
+--except-vendor``, the application's own routes without the packages'; Express: its router stack
+as the application built it), and every route it lists must map to an AppModel endpoint. A route the
 AppModel lacks is ``missing``: the migration would silently leave it out, so planning stops with
 the list (15 §5.2: "Missing ones -> stage fails"). An AppModel endpoint the framework does not
 list is ``static_only``: reported, since static reading may have read a route that is not
@@ -33,7 +34,9 @@ def _path(uri: str) -> str:
 
 def laravel_routes(raw: str) -> list[dict[str, Any]]:
     """``php artisan route:list --json``: ``[{method, uri, name, action, middleware}]`` as
-    ``[{methods, path, name, action}]``; nothing when the output is not that list."""
+    ``[{methods, path, name, action}]``; nothing when the output is not that list. The other
+    stacks' listers write the same format (Express: ``aifp/adapters/express_routes.cjs``), so
+    this reads every listing (:func:`listed_routes`)."""
     try:
         data = json.loads(raw)
     except ValueError:
@@ -56,6 +59,9 @@ def laravel_routes(raw: str) -> list[dict[str, Any]]:
             "action": entry.get("action"),
         })  # fmt: skip
     return routes
+
+
+listed_routes = laravel_routes
 
 
 def coverage(model: dict[str, Any], routes: list[dict[str, Any]], tool: str) -> dict[str, Any]:

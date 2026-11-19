@@ -205,7 +205,7 @@ async def _run_source(
     listing = introspection.not_checked(ran.routes_reason or "the routes were not listed")
     if ran.routes is not None:
         listing = introspection.coverage(
-            model, introspection.laravel_routes(ran.routes), ran.tool or "route listing"
+            model, introspection.listed_routes(ran.routes), ran.tool or "route listing"
         )
     if ran.answers is None:
         log.info("migration.not_recorded", run_id=str(run_id), reason=ran.reason)
