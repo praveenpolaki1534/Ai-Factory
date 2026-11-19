@@ -60,6 +60,7 @@ class Item:
     selected: bool
     release_no: int
     requirement_id: UUID | None
+    sprint_no: int | None = None  # a person's choice; None: the platform plans it
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,16 +77,17 @@ class Scope:
     approved_at: datetime | None
     created_at: datetime
     items: list[Item]
+    sprint_points: int | None = None  # a person's choice; None: sized to the phase
 
 
 _SCOPE = (
     "id, version, status, domain, summary, roles, modules, error, cost_usd::text AS cost_usd, "
     "approved_at, "
-    "created_at"
+    "created_at, sprint_points"
 )
 _ITEM = (
     "id, position, module_key, title, story, description, roles, acceptance, tier, priority, "
-    "size, rationale, source_refs, selected, release_no, requirement_id"
+    "size, rationale, source_refs, selected, release_no, requirement_id, sprint_no"
 )
 
 
@@ -436,9 +438,11 @@ async def plan_releases(
             )
         else:
             await _confirm(session, project, item, move.release_no)
+        # Its sprint belonged to the release it leaves: the new release's plan places it.
         await session.execute(
             text(
-                "UPDATE project_scope_items SET selected = true, release_no = :rel WHERE id = :id"
+                "UPDATE project_scope_items SET selected = true, release_no = :rel, "
+                "sprint_no = NULL WHERE id = :id"
             ),
             {"rel": move.release_no, "id": item.id},
         )
@@ -508,7 +512,10 @@ async def select(
     if scope.status == "approved" and item.requirement_id is None:
         await _confirm(session, project, item, release)
     await session.execute(
-        text("UPDATE project_scope_items SET selected = true, release_no = :rel WHERE id = :id"),
+        text(
+            "UPDATE project_scope_items SET selected = true, release_no = :rel, sprint_no = NULL "
+            "WHERE id = :id"
+        ),
         {"rel": release, "id": item.id},
     )
     return True

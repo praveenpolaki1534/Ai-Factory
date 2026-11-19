@@ -21,7 +21,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Sequence
+import re
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import Any, NamedTuple
 from uuid import UUID
@@ -69,9 +70,11 @@ from aifp.orchestrator.plan import (
     validate,
 )
 from aifp.orchestrator.service import PLAN_JOB
+from aifp.orchestrator.sprints import with_sprints
 from aifp.orchestrator.states import RunStatus
 from aifp.requirements import features
 from aifp.requirements import scope as product_scope
+from aifp.requirements import sprints as release_sprints
 
 log = get_logger(__name__)
 TASK_TYPE = "generate_task_graph"
@@ -293,22 +296,61 @@ RELEASE_SIZE = """\
   depends on the task that builds it, and a frontend task on the backend tasks it calls.
 - The scaffold's `app/main.py` includes the `router` of every `app/modules/<name>/router.py`
   under `/api/v1` by itself (auto-discovery), so no feature task edits it; each module keeps
-  its models in `app/modules/<module>/models.py` on the shared declarative base, and one
-  `implement_db_migration` task after the backend tasks writes the release's migration.
+  its models in `app/modules/<module>/models.py` on the shared declarative base, and {migration}
 - Every implementation task writes the tests of its own features (pytest in
   `tests/<module>/`, Vitest next to the screens) and lists the gate `unit_tests`; plan no
   separate test tasks for them. Size the plan to the release: about one task per feature,
   up to 150 tasks."""
 
 
-def rules_text(*, release: bool = False, kit: kits.Kit | None = None) -> str:
+RELEASE_MIGRATION = """one
+  `implement_db_migration` task after the backend tasks writes the release's migration."""
+SPRINT_MIGRATION = """one
+  `implement_db_migration` task per sprint, after that sprint's backend tasks and the previous
+  sprint's migration task, writes the sprint's migration."""
+SPRINT_RULES = """
+- The release is built in sprints: its features are listed below by sprint. Plan each sprint's
+  features in tasks of their own (a task builds the features of one sprint only) and never make
+  a task depend on a task of a later sprint. The platform builds the sprints one after the
+  other and validates each sprint's code before the next one starts."""
+
+
+# The starter kit's end-to-end tests (e2e/README.md): one per story, run in a browser at every
+# sprint's checkpoint and recorded at the release's end as its demo (aifp.gates.e2e).
+E2E_RULES = """
+- The application has end-to-end tests in `e2e/` (read `e2e/README.md`): {when}, one task (role
+  `testing`, task_type `generate_tests`) writes the end-to-end test of each of {whose} stories,
+  one file per story (`e2e/test_<key>.py`). Its `requirements` are those stories' keys; it owns
+  `e2e/**`, depends on the frontend tasks of those stories and lists no gates: the checkpoint
+  runs the tests in a browser, and at the release's end they are recorded as its demo."""
+
+
+def release_size(sprints: int, *, e2e: bool = False) -> str:
+    """The release rules, with the sprints' when the release has more than one, and the
+    end-to-end tests' when the application has them."""
+    if sprints < 2:
+        text = RELEASE_SIZE.format(migration=RELEASE_MIGRATION)
+        tests = E2E_RULES.format(when="after the release's screens", whose="the release's")
+    else:
+        text = RELEASE_SIZE.format(migration=SPRINT_MIGRATION) + SPRINT_RULES
+        tests = E2E_RULES.format(when="in each sprint, after its screens", whose="the sprint's")
+    return text + (tests if e2e else "")
+
+
+def rules_text(
+    *,
+    release: bool = False,
+    kit: kits.Kit | None = None,
+    sprints: int = 0,
+    e2e: bool = False,
+) -> str:
     compat = "; ".join(f"{t}: {', '.join(r)}" for t, r in TASK_ROLES.items())
     scopes = "; ".join(f"{role}: {', '.join(globs)}" for role, globs in role_scopes().items())
     return RULES.format(
         compat=compat,
         gates=", ".join(GATE_TYPES),
         scopes=scopes,
-        size=RELEASE_SIZE if release else SIZE,
+        size=release_size(sprints, e2e=e2e) if release else SIZE,
         frontend_tests=RELEASE_FRONTEND_TESTS if release else FRONTEND_TESTS,
         foundation=KIT_FOUNDATION.format(provides=kit.provides) if kit else FOUNDATION,
         frontend_foundation=KIT_FRONTEND_FOUNDATION if kit else FRONTEND_FOUNDATION,
@@ -413,7 +455,12 @@ def brief(
     baseline: dict[str, Any] | None = None,
     release_features: Sequence[features.Feature] = (),
     kit: kits.Kit | None = None,
+    sprints: Mapping[str, int] | None = None,
+    e2e: bool = False,
 ) -> str:
+    """The planner's brief. ``e2e``: the application has the starter kit's end-to-end tests
+    (``e2e/README.md``, and an API that serves its built web app), so each sprint's stories get
+    their tests written."""
     lines = [f"Project: {project['name']} (mode: {project['mode']})"]
     stack = describe_stack(project.get("tech_stack") or {})
     if stack:
@@ -432,7 +479,7 @@ def brief(
     lines += ["", "Request:", request]
     if release_features:
         release = int(params.get("release") or 1)
-        lines += ["", features.release_brief(release, release_features)]
+        lines += ["", features.release_brief(release, release_features, sprints)]
     if kind in IMPACT_KINDS:
         constraints = [str(c).strip() for c in params.get("constraints") or [] if str(c).strip()]
         if constraints:
@@ -462,7 +509,11 @@ def brief(
             + (f": {d['summary']}" if d.get("summary") else "")
             for d in documents
         ]
-    lines += ["", rules_text(release=bool(release_features), kit=kit)]
+    count = len(set((sprints or {}).values()))
+    lines += [
+        "",
+        rules_text(release=bool(release_features), kit=kit, sprints=count, e2e=e2e),
+    ]
     return "\n".join(lines)
 
 
@@ -484,6 +535,33 @@ def kit_plan(kit: kits.Kit, values: kits.Variables) -> KitPlan:
     )
 
 
+_API_ONLY = re.compile(
+    r"\b(?:api[- ]only|backend[- ]only|headless|microservice|no (?:ui|frontend|front[- ]end|"
+    r"screens?|web pages?)|without (?:an? )?(?:ui|frontend|front[- ]end|screens?))\b",
+    re.IGNORECASE,
+)
+_API = re.compile(r"\b(?:api|endpoints?|webhooks?)\b", re.IGNORECASE)
+_SCREENS = re.compile(
+    r"\b(?:ui|screens?|pages?|dashboards?|front[- ]?end|web ?app|website|portal|users? can|"
+    r"sign[- ]?in|log[- ]?in|forms?|admin panel)\b",
+    re.IGNORECASE,
+)
+
+
+def api_only(description: str | None, prompt: str | None) -> bool:
+    """Whether a request asks for an API without screens: said so, or it names an API and no
+    screen at all. Anything else is a product people use, which has screens."""
+    words = " ".join(str(part or "") for part in (description, prompt))
+    if _API_ONLY.search(words):
+        return True
+    return bool(_API.search(words)) and not _SCREENS.search(words)
+
+
+def _unchosen(stack: dict[str, Any]) -> bool:
+    """No backend and no frontend chosen: the platform picks its default stack."""
+    return not any(isinstance(stack.get(layer), dict) for layer in ("backend", "frontend"))
+
+
 async def _starter_kit(
     session: AsyncSession, run: ExecutionRun, project: Any
 ) -> tuple[kits.Kit, kits.Variables] | None:
@@ -495,10 +573,14 @@ async def _starter_kit(
         return None
     if (project.settings or {}).get("starter_kit") is False:
         return None
-    # A release of an approved scope is a product with screens, even without a chosen stack.
-    key = kits.for_stack(
-        project.tech_stack or {}, screens=isinstance(run.params.get("release"), int)
+    # A release of an approved scope is a product with screens, and so is a product whose stack
+    # nobody chose, unless its request asks for an API only: it starts on the platform's default
+    # stack, in production shape, for no tokens (04 §10.8).
+    stack = project.tech_stack or {}
+    screens = isinstance(run.params.get("release"), int) or (
+        _unchosen(stack) and not api_only(project.description, run.params.get("prompt"))
     )
+    key = kits.for_stack(stack, screens=screens)
     kit = kits.load(key) if key else None
     if kit is None:
         return None
@@ -522,11 +604,13 @@ async def _starter_kit(
 
 
 def _without_platform_fields(answer: Any) -> Any:
-    """The planner's graph without the fields only the platform sets (a task's ``kit``)."""
+    """The planner's graph without the fields only the platform sets (a task's ``kit`` and
+    ``sprint``)."""
     if isinstance(answer, dict):
         for task in answer.get("tasks") or []:
             if isinstance(task, dict):
                 task.pop("kit", None)
+                task.pop("sprint", None)
     return answer
 
 
@@ -538,6 +622,8 @@ class _Inputs(NamedTuple):
     codebase: list[dict[str, Any]]
     planned: list[features.Feature]  # the features of the release being built, if any
     kit: tuple[kits.Kit, kits.Variables] | None  # a new application starts from a starter kit
+    sprints: dict[str, int]  # the release's features (REQ- keys) and their sprints
+    e2e: bool  # the application has the starter kit's end-to-end tests (e2e/README.md)
 
 
 class Planner:
@@ -605,10 +691,29 @@ class Planner:
                 codebase = [dict(f._mapping) for f in files]
             release = run.params.get("release")
             planned: list[features.Feature] = []
+            sprints: dict[str, int] = {}
             if run.kind in STAGED_KINDS and isinstance(release, int):
-                # A release of an approved scope: every feature it adds, for the brief and V3.
+                # A release of an approved scope: every feature it adds, for the brief and V3,
+                # and the sprints it is built in.
                 planned = await features.of_release(session, run.project_id, release)
+                sprint_plan = await release_sprints.for_release(session, run.project_id, release)
+                sprints = sprint_plan.sprint_of_keys() if sprint_plan else {}
             kit = await _starter_kit(session, run, project_row)
+            # The kit this run copies brings e2e/; an application built earlier has it when its
+            # code index lists the kit's contract (older applications were built without it).
+            e2e = bool(planned) and (
+                kit is not None
+                or bool(
+                    await session.scalar(
+                        text(
+                            "SELECT 1 FROM code_files f WHERE f.path = 'e2e/README.md' "
+                            "AND f.index_id = (SELECT id FROM codebase_indexes "
+                            "WHERE project_id = :p ORDER BY updated_at DESC LIMIT 1)"
+                        ),
+                        {"p": run.project_id},
+                    )
+                )
+            )
         project = {
             "name": project_row.name,
             "mode": project_row.mode,
@@ -617,14 +722,30 @@ class Planner:
         }
         documents = [dict(d._mapping) for d in docs]
         return _Inputs(
-            run, project, documents, [memory_item(e) for e in entries], codebase, planned, kit
+            run,
+            project,
+            documents,
+            [memory_item(e) for e in entries],
+            codebase,
+            planned,
+            kit,
+            sprints,
+            e2e,
         )
 
     async def plan(self, org: UUID, run_id: UUID) -> tuple[ValidatedPlan | None, list[str], str]:
         """The validated plan, or None with the last problems. Also returns the raw last answer."""
-        run, project, documents, memory_items, codebase, planned, kit = await self._inputs(
-            org, run_id
-        )
+        (
+            run,
+            project,
+            documents,
+            memory_items,
+            codebase,
+            planned,
+            kit,
+            sprints,
+            e2e,
+        ) = await self._inputs(org, run_id)
         playbook = self.playbooks.render("orchestrator")
         built = build_context(
             [
@@ -642,6 +763,8 @@ class Planner:
                         baseline=(run.summary or {}).get("baseline"),
                         release_features=planned,
                         kit=kit[0] if kit else None,
+                        sprints=sprints,
+                        e2e=e2e,
                     ),
                     required=True,
                 ),
@@ -677,18 +800,24 @@ class Planner:
             await self._artifact(org, run, answer, round_no)
             try:
                 return (
-                    validate(
-                        _without_platform_fields(json.loads(answer)),
-                        reviews=True,
-                        # A readiness round's findings are its impact analysis (no V10).
-                        feature=run.kind in IMPACT_KINDS and not is_readiness_round(run.params),
-                        # A new application goes through every delivery stage (V11); a
-                        # feature on existing code starts from its impact analysis instead.
-                        stages=run.kind in STAGED_KINDS,
-                        request=stage_request(project, run.params),
-                        write_scopes=role_scopes(),
-                        required=[f.key for f in planned],  # V3: every feature gets a task
-                        kit=kit_plan(*kit) if kit else None,  # V14: start from the kit
+                    with_sprints(
+                        validate(
+                            _without_platform_fields(json.loads(answer)),
+                            # A readiness round's fixes are checked again by the scorecard and the
+                            # gates: no review task per fix (V9), half the tasks of the round.
+                            reviews=not is_readiness_round(run.params),
+                            # A readiness round's findings are its impact analysis (no V10).
+                            feature=run.kind in IMPACT_KINDS and not is_readiness_round(run.params),
+                            # A new application goes through every delivery stage (V11); a
+                            # feature on existing code starts from its impact analysis instead.
+                            stages=run.kind in STAGED_KINDS,
+                            request=stage_request(project, run.params),
+                            write_scopes=role_scopes(),
+                            required=[f.key for f in planned],  # V3: every feature gets a task
+                            kit=kit_plan(*kit) if kit else None,  # V14: start from the kit
+                        ),
+                        # The release's sprints, built in order (aifp.orchestrator.sprints).
+                        sprints,
                     ),
                     [],
                     answer,
@@ -753,11 +882,25 @@ def with_final_gates(plan: ValidatedPlan, run: ExecutionRun | None = None) -> Va
         t.role in FRONTEND_ROLES or t.task_type in FRONTEND_TASK_TYPES for t in plan.tasks
     )
 
+    # A readiness round plans no review tasks (V9): a code_review gate would never have one.
+    unreviewed = run is not None and is_readiness_round(run.params)
+    # A release of an approved scope ends with its stories in a browser, recorded as its demo
+    # (aifp.gates.e2e): a project without end-to-end tests gets a warning, never a failure.
+    stories = (
+        ("e2e_tests",)
+        if frontend
+        and run is not None
+        and run.kind == "build"
+        and isinstance(run.params.get("release"), int)
+        else ()
+    )
+
     def gates(checkpoint: Checkpoint) -> tuple[str, ...]:
         chosen = checkpoint.gates or (
             (*DEFAULT_FINAL_GATES, *FRONTEND_FINAL_GATES) if frontend else DEFAULT_FINAL_GATES
         )
-        return tuple(dict.fromkeys([*chosen, *regression]))
+        kept = [g for g in chosen if not (unreviewed and g == "code_review")]
+        return tuple(dict.fromkeys([*kept, *regression, *stories]))
 
     checkpoints = tuple(
         c.model_copy(update={"gates": gates(c)}) if c.name == "final" else c

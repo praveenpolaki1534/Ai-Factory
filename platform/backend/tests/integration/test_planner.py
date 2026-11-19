@@ -156,6 +156,12 @@ async def world(
         await seed_agent_definitions(session)
     user = await users.register("planner@runs.test", "Planner Co")
     project = await user.post("/api/v1/projects", json={"name": "Items", "mode": "build"})
+    # These tests plan from scratch: a product without a chosen stack would start from the kit.
+    await owner_sql(
+        db_urls[1],
+        "UPDATE projects SET settings = settings || CAST(:s AS jsonb) WHERE id = :p",
+        {"p": UUID(project.json()["id"]), "s": '{"starter_kit": false}'},
+    )
     provider = Answers()
     planner = Planner(
         sessions=app_sessions, llm=gateway(app_sessions, dict.fromkeys(MODELS, provider))

@@ -3,13 +3,17 @@ answer is stored directly (the model call is covered by the unit tests of its pa
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 from uuid import UUID
 
+import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from aifp.agents import scope as analyst
 from aifp.agents.scope import parse
 from aifp.core.db import tenant_transaction
+from aifp.jobs.worker import JobContext
 from aifp.requirements import scope
 from tests.integration.conftest import Users, owner_sql
 from tests.integration.test_budget_gateway import (  # noqa: F401 - fixtures
@@ -17,6 +21,7 @@ from tests.integration.test_budget_gateway import (  # noqa: F401 - fixtures
     org_with_project,
     system_sessions,
 )
+from tests.integration.test_usage_analytics import upload
 
 ANSWER = """{
   "domain": "Learning management", "summary": "An LMS for schools.",
@@ -229,3 +234,44 @@ async def test_releases_no_build_has_started_can_be_planned_after_approval(
     later = await user.post(plan, json={"items": [{"id": audit, "release_no": 2}]})
     assert later.status_code == 200, later.text
     assert {i["title"]: i["release_no"] for i in later.json()["items"]}["Audit log"] == 2
+
+
+async def test_the_analyst_waits_for_the_documents_still_being_read(
+    users: Users,
+    db_urls: tuple[str, str],
+    app_sessions: async_sessionmaker[AsyncSession],  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A project created with its PRD asks for the scope at once: the proposal waits until the
+    PRD is read (ingested, failed or rejected alike), and for no longer than its limit."""
+    user, project = await org_with_project(users, "scope-wait@product.test")
+    document = await upload(user, project, "prd.md", b"# Shop\n\nOrders.\n", "text/markdown")
+    started = (await user.post(f"/api/v1/projects/{project}/scope/propose")).json()
+    scope_id = UUID(started["id"])
+    ctx = JobContext(app_sessions=app_sessions)
+    monkeypatch.setattr(analyst, "INGEST_POLL_S", 0.01)
+
+    async def mark(status: str) -> None:
+        await owner_sql(
+            db_urls[1],
+            "UPDATE project_documents SET status = :s WHERE id = :d",
+            {"s": status, "d": document},
+        )
+
+    await mark("extracting")
+    assert await analyst._ingesting(ctx, user.org_id, scope_id) == 1
+
+    async def read_soon() -> None:
+        await asyncio.sleep(0.05)
+        await mark("ingested")
+
+    reading = asyncio.create_task(read_soon())
+    await asyncio.wait_for(analyst.wait_for_documents(ctx, user.org_id, scope_id), timeout=10)
+    await reading
+    assert await analyst._ingesting(ctx, user.org_id, scope_id) == 0
+
+    # A document that never finishes does not hold the proposal past the limit.
+    await mark("indexing")
+    monkeypatch.setattr(analyst, "INGEST_WAIT_S", 0.05)
+    await asyncio.wait_for(analyst.wait_for_documents(ctx, user.org_id, scope_id), timeout=10)
+    assert await analyst._ingesting(ctx, user.org_id, scope_id) == 1

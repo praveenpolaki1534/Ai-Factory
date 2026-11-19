@@ -121,3 +121,18 @@ def test_an_area_scores_the_weighted_share_of_what_passed() -> None:
     )
     assert _score([check(1, "pass")]) == 10.0
     assert _score([]) == 0.0
+
+
+def test_a_migration_environment_needs_no_sized_pool() -> None:
+    """Alembic migrates on one short-lived connection: only the application's engines count."""
+    migrations_only = {
+        "app/main.py": b"from fastapi import FastAPI\napp = FastAPI()\n",
+        "migrations/env.py": b"from sqlalchemy import create_engine\nengine = create_engine(URL)\n",
+    }
+    assert "db_pool" not in checks_of(assess(migrations_only))
+    app_engine = {
+        **migrations_only,
+        "app/db.py": b"from sqlalchemy import create_engine\nengine = create_engine(URL)\n",
+    }
+    pool = checks_of(assess(app_engine))["db_pool"]
+    assert (pool["status"], pool["evidence"]) == ("warn", [{"file": "app/db.py", "line": 2}])

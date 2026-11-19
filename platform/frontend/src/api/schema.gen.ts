@@ -1235,6 +1235,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/demos": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Demos */
+        get: operations["list_demos_api_v1_projects__project_id__demos_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/demos/{run_id}/files/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Demo File
+         * @description A clip or a screenshot of a recorded demo; clips answer byte ranges.
+         */
+        get: operations["get_demo_file_api_v1_projects__project_id__demos__run_id__files__name__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/documents": {
         parameters: {
             query?: never;
@@ -2469,6 +2506,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/scope/sprints": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Sprints */
+        get: operations["get_sprints_api_v1_projects__project_id__scope_sprints_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/scope/{scope_id}/approve": {
         parameters: {
             query?: never;
@@ -2523,6 +2577,23 @@ export interface paths {
          *     the outcome with the returned id.
          */
         post: operations["request_feature_api_v1_projects__project_id__scope__scope_id__requests_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/scope/{scope_id}/sprints": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Save Sprints */
+        post: operations["save_sprints_api_v1_projects__project_id__scope__scope_id__sprints_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4083,6 +4154,84 @@ export interface components {
             id: string;
             /** Restorable Until */
             restorable_until: string;
+        };
+        /** DemoClipOut */
+        DemoClipOut: {
+            /** Duration Ms */
+            duration_ms: number;
+            /** Error */
+            error: string | null;
+            /**
+             * Screenshot Url
+             * @description Where a test without steps ended
+             */
+            screenshot_url: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "pass" | "fail" | "error";
+            /** Steps */
+            steps: components["schemas"]["DemoStepOut"][];
+            /**
+             * Story
+             * @description The user story's key (REQ-...) or name
+             */
+            story: string;
+            /** Test */
+            test: string | null;
+            /** Title */
+            title: string;
+            /** Video Url */
+            video_url: string | null;
+        };
+        /** DemoListOut */
+        DemoListOut: {
+            /** Items */
+            items: components["schemas"]["DemoOut"][];
+        };
+        /** DemoOut */
+        DemoOut: {
+            /** Clips */
+            clips: components["schemas"]["DemoClipOut"][];
+            /** Commit */
+            commit: string | null;
+            /** Failed */
+            failed: number;
+            /** Passed */
+            passed: number;
+            /** Recorded At */
+            recorded_at: string | null;
+            /** Release */
+            release: number | null;
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+            /** Run Kind */
+            run_kind: string;
+            /** Run No */
+            run_no: number;
+            /**
+             * Status
+             * @description The gate's verdict on the recorded tests
+             */
+            status: string | null;
+        };
+        /** DemoStepOut */
+        DemoStepOut: {
+            /** At Ms */
+            at_ms: number;
+            /**
+             * Ok
+             * @description True: passed; False: where the test failed
+             */
+            ok: boolean | null;
+            /** Screenshot Url */
+            screenshot_url: string | null;
+            /** Text */
+            text: string;
         };
         /** DependencyUpgradeIn */
         DependencyUpgradeIn: {
@@ -7645,6 +7794,160 @@ export interface components {
             /** Version */
             version: number;
         };
+        /** SprintMoveIn */
+        SprintMoveIn: {
+            /**
+             * Id
+             * Format: uuid
+             * @description The feature (scope item)
+             */
+            id: string;
+            /**
+             * Sprint No
+             * @description None: the platform's plan
+             */
+            sprint_no?: number | null;
+        };
+        /** SprintOut */
+        SprintOut: {
+            /**
+             * Checkpoint
+             * @description The state of the checkpoint that validates the sprint (the run's final checkpoint for the last one): pending, running, debugging, passed or failed
+             */
+            checkpoint?: string | null;
+            /**
+             * Done
+             * @description Tasks of the sprint completed or skipped
+             * @default 0
+             */
+            done: number;
+            /** Number */
+            number: number;
+            /** Points */
+            points: number;
+            /** Stories */
+            stories: components["schemas"]["SprintStoryOut"][];
+            /**
+             * Tasks
+             * @description The sprint's other tasks: reviews, migrations, integration, documentation
+             */
+            tasks?: components["schemas"]["SprintTaskOut"][];
+            /**
+             * Total
+             * @description Tasks of the sprint
+             * @default 0
+             */
+            total: number;
+        };
+        /** SprintPlanOut */
+        SprintPlanOut: {
+            /**
+             * Capacity
+             * @description Story points a sprint holds (S = 1, M = 2, L = 4)
+             */
+            capacity: number;
+            /**
+             * Capacity Chosen
+             * @description A person set it; else it is sized to the phase
+             * @default false
+             */
+            capacity_chosen: boolean;
+            /**
+             * Editable
+             * @description No build of this release has started
+             */
+            editable: boolean;
+            /**
+             * Foundation
+             * @description Tasks before the first sprint: analysis, design, the starter kit
+             */
+            foundation?: components["schemas"]["SprintTaskOut"][];
+            /** Release */
+            release: number;
+            /** Run Id */
+            run_id?: string | null;
+            /** Run No */
+            run_no?: number | null;
+            /** Run Status */
+            run_status?: string | null;
+            /** Scope Id */
+            scope_id: string | null;
+            /** Sprints */
+            sprints: components["schemas"]["SprintOut"][];
+        };
+        /** SprintStoryOut */
+        SprintStoryOut: {
+            /** Acceptance */
+            acceptance: string[];
+            /**
+             * Item Id
+             * Format: uuid
+             */
+            item_id: string;
+            /** Module Key */
+            module_key: string;
+            /** Module Name */
+            module_name: string;
+            /**
+             * Pinned
+             * @description A person put it in this sprint; else the platform did
+             */
+            pinned: boolean;
+            /** Points */
+            points: number;
+            /** Priority */
+            priority: string;
+            /** Requirement Id */
+            requirement_id: string | null;
+            /** Requirement Key */
+            requirement_key: string | null;
+            /** Roles */
+            roles: string[];
+            /** Size */
+            size: string;
+            /** Story */
+            story: string;
+            /**
+             * Tasks
+             * @description The development tasks that build it
+             */
+            tasks?: components["schemas"]["SprintTaskOut"][];
+            /** Title */
+            title: string;
+        };
+        /** SprintTaskOut */
+        SprintTaskOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Key */
+            key: string;
+            /** Role */
+            role: string;
+            /** Status */
+            status: string;
+            /** Task Type */
+            task_type: string;
+            /** Title */
+            title: string;
+        };
+        /** SprintsIn */
+        SprintsIn: {
+            /** Capacity */
+            capacity?: number | null;
+            /** Moves */
+            moves?: components["schemas"]["SprintMoveIn"][];
+            /** Release */
+            release: number;
+            /**
+             * Reset
+             * @description Plan every story of the release again
+             * @default false
+             */
+            reset: boolean;
+        };
         /** StartIn */
         StartIn: {
             /**
@@ -7746,6 +8049,11 @@ export interface components {
             spec: {
                 [key: string]: unknown;
             };
+            /**
+             * Sprint
+             * @description The sprint of the release the task belongs to (0: the foundation before the first sprint); None outside a release built in sprints
+             */
+            sprint?: number | null;
             /** Started At */
             started_at: string | null;
             /**
@@ -7842,6 +8150,11 @@ export interface components {
              * Format: uuid
              */
             run_id: string;
+            /**
+             * Sprint
+             * @description The sprint of the release the task belongs to (0: the foundation before the first sprint); None outside a release built in sprints
+             */
+            sprint?: number | null;
             /** Started At */
             started_at: string | null;
             /**
@@ -11270,6 +11583,78 @@ export interface operations {
             };
         };
     };
+    list_demos_api_v1_projects__project_id__demos_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DemoListOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_demo_file_api_v1_projects__project_id__demos__run_id__files__name__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                run_id: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/png": unknown;
+                    "video/webm": unknown;
+                };
+            };
+            /** @description Partial Content */
+            206: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_documents_api_v1_projects__project_id__documents_get: {
         parameters: {
             query?: {
@@ -13855,6 +14240,39 @@ export interface operations {
             };
         };
     };
+    get_sprints_api_v1_projects__project_id__scope_sprints_get: {
+        parameters: {
+            query?: {
+                release?: number;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SprintPlanOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     approve_scope_api_v1_projects__project_id__scope__scope_id__approve_post: {
         parameters: {
             query?: never;
@@ -13950,6 +14368,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FeatureRequestOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    save_sprints_api_v1_projects__project_id__scope__scope_id__sprints_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                scope_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SprintsIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SprintPlanOut"];
                 };
             };
             /** @description Validation Error */

@@ -23,7 +23,9 @@ from aifp.exports import rules
 from aifp.gates import security
 from aifp.security.injection_scan import ISSUED_RULES
 
-VERSION = 1
+# Bumped when a check changes, so every version is scored again (2: migration environments
+# need no sized pool).
+VERSION = 2
 MAX_FILE_BYTES = 512 * 1024
 MAX_EVIDENCE = 8
 LARGE_FILE_LINES = 600
@@ -437,9 +439,12 @@ def _scalability(
                 [] if shared else uploads,
             )
         )
-    engines = _find(_ENGINE, code.python)
+    # Alembic's environment migrates on one short-lived connection: only the application's own
+    # engines need a sized pool.
+    runtime = [(p, t) for p, t in code.python if not _MIGRATIONS_DIR.search(p)]
+    engines = _find(_ENGINE, runtime)
     if engines:
-        pooled = _any(_POOL, code.python)
+        pooled = _any(_POOL, runtime)
         checks.append(
             _check(
                 "db_pool",
@@ -457,6 +462,7 @@ def _scalability(
     return checks
 
 
+_MIGRATIONS_DIR = re.compile(r"(?:^|/)(?:migrations|alembic)/")
 _QUEUE = re.compile(
     r"\bcelery\b|from\s+rq\b|import\s+rq\b|\barq\b|dramatiq|\bhuey\b|bullmq|app\.modules\.jobs|@job\(",
     re.IGNORECASE,

@@ -425,6 +425,39 @@ class RunnerSandbox:
         )
         return answer
 
+    async def e2e(
+        self,
+        workdir: Path,
+        image: str | None,
+        *,
+        port: int,
+        out_dir: str,
+        tests_dir: str = "e2e",
+        record: bool = False,
+        stories: list[str] | None = None,
+        admin_email: str = "",
+        admin_password: str = "",
+        timeout_s: int = 900,
+    ) -> dict[str, Any] | None:
+        # The companion joins the sandbox whose service it tests: the one of ``image``.
+        body = {
+            "run_id": str(uuid7()),
+            "port": port,
+            "tests_dir": tests_dir,
+            "out_dir": out_dir,
+            "record": record,
+            "stories": list(stories or []),
+            "admin_email": admin_email,
+            "admin_password": admin_password,
+            "timeout_s": timeout_s,
+        }
+        _, answer = await self._in_sandbox(
+            workdir,
+            image,
+            lambda sid: self._call("POST", f"/v1/sandboxes/{sid}/e2e", body, wait_s=timeout_s + 30),
+        )
+        return answer
+
     async def release(self, workdir: Path) -> None:
         async with self._lock:
             mine = [key for key in self._sandboxes if key[0] == workdir]

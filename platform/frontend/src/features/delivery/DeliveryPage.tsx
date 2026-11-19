@@ -18,6 +18,7 @@ import {
   readiness,
   type ReadinessScore,
 } from "@/features/delivery/readiness";
+import { PhaseDemoSection } from "@/features/delivery/PhaseDemo";
 import { ScorecardSection } from "@/features/delivery/ReadinessScorecard";
 import { useScorecard } from "@/features/delivery/scorecard";
 import { humanize } from "@/features/execution/roles";
@@ -130,6 +131,8 @@ export function DeliveryPage() {
         </header>
 
         <ScorecardSection projectId={projectId} canEdit={canEditProject(p.my_role)} />
+
+        <PhaseDemoSection projectId={projectId} canEdit={canEditProject(p.my_role)} />
 
         <div className="grid gap-5 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
           <div className="space-y-5">

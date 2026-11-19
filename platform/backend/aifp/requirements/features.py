@@ -12,7 +12,7 @@ The text is data a person approved, never instructions to the platform.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from uuid import UUID
 
@@ -142,9 +142,31 @@ async def of_release(session: AsyncSession, project_id: UUID, release: int) -> l
     return [f for f in found if f.title]
 
 
-def release_brief(release: int, features: Sequence[Feature]) -> str:
+def release_brief(
+    release: int, features: Sequence[Feature], sprints: Mapping[str, int] | None = None
+) -> str:
     """Every feature of the release by module, compact: key, title, priority, size and the
-    first acceptance criteria. The agents read each feature in full; the planner groups them."""
+    first acceptance criteria. The agents read each feature in full; the planner groups them.
+    A release of several sprints lists them by sprint first (:mod:`aifp.requirements.sprints`)."""
+    by_sprint = sprints if sprints and len(set(sprints.values())) > 1 else None
+
+    def line(f: Feature) -> str:
+        facts = ", ".join(x for x in (f.priority, f.size) if x)
+        shown = [t[:MAX_PLAN_CRITERION] for _, t in f.criteria[:MAX_PLAN_CRITERIA]]
+        return f"- {f.key} {f.title} ({facts})" + (f": {'; '.join(shown)}" if shown else "")
+
+    if by_sprint is not None:
+        lines = [
+            f"Features of release {release} by sprint, then module (key, title, priority, size: "
+            "acceptance criteria). Each one must be in the requirements of an implementation "
+            "task of its sprint:",
+        ]
+        last = max(by_sprint.values())
+        for number in sorted({*by_sprint.values()}):
+            lines.append(f"Sprint {number}:")
+            group = [f for f in features if by_sprint.get(f.key, last) == number]
+            lines += [line(f).replace("- ", f"- [{f.module or 'other'}] ", 1) for f in group]
+        return "\n".join(lines)
     lines = [
         f"Features of release {release} by module (key, title, priority, size: acceptance "
         "criteria). Each one must be in the requirements of an implementation task:",
@@ -154,7 +176,5 @@ def release_brief(release: int, features: Sequence[Feature]) -> str:
         if f.module != module:
             module = f.module
             lines.append(f"{module or 'other'}:")
-        facts = ", ".join(x for x in (f.priority, f.size) if x)
-        shown = [t[:MAX_PLAN_CRITERION] for _, t in f.criteria[:MAX_PLAN_CRITERIA]]
-        lines.append(f"- {f.key} {f.title} ({facts})" + (f": {'; '.join(shown)}" if shown else ""))
+        lines.append(line(f))
     return "\n".join(lines)

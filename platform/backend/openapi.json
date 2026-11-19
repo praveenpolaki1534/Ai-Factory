@@ -3283,6 +3283,247 @@
         "title": "DeletedOut",
         "type": "object"
       },
+      "DemoClipOut": {
+        "properties": {
+          "duration_ms": {
+            "title": "Duration Ms",
+            "type": "integer"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "screenshot_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where a test without steps ended",
+            "title": "Screenshot Url"
+          },
+          "status": {
+            "enum": [
+              "pass",
+              "fail",
+              "error"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/DemoStepOut"
+            },
+            "title": "Steps",
+            "type": "array"
+          },
+          "story": {
+            "description": "The user story's key (REQ-...) or name",
+            "title": "Story",
+            "type": "string"
+          },
+          "test": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Test"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "video_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Video Url"
+          }
+        },
+        "required": [
+          "story",
+          "title",
+          "test",
+          "status",
+          "error",
+          "duration_ms",
+          "video_url",
+          "screenshot_url",
+          "steps"
+        ],
+        "title": "DemoClipOut",
+        "type": "object"
+      },
+      "DemoListOut": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/DemoOut"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "DemoListOut",
+        "type": "object"
+      },
+      "DemoOut": {
+        "properties": {
+          "clips": {
+            "items": {
+              "$ref": "#/components/schemas/DemoClipOut"
+            },
+            "title": "Clips",
+            "type": "array"
+          },
+          "commit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Commit"
+          },
+          "failed": {
+            "title": "Failed",
+            "type": "integer"
+          },
+          "passed": {
+            "title": "Passed",
+            "type": "integer"
+          },
+          "recorded_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recorded At"
+          },
+          "release": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release"
+          },
+          "run_id": {
+            "format": "uuid",
+            "title": "Run Id",
+            "type": "string"
+          },
+          "run_kind": {
+            "title": "Run Kind",
+            "type": "string"
+          },
+          "run_no": {
+            "title": "Run No",
+            "type": "integer"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The gate's verdict on the recorded tests",
+            "title": "Status"
+          }
+        },
+        "required": [
+          "run_id",
+          "run_no",
+          "run_kind",
+          "release",
+          "recorded_at",
+          "commit",
+          "status",
+          "passed",
+          "failed",
+          "clips"
+        ],
+        "title": "DemoOut",
+        "type": "object"
+      },
+      "DemoStepOut": {
+        "properties": {
+          "at_ms": {
+            "title": "At Ms",
+            "type": "integer"
+          },
+          "ok": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "True: passed; False: where the test failed",
+            "title": "Ok"
+          },
+          "screenshot_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Screenshot Url"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "ok",
+          "at_ms",
+          "screenshot_url"
+        ],
+        "title": "DemoStepOut",
+        "type": "object"
+      },
       "DependencyUpgradeIn": {
         "additionalProperties": false,
         "properties": {
@@ -14578,6 +14819,374 @@
         "title": "SpecOut",
         "type": "object"
       },
+      "SprintMoveIn": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "The feature (scope item)",
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "sprint_no": {
+            "anyOf": [
+              {
+                "maximum": 20.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "None: the platform's plan",
+            "title": "Sprint No"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "SprintMoveIn",
+        "type": "object"
+      },
+      "SprintOut": {
+        "properties": {
+          "checkpoint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The state of the checkpoint that validates the sprint (the run's final checkpoint for the last one): pending, running, debugging, passed or failed",
+            "title": "Checkpoint"
+          },
+          "done": {
+            "default": 0,
+            "description": "Tasks of the sprint completed or skipped",
+            "title": "Done",
+            "type": "integer"
+          },
+          "number": {
+            "title": "Number",
+            "type": "integer"
+          },
+          "points": {
+            "title": "Points",
+            "type": "integer"
+          },
+          "stories": {
+            "items": {
+              "$ref": "#/components/schemas/SprintStoryOut"
+            },
+            "title": "Stories",
+            "type": "array"
+          },
+          "tasks": {
+            "description": "The sprint's other tasks: reviews, migrations, integration, documentation",
+            "items": {
+              "$ref": "#/components/schemas/SprintTaskOut"
+            },
+            "title": "Tasks",
+            "type": "array"
+          },
+          "total": {
+            "default": 0,
+            "description": "Tasks of the sprint",
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "number",
+          "points",
+          "stories"
+        ],
+        "title": "SprintOut",
+        "type": "object"
+      },
+      "SprintPlanOut": {
+        "properties": {
+          "capacity": {
+            "description": "Story points a sprint holds (S = 1, M = 2, L = 4)",
+            "title": "Capacity",
+            "type": "integer"
+          },
+          "capacity_chosen": {
+            "default": false,
+            "description": "A person set it; else it is sized to the phase",
+            "title": "Capacity Chosen",
+            "type": "boolean"
+          },
+          "editable": {
+            "description": "No build of this release has started",
+            "title": "Editable",
+            "type": "boolean"
+          },
+          "foundation": {
+            "description": "Tasks before the first sprint: analysis, design, the starter kit",
+            "items": {
+              "$ref": "#/components/schemas/SprintTaskOut"
+            },
+            "title": "Foundation",
+            "type": "array"
+          },
+          "release": {
+            "title": "Release",
+            "type": "integer"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "run_no": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run No"
+          },
+          "run_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Status"
+          },
+          "scope_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope Id"
+          },
+          "sprints": {
+            "items": {
+              "$ref": "#/components/schemas/SprintOut"
+            },
+            "title": "Sprints",
+            "type": "array"
+          }
+        },
+        "required": [
+          "scope_id",
+          "release",
+          "capacity",
+          "editable",
+          "sprints"
+        ],
+        "title": "SprintPlanOut",
+        "type": "object"
+      },
+      "SprintStoryOut": {
+        "properties": {
+          "acceptance": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Acceptance",
+            "type": "array"
+          },
+          "item_id": {
+            "format": "uuid",
+            "title": "Item Id",
+            "type": "string"
+          },
+          "module_key": {
+            "title": "Module Key",
+            "type": "string"
+          },
+          "module_name": {
+            "title": "Module Name",
+            "type": "string"
+          },
+          "pinned": {
+            "description": "A person put it in this sprint; else the platform did",
+            "title": "Pinned",
+            "type": "boolean"
+          },
+          "points": {
+            "title": "Points",
+            "type": "integer"
+          },
+          "priority": {
+            "title": "Priority",
+            "type": "string"
+          },
+          "requirement_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requirement Id"
+          },
+          "requirement_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requirement Key"
+          },
+          "roles": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Roles",
+            "type": "array"
+          },
+          "size": {
+            "title": "Size",
+            "type": "string"
+          },
+          "story": {
+            "title": "Story",
+            "type": "string"
+          },
+          "tasks": {
+            "description": "The development tasks that build it",
+            "items": {
+              "$ref": "#/components/schemas/SprintTaskOut"
+            },
+            "title": "Tasks",
+            "type": "array"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "item_id",
+          "requirement_id",
+          "requirement_key",
+          "title",
+          "story",
+          "module_key",
+          "module_name",
+          "size",
+          "points",
+          "priority",
+          "acceptance",
+          "roles",
+          "pinned"
+        ],
+        "title": "SprintStoryOut",
+        "type": "object"
+      },
+      "SprintTaskOut": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "role": {
+            "title": "Role",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "task_type": {
+            "title": "Task Type",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "key",
+          "title",
+          "role",
+          "task_type",
+          "status"
+        ],
+        "title": "SprintTaskOut",
+        "type": "object"
+      },
+      "SprintsIn": {
+        "additionalProperties": false,
+        "properties": {
+          "capacity": {
+            "anyOf": [
+              {
+                "maximum": 40.0,
+                "minimum": 2.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Capacity"
+          },
+          "moves": {
+            "items": {
+              "$ref": "#/components/schemas/SprintMoveIn"
+            },
+            "maxItems": 500,
+            "title": "Moves",
+            "type": "array"
+          },
+          "release": {
+            "maximum": 9.0,
+            "minimum": 1.0,
+            "title": "Release",
+            "type": "integer"
+          },
+          "reset": {
+            "default": false,
+            "description": "Plan every story of the release again",
+            "title": "Reset",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "release"
+        ],
+        "title": "SprintsIn",
+        "type": "object"
+      },
       "StartIn": {
         "additionalProperties": false,
         "properties": {
@@ -14818,6 +15427,18 @@
             "additionalProperties": true,
             "title": "Spec",
             "type": "object"
+          },
+          "sprint": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The sprint of the release the task belongs to (0: the foundation before the first sprint); None outside a release built in sprints",
+            "title": "Sprint"
           },
           "started_at": {
             "anyOf": [
@@ -15152,6 +15773,18 @@
             "format": "uuid",
             "title": "Run Id",
             "type": "string"
+          },
+          "sprint": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The sprint of the release the task belongs to (0: the foundation before the first sprint); None outside a release built in sprints",
+            "title": "Sprint"
           },
           "started_at": {
             "anyOf": [
@@ -21430,6 +22063,112 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/demos": {
+      "get": {
+        "operationId": "list_demos_api_v1_projects__project_id__demos_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DemoListOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Demos",
+        "tags": [
+          "demos"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/demos/{run_id}/files/{name}": {
+      "get": {
+        "description": "A clip or a screenshot of a recorded demo; clips answer byte ranges.",
+        "operationId": "get_demo_file_api_v1_projects__project_id__demos__run_id__files__name__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "image/png": {},
+              "video/webm": {}
+            },
+            "description": "Successful Response"
+          },
+          "206": {
+            "description": "Partial Content"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Demo File",
+        "tags": [
+          "demos"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/documents": {
       "get": {
         "operationId": "list_documents_api_v1_projects__project_id__documents_get",
@@ -26617,6 +27356,61 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/scope/sprints": {
+      "get": {
+        "operationId": "get_sprints_api_v1_projects__project_id__scope_sprints_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "release",
+            "required": false,
+            "schema": {
+              "default": 1,
+              "maximum": 9,
+              "minimum": 1,
+              "title": "Release",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SprintPlanOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Sprints",
+        "tags": [
+          "scope"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/scope/{scope_id}/approve": {
       "post": {
         "operationId": "approve_scope_api_v1_projects__project_id__scope__scope_id__approve_post",
@@ -26803,6 +27597,69 @@
           }
         },
         "summary": "Request Feature",
+        "tags": [
+          "scope"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/scope/{scope_id}/sprints": {
+      "post": {
+        "operationId": "save_sprints_api_v1_projects__project_id__scope__scope_id__sprints_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "scope_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scope Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SprintsIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SprintPlanOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Save Sprints",
         "tags": [
           "scope"
         ]

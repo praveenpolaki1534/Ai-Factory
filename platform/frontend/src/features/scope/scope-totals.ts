@@ -38,7 +38,7 @@ export const RELEASE_CHOICES = 5;
 export const MAX_RELEASE = 9;
 
 export function releaseLabel(release: number): string {
-  return release === 1 ? "Release 1 (MVP)" : `Release ${String(release)}`;
+  return release === 1 ? "Phase 1 (MVP)" : `Phase ${String(release)}`;
 }
 
 /** Releases 1 to 5, extended to a feature's own release when that is later. */

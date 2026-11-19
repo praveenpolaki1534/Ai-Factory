@@ -84,6 +84,21 @@ def test_the_loop_fixes_until_the_target_then_stops() -> None:
     assert decide(state(6.6, 6.6, round_no=1), 6.6, on, has_findings=True, retry=True) == "fix"
 
 
+def test_a_readiness_round_has_no_review_gate_to_wait_for() -> None:
+    """Its fixes are checked by the scorecard and the gates: no review tasks, so a code_review
+    gate the planner listed would never run; a person's change keeps it."""
+    from aifp.agents.planner import with_final_gates
+    from aifp.orchestrator.models import ExecutionRun
+    from tests.unit.test_feature_plan import plan
+
+    round_run = ExecutionRun(kind="feature", params={"readiness": {"round": 1}})
+    [final] = with_final_gates(plan(["compile", "code_review"]), round_run).checkpoints
+    assert final.gates == ("compile", "unit_tests")
+    change = ExecutionRun(kind="feature", params={})
+    [kept] = with_final_gates(plan(["compile", "code_review"]), change).checkpoints
+    assert kept.gates == ("compile", "code_review", "unit_tests")
+
+
 def test_a_readiness_round_plans_the_fixes_without_an_impact_analysis() -> None:
     from aifp.agents import planner
 

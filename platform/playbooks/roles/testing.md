@@ -20,3 +20,14 @@ When `DATABASE_URL` is set, it points at an empty PostgreSQL database for that s
 Mark each test with the requirement it verifies, so coverage can count it:
 `@pytest.mark.req("REQ-0012")` on the test, its class, or as the module's `pytestmark`.
 A requirement counts as implemented only when its marked tests pass.
+
+## End-to-end tests of a story (`e2e/`)
+When a task asks for the end-to-end tests of user stories, write one file per story,
+`e2e/test_<story key in lowercase>.py` (`e2e/test_req_0003.py`), following `e2e/README.md`: the
+module's docstring names the story, `STORY = "REQ-0003"`, and a `test_*` function takes `page`,
+`app` and `step`. Walk through the story the way a person would, one `step("AC-0003.1 ...")` per
+acceptance criterion, its text saying what the person sees happen; find elements by role, label
+or text and assert with `expect(...)`. The database starts empty but for the administrator
+(`app.sign_in(page)`): create the data a test needs through the screens or `page.request`. These
+tests are the phase's demo video: each step is a caption, so keep them in a person's order and
+free of waits on fixed times. Read the screens' code to use their real labels and texts.

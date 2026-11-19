@@ -121,6 +121,8 @@ def plan_details(run: ExecutionRun) -> dict[str, Any]:
             "depends_on": list(t.get("depends_on") or []),
             "owned_paths": list(t.get("owned_paths") or []),
             "gates": list(t.get("gates") or []),
+            # The sprint of a release built in sprints (aifp.orchestrator.sprints).
+            **({"sprint": t["sprint"]} if isinstance(t.get("sprint"), int) else {}),
         }
         for t in plan.get("tasks", [])
     ]

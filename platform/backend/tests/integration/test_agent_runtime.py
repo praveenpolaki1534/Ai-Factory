@@ -142,6 +142,13 @@ async def world(
     user = await users.register("agent@runtime.test", "Agents Co")
     project = await user.post("/api/v1/projects", json={"name": "Shop", "mode": "build"})
     project_id = UUID(project.json()["id"])
+    # Scripted agents have no turn for the readiness self-check's findings; its own tests
+    # (test_self_check.py) turn it back on.
+    await owner_sql(
+        db_urls[1],
+        "UPDATE projects SET settings = settings || CAST(:s AS jsonb) WHERE id = :p",
+        {"p": project_id, "s": '{"readiness": {"self_check": false}}'},
+    )
     provider = Scripted()
     llm = gateway(app_sessions, dict.fromkeys(MODELS, provider))
     runtime = AgentRuntime(sessions=app_sessions, llm=llm, workspace=workspace)

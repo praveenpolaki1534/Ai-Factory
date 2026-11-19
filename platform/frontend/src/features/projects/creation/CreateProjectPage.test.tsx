@@ -72,6 +72,46 @@ describe("project creation workspace", () => {
     });
   });
 
+  it("proposes the product scope first and opens it for review, starting no build", async () => {
+    const requests = stubApi({
+      ...catalogRoute([
+        "POST /api/v1/projects",
+        "POST /api/v1/projects/{project_id}/execute",
+        "POST /api/v1/projects/{project_id}/scope/propose",
+      ]),
+      "GET /api/v1/auth/me": { status: 200, body: ME },
+      "GET /api/v1/projects": { status: 200, body: { items: [], next_cursor: null } },
+      "POST /api/v1/projects": { status: 201, body: { id: PROJECT, name: "Shopfront" } },
+      [`POST /api/v1/projects/${PROJECT}/scope/propose`]: {
+        status: 202,
+        body: { id: "s1", status: "proposing" },
+      },
+      [`GET /api/v1/projects/${PROJECT}`]: { status: 404, body: null },
+      [`GET /api/v1/projects/${PROJECT}/usage`]: { status: 404, body: null },
+    });
+    const router = renderNew();
+
+    fireEvent.change(await screen.findByLabelText("Project name"), {
+      target: { value: "Shopfront" },
+    });
+    fireEvent.change(screen.getByLabelText("Describe the application"), {
+      target: { value: "An online shop." },
+    });
+    expect(screen.getByRole("radio", { name: /Review the scope and phases first/ })).toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: "Create and propose the scope" }));
+
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe(`/projects/${PROJECT}/scope`);
+    });
+    expect(
+      requests.some(
+        (r) => r.method === "POST" && r.path === `/api/v1/projects/${PROJECT}/scope/propose`,
+      ),
+    ).toBe(true);
+    // Development starts only once the scope is approved.
+    expect(requests.some((r) => r.path.endsWith("/execute"))).toBe(false);
+  });
+
   it("starts the factory and opens the Virtual Office when every step succeeds", async () => {
     const requests = stubApi({
       ...catalogRoute(["POST /api/v1/projects", "POST /api/v1/projects/{project_id}/execute"]),

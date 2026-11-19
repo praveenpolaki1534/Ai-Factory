@@ -1,5 +1,5 @@
 import { Check, X } from "lucide-react";
-import { useState } from "react";
+import { Fragment, useState } from "react";
 
 import { isRecord } from "@/api/client";
 import { ApiProblem } from "@/api/http";
@@ -34,6 +34,16 @@ function num(value: unknown, fallback: string): string {
 
 function records(value: unknown): Record<string, unknown>[] {
   return Array.isArray(value) ? value.filter(isRecord) : [];
+}
+
+/** The sprint a planned task belongs to (0: the foundation), when its release is in sprints. */
+function sprintOf(task: Record<string, unknown>): number | null {
+  return typeof task.sprint === "number" ? task.sprint : null;
+}
+
+function sprintLabel(sprint: number | null): string {
+  if (sprint === null) return "Other tasks";
+  return sprint === 0 ? "Foundation" : `Sprint ${String(sprint)}`;
 }
 
 interface Props {
@@ -188,7 +198,13 @@ function PlanDetails({ details }: { details: Record<string, unknown> }) {
       </div>
     );
   }
-  const tasks = records(details.tasks);
+  const planned = records(details.tasks);
+  // A release built in sprints: its tasks by sprint, the foundation first.
+  const bySprint = planned.some((t) => sprintOf(t) !== null);
+  const tasks = bySprint
+    ? [...planned].sort((a, b) => (sprintOf(a) ?? 99) - (sprintOf(b) ?? 99))
+    : planned;
+  const sprints = new Set(tasks.map(sprintOf).filter((n) => n !== null && n > 0)).size;
   const notes = Array.isArray(details.notes)
     ? details.notes.filter((n): n is string => typeof n === "string")
     : [];
@@ -199,19 +215,31 @@ function PlanDetails({ details }: { details: Record<string, unknown> }) {
         {str(details.run_kind)
           ? ` for a ${humanize(str(details.run_kind) ?? "").toLowerCase()} run`
           : ""}
-        .
+        {sprints > 0 ? `, in ${String(sprints)} sprint${sprints === 1 ? "" : "s"}` : ""}.
       </p>
       <ul className="max-h-48 space-y-1 overflow-y-auto rounded-md border border-border p-2">
         {tasks.map((task, i) => {
           const role = str(task.role) ?? "orchestrator";
+          const sprint = sprintOf(task);
+          const previous = tasks[i - 1];
+          const starts = bySprint && (previous === undefined || sprintOf(previous) !== sprint);
           return (
-            <li key={str(task.key) ?? String(i)} className="flex items-center gap-2">
-              <RobotAvatar role={role} size={20} />
-              <span className="min-w-0 flex-1 truncate" title={str(task.title) ?? undefined}>
-                {str(task.title) ?? str(task.key)}
-              </span>
-              <span className="shrink-0 text-xs text-muted-foreground">{roleInfo(role).name}</span>
-            </li>
+            <Fragment key={str(task.key) ?? String(i)}>
+              {starts ? (
+                <li className="pt-1 text-xs font-semibold text-muted-foreground uppercase first:pt-0">
+                  {sprintLabel(sprint)}
+                </li>
+              ) : null}
+              <li className="flex items-center gap-2">
+                <RobotAvatar role={role} size={20} />
+                <span className="min-w-0 flex-1 truncate" title={str(task.title) ?? undefined}>
+                  {str(task.title) ?? str(task.key)}
+                </span>
+                <span className="shrink-0 text-xs text-muted-foreground">
+                  {roleInfo(role).name}
+                </span>
+              </li>
+            </Fragment>
           );
         })}
       </ul>

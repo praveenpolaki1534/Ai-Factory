@@ -64,6 +64,12 @@ MAX_FEATURES = 400
 MAX_MODULES = 30
 MAX_ROLES = 12
 READABLE_KINDS = ("text", "heading", "table", "code")
+# A project created with its PRD asks for the scope at once, while the PRD is still being read:
+# the analyst waits for the documents in flight (a few seconds to a minute), then works with what
+# was read, so a stuck document never holds the proposal.
+INGESTING = ("uploaded", "validating", "extracting", "indexing")
+INGEST_WAIT_S = 300.0
+INGEST_POLL_S = 5.0
 FINAL_ERRORS: tuple[type[LLMError], ...] = (
     NoRouteAvailable,
     BudgetDenied,
@@ -429,8 +435,34 @@ def focus_text(outline: dict[str, Any], modules: list[dict[str, Any]], group: li
     return "\n".join(lines)
 
 
+async def _ingesting(ctx: JobContext, org_id: UUID, scope_id: UUID) -> int:
+    """The project's documents still being read, while the proposal is still wanted."""
+    async with (
+        ctx.app_sessions() as session,
+        tenant_transaction(session, user_id=None, org_id=org_id),
+    ):
+        count = await session.scalar(
+            text(
+                "SELECT count(*) FROM project_documents d JOIN project_scopes s "
+                "ON s.project_id = d.project_id WHERE s.id = :s AND s.status = 'proposing' "
+                "AND d.deleted_at IS NULL AND d.status = ANY(CAST(:busy AS text[]))"
+            ),
+            {"s": scope_id, "busy": list(INGESTING)},
+        )
+    return int(count or 0)
+
+
+async def wait_for_documents(ctx: JobContext, org_id: UUID, scope_id: UUID) -> None:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + INGEST_WAIT_S
+    while (busy := await _ingesting(ctx, org_id, scope_id)) and loop.time() < deadline:
+        log.info("scope.waiting_for_documents", scope_id=str(scope_id), documents=busy)
+        await asyncio.sleep(INGEST_POLL_S)
+
+
 async def propose(ctx: JobContext, gateway: LLMGateway, org_id: UUID, scope_id: UUID) -> None:
     sessions = ctx.app_sessions
+    await wait_for_documents(ctx, org_id, scope_id)
     async with sessions() as session, tenant_transaction(session, user_id=None, org_id=org_id):
         row = (
             await session.execute(

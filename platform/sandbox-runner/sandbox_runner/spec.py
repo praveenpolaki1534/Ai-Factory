@@ -460,17 +460,44 @@ def browse_args(
     *,
     expires_at: int,
 ) -> list[str]:
-    """``docker run`` arguments for a sandbox's browser companion: the sandbox's network namespace
-    and workspace mount, never root, no capabilities, a read-only root, removed when it ends."""
+    """``docker run`` arguments for a sandbox's browser companion taking screenshots."""
+    pages = json.dumps([p.model_dump() for p in request.pages], separators=(",", ":"))
+    return companion_args(
+        spec,
+        settings,
+        sandbox,
+        name=browse_container(request.browse_id),
+        expires_at=expires_at,
+        command=["python3", "-c", BROWSE_SCRIPT, str(request.port), request.out_dir, pages],
+    )
+
+
+def companion_args(
+    spec: CreateSandbox,
+    settings: Settings,
+    sandbox: str,
+    *,
+    name: str,
+    expires_at: int,
+    command: list[str],
+    env: dict[str, str] | None = None,
+) -> list[str]:
+    """``docker run`` arguments for a browser companion of a sandbox: the sandbox's network
+    namespace and workspace mount, never root, no capabilities, a read-only root, removed when it
+    ends. ``command`` runs in the runner's Playwright image."""
     image = settings.sandbox_images.get("playwright")
     if image is None:
         raise ValueError("no playwright image is configured")
-    pages = json.dumps([p.model_dump() for p in request.pages], separators=(",", ":"))
+    extra: list[str] = []
+    for key, value in (env or {}).items():
+        if not _ENV_KEY.match(key):
+            raise ValueError(f"invalid environment variable name {key!r}")
+        extra += ["--env", f"{key}={value}"]
     return [
         "run",
         "--rm",
         "--name",
-        browse_container(request.browse_id),
+        name,
         "--network",
         f"container:{sandbox}",
         "--user",
@@ -482,6 +509,7 @@ def browse_args(
         _mount(spec, settings),
         "--env",
         "HOME=/tmp/home",
+        *extra,
         "--workdir",
         "/workspace",
         "--cap-drop=ALL",
@@ -504,10 +532,5 @@ def browse_args(
         "--label",
         f"aifp.expires_at={expires_at}",
         image,
-        "python3",
-        "-c",
-        BROWSE_SCRIPT,
-        str(request.port),
-        request.out_dir,
-        pages,
+        *command,
     ]

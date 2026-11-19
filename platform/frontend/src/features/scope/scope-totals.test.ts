@@ -295,8 +295,8 @@ describe("modules, grouping and filters", () => {
 
 describe("labels and states", () => {
   it("names releases and offers 1 to 5, or up to a later release", () => {
-    expect(releaseLabel(1)).toBe("Release 1 (MVP)");
-    expect(releaseLabel(3)).toBe("Release 3");
+    expect(releaseLabel(1)).toBe("Phase 1 (MVP)");
+    expect(releaseLabel(3)).toBe("Phase 3");
     expect(releaseOptions(2)).toEqual([1, 2, 3, 4, 5]);
     expect(releaseOptions(7)).toEqual([1, 2, 3, 4, 5, 6, 7]);
     expect(releaseOptions(12)).toHaveLength(9);

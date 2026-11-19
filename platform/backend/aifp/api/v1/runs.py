@@ -56,6 +56,7 @@ from aifp.orchestrator import approvals, budgets, guards, service
 from aifp.orchestrator import estimate as cost_estimate
 from aifp.orchestrator.models import ExecutionRun, ExecutionTask, TaskDependency
 from aifp.orchestrator.plan import PlanRejectedError, validate
+from aifp.orchestrator.sprints import sprint_of_task
 from aifp.orchestrator.states import NON_TERMINAL_RUN, TERMINAL_TASK
 from aifp.projects.service import load_access, require
 from aifp.requirements import scope as product_scope
@@ -171,6 +172,11 @@ class TaskOut(BaseModel):
     inserted_cause: str
     started_at: datetime | None
     completed_at: datetime | None
+    sprint: int | None = Field(
+        default=None,
+        description="The sprint of the release the task belongs to (0: the foundation before "
+        "the first sprint); None outside a release built in sprints",
+    )
 
 
 class TaskDetailOut(TaskOut):
@@ -308,10 +314,11 @@ SUITE_GATES: dict[str, str] = {
     "unit": "unit_tests",
     "api": "api_tests",
     "integration": "integration_tests",
+    # The stories in a browser; the run records them as a demo (aifp.gates.e2e).
+    "e2e": "e2e_tests",
 }
 SUITES_NOT_BUILT: dict[str, str] = {
     "frontend": "The frontend's unit tests run with the unit suite; there is no separate one",
-    "e2e": "End-to-end suites are not available yet",
 }
 
 
@@ -455,6 +462,7 @@ def _task_fields(task: ExecutionTask) -> dict[str, Any]:
         "inserted_cause": task.inserted_cause,
         "started_at": task.started_at,
         "completed_at": task.completed_at,
+        "sprint": sprint_of_task(task.spec if isinstance(task.spec, dict) else None),
     }
 
 

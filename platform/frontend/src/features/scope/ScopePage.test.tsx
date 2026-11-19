@@ -257,11 +257,12 @@ describe("product scope", () => {
     expect(within(summary).getByText("1 feature · ~2 tasks · ~$2.50")).toBeInTheDocument();
     expect(within(summary).getByText("3 features · ~5 tasks · ~$6.00")).toBeInTheDocument();
 
-    fireEvent.click(within(summary).getByRole("button", { name: "Approve scope" }));
+    fireEvent.click(within(summary).getByRole("button", { name: "Approve and build" }));
     const dialog = await screen.findByRole("dialog", { name: "Approve scope" });
     expect(
       within(dialog).getByText(/1 feature left out stays in this proposal/),
     ).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: /Start building Phase 1/ }));
     fireEvent.click(within(dialog).getByRole("button", { name: "Approve 3 features" }));
 
     const isApproval = (r: { method: string; path: string }) =>
@@ -282,6 +283,44 @@ describe("product scope", () => {
     ).toBeInTheDocument();
   });
 
+  it("approves the first scope and builds phase 1 from it, in one step", async () => {
+    let approved = false;
+    const requests = stubApi(
+      routes({
+        [`GET ${BASE}/scope`]: () => ({ status: 200, body: approved ? APPROVED : PROPOSED }),
+        [`POST ${BASE}/scope/${SCOPE_ID}/approve`]: () => {
+          approved = true;
+          return { status: 200, body: APPROVED };
+        },
+        [`POST ${BASE}/execute`]: {
+          status: 202,
+          body: { id: "run-1", run_no: 1, kind: "build", status: "queued" },
+        },
+      }),
+    );
+    renderPage("list");
+
+    const summary = await screen.findByRole("region", { name: "Selection summary" });
+    fireEvent.click(within(summary).getByRole("button", { name: "Approve and build" }));
+    const dialog = await screen.findByRole("dialog", { name: "Approve scope" });
+    expect(within(dialog).getByRole("checkbox", { name: /Start building Phase 1/ })).toBeChecked();
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Approve and build Phase 1 (MVP)" }),
+    );
+
+    expect(await screen.findByText("Office page")).toBeInTheDocument();
+    const approval = requests.findIndex(
+      (r) => r.method === "POST" && r.path === `${BASE}/scope/${SCOPE_ID}/approve`,
+    );
+    const build = requests.findIndex((r) => r.method === "POST" && r.path === `${BASE}/execute`);
+    expect(approval).toBeGreaterThanOrEqual(0);
+    expect(build).toBeGreaterThan(approval); // development starts from the approved scope
+    expect(JSON.parse(requests[build]?.body ?? "{}")).toMatchObject({
+      prompt: null,
+      options: { release: 1 },
+    });
+  });
+
   it("builds the MVP of an approved scope and opens the office", async () => {
     const requests = stubApi(
       routes({
@@ -297,7 +336,7 @@ describe("product scope", () => {
     const build = await screen.findByRole("button", { name: "Build MVP (release 1)" });
     expect(screen.getByRole("button", { name: "Build release 3" })).toBeInTheDocument();
     // Release totals come from what the API stored.
-    const mvp = screen.getByRole("region", { name: "Release 1 (MVP)" });
+    const mvp = screen.getByRole("region", { name: "Phase 1 (MVP)" });
     expect(within(mvp).getByText("2 features · ~3 tasks · ~$3.50")).toBeInTheDocument();
     await waitFor(() => {
       expect(build).toBeEnabled();
@@ -353,8 +392,9 @@ describe("product scope", () => {
 
     fireEvent.click(reviews);
     const summary = screen.getByRole("region", { name: "Selection summary" });
-    fireEvent.click(within(summary).getByRole("button", { name: "Approve scope" }));
+    fireEvent.click(within(summary).getByRole("button", { name: "Approve and build" }));
     const dialog = await screen.findByRole("dialog", { name: "Approve scope" });
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: /Start building Phase 1/ }));
     fireEvent.click(within(dialog).getByRole("button", { name: "Approve 2 features" }));
     const isApproval = (r: { method: string; path: string }) =>
       r.method === "POST" && r.path === `${BASE}/scope/${SCOPE_ID}/approve`;
@@ -452,7 +492,7 @@ describe("product scope", () => {
     );
     renderPage();
 
-    const mvp = await screen.findByRole("region", { name: "Release 1 (MVP)" });
+    const mvp = await screen.findByRole("region", { name: "Phase 1 (MVP)" });
     const notPlanned = screen.getByRole("region", { name: "Not planned" });
     expect(within(mvp).getByRole("button", { name: "Browse products" })).toBeInTheDocument();
     expect(within(notPlanned).getByRole("button", { name: "Invoices" })).toBeInTheDocument();
@@ -461,9 +501,9 @@ describe("product scope", () => {
     // The card's menu: the keyboard and touch way to move a card.
     fireEvent.click(await within(notPlanned).findByRole("button", { name: "Move Invoices" }));
     const menu = await screen.findByRole("dialog", { name: "Move Invoices" });
-    fireEvent.click(within(menu).getByRole("button", { name: "Release 1 (MVP)" }));
+    fireEvent.click(within(menu).getByRole("button", { name: "Phase 1 (MVP)" }));
     expect(
-      within(screen.getByRole("region", { name: "Release 1 (MVP)" })).getByRole("button", {
+      within(screen.getByRole("region", { name: "Phase 1 (MVP)" })).getByRole("button", {
         name: "Invoices",
       }),
     ).toBeInTheDocument();
@@ -480,7 +520,7 @@ describe("product scope", () => {
     });
     fireEvent.click(within(drawer).getByRole("button", { name: "Close" }));
     expect(
-      within(screen.getByRole("region", { name: "Release 2" })).getByRole("button", {
+      within(screen.getByRole("region", { name: "Phase 2" })).getByRole("button", {
         name: "Product reviews",
       }),
     ).toBeInTheDocument();
@@ -491,8 +531,9 @@ describe("product scope", () => {
       within(summary).queryByRole("list", { name: "Selected features per release" }),
     ).not.toBeInTheDocument();
     expect(within(summary).getByText("3 features · ~7 tasks · ~$9.50")).toBeInTheDocument();
-    fireEvent.click(within(summary).getByRole("button", { name: "Approve scope" }));
+    fireEvent.click(within(summary).getByRole("button", { name: "Approve and build" }));
     const dialog = await screen.findByRole("dialog", { name: "Approve scope" });
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: /Start building Phase 1/ }));
     fireEvent.click(within(dialog).getByRole("button", { name: "Approve 3 features" }));
     const isApproval = (r: { method: string; path: string }) =>
       r.method === "POST" && r.path === `${BASE}/scope/${SCOPE_ID}/approve`;
@@ -573,7 +614,7 @@ describe("product scope", () => {
 
     expect(await within(panel).findByText("Added to an existing feature")).toBeInTheDocument();
     expect(
-      within(panel).getByText("Browse products now also does this (Release 1 (MVP))."),
+      within(panel).getByText("Browse products now also does this (Phase 1 (MVP))."),
     ).toBeInTheDocument();
     expect(within(panel).getByRole("listitem")).toHaveTextContent(sorted);
     expect(
@@ -603,7 +644,7 @@ describe("product scope", () => {
       ...catalogRoute([...OPS, "POST /api/v1/projects/{project_id}/scope/{scope_id}/requests"]),
     });
     renderPage();
-    await screen.findByRole("region", { name: "Release 1 (MVP)" });
+    await screen.findByRole("region", { name: "Phase 1 (MVP)" });
     expect(screen.queryByRole("button", { name: "Add a feature" })).not.toBeInTheDocument();
   });
 
@@ -615,7 +656,7 @@ describe("product scope", () => {
     await within(notPlanned).findByRole("button", { name: "Move Refunds" }); // editable now
     const card = within(notPlanned).getByRole("button", { name: "Refunds" }).closest("li");
     if (!card) throw new Error("the card is a list item");
-    const release2 = screen.getByRole("region", { name: "Release 2" });
+    const release2 = screen.getByRole("region", { name: "Phase 2" });
     const dataTransfer = { setData: vi.fn(), effectAllowed: "", dropEffect: "" };
     fireEvent.dragStart(card, { dataTransfer });
     fireEvent.dragOver(release2, { dataTransfer });
@@ -644,13 +685,13 @@ describe("product scope", () => {
       await within(notPlanned).findByRole("button", { name: "Move Product reviews" }),
     );
     // Release 1 is built: its cards stay, and nothing moves into it.
-    const mvp = screen.getByRole("region", { name: "Release 1 (MVP)" });
+    const mvp = screen.getByRole("region", { name: "Phase 1 (MVP)" });
     expect(
       within(mvp).queryByRole("button", { name: "Move Browse products" }),
     ).not.toBeInTheDocument();
     const menu = await screen.findByRole("dialog", { name: "Move Product reviews" });
-    expect(within(menu).getByRole("button", { name: "Release 1 (MVP)" })).toBeDisabled();
-    fireEvent.click(within(menu).getByRole("button", { name: "Release 2" }));
+    expect(within(menu).getByRole("button", { name: "Phase 1 (MVP)" })).toBeDisabled();
+    fireEvent.click(within(menu).getByRole("button", { name: "Phase 2" }));
 
     expect(screen.getByText(/1 change to the release plan, not saved yet/)).toBeInTheDocument();
     // A release builds from the saved plan only.

@@ -67,6 +67,11 @@ provides: |
     screens with these tokens only, never a hard-coded colour or font. The layout shell (sidebar
     with the logo APP_LOGO, top bar, user menu, light/dark switch) is in frontend/src/layout.
   - Features dashboard (a home page to extend), profile (own profile, password) and admin-users.
+  End-to-end tests (e2e/README.md): one Playwright test per user story, `e2e/test_<key>.py` with
+  `STORY = "REQ-..."` and a `test_*(page, app, step)` that walks through its acceptance criteria
+  with `step("AC-... what a person sees")`; e2e/test_sign_in.py is the example. The platform runs
+  them in a browser at every sprint's checkpoint, against the built web app the API serves
+  (FRONTEND_DIST), and records them as the phase's demo.
   Delivery: Dockerfile (gunicorn, several workers), frontend/Dockerfile with nginx (gzip, CSP and
   security headers), docker-compose.yml (PostgreSQL, Redis, a one-off migrate step, api, worker,
   web), .github/workflows/ci.yml (tests, migrations, lint, types, build, images), .env.example

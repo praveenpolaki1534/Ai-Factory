@@ -117,9 +117,11 @@ async def test_a_release_is_planned_story_by_story_with_every_feature(world: Wor
 
 async def test_a_new_application_starts_from_the_starter_kit(world: World) -> None:  # noqa: F811
     w = world
+    # The planner world plans from scratch (starter_kit: false); this project uses the default.
     await owner_sql(
         w.owner_url,
-        "UPDATE projects SET tech_stack = CAST(:s AS jsonb) WHERE id = :p",
+        "UPDATE projects SET tech_stack = CAST(:s AS jsonb), settings = settings - 'starter_kit' "
+        "WHERE id = :p",
         {"s": json.dumps(REACT_STACK), "p": w.project},
     )
     started = await w.user.post(f"{w.base}/execute", json={"prompt": PROMPT})

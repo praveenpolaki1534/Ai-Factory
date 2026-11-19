@@ -38,6 +38,10 @@ cd frontend && npm run lint && npm run typecheck && npm test   # frontend
 
 `.github/workflows/ci.yml` runs them all, the migrations and the image builds on every push.
 
+End-to-end tests are in `e2e/`, one per user story (see `e2e/README.md`). The platform runs them
+in a browser against the built web app served by the API (`FRONTEND_DIST=frontend/dist`), and
+records them as each phase's demo video.
+
 ## Production
 
 | Concern | How it is handled |

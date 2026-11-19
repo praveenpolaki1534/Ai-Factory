@@ -61,7 +61,9 @@ log = structlog.get_logger(__name__)
 
 READINESS_JOB = "readiness_review"
 DEFAULT_TARGET = 8.5
-DEFAULT_ROUNDS = 3
+# A build that checked its own work (aifp.scorecard.selfcheck) rarely needs a round: one, as a
+# fallback, unless a project asks for more (settings.readiness.max_rounds).
+DEFAULT_ROUNDS = 1
 MAX_ROUNDS_CAP = 5
 MIN_GAIN = 0.2
 # Fix rounds that may fail (each tried again from the same version) before the loop stops.
@@ -428,7 +430,7 @@ def _reason(status: str, state: dict[str, Any], score: float, detail: str = "") 
         return f"{score} is under the target of {target}; automatic fixes are off for this project"
     if status == "exhausted":
         return (
-            f"{score} after {rounds} fix rounds; the target is {target}"
+            f"{score} after {rounds} fix round{'s' if rounds != 1 else ''}; the target is {target}"
             if rounds
             else f"{score}: no finding the agents could fix; the target is {target}"
         )

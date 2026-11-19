@@ -349,7 +349,7 @@ function LoopPanel({
         <p className="text-muted-foreground">
           {summary
             ? summary.detail
-            : `The platform can fix this version by itself: it starts change runs for the heaviest findings, without asking, and scores each new version until it reaches ${target.toFixed(1)}.`}
+            : `The platform can fix this version by itself: one change run for the heaviest findings, without asking, then the new version is scored against ${target.toFixed(1)}.`}
         </p>
         {rounds.length > 0 ? <Rounds rounds={rounds} /> : null}
       </div>

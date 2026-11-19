@@ -134,6 +134,56 @@ describe("inbox", () => {
     expect(within(budget).queryByRole("button", { name: /Raise budget/ })).not.toBeInTheDocument();
   });
 
+  it("shows a release's plan by sprint, the foundation first", async () => {
+    const task = (key: string, title: string, sprint: number, role = "backend_dev") => ({
+      key,
+      role,
+      title,
+      sprint,
+    });
+    stubApi({
+      ...catalogRoute(OPS),
+      [`GET ${BASE}/approvals`]: {
+        status: 200,
+        body: {
+          items: [
+            approval("plan", {
+              details: {
+                plan_version: 1,
+                run_kind: "build",
+                tasks: [
+                  task("orders-ui", "Orders screens", 2, "frontend_dev"),
+                  task("design", "Architecture design", 0, "architect"),
+                  task("signin", "Sign-in API", 1),
+                  task("orders", "Orders API", 2),
+                ],
+                notes: [],
+              },
+            }),
+          ],
+        },
+      },
+      [`GET ${BASE}/questions`]: { status: 200, body: { items: [] } },
+    });
+    renderInbox("editor");
+    const plan = await screen.findByRole("article", { name: "Approve the plan of run 1" });
+    expect(
+      within(plan).getByText(/4 tasks in plan v1 for a build run, in 2 sprints/),
+    ).toBeInTheDocument();
+    const rows = within(plan)
+      .getAllByRole("listitem")
+      .map((li) => li.textContent);
+    expect(rows.slice(0, 7)).toEqual([
+      "Foundation",
+      expect.stringContaining("Architecture design"),
+      "Sprint 1",
+      expect.stringContaining("Sign-in API"),
+      "Sprint 2",
+      expect.stringContaining("Orders screens"),
+      expect.stringContaining("Orders API"),
+    ]);
+  });
+
   it("tells the approver of a migration plan how its golden cases were made", async () => {
     const migration = (id: string, recording: Record<string, unknown>) =>
       approval("plan", {

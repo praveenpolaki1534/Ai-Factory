@@ -50,7 +50,7 @@ async def test_a_test_run_runs_the_suites_and_changes_nothing(
 
     viewer = await member(w, users, "viewer@tests.test", "viewer")
     assert (await viewer.post(start, json={"suites": ["unit"]})).status_code == 403
-    refused: list[list[str]] = [[], ["e2e"], ["frontend"], ["x"]]
+    refused: list[list[str]] = [[], ["frontend"], ["x"]]
     for suites in refused:
         assert (await owner(w).post(start, json={"suites": suites})).status_code == 422, suites
     assert (await owner(w).post(start, json={"suites": ["unit"], "ref": "v1"})).status_code == 422

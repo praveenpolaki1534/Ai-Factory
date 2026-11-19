@@ -141,8 +141,9 @@ agents:
     escalation: {tier: t3_reasoning, effort: xhigh}
     tools: ["@read", "@write", "@exec", "@probe", "@control"]
   testing:
-    # v3: test what production breaks: authorization, paging, sanitizing, limits, failures.
-    version: 3
+    # v4: end-to-end tests of a story (e2e/), the phase's demo; v3: test what production
+    # breaks: authorization, paging, sanitizing, limits, failures.
+    version: 4
     name: Test Engineer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.

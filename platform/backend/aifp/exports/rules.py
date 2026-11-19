@@ -42,6 +42,8 @@ _OUTPUT_DIRS = frozenset(
         "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".next", ".turbo", ".cache",
     }
 )  # fmt: skip
+# What a walker of a working copy skips without looking inside (dependencies, builds, caches).
+OUTPUT_DIRS = _OUTPUT_DIRS
 _DOTNET_DIRS = frozenset({"bin", "obj"})
 _CONTEXT_FILES = frozenset({"DESCRIPTION.md", "ARCHITECTURE.md", "ROADMAP.md", "RULES.md"})
 _CONTEXT_DIRS = frozenset({"plans", "rules"})

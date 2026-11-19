@@ -47,9 +47,9 @@ describe("the release board", () => {
   it("has a column per release, one empty to plan into, then the features nobody planned", () => {
     const columns = boardColumns([A, B, C, D], initialChoices([A, B, C, D]), MODULES);
     expect(columns.map((c) => [c.key, c.title, c.items.map((i) => i.id)])).toEqual([
-      [1, "Release 1 (MVP)", ["b", "a"]], // the analyst's module order, then position
-      [2, "Release 2", ["c"]],
-      [3, "Release 3", []],
+      [1, "Phase 1 (MVP)", ["b", "a"]], // the analyst's module order, then position
+      [2, "Phase 2", ["c"]],
+      [3, "Phase 3", []],
       [NOT_PLANNED, "Not planned", ["d"]],
     ]);
     expect(columns[0]).toMatchObject({ features: 2, tasks: 4, costUsd: 5 });

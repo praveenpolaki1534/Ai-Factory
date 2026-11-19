@@ -62,6 +62,10 @@ class Settings(BaseSettings):
     # Background jobs (app/modules/jobs): how often an idle worker looks for work, and retries.
     JOBS_POLL_INTERVAL_S: float = 1.0
     JOBS_MAX_ATTEMPTS: int = 5
+    # The built web app (frontend/dist), served by this process for end-to-end tests and demo
+    # recordings: one origin for the screens and the API. Unset in production, where nginx
+    # serves the web app (frontend/nginx.conf).
+    FRONTEND_DIST: str | None = None
 
     @field_validator("DATABASE_URL")
     @classmethod

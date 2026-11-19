@@ -9,6 +9,8 @@ Modules are discovered: the ``router`` of each ``app/modules/<name>/router.py`` 
 - Every response carries a request id and security headers; every request is logged once.
 - Migrations are not run here: ``alembic upgrade head`` is a release step (docker-compose
   ``migrate``), so several API processes never race each other.
+- With ``FRONTEND_DIST`` set, the built web app is served too (end-to-end tests in ``e2e/`` and
+  demo recordings); production leaves it unset and serves the web app with nginx.
 """
 
 from __future__ import annotations
@@ -18,10 +20,11 @@ import logging
 import pkgutil
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 
-from fastapi import APIRouter, FastAPI
+from fastapi import APIRouter, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -54,6 +57,28 @@ def include_module_routers(application: FastAPI) -> list[str]:
             included.append(info.name)
     log.info("modules with routes: %s", ", ".join(included) or "none")
     return included
+
+
+def mount_frontend(application: FastAPI, directory: str) -> bool:
+    """Serve the built web app from ``directory``: its files as they are, and ``index.html`` for
+    every other path that is not the API's, so the web app's own routes open directly."""
+    root = Path(directory).resolve()
+    index = root / "index.html"
+    if not index.is_file():
+        log.warning("FRONTEND_DIST=%s has no index.html: the web app is not served", directory)
+        return False
+
+    @application.get("/{path:path}", include_in_schema=False)
+    def web_app(path: str) -> FileResponse:
+        if path == "api" or path.startswith("api/"):
+            raise HTTPException(status_code=404)
+        file = (root / path).resolve()
+        if path and file.is_file() and file.is_relative_to(root):
+            return FileResponse(file)
+        return FileResponse(index)
+
+    log.info("serving the web app from %s", root)
+    return True
 
 
 @asynccontextmanager
@@ -101,6 +126,8 @@ def create_app() -> FastAPI:
         return {"status": "ok", "database": "ok"}
 
     include_module_routers(application)
+    if settings.FRONTEND_DIST:
+        mount_frontend(application, settings.FRONTEND_DIST)  # last: every other route first
     return application
 
 

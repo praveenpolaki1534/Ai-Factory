@@ -301,6 +301,7 @@ async def insert_plan(
                 "goal": planned.spec,
                 "seq": seq,
                 **({"kit": planned.kit} if planned.kit else {}),
+                **({"sprint": planned.sprint} if planned.sprint is not None else {}),
             },
             requirement_keys=list(planned.requirements),
             owned_paths=list(planned.owned_paths),

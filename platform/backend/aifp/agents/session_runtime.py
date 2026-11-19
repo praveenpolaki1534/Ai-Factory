@@ -202,6 +202,9 @@ class SessionAgentRuntime(AgentRuntime):
                 attempt.result.tool_calls += 1
                 outcome = await self._control(ctx, [call], results, attempt.result, store)
                 answer = results[0]  # _control may have replaced an invalid report's result
+                if outcome == "self_check":
+                    # Readiness findings on the task's own lines: fixed in this attempt, once.
+                    return answer.as_text(), True
                 if outcome == "invalid_report" or (
                     outcome is None and answer.name == "task.report" and answer.is_error
                 ):

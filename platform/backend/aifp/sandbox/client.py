@@ -148,6 +148,27 @@ class SandboxClient(Protocol):
         browser's ``{exit_code, timed_out, output_tail}``, or None when the backend cannot."""
         ...
 
+    async def e2e(
+        self,
+        workdir: Path,
+        image: str | None,
+        *,
+        port: int,
+        out_dir: str,
+        tests_dir: str = "e2e",
+        record: bool = False,
+        stories: list[str] | None = None,
+        admin_email: str = "",
+        admin_password: str = "",
+        timeout_s: int = 900,
+    ) -> dict[str, Any] | None:
+        """The project's end-to-end tests (``tests_dir/test_*.py``) against the service of this
+        work directory's sandbox of ``image`` on ``port``, by the runner's browser harness;
+        recorded as one video clip per test with ``record``. ``results.json``, the screenshots
+        and the clips land in ``out_dir``. Returns ``{exit_code, timed_out, output_tail}``, or
+        None when the backend cannot."""
+        ...
+
     async def release(self, workdir: Path) -> None:
         """Free what the backend holds for this work directory (its container)."""
         ...
@@ -336,6 +357,22 @@ class LocalProcessSandbox:
         timeout_s: int = 180,
     ) -> dict[str, Any] | None:
         return None  # screenshots need the runner's browser image
+
+    async def e2e(
+        self,
+        workdir: Path,
+        image: str | None,
+        *,
+        port: int,
+        out_dir: str,
+        tests_dir: str = "e2e",
+        record: bool = False,
+        stories: list[str] | None = None,
+        admin_email: str = "",
+        admin_password: str = "",
+        timeout_s: int = 900,
+    ) -> dict[str, Any] | None:
+        return None  # end-to-end tests need the runner's browser image
 
     async def release(self, workdir: Path) -> None:
         return None

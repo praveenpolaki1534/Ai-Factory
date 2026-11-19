@@ -33,6 +33,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -77,10 +78,11 @@ from aifp.llm.types import (
 )
 from aifp.requirements import features
 from aifp.sandbox.service import SandboxService
+from aifp.scorecard import assess, selfcheck
 from aifp.tools.exec_tools import ExecAccess
 from aifp.tools.gateway import LeaseHolder, ToolCall, ToolContext, ToolGateway, ToolResult
 from aifp.tools.specs import EXEC_TOOLS, TOOLS, llm_tools
-from aifp.workspace.service import WorkspaceService, Worktree
+from aifp.workspace.service import WorkspaceError, WorkspaceService, Worktree
 
 CONTEXT_WINDOW = 200_000  # sized for the smallest routed window; caps are far below (07 §5.2)
 MAX_OUTPUT_TOKENS = 16_000
@@ -158,6 +160,8 @@ class AttemptContext:
     continuation: dict[str, Any] | None = None  # digest of an interrupted attempt (14 §12.2)
     inserted_cause: str = "plan"  # plan, debug, change_request, conflict_resolution, ...
     task_time_left_s: float | None = None  # the task's total across attempts (08 §A9)
+    run_kind: str = "build"  # a migration keeps the source's behaviour: no self-check
+    self_check: bool = True  # the project's settings.readiness.self_check
 
 
 @dataclass
@@ -178,6 +182,9 @@ class AttemptResult:
     manifest: dict[str, Any] = field(default_factory=dict)
     denied: BudgetDenied | None = None  # the budget refusal behind ``budget_denied``
     limited: RoleTokenLimitReached | None = None  # the refusal behind ``role_token_limit``
+    # The readiness self-check ran on a report (once per attempt), and what it handed back.
+    self_checked: bool = False
+    self_check_findings: int = 0
 
 
 def task_text(ctx: AttemptContext) -> str:
@@ -627,7 +634,7 @@ class AgentRuntime:
                         return finish(
                             Outcome.FAILED, "output_invalid", "the report was invalid twice"
                         )
-                else:
+                elif outcome != "self_check":  # readiness findings go back: not a failure
                     return finish(outcome)
             elif any(r.name == "task.report" and r.is_error for r in results):
                 report_failures += 1
@@ -659,7 +666,7 @@ class AgentRuntime:
         results: list[ToolResult],
         result: AttemptResult,
         store: ExecutionStore,
-    ) -> Outcome | Literal["invalid_report"] | None:
+    ) -> Outcome | Literal["invalid_report", "self_check"] | None:
         """Act on control tools. May replace an invalid report's result in ``results``."""
         for i, tool_result in enumerate(results):
             if tool_result.control == "ask":
@@ -694,9 +701,70 @@ class AgentRuntime:
                         is_error=True,
                     )
                     return "invalid_report"
+                findings = await self._self_check(ctx, result)
+                if findings:
+                    results[i] = ToolResult(
+                        calls[i].id,
+                        calls[i].name,
+                        {
+                            "error": "readiness_findings",
+                            "message": selfcheck.message(findings),
+                        },
+                        is_error=True,
+                        error_code="readiness_findings",
+                    )
+                    await store.message(
+                        "tool_result",
+                        results[i].content,
+                        tool_name=calls[i].name,
+                        tool_call_id=calls[i].id,
+                        is_error=True,
+                    )
+                    return "self_check"
                 result.report = report
                 return Outcome.REPORTED
         return None
+
+    async def _self_check(
+        self, ctx: AttemptContext, result: AttemptResult
+    ) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+        """The readiness findings on the task's own lines, the first time it reports in this
+        attempt (04 §10.8); none for a role that writes no code, in a migration, in a project
+        that turned it off (``settings.readiness.self_check: false``), or when the check cannot
+        run (it never stops a task)."""
+        if result.self_checked or ctx.definition.role not in selfcheck.SELF_CHECK_ROLES:
+            return []
+        result.self_checked = True
+        if ctx.run_kind == "migrate" or not ctx.self_check:
+            return []
+        try:
+            _, diff, _ = await self.workspace.git(
+                ctx.worktree.path,
+                "diff",
+                "--cached",
+                "-U0",
+                "--no-renames",
+                "--no-color",
+                ctx.worktree.base_commit,
+            )
+            changed = selfcheck.parse_diff(diff)
+            if not changed:
+                return []
+            files = await asyncio.to_thread(selfcheck.read_tree, ctx.worktree.path)
+            card = await asyncio.to_thread(assess.assess, files)
+            findings = selfcheck.task_findings(card, changed, ctx.definition.role)
+        except (OSError, ValueError, WorkspaceError) as exc:
+            log.warning("runtime.self_check_failed", task=ctx.task_key, error=str(exc))
+            return []
+        result.self_check_findings = len(findings)
+        if findings:
+            log.info(
+                "runtime.self_check",
+                task=ctx.task_key,
+                role=ctx.definition.role,
+                findings=[c.get("id") for _, c in findings],
+            )
+        return findings
 
 
 def _block_json(block: ContentBlock) -> dict[str, Any]:

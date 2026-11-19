@@ -53,6 +53,15 @@ async def deliver(w: World) -> str:
     return commit
 
 
+async def allow_rounds(w: World, rounds: int) -> None:
+    """A project that asks for more rounds than the single default one."""
+    await owner_sql(
+        w.owner_url,
+        "UPDATE projects SET settings = settings || CAST(:s AS jsonb) WHERE id = :p",
+        {"p": w.project, "s": f'{{"readiness": {{"max_rounds": {rounds}}}}}'},
+    )
+
+
 async def system_runs(w: World) -> list[tuple[Any, ...]]:
     rows = await owner_sql(
         w.owner_url,
@@ -65,6 +74,7 @@ async def system_runs(w: World) -> list[tuple[Any, ...]]:
 
 async def test_a_delivery_under_the_target_is_fixed_without_asking(world: World) -> None:  # noqa: F811
     w = world
+    await allow_rounds(w, 3)
     commit = await deliver(w)
     # The completed build queued its review.
     queued = await owner_sql(
@@ -140,8 +150,31 @@ async def fail_run(w: World, run_id: Any) -> None:
     )
 
 
+async def test_one_fallback_round_by_default(world: World) -> None:  # noqa: F811
+    """A build checks its own work as it goes, so the loop's default is a single round."""
+    w = world
+    await deliver(w)
+    loop = await review(w, {"run_id": str(w.run_id), "job_id": 1})
+    assert loop is not None
+    assert (loop["status"], loop["max_rounds"]) == ("fixing", 1)
+    [fix] = await system_runs(w)
+    await owner_sql(
+        w.owner_url,
+        "UPDATE execution_runs SET status = 'completed', completed_at = now(), "
+        "checkpoint_end_id = (SELECT current_version_id FROM projects WHERE id = :p) "
+        "WHERE id = :r",
+        {"p": w.project, "r": fix[0]},
+    )
+    loop = await review(w, {"run_id": str(fix[0]), "job_id": 2})
+    assert loop is not None
+    assert loop["status"] == "exhausted"
+    assert "after 1 fix round;" in loop["reason"]
+    assert len(await system_runs(w)) == 1
+
+
 async def test_a_failed_fix_round_is_tried_once_more(world: World) -> None:  # noqa: F811
     w = world
+    await allow_rounds(w, 3)
     await deliver(w)
     loop = await review(w, {"run_id": str(w.run_id), "job_id": 1})
     assert loop is not None

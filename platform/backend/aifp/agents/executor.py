@@ -238,6 +238,21 @@ class TaskExecutor:
                 "role": task.role,
                 "base_commit": task.base_commit,
                 "inserted_cause": task.inserted_cause,
+                "run_kind": run.kind,
+                # settings.readiness.self_check: false turns the task's own check off (04 §10.8).
+                "self_check": (
+                    (
+                        (
+                            await session.scalar(
+                                text("SELECT settings FROM projects WHERE id = :p"),
+                                {"p": task.project_id},
+                            )
+                            or {}
+                        ).get("readiness")
+                        or {}
+                    ).get("self_check")
+                    is not False
+                ),
             }
             receipt = await self._receipt(session, task, attempt_no)
             lost = None if receipt is not None else await self._mark_lost(session, task, attempt_no)
@@ -416,6 +431,8 @@ class TaskExecutor:
             continuation=continuation,
             inserted_cause=snapshot["inserted_cause"],
             task_time_left_s=snapshot["time_left_s"],
+            run_kind=snapshot["run_kind"],
+            self_check=snapshot["self_check"],
         )
         store = ExecutionStore(self.sessions, org, project_id, run_id, task_id, execution_id)
 

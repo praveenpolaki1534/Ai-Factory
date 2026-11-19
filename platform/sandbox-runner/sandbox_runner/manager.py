@@ -37,6 +37,7 @@ from typing import Literal
 from uuid import UUID
 
 from sandbox_runner import snapshot
+from sandbox_runner.e2e import E2ERequest, e2e_args
 from sandbox_runner.engine import Completed, Engine, EngineError
 from sandbox_runner.settings import Settings
 from sandbox_runner.spec import (
@@ -558,6 +559,16 @@ class SandboxManager:
         args = browse_args(
             sandbox.spec, self.settings, request, sandbox.name, expires_at=expires_at
         )
+        sandbox.used_at = time.time()
+        return await self.engine.run_once(args, timeout_s=request.timeout_s)
+
+    async def e2e(self, sandbox_id: UUID, request: E2ERequest) -> Completed:
+        """The project's end-to-end tests against the sandbox's own service
+        (:class:`E2ERequest`), recorded when asked: a browser companion run once and removed;
+        ``results.json`` and the clips land in ``out_dir`` in the workspace."""
+        sandbox = self._ready(sandbox_id)
+        expires_at = int(time.time()) + request.timeout_s + 60
+        args = e2e_args(sandbox.spec, self.settings, request, sandbox.name, expires_at=expires_at)
         sandbox.used_at = time.time()
         return await self.engine.run_once(args, timeout_s=request.timeout_s)
 

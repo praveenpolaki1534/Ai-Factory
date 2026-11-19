@@ -23,6 +23,7 @@ import { Field, Input, Select, Textarea } from "@/components/ui/field";
 import { DropZone } from "@/features/projects/DocumentUploader";
 import {
   importGitRepository,
+  proposeScope,
   startExecute,
   startModernize,
   startSourceAnalysis,
@@ -54,6 +55,26 @@ import { canCreateProjects } from "@/features/session/queries";
 import { cn } from "@/lib/utils";
 
 type Mode = "build" | "modernize" | "migrate";
+/**
+ * How a new application starts: its product scope and phases first (reviewed and approved on the
+ * Scope page, where approval starts phase 1), the factory straight from the description, or
+ * nothing yet.
+ */
+type StartWith = "scope" | "build" | "later";
+
+const START_CHOICES: { id: StartWith; label: string; hint: string }[] = [
+  {
+    id: "scope",
+    label: "Review the scope and phases first",
+    hint: "The platform proposes the features and splits them into phases. You approve, then phase 1 is built.",
+  },
+  {
+    id: "build",
+    label: "Start building right away",
+    hint: "The factory plans the whole description at once, without a scope review.",
+  },
+  { id: "later", label: "Create only", hint: "Start it later from the Scope page or the office." },
+];
 
 const MODES: { id: Mode; title: string; text: string; inputs: string; icon: typeof PackagePlus }[] =
   [
@@ -127,6 +148,7 @@ export function CreateProjectPage() {
     modernize: "POST /api/v1/projects/{project_id}/modernize",
     migrate: "POST /api/v1/projects/{project_id}/migrate",
     analyze: "POST /api/v1/projects/{project_id}/analyze",
+    scope: "POST /api/v1/projects/{project_id}/scope/propose",
   });
 
   const [mode, setMode] = useState<Mode>("build");
@@ -141,7 +163,7 @@ export function CreateProjectPage() {
   const [files, setFiles] = useState<File[]>([]);
   const [stack, setStack] = useState<StackChoice>(DEFAULT_STACK);
   const [recommend, setRecommend] = useState(false);
-  const [startNow, setStartNow] = useState(true);
+  const [startWith, setStartWith] = useState<StartWith>("scope");
   // Modernize / migrate source
   const [repoKind, setRepoKind] = useState<"git" | "zip">("git");
   const [gitUrl, setGitUrl] = useState("");
@@ -159,6 +181,12 @@ export function CreateProjectPage() {
   const [steps, setSteps] = useState<Step[] | null>(null);
   const [project, setProject] = useState<Project | null>(null);
   const [touched, setTouched] = useState(false);
+
+  // A scope review needs its endpoint; without it the factory starts from the description (and
+  // where that is not served either, the progress says so).
+  const start: StartWith =
+    startWith === "scope" && served.scope === "missing" ? "build" : startWith;
+  const startsNothing = start === "later" || (start === "build" && served.execute === "missing");
 
   if (!org) return <EmptyState title="No organization selected" />;
   if (!canCreateProjects(org.role)) {
@@ -230,12 +258,14 @@ export function CreateProjectPage() {
       id: "start",
       label:
         mode === "build"
-          ? "Start the factory"
+          ? start === "scope"
+            ? "Propose the product scope and phases"
+            : "Start the factory"
           : mode === "modernize"
             ? "Start the modernization run"
             : "Choose the migrated UI and start the migration",
       status: "skipped",
-      detail: mode === "build" && !startNow ? "You chose to start it later" : null,
+      detail: mode === "build" && start === "later" ? "You chose to start it later" : null,
     });
     setSteps(plan);
 
@@ -300,6 +330,7 @@ export function CreateProjectPage() {
 
     // Modernize and migrate start from what the application does: its source, analysed.
     let analysisStarted = false;
+    let scopeStarted = false;
     if (mode !== "build") {
       const op = repoKind === "git" ? served.repository : served.upload;
       if (op === "missing") {
@@ -367,8 +398,23 @@ export function CreateProjectPage() {
 
     const startServed =
       mode === "build" ? served.execute : mode === "modernize" ? served.modernize : served.migrate;
-    if (mode === "build" && !startNow) {
+    if (mode === "build" && start === "later") {
       // Explicitly deferred; the office has a Start Factory button.
+    } else if (mode === "build" && start === "scope") {
+      // Development starts from an approved scope: the analyst proposes the features and phases,
+      // the person reviews and approves them on the Scope page, and approval builds phase 1.
+      update("start", { status: "running" });
+      try {
+        await proposeScope(created.id);
+        scopeStarted = true;
+        update("start", {
+          status: "done",
+          detail: "Review the features and phases on the Scope page, then approve to build phase 1",
+        });
+      } catch (error) {
+        update("start", { status: "failed", detail: problemText(error) });
+        ok = false;
+      }
     } else if (mode === "migrate") {
       update("start", {
         status: "skipped",
@@ -420,6 +466,7 @@ export function CreateProjectPage() {
     // A migration and a source analysis are followed on the Source Analysis page; a modernize
     // run, like a build, in the office.
     if (analysisStarted) void navigate(projectUrl(created.id, "analysis"));
+    else if (scopeStarted) void navigate(projectUrl(created.id, "scope"));
     else if (ok) void navigate(projectUrl(created.id, "office"));
   };
 
@@ -744,25 +791,37 @@ export function CreateProjectPage() {
                   : `${String(operations.size)} goal${operations.size === 1 ? "" : "s"} selected`}
             </p>
             {mode === "build" ? (
-              <label className="flex items-start gap-2 text-sm">
-                <input
-                  type="checkbox"
-                  className="mt-0.5 size-4 accent-[#2563EB]"
-                  checked={startNow && served.execute !== "missing"}
-                  disabled={served.execute === "missing"}
-                  onChange={(e) => {
-                    setStartNow(e.target.checked);
-                  }}
-                />
-                <span>
-                  Start the factory right away
-                  {served.execute === "missing" ? (
-                    <span className="block text-xs text-muted-foreground">
-                      Starting runs arrives with the planner (POST …/execute).
-                    </span>
-                  ) : null}
-                </span>
-              </label>
+              <fieldset className="space-y-2">
+                <legend className="text-sm font-medium">How to start</legend>
+                {START_CHOICES.map((choice) => {
+                  const unserved =
+                    (choice.id === "scope" && served.scope === "missing") ||
+                    (choice.id === "build" && served.execute === "missing");
+                  return (
+                    <label key={choice.id} className="flex items-start gap-2 text-sm">
+                      <input
+                        type="radio"
+                        name="start-with"
+                        className="mt-0.5 size-4 accent-[#2563EB]"
+                        checked={start === choice.id}
+                        disabled={unserved}
+                        onChange={() => {
+                          setStartWith(choice.id);
+                        }}
+                      />
+                      <span>
+                        {choice.label}
+                        {choice.id === "scope" ? (
+                          <span className="ml-1 text-xs text-muted-foreground">(recommended)</span>
+                        ) : null}
+                        <span className="block text-xs text-muted-foreground">
+                          {unserved ? "Not served by the API yet." : choice.hint}
+                        </span>
+                      </span>
+                    </label>
+                  );
+                })}
+              </fieldset>
             ) : null}
             {touched && problems.length > 0 ? (
               <ul className="space-y-1 text-sm text-destructive" aria-live="polite">
@@ -776,9 +835,11 @@ export function CreateProjectPage() {
               className="w-full bg-accent text-accent-foreground hover:bg-accent/90"
               disabled={create.isPending}
             >
-              {mode === "build" && startNow && served.execute !== "missing"
-                ? "Create and start the factory"
-                : "Create project"}
+              {mode !== "build" || startsNothing
+                ? "Create project"
+                : start === "scope"
+                  ? "Create and propose the scope"
+                  : "Create and start the factory"}
             </Button>
           </Section>
         </aside>

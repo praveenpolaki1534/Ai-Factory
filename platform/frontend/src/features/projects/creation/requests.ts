@@ -110,3 +110,18 @@ export function startExecute(
     },
   });
 }
+
+/**
+ * Before a new application is built, the platform proposes its scope: the product's modules,
+ * features and phases, from the description and the documents just uploaded (the analyst waits
+ * for them to be read). The person reviews and approves it on the Scope page; the build of
+ * phase 1 starts from the approval.
+ */
+export function proposeScope(
+  projectId: string,
+): Promise<{ id: string | null; status: string | null }> {
+  return request<{ id: string | null; status: string | null }>(
+    "POST",
+    projectPath(projectId, "/scope/propose"),
+  );
+}

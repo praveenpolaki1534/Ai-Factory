@@ -135,6 +135,8 @@ class PlannedTask(BaseModel):
     condition: dict[str, Any] | None = None
     # Set by the platform only (V14): the starter kit a scaffold task copies without a model.
     kit: dict[str, Any] | None = None
+    # Set by the platform only (aifp.orchestrator.sprints): the sprint of the release it is in.
+    sprint: int | None = Field(default=None, ge=0, le=20)
 
 
 class Checkpoint(BaseModel):

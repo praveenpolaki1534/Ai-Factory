@@ -4,6 +4,7 @@ import {
   Columns3,
   List,
   ListTree,
+  Rows3,
   Loader2,
   RefreshCw,
   Search,
@@ -38,6 +39,7 @@ import { AddFeatureButton, AddFeaturePanel } from "@/features/scope/AddFeature";
 import { SizeBadge, TierBadge } from "@/features/scope/badges";
 import { BuildButton, FeatureDetails } from "@/features/scope/parts";
 import { PhasePanel } from "@/features/scope/PhasePanel";
+import { SprintPlanView } from "@/features/scope/SprintPlan";
 import { type ColumnKey, movePatch } from "@/features/scope/scope-board";
 import { ScopeBoard } from "@/features/scope/ScopeBoard";
 import { ACCENT } from "@/features/scope/styles";
@@ -124,6 +126,12 @@ function ScopeView({ projectId }: { projectId: string }) {
   // Approval lives here, not in the proposal view: that view unmounts when the scope it shows
   // turns `approved`, and the approval's own callbacks still have to run.
   const approve = useApproveScope(projectId);
+  // Approving the first scope starts its phase 1 build: development begins from what was approved.
+  const navigate = useNavigate();
+  const start = useStartRun(projectId);
+  const run = useExecution(activeRun);
+  const buildFirst =
+    canWrite && start.available !== "missing" && !run && (query.data?.built_through ?? 0) === 0;
   // Said once the role is known, so it never flashes while the project loads.
   const note = project.data && !canWrite ? WRITERS_ONLY : null;
   const control: ProposeControl = {
@@ -206,15 +214,37 @@ function ScopeView({ projectId }: { projectId: string }) {
           control={control}
           note={note}
           approveMissing={approve.available === "missing"}
-          approving={approve.mutation.isPending}
-          onApprove={(items) => {
+          approving={approve.mutation.isPending || start.mutation.isPending}
+          buildFirst={buildFirst}
+          onApprove={(items, build) => {
             approve.mutation.mutate(
               { scopeId: scope.id ?? "", items },
               {
                 onSuccess: () => {
-                  toast.ok(
-                    "Scope approved",
-                    "The selected features are now confirmed requirements. Build the MVP when you are ready.",
+                  if (!build) {
+                    toast.ok(
+                      "Scope approved",
+                      "The selected features are now confirmed requirements. Build phase 1 when you are ready.",
+                    );
+                    return;
+                  }
+                  start.mutation.mutate(
+                    { mode: "build", release: 1 },
+                    {
+                      onSuccess: (created) => {
+                        toast.ok(
+                          "Scope approved: building phase 1",
+                          `Run #${String(created.run_no)} plans and builds the phase 1 (MVP) features.`,
+                        );
+                        void navigate(projectUrl(projectId, "office"));
+                      },
+                      onError: (error) => {
+                        toast.error(
+                          "The scope is approved, but phase 1 did not start",
+                          readableProblem(error),
+                        );
+                      },
+                    },
                   );
                 },
                 onError: (error) => {
@@ -404,8 +434,12 @@ function Proposing({ scope }: { scope: Scope }) {
         Reading the PRD and proposing the product…
       </p>
       <p className="max-w-md text-sm text-muted-foreground">
-        {started ? `${started}. ` : ""}This usually takes one to three minutes; the page updates by
-        itself.
+        {started ? `${started}. ` : ""}This usually takes one to three minutes, after any documents
+        just uploaded are read; the page updates by itself.
+      </p>
+      <p className="max-w-md text-sm text-muted-foreground">
+        Next: review the features and the phases they are split into, then approve. Development
+        starts from what you approve, one phase at a time.
       </p>
     </section>
   );
@@ -497,7 +531,9 @@ interface ProposedProps {
   note: string | null;
   approveMissing: boolean;
   approving: boolean;
-  onApprove: (items: ScopeChoice[]) => void;
+  /** Approval can start the phase 1 build: no build has started and none is running. */
+  buildFirst: boolean;
+  onApprove: (items: ScopeChoice[], build: boolean) => void;
 }
 
 function ProposedScope({
@@ -507,6 +543,7 @@ function ProposedScope({
   note,
   approveMissing,
   approving,
+  buildFirst,
   onApprove,
 }: ProposedProps) {
   const items = scope.items;
@@ -525,7 +562,8 @@ function ProposedScope({
   const moduleCount = useMemo(() => new Set(items.map((item) => item.module_key)).size, [items]);
   const readOnly = !control.canWrite;
   const filtered = shown.tier !== "all" || shown.q.trim() !== "";
-  const [layout, setLayout] = useLayout();
+  const [stored, setLayout] = useLayout();
+  const layout = stored === "sprints" ? "board" : stored;
   const asking = useFeatureAsking(control.canWrite, setLayout);
   const moduleNames = useMemo(() => new Map(modules.map((m) => [m.key, m.name])), [modules]);
   // A request changed this feature on the server: its stored values replace this page's choice.
@@ -578,8 +616,9 @@ function ProposedScope({
           unselected={items.length - totals.features}
           disabledReason={approveReason}
           pending={approving}
-          onApprove={() => {
-            onApprove(approvalChoices(items, choices));
+          buildFirst={buildFirst}
+          onApprove={(build) => {
+            onApprove(approvalChoices(items, choices), build);
           }}
         />
       }
@@ -743,12 +782,13 @@ function ProposedList({
 
 // ---------------------------------------------------------------- board or list
 
-type Layout = "board" | "list";
+type Layout = "board" | "list" | "sprints";
 const LAYOUT_KEY = "aifp.scope.layout";
 
 function storedLayout(): Layout {
   try {
-    return window.localStorage.getItem(LAYOUT_KEY) === "list" ? "list" : "board";
+    const stored = window.localStorage.getItem(LAYOUT_KEY);
+    return stored === "list" || stored === "sprints" ? stored : "board";
   } catch {
     return "board"; // storage blocked: the board, as for everyone
   }
@@ -771,9 +811,12 @@ function useLayout(): [Layout, (layout: Layout) => void] {
 function LayoutSwitch({
   layout,
   onChange,
+  sprints = false,
 }: {
   layout: Layout;
   onChange: (layout: Layout) => void;
+  /** An approved scope also shows its phases in sprints. */
+  sprints?: boolean;
 }) {
   const name = useId();
   return (
@@ -783,6 +826,7 @@ function LayoutSwitch({
         [
           ["board", "Board", Columns3],
           ["list", "List", List],
+          ...(sprints ? ([["sprints", "Sprints", Rows3]] as const) : []),
         ] as const
       ).map(([value, label, Icon]) => (
         <label
@@ -1026,7 +1070,8 @@ interface SummaryProps {
   unselected: number;
   disabledReason: string | null;
   pending: boolean;
-  onApprove: () => void;
+  buildFirst: boolean;
+  onApprove: (build: boolean) => void;
 }
 
 /**
@@ -1038,6 +1083,7 @@ function SummaryBar({
   unselected,
   disabledReason,
   pending,
+  buildFirst,
   onApprove,
   board = false,
 }: SummaryProps & { board?: boolean }) {
@@ -1089,6 +1135,7 @@ function SummaryBar({
             unselected={unselected}
             disabledReason={disabledReason}
             pending={pending}
+            buildFirst={buildFirst}
             onApprove={onApprove}
           />
         </div>
@@ -1097,7 +1144,16 @@ function SummaryBar({
   );
 }
 
-function ApproveButton({ totals, unselected, disabledReason, pending, onApprove }: SummaryProps) {
+function ApproveButton({
+  totals,
+  unselected,
+  disabledReason,
+  pending,
+  buildFirst,
+  onApprove,
+}: SummaryProps) {
+  const [build, setBuild] = useState(true);
+  const building = buildFirst && build;
   return (
     <Popover
       label="Approve scope"
@@ -1116,7 +1172,7 @@ function ApproveButton({ totals, unselected, disabledReason, pending, onApprove 
           ) : (
             <Check aria-hidden="true" className="size-4" />
           )}
-          Approve scope
+          {buildFirst ? "Approve and build" : "Approve scope"}
         </Button>
       )}
     >
@@ -1126,7 +1182,7 @@ function ApproveButton({ totals, unselected, disabledReason, pending, onApprove 
           onSubmit={(event) => {
             event.preventDefault();
             close();
-            onApprove();
+            onApprove(building);
           }}
         >
           <p className="font-medium">Approve {count(totals.features, "feature")}?</p>
@@ -1148,12 +1204,33 @@ function ApproveButton({ totals, unselected, disabledReason, pending, onApprove 
           <p className="text-xs text-muted-foreground">
             Tasks and costs are rough estimates from each feature&apos;s size, not a quote.
           </p>
+          {buildFirst ? (
+            <label className="flex items-start gap-2">
+              <input
+                type="checkbox"
+                className="mt-0.5 size-4 accent-[#2563EB]"
+                checked={build}
+                onChange={(event) => {
+                  setBuild(event.target.checked);
+                }}
+              />
+              <span>
+                Start building {releaseLabel(1)} once approved
+                <span className="block text-xs text-muted-foreground">
+                  The orchestrator plans only this phase&apos;s features; later phases are built
+                  from this page when you are ready.
+                </span>
+              </span>
+            </label>
+          ) : null}
           <div className="flex justify-end gap-2">
             <Button type="button" variant="ghost" size="sm" onClick={close}>
               Cancel
             </Button>
             <Button type="submit" size="sm" className={ACCENT}>
-              Approve {count(totals.features, "feature")}
+              {building
+                ? `Approve and build ${releaseLabel(1)}`
+                : `Approve ${count(totals.features, "feature")}`}
             </Button>
           </div>
         </form>
@@ -1207,7 +1284,7 @@ function ApprovedScope({
       {
         onSuccess: (created) => {
           toast.ok(
-            release === 1 ? "Building the MVP" : `Building release ${String(release)}`,
+            release === 1 ? "Building the MVP" : `Building ${releaseLabel(release)}`,
             `Run #${String(created.run_no)} is queued.`,
           );
           void navigate(projectUrl(projectId, "office"));
@@ -1226,12 +1303,12 @@ function ApprovedScope({
   const moduleNames = useMemo(() => new Map(modules.map((m) => [m.key, m.name])), [modules]);
 
   return (
-    <Frame wide={layout === "board"}>
+    <Frame wide={layout !== "list"}>
       <Header
         actions={
           <>
             {asking.offered ? <AddFeatureButton onClick={asking.open} /> : null}
-            <LayoutSwitch layout={layout} onChange={setLayout} />
+            <LayoutSwitch layout={layout} onChange={setLayout} sprints />
             <ProposeAgain
               control={control}
               label="Propose a new version"
@@ -1264,7 +1341,14 @@ function ApprovedScope({
           onClose={asking.close}
         />
       ) : null}
-      {layout === "board" ? (
+      {layout === "sprints" ? (
+        <SprintPlanView
+          projectId={projectId}
+          phases={releases.map((r) => r.release)}
+          initialPhase={Math.max(1, scope.built_through)}
+          canWrite={control.canWrite}
+        />
+      ) : layout === "board" ? (
         <>
           <ApprovedBoard
             key={storedPlan}
