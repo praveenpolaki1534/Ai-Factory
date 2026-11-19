@@ -191,6 +191,9 @@ class Settings(BaseSettings):
     archive_max_ratio: int = Field(default=100, ge=2, le=10_000)
     project_documents_quota_gb: int = Field(default=2, ge=1, le=1024)
     org_storage_quota_gb: int = Field(default=5, ge=1, le=10_240)
+    # SC-21 run quotas (09 §7.6, FR-SEC-12): runs a person starts; the platform's own are exempt.
+    org_max_concurrent_runs: int = Field(default=3, ge=1, le=1000)
+    project_run_starts_per_hour: int = Field(default=30, ge=1, le=10_000)
     rate_limit_uploads_per_hour: int = Field(default=200, ge=1, le=100_000)
 
     # --- worker and job queue (03 §5, 05 §4.9, 08 §A7) ---

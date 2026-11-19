@@ -410,7 +410,7 @@ Cross-Origin-Resource-Policy: same-origin
 | Terminal sessions | 2 per project, 30 min idle timeout |
 | Preview sessions | 3 per project |
 
-v1 implementation: in-process token buckets per `api` instance for request rates, plus Postgres counts for concurrency quotas (authoritative). Moving request-rate state to Redis is part of the ADR-003 trigger.
+v1 implementation: in-process token buckets per `api` instance for request rates, plus Postgres counts for concurrency quotas (authoritative). Since P8 slice 2, the run quotas are enforced when a run is created (`orchestrator.service.create_run`). A start by a person, in the UI (`user`) or through the API (`api`), is refused with `429 quota_exceeded` when the organisation already has `AIFP_ORG_MAX_CONCURRENT_RUNS` (3) active runs, or the project started `AIFP_PROJECT_RUN_STARTS_PER_HOUR` (30) runs in the last hour, ended ones included. The answer gives the reason, a `context` naming the quota with its count and limit, and `Retry-After`. The counts are taken under a per-organisation transaction lock, so two projects starting at once cannot both slip past. Runs the platform starts itself (`system`, `resume`) are never refused. Concurrent sandboxes per organisation are not enforced yet. Moving request-rate state to Redis is part of the ADR-003 trigger.
 
 **SC-22 Budgets as a security control [P2]**
 - Hierarchical budgets (org monthly → project → run → task) with reservation before every LLM call (07). Defaults in 00 §3.5. An org-level monthly hard cap always uses policy `stop`, regardless of project policy.

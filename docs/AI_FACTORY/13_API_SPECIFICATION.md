@@ -112,7 +112,7 @@ Actions that spend AI budget (starting runs, retrying tasks) require `proj:edito
 | `export_blocked_secrets` | 422 | Secret scan found secrets in exportable files (`context.paths`) |
 | `gone` | 410 | Expired signed download / exchange token |
 | `rate_limited` | 429 | See §1.9; includes `Retry-After` |
-| `quota_exceeded` | 429 | Org quota (concurrent runs, sandboxes, storage) |
+| `quota_exceeded` | 429 | Org quota (concurrent runs, sandboxes, storage); run starts per project per hour. With `Retry-After` and `context: {quota, limit, ...}` (`concurrent_runs`, `run_starts_per_hour` since P8 slice 2) |
 | `internal_error` | 500 | Unexpected; `request_id` for support |
 | `not_implemented` | 501 | The route exists but its capability has not shipped yet (for example, the `preview-gateway` stub before P4). Never used to hide a failure |
 | `service_unavailable` | 503 | Dependency down / maintenance |

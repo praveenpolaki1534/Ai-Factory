@@ -33,8 +33,9 @@ from uuid import UUID
 from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from aifp.core.errors import ProblemCode, conflict, field_error, not_found
+from aifp.core.errors import ProblemCode, conflict, field_error, not_found, problem
 from aifp.core.ids import uuid7
+from aifp.core.settings import get_settings
 from aifp.events import service as events
 from aifp.jobs import queue
 from aifp.orchestrator import tasktime
@@ -54,6 +55,7 @@ from aifp.orchestrator.states import (
 )
 
 R, T = RunStatus, TaskStatus
+PERSON_TRIGGERS = frozenset({"user", "api"})  # the run quotas apply to these starts
 ORCHESTRATE_JOB = "run_orchestrate"
 SUSPENDED_AT = "suspended_at"  # run.summary: since when the run has been suspended
 TASK_EXECUTE_JOB = "task_execute"
@@ -208,6 +210,8 @@ async def create_run(
     )
     if active is not None:
         raise conflict(f"Run {active} is still active", ProblemCode.RUN_ALREADY_ACTIVE)
+    if trigger in PERSON_TRIGGERS:
+        await _within_quotas(session, organization_id, project_id)
     last = await session.scalar(
         select(func.coalesce(func.max(ExecutionRun.run_no), 0)).where(
             ExecutionRun.project_id == project_id
@@ -243,6 +247,62 @@ async def create_run(
         priority=60,
     )
     return run
+
+
+async def _within_quotas(session: AsyncSession, organization_id: UUID, project_id: UUID) -> None:
+    """SC-21's run quotas (09 §7.6, FR-SEC-12, P8 slice 2), for runs a person starts in the UI or
+    through the API (:data:`PERSON_TRIGGERS`; a run the platform starts itself, such as a
+    readiness fix or a resume, is never refused): at most
+    ``org_max_concurrent_runs`` active runs in the organisation and
+    ``project_run_starts_per_hour`` starts per project in the last hour. Over a quota the start
+    is refused with ``429 quota_exceeded``, the reason and when to try again. Checked under a
+    per-organisation transaction lock, so two projects starting at once cannot both slip past."""
+    settings = get_settings()
+    await session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+        {"key": f"aifp:runs:{organization_id}"},
+    )
+    active = int(
+        await session.scalar(
+            select(func.count()).where(
+                ExecutionRun.organization_id == organization_id,
+                ExecutionRun.status.in_([s.value for s in NON_TERMINAL_RUN]),
+            )
+        )
+        or 0
+    )
+    limit = settings.org_max_concurrent_runs
+    if active >= limit:
+        raise problem(
+            ProblemCode.QUOTA_EXCEEDED, 429,
+            f"The organization already has {active} active runs (the limit is {limit}); "
+            "start this one when one of them ends",
+            context={"quota": "concurrent_runs", "active": active, "limit": limit},
+            headers={"Retry-After": "60"},
+        )  # fmt: skip
+    hour = await session.execute(
+        text(
+            "SELECT count(*) AS started, min(created_at) AS first FROM execution_runs "
+            "WHERE project_id = :p AND created_at > now() - interval '1 hour'"
+        ),
+        {"p": project_id},
+    )
+    started, first = hour.one()
+    per_hour = settings.project_run_starts_per_hour
+    if int(started or 0) >= per_hour:
+        wait = await session.scalar(
+            text(
+                "SELECT greatest(1, ceil(extract(epoch FROM "
+                "(CAST(:first AS timestamptz) + interval '1 hour' - now()))))"
+            ),
+            {"first": first},
+        )
+        raise problem(
+            ProblemCode.QUOTA_EXCEEDED, 429,
+            f"This project started {started} runs in the last hour (the limit is {per_hour})",
+            context={"quota": "run_starts_per_hour", "started": int(started), "limit": per_hour},
+            headers={"Retry-After": str(int(wait or 60))},
+        )  # fmt: skip
 
 
 async def create_test_run(
