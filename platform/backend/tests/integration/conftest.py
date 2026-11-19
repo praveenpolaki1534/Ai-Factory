@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import os
 import tempfile
 from collections.abc import AsyncIterator
@@ -13,12 +14,14 @@ from uuid import UUID
 import httpx
 import pytest
 from alembic import command
+from alembic.script import ScriptDirectory
 from pydantic import SecretStr
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from aifp.core.db import alembic_config
 from aifp.core.settings import LogFormat, Settings
+from aifp.gates.audit import false_passes
 from aifp.main_api import create_app
 
 ORIGIN = "http://testserver"
@@ -61,9 +64,45 @@ _TRUNCATE = (
 )
 
 
+@functools.cache
+def _head() -> str | None:
+    return ScriptDirectory.from_config(alembic_config()).get_current_head()
+
+
+async def _false_passes() -> list[str]:
+    """SM-07 on what one test left (P8 slice 5): every gate ``pass`` and passed test run it
+    recorded has its evidence (:mod:`aifp.gates.audit`). Run before the cleanup, since the
+    database is emptied after every test; skipped without the system role (the audit reads every
+    organisation) or when a migrations test left the schema below head."""
+    url = os.environ.get("AIFP_TEST_DATABASE_SYSTEM_URL")
+    if not url:
+        return []
+    engine = create_async_engine(url)
+    try:
+        async with AsyncSession(engine) as session, session.begin():
+            revision = await session.scalar(
+                text(
+                    "SELECT version_num FROM alembic_version "
+                    "WHERE to_regclass('public.alembic_version') IS NOT NULL"
+                )
+            )
+            if revision != _head():
+                return []
+            return [
+                f"{f.kind} {f.what} {f.id}: {f.rule} ({f.detail})"
+                for f in await false_passes(session)
+            ]
+    finally:
+        await engine.dispose()
+
+
 @pytest.fixture(autouse=True)
-async def clean_database(db_urls: tuple[str, str]) -> AsyncIterator[None]:
+async def clean_database(
+    db_urls: tuple[str, str], request: pytest.FixtureRequest
+) -> AsyncIterator[None]:
     yield
+    forged = request.node.get_closest_marker("forges_passes") is not None
+    found = [] if forged else await _false_passes()
     engine = create_async_engine(db_urls[1])
     try:
         async with engine.begin() as conn:
@@ -82,6 +121,8 @@ async def clean_database(db_urls: tuple[str, str]) -> AsyncIterator[None]:
                 await conn.execute(text(f"TRUNCATE {tables} RESTART IDENTITY CASCADE"))
     finally:
         await engine.dispose()
+    if found:
+        pytest.fail("passes recorded without their evidence (SM-07): " + "; ".join(found))
 
 
 async def owner_sql(owner_url: str, sql: str, params: dict[str, Any] | None = None) -> list[Any]:

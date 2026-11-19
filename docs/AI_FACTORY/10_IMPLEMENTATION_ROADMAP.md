@@ -1243,6 +1243,10 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
   - **Done:** the quota's count leaves out open records a stopped worker never closed: a `task` sandbox whose task is no longer `running` (failed over, cancelled, retried), and a `gate` sandbox older than `GATE_SANDBOX_MAX_S` (90 minutes, beyond the longest checkpoint: build, start and the stories in a browser). A task's own gates run while the task is `running`, so they keep counting. The worker's default limit is now 12, since one checkpoint alone opens the backend's, the frontend's and a database sandbox.
   - **Tests:** a gate sandbox aged past the bound frees its slot; a task sandbox holds the only slot while its task runs and frees it once the task has failed.
   - **Not done:** the records themselves stay open until they expire (a reaper that closes them, and the containers the runner no longer serves, is still open); previews and other kinds count until their expiry; per-organisation overrides of the defaults.
+- **Status (2026-11-20), slice 5 of P8, "the false-pass audit in CI" (E8.5, SM-07, 11 §12):**
+  - **Done:** the integration cleanup fixture, which the scenario suites share, runs the audit on what each test left before emptying the database, with the system role. A pass without its evidence fails the test with the gate or suite, the id, the rule and the detail. So every gate the integration and scenario jobs exercise is audited, in the CI jobs that already run them, with no new job. The audit is skipped when the schema is below head (a migrations test) and for tests marked `forges_passes` (the audit's own).
+  - **Tests:** the audit's own test, run without its marker, fails at teardown on the passes it forges; the gate suites (runtime, database migration, equivalence, Express, frontend, coverage, review, security, runtime gate, readiness) pass with the audit on.
+  - **Not done:** the gate pass-rate dashboard (E8.5's second half); auditing a deployed platform's database on a schedule (the command exists; no job runs it yet).
 
 ---
 

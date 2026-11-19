@@ -108,6 +108,7 @@ markers = [
   "real_model: spends money; requires AIFP_LLM_PROVIDER_MODE=real and AIFP_EVAL_BUDGET_USD",
   "slow: takes longer than 60 s",
   "quarantine(ticket, until): known flaky, tracked (11 §14)",
+  "forges_passes: records passes without evidence on purpose; the per-test SM-07 audit skips it",
 ]
 
 [tool.coverage.run]

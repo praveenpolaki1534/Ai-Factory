@@ -52,6 +52,7 @@ async def gate_row(w: World, gate: str, *, execs: list[str], code: int | None) -
     return gate_id
 
 
+@pytest.mark.forges_passes
 async def test_running_passes_have_their_evidence_and_forged_ones_are_found(
     world: World,  # noqa: F811 - fixture
     system_sessions: async_sessionmaker[AsyncSession],  # noqa: F811 - fixture
