@@ -45,6 +45,46 @@ RECORD_SCRIPT = (
     'for c in "$1"/*.cfg; do [ -e "$c" ] || continue; '
     'curl -K "$c" > "${c%.cfg}.meta" 2>/dev/null || true; done'
 )
+# A sign-in case (golden.seeded) in the source's sandbox, where only sh, curl and sed are sure
+# to exist: the login page fetched into a cookie jar (its form's hidden CSRF token kept), the
+# credentials posted as JSON, then the probe that needs sign-in sent with the same session.
+# Writes "<sign-in status> <probe status>" to $8. Arguments are positional: nothing taken from the
+# source code is ever part of the command.
+SIGN_IN_SCRIPT = (
+    "base=$1; page=$2; login=$3; creds=$4; pmethod=$5; ppath=$6; pbody=$7; out=$8; jar=$9; "
+    'token=""; '
+    'if [ -n "$page" ]; then token=$(curl -s -c "$jar" -b "$jar" --max-time 20 '
+    '-H "Accept: text/html" "$base$page" | '
+    'sed -n \'s/.*name="_token"[^>]*value="\\([^"]*\\)".*/\\1/p\' | head -n 1); fi; '
+    # The CSRF header for the next request: the current XSRF-TOKEN cookie when the server sets
+    # one (it changes when a sign-in regenerates the session, as an SPA sees it), else the
+    # page's token. Never both: Laravel reads X-CSRF-TOKEN first.
+    'csrf() { x=$(awk \'$6=="XSRF-TOKEN"{v=$7} END{print v}\' "$jar" 2>/dev/null | '
+    "sed 's/%3D/=/g; s/%2B/+/g; s/%2F/\\//g'); "
+    'if [ -n "$x" ]; then hdr="X-XSRF-TOKEN: $x"; elif [ -n "$token" ]; '
+    'then hdr="X-CSRF-TOKEN: $token"; else hdr="X-Aifp-Sign-In: 1"; fi; }; '
+    "csrf; "
+    'signed=$(curl -s -o /dev/null -w \'%{http_code}\' -c "$jar" -b "$jar" --max-time 20 '
+    '-X POST -H "Accept: application/json" -H "Content-Type: application/json" -H "$hdr" '
+    '-H "Referer: $base$page" --data-binary "@$creds" "$base$login"); '
+    "csrf; "
+    'probe=$(curl -s -o /dev/null -w \'%{http_code}\' -c "$jar" -b "$jar" --max-time 20 '
+    '-X "$pmethod" -H "Accept: application/json" -H "Content-Type: application/json" '
+    '-H "$hdr" -H "Referer: $base/" -H "Origin: $base" --data-binary "@$pbody" "$base$ppath"); '
+    'printf "%s %s\\n" "$signed" "$probe" > "$out"'
+)
+REFUSED = frozenset({401, 419})  # the probe's answers that mean "not signed in"
+
+
+def sign_in_answer(text: str) -> dict[str, Any]:
+    """A sign-in case's answer from the script's "<sign-in status> <probe status>"."""
+    signed, _, probe = text.strip().partition(" ")
+    if not probe.isdigit() or probe == "000":
+        return {"error": "the probe got no answer"}
+    return {"login_status": int(signed) if signed.isdigit() else None,
+            "probe_status": int(probe), "signed_in": int(probe) not in REFUSED}  # fmt: skip
+
+
 _TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$")
 _ID_KEY = re.compile(r"^(id|.+_id|.+Id)$")
 _ANY = re.compile(r"^<any(?::\w+)?>$")
@@ -70,6 +110,11 @@ def _quote(value: str) -> str:
 
 def recordable(case: dict[str, Any]) -> bool:
     return case.get("kind") != "route" and "request" in case
+
+
+def plain(case: dict[str, Any]) -> bool:
+    """A case one request records (every recordable one but a sign-in)."""
+    return recordable(case) and case.get("kind") != "sign_in"
 
 
 def curl_config(
@@ -164,7 +209,9 @@ def normalize(
 
 
 def merge(
-    cases: list[dict[str, Any]], answers: dict[str, dict[str, Any]]
+    cases: list[dict[str, Any]],
+    answers: dict[str, dict[str, Any]],
+    snapshot_id: str = SNAPSHOT,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """The cases with what the source answered: each answered case becomes ``recorded``, with the
     recorded status and body as its expectation; unanswered ones stay static. Returns the cases
@@ -182,6 +229,17 @@ def merge(
             out.append(case)
             continue
         static = case["expected"]
+        if case["kind"] == "sign_in":  # recorded by outcome (golden.seeded)
+            signed = bool(answer.get("signed_in"))
+            if signed != static.get("signed_in"):
+                disagreed.append({"case_id": case["case_id"], "statement": case["statement"],
+                                  "static_signed_in": static.get("signed_in"),
+                                  "recorded_signed_in": signed})  # fmt: skip
+            statuses = {k: answer.get(k) for k in ("login_status", "probe_status")}
+            out.append({**case, "origin": ORIGIN, "snapshot_id": snapshot_id,
+                        "expected": {"signed_in": signed}, "static_expected": static,
+                        "recorded_statuses": statuses})  # fmt: skip
+            continue
         status = int(answer["status"])
         expected: dict[str, Any] = {"status": status}
         if answer.get("json"):
@@ -193,7 +251,7 @@ def merge(
                 "static_status": static.get("status"),
                 "recorded_status": status,
             })  # fmt: skip
-        recorded = {**case, "origin": ORIGIN, "snapshot_id": SNAPSHOT, "expected": expected}
+        recorded = {**case, "origin": ORIGIN, "snapshot_id": snapshot_id, "expected": expected}
         recorded["static_expected"] = static
         out.append(recorded)
     order = {k: i for i, k in enumerate(KINDS)}
@@ -202,6 +260,6 @@ def merge(
         "recorded": sum(1 for c in out if c.get("origin") == ORIGIN),
         "unanswered": unanswered,
         "disagreed": disagreed,
-        "snapshot_id": SNAPSHOT,
+        "snapshot_id": snapshot_id,
     }
     return out, summary

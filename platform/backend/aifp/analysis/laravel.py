@@ -649,7 +649,67 @@ def extract(root: Path) -> dict[str, Any]:
         _endpoint(route, model, source, referenced, entities_by_class)
     unmapped = _unrouted_actions(root, source, referenced)
     _screens(root, model)
+    _sign_in(root, model)
     return model.to_dict(unmapped=unmapped)
+
+
+_SEED_USER = re.compile(
+    r"\bUser::(?:factory\(\)\s*->\s*)?(?:create|forceCreate|firstOrCreate)\(\s*\["
+)
+_SEED_FIELD = r"['\"]{name}['\"]\s*=>\s*(?:(?:Hash::make|bcrypt)\(\s*)?(['\"])([^'\"\\]*)\1"
+
+
+def _sign_in(root: Path, model: AppModel) -> None:
+    """How a user signs in (P6 slice 10), on the session scheme: the endpoint whose action calls
+    ``Auth::attempt(`` with the fields it validates, the page in front of it, and the users the
+    seeders create with literal credentials (``database/seeders``). A golden case signs the seeded
+    user in on the source and on the target, so a source-format hash is proven to verify there."""
+    scheme = next((s for s in model.auth_schemes if s["kind"] == "session"), None)
+    if scheme is None:
+        return
+    for endpoint in model.endpoints:
+        if endpoint["method"] != "POST":
+            continue
+        refs = endpoint["provenance"]["source_refs"]
+        action = next((r for r in refs if "Controllers/" in r), None)
+        if action is None or ":" not in action:
+            continue
+        path, _, span = action.rpartition(":")
+        first, _, last = span.partition("-")
+        lines = (root / path).read_text(encoding="utf-8", errors="replace").splitlines()
+        body = "\n".join(lines[int(first) - 1 : int(last or first)])
+        if "Auth::attempt(" not in body:
+            continue
+        wanted = (endpoint.get("request") or {}).get("schema_ref")
+        schema = next((x for x in model.schemas if x["id"] == wanted), None)
+        names = list(((schema or {}).get("schema") or {}).get("properties") or {})
+        password = next((n for n in names if "password" in n), "password")
+        identity = next((n for n in names if n != password and n not in {"remember"}), "email")
+        page = next((e["path"] for e in model.endpoints
+                     if e["method"] == "GET" and e["path"] == endpoint["path"]), None)  # fmt: skip
+        scheme["sign_in"] = {
+            "endpoint_id": endpoint["id"],
+            "path": endpoint["path"],
+            "page": page,
+            "fields": {"identity": identity, "password": password},
+        }
+        break
+    users = []
+    seeders = root / "database" / "seeders"
+    for file in sorted(seeders.glob("*.php")) if seeders.is_dir() else []:
+        text = file.read_text(encoding="utf-8", errors="replace")
+        for found in _SEED_USER.finditer(text):
+            start = found.end() - 1
+            array = text[start : close_of(text, start) + 1]
+            email = re.search(_SEED_FIELD.format(name="email"), array)
+            secret = re.search(_SEED_FIELD.format(name="password"), array)
+            if email is None or secret is None:
+                continue
+            line = text.count("\n", 0, found.start()) + 1
+            users.append({"identity": email.group(2), "password": secret.group(2),
+                          "source_ref": f"{file.relative_to(root).as_posix()}:{line}"})  # fmt: skip
+    if users:
+        scheme["seed_users"] = users
 
 
 def _screens(root: Path, model: AppModel) -> None:

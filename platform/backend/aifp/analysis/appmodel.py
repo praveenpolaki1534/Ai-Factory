@@ -25,7 +25,10 @@ from aifp.analysis.source import singular, slug
 # 1.3.0 adds ``screens`` (``UI-``: a page an endpoint renders, read from its template: title,
 # heading, fields with labels, actions, links, its layout), ``layouts`` (``LAYOUT-``: a template
 # pages extend, with its navigation) and ``responses[].view`` (the view an HTML answer renders).
-SCHEMA_VERSION = "1.3.0"
+# 1.4.0 adds, on a session ``auth_schemes`` entry, ``sign_in`` (the endpoint and page a user signs
+# in through, with its identity and password fields) and ``seed_users`` (the users the seeders
+# create with literal credentials, ``{identity, password, source_ref}``) (P6 slice 10).
+SCHEMA_VERSION = "1.4.0"
 
 
 def provenance(refs: list[str], extractor: str, confidence: float) -> dict[str, Any]:

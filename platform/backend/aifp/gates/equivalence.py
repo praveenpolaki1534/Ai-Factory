@@ -72,9 +72,60 @@ routes = [] if not isinstance(spec, dict) else [
     [m.upper(), p] for p, ops in (spec.get("paths") or {}).items() for m in (ops or {})
     if m in ("get", "post", "put", "patch", "delete")
 ]
+
+
+def sign_in(case):
+    # golden.seeded: the login page into a cookie jar (its hidden CSRF token and any XSRF cookie
+    # kept), the credentials as JSON, then the probe that needs sign-in in the same session.
+    import http.cookiejar, re, urllib.parse
+    jar = http.cookiejar.CookieJar()
+    session = urllib.request.build_opener(Keep, urllib.request.HTTPCookieProcessor(jar))
+    req, token = case["request"], ""
+
+    def send(method, path, body, referer, accept="application/json"):
+        headers = {"Accept": accept, "Referer": base + referer, "Origin": base}
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+        # The current CSRF cookie when the server sets one (a sign-in may renew it), else the
+        # page's token; never both, as Laravel reads X-CSRF-TOKEN first.
+        cookies = {c.name.lower(): urllib.parse.unquote(c.value) for c in jar}
+        if "xsrf-token" in cookies:
+            headers["X-XSRF-TOKEN"] = cookies["xsrf-token"]
+        elif "csrftoken" in cookies or "csrf_token" in cookies:
+            headers["X-CSRF-Token"] = cookies.get("csrftoken") or cookies["csrf_token"]
+        elif token:
+            headers["X-CSRF-TOKEN"] = token
+        data = None if body is None else json.dumps(body).encode("utf-8")
+        request = urllib.request.Request(base + path, data=data, method=method, headers=headers)
+        try:
+            response = session.open(request, timeout=20)
+        except urllib.error.HTTPError as e:
+            response = e
+        with response:
+            raw = response.read(65536)
+            return (getattr(response, "status", None) or response.code), raw
+
+    if req.get("page"):
+        _, page = send("GET", req["page"], None, req["page"], "text/html")
+        found = re.search(r'name="_token"[^>]*value="([^"]*)"', page.decode("utf-8", "replace"))
+        token = found.group(1) if found else ""
+    signed, _ = send("POST", req["path"], req.get("json") or {}, req.get("page") or "/")
+    probe = case["probe"]
+    status, _ = send(probe["method"], probe["path"], probe.get("json") or {}, "/")
+    return {"case_id": case["case_id"], "login_status": signed, "probe_status": status,
+            "signed_in": status not in (401, 419)}
+
+
 results = []
 for case in cases:
     if case.get("kind") == "route":
+        continue
+    if case.get("kind") == "sign_in":
+        try:
+            results.append(sign_in(case))
+        except Exception as e:
+            results.append({"case_id": case["case_id"],
+                            "error": (type(e).__name__ + ": " + str(e))[:300]})
         continue
     req = case["request"]
     headers = dict(req.get("headers") or {})

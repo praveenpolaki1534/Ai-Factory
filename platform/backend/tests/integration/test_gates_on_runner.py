@@ -777,12 +777,16 @@ async def _record(
         ran = await gates.run_source(
             organization_id=w.org, project_id=w.project, run_id=w.run_id, workdir=project,
             cases=cases, introspect=True, pages=pages, seed=seed,
+            seeded_cases=(lambda tables: golden.seeded(model, tables)) if seed else None,
         )  # fmt: skip
     finally:
         await client.aclose()
         _remove_vendor(project)
     assert ran.answers is not None, ran.reason
-    merged, summary = recording.merge(cases, ran.answers)
+    seeded_id = snapshot.snapshot_id(ran.snapshot) if ran.snapshot is not None else None
+    merged, summary = recording.merge(
+        [*cases, *ran.seeded_cases], ran.answers, seeded_id or recording.SNAPSHOT
+    )
     listing = (
         introspection.coverage(model, introspection.listed_routes(ran.routes), ran.tool or "")
         if ran.routes is not None
@@ -855,8 +859,25 @@ async def test_golden_cases_are_recorded_on_the_running_laravel_source(
     assert (listing["routes"], listing["covered"], listing["complete"]) == (9, 9, True)
     assert (listing["missing"], listing["static_only"]) == ([], [])
     recorded = [c for c in cases if c["origin"] == "recorded"]
-    assert {c["kind"] for c in recorded} == {"listing", "missing", "anonymous"}
-    assert len(recorded) == 6
+    assert {c["kind"] for c in recorded} == {
+        "listing", "missing", "anonymous", "existing", "sign_in",
+    }  # fmt: skip
+    assert len(recorded) == 9  # 6 static ones, and 3 only the seed data answers (P6 slice 10)
+    assert {c["snapshot_id"] for c in recorded} == {snapshot.snapshot_id(ran.snapshot or [])}
+    # P6 slice 10: the seeded admin signs in through the login form (CSRF token, session cookie)
+    # with the seeder's password, its `$2y$` hash verified by Laravel, and is refused with a
+    # wrong one: the probe, an empty POST /api/posts, is refused (401) or not (422).
+    signing = {c["case_id"]: c["expected"] for c in recorded if c["kind"] == "sign_in"}
+    statuses = [c.get("recorded_statuses") for c in recorded if c["kind"] == "sign_in"]
+    assert signing == {
+        "GC-seeded-user-sign_in": {"signed_in": True},
+        "GC-wrong-password-sign_in": {"signed_in": False},
+    }, statuses
+    shown = next(c for c in recorded if c["kind"] == "existing")
+    assert shown["expected"]["status"] == 200
+    assert shown["expected"]["body"]["slug"] == "hello"
+    assert shown["expected"]["body"]["author"]["email"] == "admin@example.test"
+    assert "password" not in shown["expected"]["body"]["author"]  # $hidden
     assert (summary["unanswered"], summary["disagreed"]) == ([], [])
     anonymous = [c for c in recorded if c["kind"] == "anonymous"]
     assert {c["expected"]["status"] for c in anonymous} == {401}

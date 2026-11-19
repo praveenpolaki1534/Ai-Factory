@@ -194,6 +194,7 @@ async def _run_source(
             organization_id=org, project_id=project_id, run_id=run_id, workdir=tree,
             cases=cases, introspect=True, pages=analysis_run.screen_pages(model) or None,
             seed=seed is not None,
+            seeded_cases=lambda tables: golden.seeded(model, tables),
         )  # fmt: skip
         if seed is not None:
             # The source's own seed data, read back after the recording (P6 slice 8).
@@ -215,7 +216,12 @@ async def _run_source(
     if ran.answers is None:
         log.info("migration.not_recorded", run_id=str(run_id), reason=ran.reason)
         return cases, {"status": "not_recorded", "reason": ran.reason}, listing
-    merged, summary = recording.merge(cases, ran.answers)
+    # Recorded on the seeded source when it was seeded (P6 slice 10): every case carries the
+    # snapshot's id, and the cases only seed data can answer join the static ones.
+    snapshot_id = snapshot.snapshot_id(ran.snapshot) if ran.snapshot is not None else None
+    merged, summary = recording.merge(
+        [*cases, *ran.seeded_cases], ran.answers, snapshot_id or recording.SNAPSHOT
+    )
     log.info("migration.recorded", run_id=str(run_id), recorded=summary["recorded"],
              disagreed=len(summary["disagreed"]))  # fmt: skip
     return merged, {"status": "recorded", **summary}, listing

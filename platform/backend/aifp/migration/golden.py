@@ -36,7 +36,10 @@ from typing import Any
 
 ORIGIN = "static"
 # Replay order: what cannot change data first, then the requests a wrong target would act on.
-KINDS = ("route", "literal", "listing", "missing", "constraint", "anonymous")
+KINDS = (
+    "route", "literal", "listing", "missing", "constraint", "anonymous", "existing",
+    "sign_in",
+)  # fmt: skip
 MISSING_ID = "999999"
 VALID_ID = "1"
 INVALID_VALUE = "not-a-number"
@@ -278,6 +281,85 @@ def cases(model: dict[str, Any]) -> list[dict[str, Any]]:
     return sorted(out, key=lambda c: order[c["kind"]])
 
 
+def _table_rows(tables: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    return {str(t["table"]): t for t in tables}
+
+
+def seeded(model: dict[str, Any], tables: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The cases only the seeded source can answer (P6 slice 10, 15 §5.8 step 2): built from the
+    seed data the source holds once its seeder ran (:mod:`aifp.migration.snapshot`), recorded on
+    it, and replayed on the target after it loaded the same data (:mod:`aifp.migration.dataload`).
+
+    - ``existing``: a public read of one record, for every ``GET`` endpoint with one path
+      parameter that names an entity whose table has rows (the first row by key);
+    - ``sign_in``: the seeded user signs in with the seeder's credentials, and with a wrong
+      password. Sign-in is compared by its outcome, not its HTTP shape (a Laravel form login
+      redirects, its FastAPI rebuild answers JSON): after the attempt, a request that needs
+      sign-in (the ``probe``) is or is not refused (401/419). With the hashes carried over, the
+      first case proves a source-format hash verifies on the target (M3 exit criterion 4).
+    """
+    rows = _table_rows(tables)
+    modules = _modules(model)
+    entities = {str(e["name"]).lower(): e for e in model.get("entities") or []}
+    out: list[dict[str, Any]] = []
+    for ep in model.get("endpoints") or []:
+        params = _PARAM.findall(str(ep["path"]))
+        if ep["method"] != "GET" or len(params) != 1 or ep["auth"]["required"] or _page(ep):
+            continue
+        name = params[0].strip("{}").split(":")[0].lstrip("*").lower()
+        entity = entities.get(name)
+        table = rows.get(str((entity or {}).get("table")))
+        if entity is None or table is None or not table["rows"]:
+            continue
+        key = (table.get("key") or ["id"])[0]
+        value = table["rows"][0].get(key)
+        if value is None:
+            continue
+        path = str(ep["path"]).replace(params[0], str(value))
+        refs = [str(r) for r in ep["provenance"]["source_refs"]]
+        out.append(_case(ep["id"], "existing", f"{ep['method']} {path} shows the seeded record",
+                         module=modules.get(ep["id"]), class_="standard",
+                         request={"method": "GET", "path": path, "headers": dict(ACCEPT)},
+                         expected={"status": 200}, refs=refs))  # fmt: skip
+    for scheme in model.get("auth_schemes") or []:
+        sign_in, users = scheme.get("sign_in"), scheme.get("seed_users") or []
+        probe = next(
+            (e for e in model.get("endpoints") or []
+             if e["auth"]["required"] and e["method"] in {"POST", "PUT", "PATCH", "DELETE"}
+             and not _PARAM.search(str(e["path"])) and not _web(e)),
+            None,
+        )  # fmt: skip
+        if not sign_in or not users or probe is None:
+            continue
+        user, fields = users[0], sign_in["fields"]
+        refs = [str(user["source_ref"]), *[str(r) for r in
+                (scheme.get("provenance") or {}).get("source_refs") or []]]  # fmt: skip
+        for good in (True, False):
+            secret = user["password"] if good else user["password"] + "-wrong"
+            credentials = {fields["identity"]: user["identity"], fields["password"]: secret}
+            request = {
+                "method": "POST",
+                "path": sign_in["path"],
+                "headers": dict(ACCEPT),
+                "json": credentials,
+            }
+            if sign_in.get("page"):
+                request["page"] = sign_in["page"]
+            case = _case(
+                str(sign_in["endpoint_id"]), "sign_in",
+                f"the seeded user {user['identity']} "
+                + ("signs in with the seeder's password" if good
+                   else "is refused with a wrong password"),
+                module=modules.get(str(sign_in["endpoint_id"])), class_="critical",
+                request=request, expected={"signed_in": good}, refs=refs,
+                requirement=str(scheme["id"]), name="seeded-user" if good else "wrong-password",
+            )  # fmt: skip
+            case["as_user"] = user["identity"]
+            case["probe"] = {"method": probe["method"], "path": probe["path"], "json": {}}
+            out.append(case)
+    return out
+
+
 def summary(golden: list[dict[str, Any]]) -> dict[str, Any]:
     """Counts by kind and class, for the migration job and the UI."""
     by_kind: dict[str, int] = {}
@@ -421,6 +503,14 @@ def evaluate(golden: list[dict[str, Any]], replay: dict[str, Any]) -> list[Verdi
             continue
         if result.get("error"):
             verdicts.append(Verdict(case, False, [f"no answer: {result['error']}"], result))
+            continue
+        if case["kind"] == "sign_in":  # by outcome, not HTTP shape (see seeded())
+            signed = result.get("signed_in")
+            wrong = [] if signed == expected.get("signed_in") else [
+                f"signed in: {signed} (sign-in answered {result.get('login_status')}, the "
+                f"probe {result.get('probe_status')}), expected {expected.get('signed_in')}"
+            ]  # fmt: skip
+            verdicts.append(Verdict(case, not wrong, wrong, result))
             continue
         differences: list[str] = []
         if result.get("status") != expected.get("status"):

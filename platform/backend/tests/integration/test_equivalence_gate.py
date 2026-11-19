@@ -6,6 +6,7 @@ migration job and the golden-cases API. Real PostgreSQL; no model call."""
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 from aifp.agents.analysis import store_report
@@ -399,3 +400,123 @@ async def test_the_source_seed_data_is_loaded_into_the_target_and_verified(
     assert lossy.metrics["data"]["verified"] is False
     # The loader's files and the target's database are gone; the report reads the verification.
     assert sorted(p.name for p in target.iterdir()) == ["alembic.ini", "app", "migrations"]
+
+
+SIGN_IN_TARGET = """
+import hashlib, os, secrets, sqlite3
+
+SESSIONS: dict[str, int] = {}
+
+
+def _user(email: str):
+    path = os.environ["DATABASE_URL"].removeprefix("sqlite:///")
+    with sqlite3.connect(path) as db:
+        return db.execute("SELECT id, password FROM users WHERE email = ?", (email,)).fetchone()
+
+
+def verify(password: str, stored: str) -> bool:
+    return CHECK
+"""
+
+
+def signing_target(check: str) -> str:
+    """RIGHT, with a session sign-in against the users the gate loaded (a stdlib hash here: the
+    local sandbox's Python has no bcrypt; the Laravel docker test signs in with `$2y$`)."""
+    app = RIGHT.replace(
+        'return request.headers.get("authorization", "").startswith("Bearer ")',
+        'return request.headers.get("authorization", "").startswith("Bearer ") or '
+        'request.cookies.get("session") in SESSIONS',
+    ).replace(
+        '@app.post("/login")\ndef login() -> dict[str, str]:\n    return {}',
+        '@app.post("/login")\nasync def login(request: Request) -> JSONResponse:\n'
+        "    body = await request.json()\n"
+        '    user = _user(str(body.get("email")))\n'
+        '    if user is None or not verify(str(body.get("password")), user[1]):\n'
+        '        return JSONResponse({"message": "These credentials do not match."}, 422)\n'
+        "    token = secrets.token_hex(16)\n"
+        "    SESSIONS[token] = user[0]\n"
+        '    answer = JSONResponse({"id": user[0]})\n'
+        '    answer.set_cookie("session", token, httponly=True)\n'
+        "    return answer",
+    )
+    assert "SESSIONS" in app
+    assert "async def login" in app
+    return app + SIGN_IN_TARGET.replace("CHECK", check)
+
+
+async def test_the_seeded_user_signs_in_on_the_target_as_on_the_source(
+    world: World,  # noqa: F811 - fixture
+    tmp_path: Path,
+) -> None:
+    """P6 slice 10: the sign-in cases recorded on the seeded source (golden.seeded), replayed on
+    a target that loaded the same users: compared by outcome (the probe refused or not), so the
+    target's JSON sign-in matches the source's redirecting form login. A target that signs anyone
+    in fails the wrong-password case."""
+    w = world
+    store = LocalObjectStore(OBJECT_ROOT)
+    model = laravel.extract(FIXTURES / "laravel-mini")
+    secret = model["auth_schemes"][0]["seed_users"][0]["password"]
+    users = {
+        "table": "users", "columns": ["id", "email", "password", "is_admin", "created_at"],
+        "key": ["id"], "total": 1, "truncated": False,
+        "rows": [{"id": 1, "email": "admin@example.test", "is_admin": True,
+                  "created_at": "2026-11-19T10:00:00",
+                  "password": "sha256$" + hashlib.sha256(secret.encode()).hexdigest()}],
+    }  # fmt: skip
+    posts = {"table": "posts", "columns": ["id", "user_id", "slug"], "key": ["id"], "total": 1,
+             "rows": [{"id": 1, "user_id": 1, "slug": "hello"}], "truncated": False}  # fmt: skip
+    tables = [posts, users]
+    signing = [c for c in golden.seeded(model, tables) if c["kind"] == "sign_in"]
+    # As the source answered them (the Laravel docker test records exactly these outcomes).
+    answers = {c["case_id"]: {"signed_in": c["expected"]["signed_in"], "login_status": 302,
+                              "probe_status": 422 if c["expected"]["signed_in"] else 401}
+               for c in signing}  # fmt: skip
+    cases, recorded = recording.merge(
+        [*golden.cases(model), *signing], answers, snapshot.snapshot_id(tables)
+    )
+    assert recorded["recorded"] == 2
+    await store_report(
+        w.sessions, store, w.org, w.project, w.run_id, golden.to_jsonl(cases),
+        golden.summary(cases), kind="golden_cases", name="golden-cases.jsonl",
+        media_type="application/x-ndjson",
+    )  # fmt: skip
+    meta = {**snapshot.summary(tables), "entity_tables": ["posts", "users"]}
+    await store_report(
+        w.sessions, store, w.org, w.project, w.run_id, snapshot.to_json(tables), meta,
+        kind=snapshot.ARTIFACT_KIND, name=snapshot.ARTIFACT_NAME,
+    )  # fmt: skip
+    target = tmp_path / "target"
+    (target / "app").mkdir(parents=True)
+    (target / "app" / "__init__.py").write_text("", encoding="utf-8")
+    (target / "alembic.ini").write_text(ALEMBIC_INI, encoding="utf-8")
+    (target / "migrations" / "versions").mkdir(parents=True)
+    (target / "migrations" / "env.py").write_text(ENV_PY, encoding="utf-8")
+    revision = REVISION.replace(
+        "{password}", 'sa.Column("password", sa.String(255), nullable=False),'
+    )
+    (target / "migrations" / "versions" / "0001.py").write_text(revision, encoding="utf-8")
+    runner = GateRunner(
+        w.sessions, SandboxService(w.sessions, LocalProcessSandbox()), probe_timeout_s=60,
+        store=store,
+    )  # fmt: skip
+
+    async def replay(app: str) -> GateOutcome:
+        (target / "app" / "main.py").write_text(app, encoding="utf-8")
+        [outcome] = await runner.run(
+            organization_id=w.org, project_id=w.project, run_id=w.run_id, task_id=None,
+            gates=["equivalence"], workdir=target, commit_sha="7" * 40, scope="final",
+        )  # fmt: skip
+        return outcome
+
+    faithful = await replay(
+        signing_target('stored == "sha256$" + hashlib.sha256(password.encode()).hexdigest()')
+    )
+    assert faithful.metrics["data"]["verified"] is True
+    assert not faithful.blockers, faithful.blockers
+    assert faithful.status == "warn"  # the other endpoints still have static cases only
+    assert faithful.metrics["runtime_cases"] == 2
+    careless = await replay(signing_target("True"))
+    assert careless.status == "fail"
+    [blocker] = careless.blockers
+    assert blocker["id"] == "eq-GC-wrong-password-sign_in"
+    assert "signed in: True" in str(blocker)  # the target let a wrong password in

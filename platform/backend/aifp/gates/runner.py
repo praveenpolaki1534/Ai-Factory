@@ -63,6 +63,7 @@ import shutil
 import socket
 import subprocess
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -179,6 +180,8 @@ class SourceRun:
     # table by table (``{table, columns, key, total, rows, truncated}``); or why not.
     snapshot: list[dict[str, Any]] | None = None
     snapshot_reason: str | None = None
+    # The cases built from that seed data and recorded with the others (P6 slice 10).
+    seeded_cases: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -411,6 +414,10 @@ def _tracked_files(workdir: Path) -> dict[str, bytes]:
         except OSError:
             continue
     return files
+
+
+def _read_text(path: Path) -> str:
+    return path.read_text("utf-8", "replace") if path.is_file() else ""
 
 
 def _read_json(path: Path) -> dict[str, Any] | None:
@@ -1443,6 +1450,7 @@ class GateRunner:
         introspect: bool = False,
         pages: list[dict[str, str]] | None = None,
         seed: bool = False,
+        seeded_cases: Callable[[list[dict[str, Any]]], list[dict[str, Any]]] | None = None,
     ) -> SourceRun:
         """The source application in ``workdir``, installed in its own sandbox image once:
 
@@ -1453,8 +1461,10 @@ class GateRunner:
           freshly migrated empty database;
         - with ``pages`` (``{key, path}``), screenshots of them in that same session, by the
           runner's browser companion (P6 UI slice 2);
-        - with ``seed``, its own seeder run on that database once the recording is done, and
-          the seeded rows read back (P6 slice 8, 15 §5.6/§5.8): the data a migration carries.
+        - with ``seed``, its own seeder run on that database before anything is sent, and the
+          seeded rows read back (P6 slices 8 and 10, 15 §5.6/§5.8): the data a migration
+          carries, and the data the cases are recorded on; ``seeded_cases`` builds the cases
+          only that data can answer (``golden.seeded``), recorded with the others.
 
         Nothing it does is a gate result: the recording's commands are the ``equivalence``
         gate's evidence, the listing's the orchestrator's. Each part says why it did not happen."""
@@ -1536,15 +1546,18 @@ class GateRunner:
                 if not wanted and not pages and seeder is None:
                     await self._drop_sqlite(ref, env)
                     return result
+            if seeder is not None:
+                result.snapshot, result.snapshot_reason = await self._seeded(
+                    ref, adapter, env, seeder, scope
+                )
+                if result.snapshot is not None and seeded_cases is not None and cases is not None:
+                    result.seeded_cases = seeded_cases(result.snapshot)
+                    wanted = [*wanted, *(c for c in result.seeded_cases if recording.recordable(c))]
             if wanted or pages:
                 served = await self._serve(ref, adapter, env, wanted, pages or [], scope)
                 result.answers, served_reason, result.shots, result.shots_reason = served
                 if cases is not None and result.answers is None:
                     result.reason = result.reason or served_reason
-            if seeder is not None:
-                result.snapshot, result.snapshot_reason = await self._seeded(
-                    ref, adapter, env, seeder, scope
-                )
             await self._drop_sqlite(ref, env)
             return result
         except SandboxUnavailableError as exc:
@@ -1669,6 +1682,8 @@ class GateRunner:
                 shots, shots_reason = await self._screenshots(
                     ref, adapter, port, pages, shots_folder
                 )
+            signing = [c for c in cases if c.get("kind") == "sign_in"]
+            cases = [c for c in cases if recording.plain(c)]
             if status_code == 200 and cases:
                 await asyncio.to_thread(_write_requests, ref.workdir / folder, cases, base, folder)
                 _, result = await self.sandboxes.exec(
@@ -1686,6 +1701,9 @@ class GateRunner:
                     answers = await asyncio.to_thread(
                         recording.read_answers, ref.workdir / folder, cases, base
                     )
+            if status_code == 200 and signing:
+                signed = await self._sign_ins(ref, adapter, base, signing, folder, scope)
+                answers = {**(answers or {}), **signed}
         finally:
             output = await client.stop_service(handle)
             await asyncio.to_thread(shutil.rmtree, ref.workdir / folder, True)
@@ -1699,7 +1717,57 @@ class GateRunner:
                     duration_ms=round((time.perf_counter() - started) * 1000),
                 ),
             )  # fmt: skip
+        if status_code != 200 and output.strip():
+            # What the server itself said: the reason a person can act on.
+            tail = " ".join(output.strip().splitlines()[-6:])[-400:]
+            reason = shots_reason = f"{reason}; its output: {tail}"
         return answers, reason, shots, shots_reason
+
+    async def _sign_ins(
+        self,
+        ref: SandboxRef,
+        adapter: TechnologyAdapter,
+        base: str,
+        cases: list[dict[str, Any]],
+        folder: str,
+        scope: str,
+    ) -> dict[str, dict[str, Any]]:
+        """The sign-in cases sent to the running source, one session each
+        (:data:`recording.SIGN_IN_SCRIPT`): whether the probe was refused after the attempt."""
+        assert self.sandboxes is not None
+        answers: dict[str, dict[str, Any]] = {}
+        target = ref.workdir / folder
+        await asyncio.to_thread(target.mkdir, 0o777, True, True)  # the recording may have made it
+        await asyncio.to_thread(target.chmod, 0o777)
+        for index, case in enumerate(cases):
+            stem = f"{folder}/sign-{index:02d}"
+            files = {
+                f"{stem}.creds.json": json.dumps(case["request"].get("json") or {}),
+                f"{stem}.probe.json": json.dumps(case["probe"].get("json") or {}),
+            }
+            for name, body in files.items():
+                await asyncio.to_thread((ref.workdir / name).write_text, body, "utf-8")
+            request, probe = case["request"], case["probe"]
+            _, done = await self.sandboxes.exec(
+                ref,
+                ["sh", "-c", recording.SIGN_IN_SCRIPT, "sign-in", base,
+                 str(request.get("page") or ""), str(request["path"]), f"{stem}.creds.json",
+                 str(probe["method"]), str(probe["path"]), f"{stem}.probe.json",
+                 f"{stem}.out", f"{stem}.jar"],
+                origin="gate",
+                timeout_s=TIMEOUTS["equivalence"],
+                gate_type="equivalence",
+                gate_scope=scope,
+                image=adapter.image,
+            )  # fmt: skip
+            out = ref.workdir / f"{stem}.out"
+            text_ = await asyncio.to_thread(_read_text, out)
+            answers[case["case_id"]] = (
+                recording.sign_in_answer(text_)
+                if done.status == "exited"
+                else {"error": f"the sign-in {done.status}"}
+            )
+        return answers
 
     async def _screenshots(
         self,
