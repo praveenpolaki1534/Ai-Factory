@@ -87,7 +87,7 @@ from aifp.core.ids import uuid7
 from aifp.core.objectstore import ObjectStore
 from aifp.exports import rules
 from aifp.gates import contract, equivalence, logscan, markers, regression, security
-from aifp.migration import dataload, golden, recording, snapshot, visual
+from aifp.migration import dataload, effects, golden, recording, snapshot, visual
 from aifp.migration.ui import SCREENS_DIR  # where planning commits the source's pages
 from aifp.requirements import coverage
 from aifp.sandbox.client import ExecResult, SandboxUnavailableError, ServiceHandle
@@ -1346,8 +1346,14 @@ class GateRunner:
             )
             status_code, last_error = await self._healthy(handle, adapter)
             if status_code == 200:
+                # With seed data, the replay also reads the entities' tables around every
+                # write made as the seeded user (P6 slice 12): their effects.
+                plan = await asyncio.to_thread(adapter.migration, ref.workdir)
+                key = plan.env_key if plan is not None else "DATABASE_URL"
+                tables = list(seed[1].get("entity_tables") or []) if seed else []
+                read = [key, json.dumps(tables)] if tables and key in env else []
                 script = ["python", "-c", equivalence.REPLAY_SCRIPT, f"http://127.0.0.1:{port}",
-                          cases_name, out_name]  # fmt: skip
+                          cases_name, out_name, *read]  # fmt: skip
                 exec_id, result = await self.sandboxes.exec(
                     ref,
                     script,
@@ -1355,6 +1361,7 @@ class GateRunner:
                     timeout_s=TIMEOUTS[gate],
                     gate_type=gate,
                     gate_scope=scope,
+                    env=env or None,
                     image=adapter.image,
                 )
                 exec_ids.append(exec_id)
@@ -1403,6 +1410,7 @@ class GateRunner:
                 duration_ms=duration,
                 reason=f"the replay did not finish: {replay_tail.strip()[-300:]}",
             )
+        equivalence.with_effects(replay)
         verdicts = golden.evaluate(cases, replay)
         outcome = GateOutcome(
             gate,
@@ -1455,6 +1463,7 @@ class GateRunner:
         pages: list[dict[str, str]] | None = None,
         seed: bool = False,
         seeded_cases: Callable[[list[dict[str, Any]]], list[dict[str, Any]]] | None = None,
+        effect_tables: list[str] | None = None,
     ) -> SourceRun:
         """The source application in ``workdir``, installed in its own sandbox image once:
 
@@ -1558,7 +1567,9 @@ class GateRunner:
                     result.seeded_cases = seeded_cases(result.snapshot)
                     wanted = [*wanted, *(c for c in result.seeded_cases if recording.recordable(c))]
             if wanted or pages:
-                served = await self._serve(ref, adapter, env, wanted, pages or [], scope)
+                served = await self._serve(
+                    ref, adapter, env, wanted, pages or [], scope, effect_tables or []
+                )
                 result.answers, served_reason, result.shots, result.shots_reason = served
                 if cases is not None and result.answers is None:
                     result.reason = result.reason or served_reason
@@ -1646,6 +1657,7 @@ class GateRunner:
         cases: list[dict[str, Any]],
         pages: list[dict[str, str]],
         scope: str,
+        effect_tables: list[str] | None = None,
     ) -> tuple[
         dict[str, dict[str, Any]] | None, str | None, list[dict[str, Any]] | None, str | None
     ]:
@@ -1706,7 +1718,9 @@ class GateRunner:
                         recording.read_answers, ref.workdir / folder, cases, base
                     )
             if status_code == 200 and signing:
-                signed = await self._sign_ins(ref, adapter, base, signing, folder, scope)
+                signed = await self._sign_ins(
+                    ref, adapter, base, signing, folder, scope, env, effect_tables or []
+                )
                 answers = {**(answers or {}), **signed}
         finally:
             output = await client.stop_service(handle)
@@ -1735,11 +1749,31 @@ class GateRunner:
         cases: list[dict[str, Any]],
         folder: str,
         scope: str,
+        env: dict[str, str] | None = None,
+        effect_tables: list[str] | None = None,
     ) -> dict[str, dict[str, Any]]:
         """The sign-in cases sent to the running source, one session each
-        (:data:`recording.SIGN_IN_SCRIPT`): whether the probe was refused after the attempt."""
+        (:data:`recording.SIGN_IN_SCRIPT`): whether the probe was refused after the attempt.
+        A request made as the seeded user also gets what it did to ``effect_tables`` (P6
+        slice 12, :mod:`aifp.migration.effects`), read through the runner before and after."""
         assert self.sandboxes is not None
         answers: dict[str, dict[str, Any]] = {}
+        url = next(
+            (v for v in (env or {}).values() if v.startswith(("postgres://", "postgresql://"))),
+            None,
+        )
+
+        async def read() -> dict[str, dict[str, Any]] | None:
+            if url is None or not effect_tables:
+                return None
+            assert self.sandboxes is not None
+            try:
+                tables = await self.sandboxes.client.snapshot(ref.workdir, url, adapter.image)
+            except (SandboxUnavailableError, RuntimeError, ValueError, KeyError):
+                return None
+            return effects.reading(tables, effect_tables) if tables is not None else None
+
+        last = await read() if any(c["kind"] == "signed_in" for c in cases) else None
         target = ref.workdir / folder
         await asyncio.to_thread(target.mkdir, 0o777, True, True)  # the recording may have made it
         await asyncio.to_thread(target.chmod, 0o777)
@@ -1784,6 +1818,10 @@ class GateRunner:
                 meta = await asyncio.to_thread(_read_text, ref.workdir / f"{stem}.out.meta")
                 raw = await asyncio.to_thread(_read_bytes, ref.workdir / f"{stem}.out.body")
                 answers[case["case_id"]] = recording.answer_of(meta, raw, base)
+                now = await read()
+                if last is not None and now is not None:
+                    answers[case["case_id"]]["db_effects"] = effects.diff(last, now)
+                last = now
             else:
                 answers[case["case_id"]] = recording.sign_in_answer(
                     await asyncio.to_thread(_read_text, out)

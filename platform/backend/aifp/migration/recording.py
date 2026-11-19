@@ -278,6 +278,8 @@ def merge(
         expected: dict[str, Any] = {"status": status}
         if answer.get("json"):
             expected["body"] = normalize(answer["body"], static.get("body"), error=status >= 400)
+        if "db_effects" in answer:  # what the write did to the data (P6 slice 12)
+            expected["db_effects"] = answer["db_effects"]
         if status != static.get("status"):
             disagreed.append({
                 "case_id": case["case_id"],

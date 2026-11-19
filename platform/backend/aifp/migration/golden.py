@@ -605,5 +605,16 @@ def evaluate(golden: list[dict[str, Any]], replay: dict[str, Any]) -> list[Verdi
                 differences.append(f"the body is not JSON: {str(result['text'])[:80]!r}")
             else:
                 differences.append("the body is empty")
+        if "db_effects" in expected:  # the rows the write changed (P6 slice 12)
+            if "db_effects" not in result:
+                differences.append("the target's tables could not be read for the write's effects")
+            elif result["db_effects"] != expected["db_effects"]:
+                # Both sides are normalised by the same function (effects.diff): compared as is.
+                differences.append(
+                    "data changed: "
+                    + json.dumps(result["db_effects"], sort_keys=True)[:600]
+                    + "; expected: "
+                    + json.dumps(expected["db_effects"], sort_keys=True)[:600]
+                )
         verdicts.append(Verdict(case, not differences, differences, result))
     return verdicts

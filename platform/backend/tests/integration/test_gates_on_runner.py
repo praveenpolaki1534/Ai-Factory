@@ -29,7 +29,7 @@ from aifp.agents.runtime import Outcome
 from aifp.analysis import aspnet, express, flaskapp, introspection, spring
 from aifp.analysis.laravel import extract as laravel_extract
 from aifp.gates.runner import GateOutcome, GateRunner, SourceRun
-from aifp.migration import golden, recording, snapshot
+from aifp.migration import dataload, golden, recording, snapshot
 from aifp.migration import ui as ui_choice
 from aifp.sandbox.runner import RunnerSandbox
 from aifp.sandbox.service import SandboxService
@@ -778,6 +778,7 @@ async def _record(
             organization_id=w.org, project_id=w.project, run_id=w.run_id, workdir=project,
             cases=cases, introspect=True, pages=pages, seed=seed,
             seeded_cases=(lambda tables: golden.seeded(model, tables)) if seed else None,
+            effect_tables=dataload.entity_tables(model) if seed else None,
         )  # fmt: skip
     finally:
         await client.aclose()
@@ -894,6 +895,27 @@ async def test_golden_cases_are_recorded_on_the_running_laravel_source(
     ], [c.get("expected") for c in signed]
     invalid = signed[0]["expected"]["body"]
     assert (invalid["message"], sorted(invalid["errors"])) == ("<any:string>", ["body", "title"])
+    # P6 slice 12: what each write did to the data, read through the runner around it.
+    changed = {c["case_id"]: c["expected"].get("db_effects") for c in signed}
+    assert [changed[c["case_id"]] for c in signed[:3]] == [{}, {}, {}], changed  # refused
+    assert [
+        (t, len(e["added"]), e["removed"], len(e["changed"]))
+        for t, e in changed["GC-post-store-valid-signed_in"].items()
+    ] == [("posts", 1, 0, 0)]
+    [new_post] = changed["GC-post-store-valid-signed_in"]["posts"]["added"]
+    assert (new_post["title"], new_post["slug"], new_post["user_id"]) == (
+        "Golden case", "golden-case", "<any:integer>",
+    )  # fmt: skip
+    [edit] = changed["GC-post-update-valid-signed_in"]["posts"]["changed"]
+    assert edit["columns"] == {"body": "Golden case", "title": "Golden case"}
+    assert [t for t, e in changed["GC-comment-store-valid-signed_in"].items() if e["added"]] == [
+        "comments"
+    ]
+    # Post uses SoftDeletes: the delete sets deleted_at, so no row goes and no comment cascades.
+    soft = {"key": [edit["key"][0]], "columns": {"deleted_at": "<any:string>"}}
+    assert changed["GC-post-destroy-valid-signed_in"] == {
+        "posts": {"added": [], "removed": 0, "changed": [soft]},
+    }
     stored = signed[3]["expected"]["body"]
     assert (stored["title"], stored["id"], stored["user_id"]) == (
         "Golden case", "<any:integer>", "<any:integer>",

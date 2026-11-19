@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 from pathlib import Path
+from typing import Any
 
 from aifp.agents.analysis import store_report
 from aifp.analysis import laravel
@@ -15,7 +16,7 @@ from aifp.core.db import tenant_transaction
 from aifp.core.ids import uuid7
 from aifp.core.objectstore import LocalObjectStore
 from aifp.gates.runner import GateOutcome, GateRunner
-from aifp.migration import golden, recording, snapshot
+from aifp.migration import effects, golden, recording, snapshot
 from aifp.migration import progress as migration_progress
 from aifp.sandbox.client import LocalProcessSandbox
 from aifp.sandbox.service import SandboxService
@@ -419,7 +420,7 @@ def verify(password: str, stored: str) -> bool:
 """
 
 
-def signing_target(check: str) -> str:
+def signing_target(check: str, *, saves: bool = True) -> str:
     """RIGHT, with a session sign-in against the users the gate loaded (a stdlib hash here: the
     local sandbox's Python has no bcrypt; the Laravel docker test signs in with `$2y$`)."""
     app = RIGHT.replace(
@@ -451,7 +452,16 @@ def signing_target(check: str) -> str:
         "    if missing:\n"
         '        errors = {f: [f"The {f} field is required."] for f in missing}\n'
         '        return JSONResponse({"message": "Invalid.", "errors": errors}, 422)\n'
-        '    return JSONResponse({"id": 2, "title": body["title"], "user_id": 1}, 201)',
+        + (
+            # P6 slice 12: the post is saved, as the source saves it (its db_effects).
+            "    path = os.environ['DATABASE_URL'].removeprefix('sqlite:///')\n"
+            "    with sqlite3.connect(path) as db:\n"
+            "        db.execute('INSERT INTO posts (user_id, slug) VALUES (?, ?)',\n"
+            "                   (SESSIONS[request.cookies['session']], 'golden-case'))\n"
+            if saves
+            else ""
+        )
+        + '    return JSONResponse({"id": 2, "title": body["title"], "user_id": 1}, 201)',
     )
     assert "SESSIONS" in app
     assert "async def login" in app
@@ -478,8 +488,10 @@ async def test_the_seeded_user_signs_in_on_the_target_as_on_the_source(
                   "created_at": "2026-11-19T10:00:00",
                   "password": "sha256$" + hashlib.sha256(secret.encode()).hexdigest()}],
     }  # fmt: skip
-    posts = {"table": "posts", "columns": ["id", "user_id", "slug"], "key": ["id"], "total": 1,
-             "rows": [{"id": 1, "user_id": 1, "slug": "hello"}], "truncated": False}  # fmt: skip
+    posts: dict[str, Any] = {
+        "table": "posts", "columns": ["id", "user_id", "slug"], "key": ["id"], "total": 1,
+        "rows": [{"id": 1, "user_id": 1, "slug": "hello"}], "truncated": False,
+    }  # fmt: skip
     tables = [posts, users]
     signing = [c for c in golden.seeded(model, tables) if c["kind"] == "sign_in"]
     stores = [c for c in golden.seeded(model, tables)
@@ -497,6 +509,13 @@ async def test_the_seeded_user_signs_in_on_the_target_as_on_the_source(
     answers["GC-post-store-valid-signed_in"] = {
         "status": 201, "json": True, "body": {"id": 2, "title": "Golden case", "user_id": 1},
     }  # fmt: skip
+    # What the recorder read around each write (P6 slice 12): nothing for the refused one, the new
+    # post for the valid one.
+    seeded_rows = effects.reading(tables, ["posts", "users"])
+    added = {**seeded_rows, "posts": {"key": ["id"], "rows": [
+        *posts["rows"], {"id": 2, "user_id": 1, "slug": "golden-case"}]}}  # fmt: skip
+    answers["GC-post-store-invalid-signed_in"]["db_effects"] = {}
+    answers["GC-post-store-valid-signed_in"]["db_effects"] = effects.diff(seeded_rows, added)
     cases, recorded = recording.merge(
         [*golden.cases(model), *signing, *stores], answers, snapshot.snapshot_id(tables)
     )
@@ -546,3 +565,13 @@ async def test_the_seeded_user_signs_in_on_the_target_as_on_the_source(
     [blocker] = careless.blockers
     assert blocker["id"] == "eq-GC-wrong-password-sign_in"
     assert "signed in: True" in str(blocker)  # the target let a wrong password in
+    # A target that answers 201 without saving the post differs on the data (P6 slice 12).
+    unsaved = await replay(
+        signing_target(
+            'stored == "sha256$" + hashlib.sha256(password.encode()).hexdigest()', saves=False
+        )
+    )
+    assert unsaved.status == "fail"
+    [blocker] = unsaved.blockers
+    assert blocker["id"] == "eq-GC-post-store-valid-signed_in"
+    assert "data changed: {}" in str(blocker)

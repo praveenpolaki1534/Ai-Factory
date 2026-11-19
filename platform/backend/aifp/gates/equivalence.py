@@ -26,6 +26,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from aifp.migration import effects
 from aifp.migration.golden import ORIGIN, Verdict
 
 MAX_BLOCKERS = 30
@@ -35,10 +36,51 @@ NOT_RUN_REASON = (
     "only static cases from the AppModel were replayed"
 )
 
-# Run in the sandbox: python - <base url> <cases file> <out file>
+# Run in the sandbox: python - <base url> <cases file> <out file> [<db url env key> <tables>]
 REPLAY_SCRIPT = r"""
-import json, sys, urllib.error, urllib.request
+import json, os, sys, urllib.error, urllib.request
 base, cases_path, out_path = sys.argv[1], sys.argv[2], sys.argv[3]
+read_key, read_tables = (sys.argv[4], json.loads(sys.argv[5])) if len(sys.argv) > 5 else (None, [])
+
+
+def dump():
+    # The entities' tables as rows (P6 slice 12), read with the target's own SQLAlchemy; values
+    # as the source's snapshot gives them (ISO timestamps, numbers, hex bytes).
+    if not read_key or not read_tables:
+        return None
+    try:
+        import datetime, decimal, uuid
+        from sqlalchemy import MetaData, create_engine, select
+        engine = create_engine(os.environ[read_key])
+        meta = MetaData()
+        meta.reflect(engine)
+
+        def plain(v):
+            if isinstance(v, (datetime.datetime, datetime.date, datetime.time)):
+                return v.isoformat()
+            if isinstance(v, decimal.Decimal):
+                return float(v)
+            if isinstance(v, uuid.UUID):
+                return str(v)
+            if isinstance(v, (bytes, bytearray, memoryview)):
+                return bytes(v).hex()
+            return v
+
+        out = {}
+        with engine.connect() as c:
+            for name in read_tables:
+                table = meta.tables.get(name)
+                if table is None:
+                    continue
+                found = c.execute(select(table))
+                rows = [{k: plain(v) for k, v in r._mapping.items()} for r in found]
+                out[name] = {"key": [k.name for k in table.primary_key.columns], "rows": rows}
+        engine.dispose()
+        return out
+    except Exception as e:
+        return {"__error__": (type(e).__name__ + ": " + str(e))[:300]}
+
+
 with open(cases_path, encoding="utf-8") as f:
     cases = json.load(f)
 
@@ -132,12 +174,15 @@ def sign_in(case):
 
 
 results = []
+rows_before = dump()
 for case in cases:
     if case.get("kind") == "route":
         continue
     if case.get("kind") in ("sign_in", "signed_in"):
         try:
             results.append(sign_in(case))
+            if case.get("kind") == "signed_in" and rows_before is not None:
+                results[-1]["rows_after"] = dump()
         except Exception as e:
             results.append({"case_id": case["case_id"],
                             "error": (type(e).__name__ + ": " + str(e))[:300]})
@@ -172,8 +217,25 @@ for case in cases:
             result["text"] = text[:500]
     results.append(result)
 with open(out_path, "w", encoding="utf-8") as f:
-    json.dump({"openapi": isinstance(spec, dict), "routes": routes, "results": results}, f)
+    json.dump({"openapi": isinstance(spec, dict), "routes": routes, "results": results,
+               "rows_before": rows_before}, f)
 """
+
+
+def with_effects(replay: dict[str, Any]) -> None:
+    """Each write made as the seeded user gets ``db_effects``: the difference between the
+    target's tables before and after it (:func:`aifp.migration.effects.diff`, as the recording
+    computed the source's), or none when the tables could not be read."""
+    last = replay.pop("rows_before", None)
+    if not isinstance(last, dict) or "__error__" in last:
+        last = None
+    for result in replay.get("results") or []:
+        if "rows_after" not in result:
+            continue
+        now = result.pop("rows_after")
+        if last is not None and isinstance(now, dict) and "__error__" not in now:
+            result["db_effects"] = effects.diff(last, now)
+        last = now if isinstance(now, dict) and "__error__" not in now else None
 
 
 def _files(workdir: Path, case: dict[str, Any]) -> list[str]:

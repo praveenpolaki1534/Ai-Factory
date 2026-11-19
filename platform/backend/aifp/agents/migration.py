@@ -195,6 +195,7 @@ async def _run_source(
             cases=cases, introspect=True, pages=analysis_run.screen_pages(model) or None,
             seed=seed is not None,
             seeded_cases=lambda tables: golden.seeded(model, tables),
+            effect_tables=dataload.entity_tables(model),
         )  # fmt: skip
         if seed is not None:
             # The source's own seed data, read back after the recording (P6 slice 8).
