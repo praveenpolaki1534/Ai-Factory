@@ -12,8 +12,9 @@
 #   __APP_LOGO__     where the logo is served (/logo.svg, /logo.png...)
 #   __DEFAULT_MODE__ the theme's default appearance: light, dark or system
 #   __APP_HIGHLIGHTS__ the sign-in page's lines beside the form, as a TypeScript string array
-# The project's brand (Look and feel page, aifp/brand) then replaces frontend/src/styles/theme.css
-# and fonts.ts, the font packages in frontend/package.json, and public/logo.* and favicon.svg.
+# The project's brand (Look and feel page, aifp/brand) then replaces frontend/src/styles/theme.css,
+# style.css (the UI style's surfaces) and fonts.ts, the font packages in frontend/package.json,
+# and public/logo.* and favicon.svg.
 key: fastapi-react
 version: 1
 name: FastAPI + React starter kit
@@ -63,8 +64,9 @@ provides: |
     Modal, ConfirmDialog, Toast with useToast, DataTable, Pagination, SearchInput, Badge, Avatar,
     Skeleton, EmptyState, PageHeader, StatCard, Tabs, Spinner) on the tokens in
     frontend/src/styles: tokens.css, and theme.css with the chosen theme's fonts, colours (light
-    and dark), radii, sidebar and brand gradients (fonts self-hosted, imported by fonts.ts). Style
-    screens with these tokens only, never a hard-coded colour or font. The layout shell (sidebar
+    and dark), radii, sidebar and brand gradients (fonts self-hosted, imported by fonts.ts), and
+    style.css with the chosen UI style's surfaces (cards, buttons, inputs, shadows, blur), loaded
+    last. Style screens with these tokens and classes only, never a hard-coded colour or font. The layout shell (sidebar
     with the logo APP_LOGO, top bar, user menu, light/dark switch) is in frontend/src/layout.
   - Features dashboard (a home page to extend), profile (own profile, password) and admin-users.
   End-to-end tests (e2e/README.md): one Playwright test per user story, `e2e/test_<key>.py` with

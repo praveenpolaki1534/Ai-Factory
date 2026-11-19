@@ -2,6 +2,7 @@ import { Info, Loader2, Moon, Palette, Save, Sun } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import { useParams } from "react-router";
 
+import { useEndpoint } from "@/api/capabilities";
 import { WaitingOnBackend } from "@/components/EndpointGate";
 import { ProblemAlert, Skeleton } from "@/components/status";
 import { toast } from "@/components/toast-store";
@@ -16,6 +17,7 @@ import {
   useBrand,
   useUpdateBrand,
 } from "@/features/brand/queries";
+import { StylePicker } from "@/features/brand/StylePicker";
 import { loadFonts } from "@/features/brand/theme-fonts";
 import { ThemeGallery } from "@/features/brand/ThemeGallery";
 import type { Mode } from "@/features/brand/palette";
@@ -44,9 +46,10 @@ function Header() {
         <Palette aria-hidden="true" className="size-6 text-accent" /> Look and feel
       </h1>
       <p className="text-sm text-muted-foreground">
-        Your application&apos;s name, logo and theme. They are applied when the application is
-        created from the starter kit, without AI tokens, and every screen the agents build follows
-        them. Nothing here is required: unchosen, the platform uses the best match for the product.
+        Your application&apos;s name, logo, theme and UI style. They are applied when the
+        application is created from the starter kit, without AI tokens, and every screen the agents
+        build follows them. Nothing here is required: unchosen, the platform uses the best match for
+        the product.
       </p>
     </header>
   );
@@ -137,6 +140,8 @@ function Studio({
   note: string | null;
 }) {
   const update = useUpdateBrand(projectId);
+  // The UI style section waits for an API that serves the styles' previews.
+  const stylesServed = useEndpoint(BRAND_OPS.styles) !== "missing";
   const pendingTheme = update.mutation.isPending ? update.mutation.variables.theme_key : undefined;
   const selectedKey = pendingTheme ?? brand.theme_key;
   const selected: ThemeInfo | undefined =
@@ -269,6 +274,32 @@ function Studio({
           theme in the change chat on the Live Preview page.
         </p>
       </section>
+
+      {stylesServed ? (
+        <section aria-labelledby="styles-heading" className="space-y-4">
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div className="max-w-3xl space-y-1">
+              <h2 id="styles-heading" className="text-lg font-semibold">
+                UI style
+              </h2>
+              <p className="text-sm text-muted-foreground">
+                What the surfaces are made of: cards, panels, buttons, inputs, shadows and depth.
+                Any style works with any theme; each preview is the application in your theme.
+              </p>
+            </div>
+            <ModeSwitch mode={mode} onChange={setMode} />
+          </div>
+          <StylePicker
+            key={brand.style_key}
+            projectId={projectId}
+            brand={brand}
+            theme={shown}
+            mode={mode}
+            canWrite={canWrite}
+            labelledBy="styles-heading"
+          />
+        </section>
+      ) : null}
     </div>
   );
 }

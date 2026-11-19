@@ -53,6 +53,7 @@ from aifp.agents.history import Fit, HistoryManager, clear
 from aifp.agents.playbooks import PlaybookLoader
 from aifp.agents.store import ExecutionStore
 from aifp.brand import service as brand_service
+from aifp.brand import styles as brand_styles
 from aifp.context import memory, writers
 from aifp.context.builder import ContextItem, ContextOverflow, build_context, memory_item
 from aifp.context.memory import MemoryKind
@@ -382,6 +383,16 @@ class AgentRuntime:
                     "project:design",
                     brand_service.design_brief(look),
                     source_ref="project_brands",
+                    required=True,
+                )
+            )
+            # The chosen UI style's guide: how its surfaces, type and motion look on every screen.
+            items.append(
+                ContextItem.of(
+                    "L5",
+                    "project:style",
+                    brand_styles.guide(look.style),
+                    source_ref=f"platform/playbooks/standards/styles/{look.style.key}.md",
                     required=True,
                 )
             )

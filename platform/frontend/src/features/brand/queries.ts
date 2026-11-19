@@ -17,6 +17,9 @@ export type BrandChange = Schemas["BrandIn"];
 /** A person's own colours on top of the chosen theme (`aifp/brand/custom.py`). */
 export type Colors = Schemas["ColorsIn"];
 export type FontPairing = Schemas["PairingOut"];
+/** A UI style of the catalog (`aifp/brand/styles.py`): what the surfaces are made of. */
+export type StyleInfo = Schemas["StyleOut"];
+export type StylePreviews = Schemas["StylePreviewsOut"];
 
 export const BRAND_OPS = {
   get: "GET /api/v1/projects/{project_id}/brand",
@@ -26,10 +29,12 @@ export const BRAND_OPS = {
   ideas: "POST /api/v1/projects/{project_id}/brand/logo/ideas",
   useIdea: "POST /api/v1/projects/{project_id}/brand/logo/ideas/{idea_id}",
   preview: "POST /api/v1/projects/{project_id}/brand/preview-theme",
+  styles: "GET /api/v1/projects/{project_id}/brand/styles",
 } as const satisfies Record<string, Operation>;
 
 export const brandKeys = {
   brand: (projectId: string) => ["project", projectId, "brand"] as const,
+  styles: (projectId: string) => ["project", projectId, "brand", "styles"] as const,
 };
 
 /** The logo designer works in a worker for under a minute: poll while it does. */
@@ -152,6 +157,28 @@ export function useThemePreview(projectId: string, themeKey: string, colors: Col
     placeholderData: (previous) => previous, // no flash while a new colour is computed
     staleTime: 60_000,
   });
+}
+
+/**
+ * The CSS the UI style previews are drawn with: the starter kit's own components and every
+ * style's layer, scoped (the same rules the application gets). The same for every theme, so it
+ * is fetched once.
+ */
+export function useStylePreviews(projectId: string) {
+  const available = useEndpoint(BRAND_OPS.styles);
+  const query = useQuery({
+    queryKey: brandKeys.styles(projectId),
+    queryFn: ({ signal }) =>
+      call(
+        api.GET("/api/v1/projects/{project_id}/brand/styles", {
+          params: { path: { project_id: projectId } },
+          signal,
+        }),
+      ),
+    enabled: canTry(available) && projectId !== "",
+    staleTime: Infinity,
+  });
+  return { available, query };
 }
 
 /** An SVG drawing the platform rebuilt, shown as an image (an image never runs scripts). */

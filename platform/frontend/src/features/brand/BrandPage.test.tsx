@@ -59,6 +59,9 @@ const BRAND: Brand = {
   tagline_set: false,
   theme_key: "scholar",
   theme_chosen: false,
+  style_key: "minimalism",
+  style_chosen: false,
+  styles: [],
   suggested: ["scholar", "indigo", "aurora"],
   domain: "Learning management",
   logo: {

@@ -249,3 +249,58 @@ async def test_own_colours_and_highlights_are_saved_previewed_and_reset(
         db_urls[1], "SELECT custom::text FROM project_brands WHERE project_id = :p", {"p": project}
     )
     assert row[0] == "{}"
+
+
+async def test_a_ui_style_is_chosen_previewed_and_reset(
+    users: Users,
+    db_urls: tuple[str, str],
+    app_sessions: async_sessionmaker[AsyncSession],  # noqa: F811
+) -> None:
+    user, project = await org_with_project(users, "styles@look.test")
+    base = f"/api/v1/projects/{project}/brand"
+
+    # Nothing chosen: minimalism, the kit's own look; the catalog has every style.
+    fresh = (await user.get(base)).json()
+    assert (fresh["style_key"], fresh["style_chosen"]) == ("minimalism", False)
+    assert len(fresh["styles"]) == 10
+    approximate = {s["key"] for s in fresh["styles"] if s["approximate"]}
+    assert approximate == {"liquid-glass", "spatial"}
+
+    # The previews' CSS: the kit's components and each style's layer, scoped.
+    previews = await user.get(f"{base}/styles")
+    assert previews.status_code == 200, previews.text
+    shown = previews.json()
+    assert ".ui-style-preview .card {" in shown["base_css"]
+    by_key = {s["key"]: s for s in shown["styles"]}
+    assert by_key["minimalism"]["css"] == ""
+    assert by_key["glassmorphism"]["css"].startswith(
+        ".ui-style-preview[data-style='glassmorphism']"
+    )
+    assert by_key["spatial"]["approximate"] is True
+
+    chosen = await user.patch(base, json={"style_key": "glassmorphism"})
+    assert chosen.status_code == 200, chosen.text
+    assert (chosen.json()["style_key"], chosen.json()["style_chosen"]) == ("glassmorphism", True)
+    # The theme and the person's colours are untouched by a style.
+    assert chosen.json()["theme_key"] == fresh["theme_key"]
+    unknown = await user.patch(base, json={"style_key": "skeuo-retro"})
+    assert unknown.status_code == 422
+    assert "no UI style 'skeuo-retro'" in unknown.text
+    async with app_sessions() as s, tenant_transaction(s, user_id=None, org_id=user.org_id):
+        worn = await service.look(s, UUID(str(project)))
+    assert (worn.style.key, worn.style_chosen) == ("glassmorphism", True)
+
+    # Other fields leave the style as it is; null goes back to minimalism.
+    named = (await user.patch(base, json={"app_name": "Glassy"})).json()
+    assert named["style_key"] == "glassmorphism"
+    reset = (await user.patch(base, json={"style_key": None})).json()
+    assert (reset["style_key"], reset["style_chosen"]) == ("minimalism", False)
+    [row] = await owner_sql(
+        db_urls[1], "SELECT custom::text FROM project_brands WHERE project_id = :p", {"p": project}
+    )
+    assert row[0] == "{}"
+
+    stranger = await users.register("stranger@styles.test", "Elsewhere")
+    assert (await stranger.get(f"{base}/styles")).status_code == 404
+    refused = await stranger.patch(base, json={"style_key": "brutalism"})
+    assert refused.status_code == 404

@@ -1557,6 +1557,18 @@
             ],
             "title": "Highlights"
           },
+          "style_key": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Style Key"
+          },
           "tagline": {
             "anyOf": [
               {
@@ -1648,6 +1660,23 @@
           "logo": {
             "$ref": "#/components/schemas/LogoOut"
           },
+          "style_chosen": {
+            "description": "False: minimalism, the starter kit's own look.",
+            "title": "Style Chosen",
+            "type": "boolean"
+          },
+          "style_key": {
+            "description": "The UI style the application is built in.",
+            "title": "Style Key",
+            "type": "string"
+          },
+          "styles": {
+            "items": {
+              "$ref": "#/components/schemas/StyleOut"
+            },
+            "title": "Styles",
+            "type": "array"
+          },
           "suggested": {
             "description": "Theme keys that suit the product, best first.",
             "items": {
@@ -1708,6 +1737,8 @@
           "tagline_set",
           "theme_key",
           "theme_chosen",
+          "style_key",
+          "style_chosen",
           "suggested",
           "domain",
           "colors",
@@ -1717,6 +1748,7 @@
           "logo",
           "ideas",
           "themes",
+          "styles",
           "font_pairings",
           "updated_at"
         ],
@@ -15237,6 +15269,102 @@
         "title": "StoredReportOut",
         "type": "object"
       },
+      "StyleOut": {
+        "properties": {
+          "approximate": {
+            "description": "Only approximated in a browser (blur, layered light).",
+            "title": "Approximate",
+            "type": "boolean"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "suits": {
+            "title": "Suits",
+            "type": "string"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "name",
+          "summary",
+          "suits",
+          "approximate"
+        ],
+        "title": "StyleOut",
+        "type": "object"
+      },
+      "StylePreviewOut": {
+        "properties": {
+          "approximate": {
+            "description": "Only approximated in a browser (blur, layered light).",
+            "title": "Approximate",
+            "type": "boolean"
+          },
+          "css": {
+            "description": "The style's layer scoped to .ui-style-preview[data-style=<key>]; empty for minimalism, the kit's own look.",
+            "title": "Css",
+            "type": "string"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "suits": {
+            "title": "Suits",
+            "type": "string"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "name",
+          "summary",
+          "suits",
+          "approximate",
+          "css"
+        ],
+        "title": "StylePreviewOut",
+        "type": "object"
+      },
+      "StylePreviewsOut": {
+        "properties": {
+          "base_css": {
+            "description": "The kit's tokens (on .ui-style-tokens) and components (in .ui-style-preview), scoped: the preview's base, under every style's layer.",
+            "title": "Base Css",
+            "type": "string"
+          },
+          "styles": {
+            "items": {
+              "$ref": "#/components/schemas/StylePreviewOut"
+            },
+            "title": "Styles",
+            "type": "array"
+          }
+        },
+        "required": [
+          "base_css",
+          "styles"
+        ],
+        "title": "StylePreviewsOut",
+        "type": "object"
+      },
       "TaskDetailOut": {
         "properties": {
           "attempt_count": {
@@ -21765,6 +21893,50 @@
           }
         },
         "summary": "Preview Theme",
+        "tags": [
+          "brand"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/brand/styles": {
+      "get": {
+        "description": "The UI styles with the CSS the Look and feel page draws their previews with: exactly the\nrules the application gets (``style.css``), scoped, on the kit's own components. The colours\ncome from the theme the page sets on the preview, so one answer serves every theme.",
+        "operationId": "style_previews_api_v1_projects__project_id__brand_styles_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StylePreviewsOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Style Previews",
         "tags": [
           "brand"
         ]
