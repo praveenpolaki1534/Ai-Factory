@@ -1799,33 +1799,46 @@ class GateRunner:
             login = case["session"] if signed_in else case["request"]
             probe = case["request"] if signed_in else case["probe"]
             script = recording.SIGNED_SCRIPT if signed_in else recording.SIGN_IN_SCRIPT
-            _, done = await self.sandboxes.exec(
-                ref,
-                ["sh", "-c", script, "sign-in", base,
-                 str(login.get("page") or ""), str(login["path"]), f"{stem}.creds.json",
-                 str(probe["method"]), str(probe["path"]), f"{stem}.probe.json",
-                 f"{stem}.out", f"{stem}.jar"],
-                origin="gate",
-                timeout_s=TIMEOUTS["equivalence"],
-                gate_type="equivalence",
-                gate_scope=scope,
-                image=adapter.image,
-            )  # fmt: skip
-            out = ref.workdir / f"{stem}.out"
-            if done.status != "exited":
-                answers[case["case_id"]] = {"error": f"the sign-in {done.status}"}
-            elif signed_in:
-                meta = await asyncio.to_thread(_read_text, ref.workdir / f"{stem}.out.meta")
-                raw = await asyncio.to_thread(_read_bytes, ref.workdir / f"{stem}.out.body")
-                answers[case["case_id"]] = recording.answer_of(meta, raw, base)
+            # The source's own sign-in can fail now and then (a 419 from a session the
+            # built-in server lost): such an attempt is no answer, so it is tried once more in a
+            # fresh session; a failure that stays is reported, never recorded (recording.merge).
+            for attempt in (1, 2):
+                await asyncio.to_thread((ref.workdir / f"{stem}.jar").unlink, missing_ok=True)
+                _, done = await self.sandboxes.exec(
+                    ref,
+                    ["sh", "-c", script, "sign-in", base,
+                     str(login.get("page") or ""), str(login["path"]), f"{stem}.creds.json",
+                     str(probe["method"]), str(probe["path"]), f"{stem}.probe.json",
+                     f"{stem}.out", f"{stem}.jar"],
+                    origin="gate",
+                    timeout_s=TIMEOUTS["equivalence"],
+                    gate_type="equivalence",
+                    gate_scope=scope,
+                    image=adapter.image,
+                )  # fmt: skip
+                if done.status != "exited":
+                    answer: dict[str, Any] = {"error": f"the sign-in {done.status}"}
+                elif signed_in:
+                    meta = await asyncio.to_thread(_read_text, ref.workdir / f"{stem}.out.meta")
+                    raw = await asyncio.to_thread(_read_bytes, ref.workdir / f"{stem}.out.body")
+                    answer = recording.answer_of(meta, raw, base)
+                    login_text = await asyncio.to_thread(
+                        _read_text, ref.workdir / f"{stem}.out.login"
+                    )
+                    code = login_text.strip()
+                    answer["login_status"] = int(code) if code.isdigit() else None
+                else:
+                    answer = recording.sign_in_answer(
+                        await asyncio.to_thread(_read_text, ref.workdir / f"{stem}.out")
+                    )
+                if attempt == 2 or not recording.sign_in_failed(case, answer):
+                    break
+            if signed_in and "error" not in answer:
                 now = await read()
                 if last is not None and now is not None:
-                    answers[case["case_id"]]["db_effects"] = effects.diff(last, now)
+                    answer["db_effects"] = effects.diff(last, now)
                 last = now
-            else:
-                answers[case["case_id"]] = recording.sign_in_answer(
-                    await asyncio.to_thread(_read_text, out)
-                )
+            answers[case["case_id"]] = answer
         return answers
 
     async def _screenshots(

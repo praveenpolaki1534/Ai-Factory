@@ -63,8 +63,9 @@ def test_laravel_minis_findings() -> None:
     security = found["security_report"]["findings"]
     seeded = [f for f in security if f["category"] == "secrets"]
     assert [(f["severity"], f["source_ref"]) for f in seeded] == [
-        ("low", "database/seeders/DatabaseSeeder.php:16")
-    ]  # a test password, marked as such
+        ("low", "database/seeders/DatabaseSeeder.php:16"),
+        ("low", "database/seeders/DatabaseSeeder.php:24"),  # the writer (P6 slice 13)
+    ]  # test passwords, marked as such
     assert any(f["finding"].startswith("the example settings turn debug mode on") for f in security)
     locked = {d["name"]: d for m in found["dependency_inventory"]["manifests"] for d in m["direct"]}
     assert locked["laravel/framework"]["locked"].startswith("v11")

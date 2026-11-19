@@ -358,7 +358,7 @@ def seeded(model: dict[str, Any], tables: list[dict[str, Any]]) -> list[dict[str
             case["as_user"] = user["identity"]
             case["probe"] = {"method": probe["method"], "path": probe["path"], "json": {}}
             out.append(case)
-        out += _signed_in(model, rows, entities, modules, scheme, sign_in, user)
+        out += _signed_in(model, rows, entities, modules, scheme, sign_in, user, users[1:])
     return out
 
 
@@ -385,6 +385,7 @@ def _signed_in(
     scheme: dict[str, Any],
     sign_in: dict[str, Any],
     user: dict[str, Any],
+    others: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Requests made as the seeded user (P6 slice 11), each in its own signed-in session: for
     every write that needs sign-in (pages excepted), one with an empty body where the endpoint
@@ -394,11 +395,17 @@ def _signed_in(
     schemas = {s["id"]: s.get("json_schema") or s.get("schema") or s
                for s in model.get("schemas") or []}  # fmt: skip
     fields = sign_in["fields"]
-    session = {
-        "page": sign_in.get("page"),
-        "path": sign_in["path"],
-        "json": {fields["identity"]: user["identity"], fields["password"]: user["password"]},
-    }
+
+    def session_of(who: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "page": sign_in.get("page"),
+            "path": sign_in["path"],
+            "json": {fields["identity"]: who["identity"], fields["password"]: who["password"]},
+        }
+
+    session = session_of(user)
+    accounts = {str(r.get(fields["identity"])): r for r in _user_rows(model, rows)}
+    denied: list[dict[str, Any]] = []
     invalid: list[dict[str, Any]] = []
     valid: list[dict[str, Any]] = []
     for ep in model.get("endpoints") or []:
@@ -426,6 +433,30 @@ def _signed_in(
                 expected={"status": 422}, name=f"{ep['id'].split('-', 1)[-1]}-invalid",
                 module=module, refs=refs,
             ))  # fmt: skip
+        # P6 slice 13: a write the policy guards, by a seeded user who does not own the record.
+        record = _record(str(ep["path"]), rows, entities)
+        owner = (record or {}).get("user_id")
+        stranger = next(
+            (o for o in others or []
+             if owner is not None and (accounts.get(str(o["identity"])) or {}).get("id")
+             not in (None, owner)),
+            None,
+        )  # fmt: skip
+        if ep.get("authorization") and stranger is not None:
+            refused = next((int(r["status"]) for r in ep.get("responses") or []
+                            if r.get("when") == "denied"), 403)  # fmt: skip
+            case = _case(
+                ep["id"], "signed_in",
+                f"{label} as {stranger['identity']}, who does not own it, is refused",
+                class_="critical",
+                request={"method": ep["method"], "path": path, "headers": dict(ACCEPT),
+                         "json": _sample(schema)},
+                expected={"status": refused}, name=f"{ep['id'].split('-', 1)[-1]}-denied",
+                module=module, refs=refs, requirement=str(ep["authorization"][0]),
+            )  # fmt: skip
+            case["as_user"] = stranger["identity"]
+            case["session"] = session_of(stranger)
+            denied.append(case)
         valid.append(_case(
             ep["id"], "signed_in", f"{label} as {user['identity']} with a valid body",
             class_="critical" if ep["method"] == "DELETE" else "standard",
@@ -435,12 +466,32 @@ def _signed_in(
             module=module, refs=refs,
         ))  # fmt: skip
     valid.sort(key=lambda c: c["request"]["method"] == "DELETE")
-    out = [*invalid, *valid]
+    # Refused writes change nothing, so they come before the valid ones (which do).
+    out = [*invalid, *denied, *valid]
     for case in out:
-        case["as_user"] = user["identity"]
-        case["session"] = session
+        case.setdefault("as_user", user["identity"])
+        case.setdefault("session", session)
         case["requirement_element"] = case.get("requirement_element") or str(scheme["id"])
     return out
+
+
+def _record(
+    path: str, rows: dict[str, dict[str, Any]], entities: dict[str, dict[str, Any]]
+) -> dict[str, Any] | None:
+    """The seeded record the path's last parameter names (the one a policy checks)."""
+    params = _PARAM.findall(path)
+    if not params:
+        return None
+    entity = entities.get(params[-1].strip("{}").split(":")[0].lstrip("*").lower())
+    table = rows.get(str((entity or {}).get("table")))
+    return table["rows"][0] if table and table["rows"] else None
+
+
+def _user_rows(model: dict[str, Any], rows: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """The seeded rows of the users table (the ``User`` entity's, else ``users``)."""
+    entity = next((e for e in model.get("entities") or [] if str(e.get("name")) == "User"), None)
+    table = rows.get(str((entity or {}).get("table") or "users"))
+    return list(table["rows"]) if table else []
 
 
 def summary(golden: list[dict[str, Any]]) -> dict[str, Any]:

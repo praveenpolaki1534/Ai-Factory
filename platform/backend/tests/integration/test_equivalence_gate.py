@@ -503,11 +503,12 @@ async def test_the_seeded_user_signs_in_on_the_target_as_on_the_source(
     # The store as the seeded user, as Laravel answered it (P6 slice 11).
     errors = {"title": ["The title field is required."], "body": ["The body field is required."]}
     answers["GC-post-store-invalid-signed_in"] = {
-        "status": 422, "json": True,
+        "status": 422, "json": True, "login_status": 302,
         "body": {"message": "The title field is required. (and 1 more error)", "errors": errors},
     }  # fmt: skip
     answers["GC-post-store-valid-signed_in"] = {
-        "status": 201, "json": True, "body": {"id": 2, "title": "Golden case", "user_id": 1},
+        "status": 201, "json": True, "login_status": 302,
+        "body": {"id": 2, "title": "Golden case", "user_id": 1},
     }  # fmt: skip
     # What the recorder read around each write (P6 slice 12): nothing for the refused one, the new
     # post for the valid one.

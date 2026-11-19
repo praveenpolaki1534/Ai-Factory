@@ -27,12 +27,13 @@ def test_laravel_says_how_users_sign_in_and_whom_the_seeder_creates(tmp_path: Pa
         "endpoint_id": "EP-auth-login", "path": "/login", "page": "/login",
         "fields": {"identity": "email", "password": "password"},
     }  # fmt: skip
-    [admin] = session["seed_users"]
-    assert (admin["identity"], admin["source_ref"]) == (
-        "admin@example.test",
-        "database/seeders/DatabaseSeeder.php:13",
-    )
-    assert admin["password"].startswith("aifp_test_")  # the fixture's fake test value
+    admin, writer = session["seed_users"]
+    assert [(u["identity"], u["source_ref"]) for u in (admin, writer)] == [
+        ("admin@example.test", "database/seeders/DatabaseSeeder.php:13"),
+        ("writer@example.test", "database/seeders/DatabaseSeeder.php:21"),
+    ]
+    assert admin["password"].startswith("aifp_test_")  # the fixture's fake test values
+    assert writer["password"].startswith("aifp_test_")
 
 
 def test_seed_users_are_read_from_the_usual_seeder_forms(tmp_path: Path) -> None:
@@ -162,6 +163,7 @@ def test_requests_made_as_the_seeded_user() -> None:
     answer = recording.answer_of(
         "201 application/json", b'{"id": 7, "title": "Golden case", "user_id": 1}', "http://h"
     )
+    answer["login_status"] = 302  # the sign-in went through
     merged, _ = recording.merge([store], {store["case_id"]: answer}, "snap_1")
     assert merged[0]["expected"] == {
         "status": 201,
@@ -177,9 +179,61 @@ def test_a_source_that_fails_is_not_recorded_as_the_behaviour() -> None:
         c for c in golden.seeded(model, TABLES) if c["case_id"].endswith("store-valid-signed_in")
     )
     answer = recording.answer_of("500 application/json", b'{"message": "Server Error"}', "http://h")
+    answer["login_status"] = 302
     merged, summary = recording.merge([store], {store["case_id"]: answer}, "snap_1")
     assert merged == [store]  # the static expectation stays
     assert summary["recorded"] == 0
     assert summary["source_errors"] == [
         {"case_id": store["case_id"], "statement": store["statement"], "status": 500}
     ]
+
+
+def test_a_policy_guarded_write_by_a_user_who_does_not_own_the_record() -> None:
+    """P6 slice 13: the update and the delete the post's policy guards, sent by the seeded user
+    who does not own the seeded post, in that user's session; critical, traced to the policy, and
+    before any valid write (they must change nothing)."""
+    model = extract(FIXTURES / "laravel-mini")
+    tables = [
+        {"table": "posts", "columns": ["id", "user_id"], "key": ["id"], "total": 1,
+         "rows": [{"id": 4, "user_id": 1}], "truncated": False},
+        {"table": "users", "columns": ["id", "email"], "key": ["id"], "total": 2,
+         "rows": [{"id": 1, "email": "admin@example.test"},
+                  {"id": 2, "email": "writer@example.test"}], "truncated": False},
+    ]  # fmt: skip
+    signed = [c for c in golden.seeded(model, tables) if c["kind"] == "signed_in"]
+    denied = [c for c in signed if c["case_id"].endswith("-denied-signed_in")]
+    assert [(c["case_id"], c["request"]["method"], c["request"]["path"], c["expected"],
+             c["as_user"], c["class"], c["requirement_element"]) for c in denied] == [
+        ("GC-post-update-denied-signed_in", "PUT", "/api/posts/4", {"status": 403},
+         "writer@example.test", "critical", "POL-post-update"),
+        ("GC-post-destroy-denied-signed_in", "DELETE", "/api/posts/4", {"status": 403},
+         "writer@example.test", "critical", "POL-post-delete"),
+    ]  # fmt: skip
+    assert denied[0]["session"]["json"]["email"] == "writer@example.test"
+    assert denied[0]["request"]["json"] == {"title": "Golden case", "body": "Golden case"}
+    order = [c["case_id"] for c in signed]
+    first_valid = min(i for i, k in enumerate(order) if k.endswith("-valid-signed_in"))
+    assert all(order.index(c["case_id"]) < first_valid for c in denied)
+    # When the only other seeded user owns the record, nobody is there to be refused.
+    owned = [{**tables[0], "rows": [{"id": 4, "user_id": 2}]}, tables[1]]
+    assert not [
+        c for c in golden.seeded(model, owned) if c["case_id"].endswith("-denied-signed_in")
+    ]
+
+
+def test_a_session_whose_sign_in_failed_is_no_answer() -> None:
+    """A request made as a user the source did not sign in (a 419 from a lost session) is retried
+    by the runner; if it stays so, it is reported, never recorded as the behaviour."""
+    model = extract(FIXTURES / "laravel-mini")
+    store = next(c for c in golden.seeded(model, TABLES)
+                 if c["case_id"].endswith("store-valid-signed_in"))  # fmt: skip
+    lost = {**recording.answer_of("419 application/json", b'{"message": "x"}', "h"),
+            "login_status": 419}  # fmt: skip
+    assert recording.sign_in_failed(store, lost)
+    assert not recording.sign_in_failed(store, {**lost, "login_status": 302})
+    merged, summary = recording.merge([store], {store["case_id"]: lost}, "snap_1")
+    assert merged == [store]
+    assert summary["source_errors"][0]["reason"] == "the sign-in answered 419"
+    sign_in = next(c for c in golden.seeded(model, TABLES) if c["kind"] == "sign_in")
+    assert recording.sign_in_failed(sign_in, {"login_status": 419, "signed_in": False})
+    assert not recording.sign_in_failed(sign_in, {"login_status": 302, "signed_in": False})

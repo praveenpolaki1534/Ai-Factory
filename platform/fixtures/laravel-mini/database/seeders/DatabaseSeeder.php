@@ -17,6 +17,14 @@ class DatabaseSeeder extends Seeder
             'is_admin' => true,
         ]);
 
+        // A second user who owns nothing: the posts' policy refuses them the admin's post.
+        User::create([
+            'name' => 'Writer',
+            'email' => 'writer@example.test',
+            'password' => 'aifp_test_writer_password',
+            'is_admin' => false,
+        ]);
+
         Post::create([
             'user_id' => $admin->id,
             'title' => 'Hello',

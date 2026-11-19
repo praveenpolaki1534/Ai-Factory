@@ -81,10 +81,20 @@ SIGNED_SCRIPT = _SESSION + (
     'curl -s -o "$out.body" -w \'%{http_code} %{content_type}\' -c "$jar" -b "$jar" '
     '--max-time 20 -X "$pmethod" -H "Accept: application/json" '
     '-H "Content-Type: application/json" -H "$hdr" -H "Referer: $base/" -H "Origin: $base" '
-    '--data-binary "@$pbody" "$base$ppath" > "$out.meta"'
+    '--data-binary "@$pbody" "$base$ppath" > "$out.meta"; '
+    'printf "%s\n" "$signed" > "$out.login"'
 )
 SESSION_KINDS = frozenset({"sign_in", "signed_in"})  # the cases sent in a signed-in session
 REFUSED = frozenset({401, 419})  # the probe's answers that mean "not signed in"
+
+
+def sign_in_failed(case: dict[str, Any], answer: dict[str, Any]) -> bool:
+    """Whether a session case's own sign-in did not go through (no answer to keep): a request
+    made as a user whose sign-in was not accepted, or a sign-in refused for its CSRF token."""
+    status = answer.get("login_status")
+    if case.get("kind") == "signed_in":
+        return not (isinstance(status, int) and 200 <= status < 400)
+    return status == 419
 
 
 def sign_in_answer(text: str) -> dict[str, Any]:
@@ -268,6 +278,13 @@ def merge(
                         "recorded_statuses": statuses})  # fmt: skip
             continue
         status = int(answer["status"])
+        if case["kind"] == "signed_in" and sign_in_failed(case, answer):
+            # The user was never signed in: whatever came back says nothing about the request.
+            reason = f"the sign-in answered {answer.get('login_status')}"
+            source_errors.append({"case_id": case["case_id"], "statement": case["statement"],
+                                  "status": status, "reason": reason})  # fmt: skip
+            out.append(case)
+            continue
         if status >= 500:
             # The source failing (a missing table, a bad setting) is no behaviour to preserve:
             # the case keeps its static expectation and the failure is reported.
@@ -288,6 +305,12 @@ def merge(
                 "recorded_status": status,
             })  # fmt: skip
         recorded = {**case, "origin": ORIGIN, "snapshot_id": snapshot_id, "expected": expected}
+        if case["kind"] == "signed_in":  # evidence: how the sign-in went, the raw error message
+            message = answer.get("body", {}).get("message") if answer.get("json") else None
+            recorded["recorded_statuses"] = {
+                "login_status": answer.get("login_status"),
+                "message": message if status >= 400 and isinstance(message, str) else None,
+            }
         recorded["static_expected"] = static
         out.append(recorded)
     order = {k: i for i, k in enumerate(KINDS)}

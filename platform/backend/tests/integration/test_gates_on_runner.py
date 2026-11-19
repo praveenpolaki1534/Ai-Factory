@@ -864,7 +864,7 @@ async def test_golden_cases_are_recorded_on_the_running_laravel_source(
         "listing", "missing", "anonymous", "existing", "sign_in", "signed_in",
     }  # fmt: skip
     # 6 static ones, 3 only the seed data answers (P6 slice 10), 7 as the seeded user (slice 11).
-    assert len(recorded) == 16
+    assert len(recorded) == 18  # and since P6 slice 13, 2 refused by the post policy
     assert summary["source_errors"] == []  # no answer was the source failing
     assert {c["snapshot_id"] for c in recorded} == {snapshot.snapshot_id(ran.snapshot or [])}
     # P6 slice 10: the seeded admin signs in through the login form (CSRF token, session cookie)
@@ -888,16 +888,19 @@ async def test_golden_cases_are_recorded_on_the_running_laravel_source(
         ("GC-post-store-invalid-signed_in", 422),
         ("GC-post-update-invalid-signed_in", 422),
         ("GC-comment-store-invalid-signed_in", 422),
+        # P6 slice 13: the writer, who does not own the admin's post, is refused by its policy.
+        ("GC-post-update-denied-signed_in", 403),
+        ("GC-post-destroy-denied-signed_in", 403),
         ("GC-post-store-valid-signed_in", 201),
         ("GC-post-update-valid-signed_in", 200),
         ("GC-comment-store-valid-signed_in", 201),
         ("GC-post-destroy-valid-signed_in", 204),
-    ], [c.get("expected") for c in signed]
+    ], [(c["case_id"], c["expected"]["status"], c.get("recorded_statuses")) for c in signed]
     invalid = signed[0]["expected"]["body"]
     assert (invalid["message"], sorted(invalid["errors"])) == ("<any:string>", ["body", "title"])
     # P6 slice 12: what each write did to the data, read through the runner around it.
     changed = {c["case_id"]: c["expected"].get("db_effects") for c in signed}
-    assert [changed[c["case_id"]] for c in signed[:3]] == [{}, {}, {}], changed  # refused
+    assert [changed[c["case_id"]] for c in signed[:5]] == [{}] * 5, changed  # refused
     assert [
         (t, len(e["added"]), e["removed"], len(e["changed"]))
         for t, e in changed["GC-post-store-valid-signed_in"].items()
@@ -916,7 +919,7 @@ async def test_golden_cases_are_recorded_on_the_running_laravel_source(
     assert changed["GC-post-destroy-valid-signed_in"] == {
         "posts": {"added": [], "removed": 0, "changed": [soft]},
     }
-    stored = signed[3]["expected"]["body"]
+    stored = signed[5]["expected"]["body"]
     assert (stored["title"], stored["id"], stored["user_id"]) == (
         "Golden case", "<any:integer>", "<any:integer>",
     )  # fmt: skip
@@ -932,11 +935,11 @@ async def test_golden_cases_are_recorded_on_the_running_laravel_source(
     tables = {t["table"]: t for t in ran.snapshot}
     assert {"users", "posts", "comments", "migrations"} <= set(tables)
     seeded = snapshot.summary(ran.snapshot)
-    assert seeded["row_counts"]["users"] == 1
+    assert seeded["row_counts"]["users"] == 2  # the admin and, since P6 slice 13, a writer
     assert seeded["row_counts"]["posts"] == 1
     assert seeded["row_counts"]["comments"] == 0
     assert seeded["truncated"] == []
-    [admin] = tables["users"]["rows"]
+    admin = next(u for u in tables["users"]["rows"] if u["email"] == "admin@example.test")
     assert (admin["email"], admin["is_admin"]) == ("admin@example.test", True)
     assert str(admin["password"]).startswith("$2y$")
     assert tables["users"]["key"] == ["id"]
