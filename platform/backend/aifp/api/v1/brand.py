@@ -1,9 +1,12 @@
-"""Look and feel routes: the generated application's name, tagline, theme and logo.
+"""Look and feel routes: the generated application's name, tagline, theme, UI style and logo.
 
-- ``GET    /projects/{id}/brand``: the brand with every default filled in, the theme catalog
-  with the themes suggested for the product, and the logo designer's ideas (``project:view``).
-- ``PATCH  /projects/{id}/brand``: the name, tagline or theme; a field left out stays, null
-  goes back to the default (``project:manage_sources``, as the scope).
+- ``GET    /projects/{id}/brand``: the brand with every default filled in, the theme and UI
+  style catalogs with the themes suggested for the product, and the logo designer's ideas
+  (``project:view``).
+- ``PATCH  /projects/{id}/brand``: the name, tagline, theme or UI style; a field left out stays,
+  null goes back to the default (``project:manage_sources``, as the scope).
+- ``GET    /projects/{id}/brand/styles``: the UI styles with the CSS their previews are drawn
+  with: the kit's own design system and each style's layer, scoped (``project:view``).
 - ``PUT    /projects/{id}/brand/logo``: upload a logo (multipart field ``file``: SVG, PNG,
   JPEG or WebP, at most 512 KiB; an SVG is rebuilt from its drawing). ``DELETE`` goes back to
   the monogram. ``GET`` serves the logo the application is built with.
@@ -18,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import tempfile
 from datetime import datetime
+from functools import cache
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from uuid import UUID
@@ -28,7 +32,7 @@ from pydantic import Field
 from aifp.api.deps import DbDep, PrincipalDep
 from aifp.api.uploads import receive_multipart
 from aifp.api.v1.schemas import RequestModel, ResponseModel
-from aifp.brand import custom, designer, service, themes
+from aifp.brand import custom, designer, service, styles, themes
 from aifp.brand.look import SVG
 from aifp.core.db import tenant_transaction
 from aifp.core.errors import field_error
@@ -143,6 +147,29 @@ class PairingOut(ResponseModel):
     body: FontOut
 
 
+class StyleOut(ResponseModel):
+    key: str
+    name: str
+    summary: str
+    suits: str
+    approximate: bool = Field(description="Only approximated in a browser (blur, layered light).")
+
+
+class StylePreviewOut(StyleOut):
+    css: str = Field(
+        description="The style's layer scoped to .ui-style-preview[data-style=<key>]; empty for "
+        "minimalism, the kit's own look."
+    )
+
+
+class StylePreviewsOut(ResponseModel):
+    base_css: str = Field(
+        description="The kit's tokens (on .ui-style-tokens) and components (in "
+        ".ui-style-preview), scoped: the preview's base, under every style's layer."
+    )
+    styles: list[StylePreviewOut]
+
+
 class BrandOut(ResponseModel):
     app_name: str
     app_name_set: bool = Field(description="False: the project's name is used.")
@@ -150,6 +177,8 @@ class BrandOut(ResponseModel):
     tagline_set: bool = Field(description="False: the product summary's first sentence.")
     theme_key: str
     theme_chosen: bool = Field(description="False: the best suggestion is used.")
+    style_key: str = Field(description="The UI style the application is built in.")
+    style_chosen: bool = Field(description="False: minimalism, the starter kit's own look.")
     suggested: list[str] = Field(description="Theme keys that suit the product, best first.")
     domain: str | None
     colors: ColorsOut | None = Field(description="The person's own colours, when set.")
@@ -159,6 +188,7 @@ class BrandOut(ResponseModel):
     logo: LogoOut
     ideas: IdeasOut
     themes: list[ThemeOut]
+    styles: list[StyleOut]
     font_pairings: list[PairingOut]
     updated_at: datetime | None
 
@@ -169,6 +199,7 @@ class BrandIn(RequestModel):
     app_name: str | None = Field(default=None, max_length=service.MAX_NAME)
     tagline: str | None = Field(default=None, max_length=service.MAX_TAGLINE)
     theme_key: str | None = Field(default=None, max_length=40)
+    style_key: str | None = Field(default=None, max_length=40)
     colors: ColorsIn | None = None
     highlights: list[Annotated[str, Field(max_length=service.MAX_HIGHLIGHT)]] | None = Field(
         default=None, max_length=service.MAX_HIGHLIGHTS
@@ -202,6 +233,16 @@ def _theme(theme: themes.Theme) -> ThemeOut:
 
 
 CATALOG = [_theme(theme) for theme in themes.THEMES]
+STYLES = [
+    StyleOut(
+        key=style.key,
+        name=style.name,
+        summary=style.summary,
+        suits=style.suits,
+        approximate=style.approximate,
+    )
+    for style in styles.STYLES
+]
 PAIRINGS = [
     PairingOut(
         key=key,
@@ -211,6 +252,17 @@ PAIRINGS = [
     )
     for key, (label, heading, body) in custom.FONT_PAIRINGS.items()
 ]
+
+
+@cache
+def _style_previews() -> StylePreviewsOut:
+    """The same for every project: rendered once, on first use (it reads the kit's files)."""
+    return StylePreviewsOut(
+        base_css=styles.preview_base_css(),
+        styles=[
+            StylePreviewOut(**out.model_dump(), css=styles.preview_css(out.key)) for out in STYLES
+        ],
+    )
 
 
 async def _out(db: DbDep, project_id: UUID, brand: service.Brand) -> BrandOut:
@@ -225,6 +277,8 @@ async def _out(db: DbDep, project_id: UUID, brand: service.Brand) -> BrandOut:
         tagline_set=brand.tagline is not None,
         theme_key=look.theme.key,
         theme_chosen=look.theme_chosen,
+        style_key=look.style.key,
+        style_chosen=look.style_chosen,
         suggested=about.suggestions(),
         domain=about.domain,
         colors=ColorsOut.model_validate(colors) if colors is not None else None,
@@ -243,6 +297,7 @@ async def _out(db: DbDep, project_id: UUID, brand: service.Brand) -> BrandOut:
             cost_usd=brand.ideas_cost_usd,
         ),
         themes=CATALOG,
+        styles=STYLES,
         font_pairings=PAIRINGS,
         updated_at=brand.updated_at,
     )
@@ -267,6 +322,20 @@ async def update_brand(
         access = await load_access(db, user_id=principal.user_id, project_id=project_id)
         brand = await service.update(db, access, user_id=principal.user_id, **given)
         return await _out(db, project_id, brand)
+
+
+@router.get("/projects/{project_id}/brand/styles", response_model=StylePreviewsOut)
+async def style_previews(
+    project_id: UUID, response: Response, db: DbDep, principal: PrincipalDep
+) -> StylePreviewsOut:
+    """The UI styles with the CSS the Look and feel page draws their previews with: exactly the
+    rules the application gets (``style.css``), scoped, on the kit's own components. The colours
+    come from the theme the page sets on the preview, so one answer serves every theme."""
+    async with tenant_transaction(db, user_id=principal.user_id):
+        access = await load_access(db, user_id=principal.user_id, project_id=project_id)
+        require(access, ProjectPermission.VIEW)
+    response.headers["Cache-Control"] = "private, max-age=3600"
+    return _style_previews()
 
 
 @router.post("/projects/{project_id}/brand/preview-theme", response_model=ThemeOut)

@@ -1,8 +1,9 @@
-"""A brand as the generated application wears it: the starter kit's theme, fonts and logo.
+"""A brand as the generated application wears it: the kit's theme, style, fonts and logo.
 
-:func:`apply` writes the chosen theme (``theme.css``), its self-hosted fonts (``fonts.ts`` and
-the frontend's ``package.json``) and the logo (``public/logo.*`` and the favicon) into the kit's
-rendered files. No model is called: the look costs no tokens and is the same every time.
+:func:`apply` writes the chosen theme (``theme.css``), the UI style's surfaces (``style.css``,
+:mod:`aifp.brand.styles`), the theme's self-hosted fonts (``fonts.ts`` and the frontend's
+``package.json``) and the logo (``public/logo.*`` and the favicon) into the kit's rendered
+files. No model is called: the look costs no tokens and is the same every time.
 
 Every application has a logo from the start: :func:`monogram` draws the name's initials on the
 theme's gradient until a logo is uploaded or generated.
@@ -16,7 +17,7 @@ import re
 from dataclasses import dataclass
 from html import escape
 
-from aifp.brand import themes
+from aifp.brand import styles, themes
 from aifp.brand.svg import EXTENSIONS
 
 SVG = "image/svg+xml"
@@ -36,6 +37,9 @@ class Look:
     # The sign-in page's lines beside the form: the person's, else the product's main modules.
     highlights: tuple[str, ...] = ()
     customized: bool = False  # the person's own colours on top of the theme
+    # The UI style the surfaces are made in; minimalism (the kit's own look) unless chosen.
+    style: styles.Style = styles.BY_KEY[styles.DEFAULT_STYLE]
+    style_chosen: bool = False
 
     @property
     def logo_path(self) -> str:
@@ -83,10 +87,11 @@ def favicon(look: Look) -> str:
 
 
 def apply(files: dict[str, bytes], look: Look) -> dict[str, bytes]:
-    """The kit's rendered files with the look's theme, fonts and logo in them."""
+    """The kit's rendered files with the look's theme, style, fonts and logo in them."""
     out = dict(files)
     theme = look.theme
     out["frontend/src/styles/theme.css"] = themes.css(theme).encode("utf-8")
+    out[styles.STYLE_FILE] = styles.css(look.style).encode("utf-8")
     out["frontend/src/styles/fonts.ts"] = themes.font_imports(theme).encode("utf-8")
     out.pop(KIT_LOGO, None)
     out[f"frontend/public{look.logo_path}"] = look.logo

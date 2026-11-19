@@ -1166,6 +1166,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/brand/styles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Style Previews
+         * @description The UI styles with the CSS the Look and feel page draws their previews with: exactly the
+         *     rules the application gets (``style.css``), scoped, on the kit's own components. The colours
+         *     come from the theme the page sets on the preview, so one answer serves every theme.
+         */
+        get: operations["style_previews_api_v1_projects__project_id__brand_styles_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/budget": {
         parameters: {
             query?: never;
@@ -3556,6 +3578,8 @@ export interface components {
             colors?: components["schemas"]["ColorsIn"] | null;
             /** Highlights */
             highlights?: string[] | null;
+            /** Style Key */
+            style_key?: string | null;
             /** Tagline */
             tagline?: string | null;
             /** Theme Key */
@@ -3590,6 +3614,18 @@ export interface components {
             highlights_set: boolean;
             ideas: components["schemas"]["IdeasOut"];
             logo: components["schemas"]["LogoOut"];
+            /**
+             * Style Chosen
+             * @description False: minimalism, the starter kit's own look.
+             */
+            style_chosen: boolean;
+            /**
+             * Style Key
+             * @description The UI style the application is built in.
+             */
+            style_key: string;
+            /** Styles */
+            styles: components["schemas"]["StyleOut"][];
             /**
              * Suggested
              * @description Theme keys that suit the product, best first.
@@ -7976,6 +8012,53 @@ export interface components {
             /** Kind */
             kind: string;
         };
+        /** StyleOut */
+        StyleOut: {
+            /**
+             * Approximate
+             * @description Only approximated in a browser (blur, layered light).
+             */
+            approximate: boolean;
+            /** Key */
+            key: string;
+            /** Name */
+            name: string;
+            /** Suits */
+            suits: string;
+            /** Summary */
+            summary: string;
+        };
+        /** StylePreviewOut */
+        StylePreviewOut: {
+            /**
+             * Approximate
+             * @description Only approximated in a browser (blur, layered light).
+             */
+            approximate: boolean;
+            /**
+             * Css
+             * @description The style's layer scoped to .ui-style-preview[data-style=<key>]; empty for minimalism, the kit's own look.
+             */
+            css: string;
+            /** Key */
+            key: string;
+            /** Name */
+            name: string;
+            /** Suits */
+            suits: string;
+            /** Summary */
+            summary: string;
+        };
+        /** StylePreviewsOut */
+        StylePreviewsOut: {
+            /**
+             * Base Css
+             * @description The kit's tokens (on .ui-style-tokens) and components (in .ui-style-preview), scoped: the preview's base, under every style's layer.
+             */
+            base_css: string;
+            /** Styles */
+            styles: components["schemas"]["StylePreviewOut"][];
+        };
         /** TaskDetailOut */
         TaskDetailOut: {
             /** Attempt Count */
@@ -11403,6 +11486,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ThemeOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    style_previews_api_v1_projects__project_id__brand_styles_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StylePreviewsOut"];
                 };
             };
             /** @description Validation Error */
