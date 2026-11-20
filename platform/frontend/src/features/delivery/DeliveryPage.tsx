@@ -1,6 +1,6 @@
 import { BadgeCheck, Download, FileArchive, ShieldAlert } from "lucide-react";
 import { useMemo } from "react";
-import { Link, useParams } from "react-router";
+import { Link, useNavigate, useParams } from "react-router";
 
 import { isRecord } from "@/api/client";
 import { projectUrl } from "@/app/shell/current-project";
@@ -23,7 +23,7 @@ import { ScorecardSection } from "@/features/delivery/ReadinessScorecard";
 import { useScorecard } from "@/features/delivery/scorecard";
 import { humanize } from "@/features/execution/roles";
 import { useExecution } from "@/features/execution/store";
-import { FILE_OPS, useFileContent } from "@/features/files/queries";
+import { FILE_OPS, rawFileUrl, useFileContent } from "@/features/files/queries";
 import { useServed } from "@/features/files/served";
 import { canEditProject } from "@/features/preview/queries";
 import { useProject } from "@/features/projects/queries";
@@ -134,7 +134,7 @@ export function DeliveryPage() {
 
         <PhaseDemoSection projectId={projectId} canEdit={canEditProject(p.my_role)} />
 
-        <div className="grid gap-5 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
           <div className="space-y-5">
             <Section title="Summary">
               {p.description ? (
@@ -400,6 +400,7 @@ function Limitations({
 function Deployment({ projectId }: { projectId: string }) {
   const served = useServed(FILE_OPS.content);
   const readme = useFileContent(projectId, "head", "README.md", served);
+  const navigate = useNavigate();
   return (
     <Section title="Deployment instructions">
       {served === "missing" ? (
@@ -415,7 +416,18 @@ function Deployment({ projectId }: { projectId: string }) {
         <p className="text-muted-foreground">The Technical Writer has not produced a README yet.</p>
       ) : (
         <div className="max-h-96 overflow-y-auto">
-          <Markdown source={readme.data.content} />
+          <Markdown
+            source={readme.data.content}
+            docPath="README.md"
+            onOpenFile={(path) => {
+              void navigate(`${projectUrl(projectId, "files")}?open=${encodeURIComponent(path)}`);
+            }}
+            fileHref={(path) =>
+              `${projectUrl(projectId, "files")}?open=${encodeURIComponent(path)}`
+            }
+            imageUrl={(path) => rawFileUrl(projectId, path, "head")}
+            idPrefix="readme-"
+          />
         </div>
       )}
     </Section>

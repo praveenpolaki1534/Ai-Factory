@@ -106,7 +106,10 @@ export function WorkflowBoard({ edges }: { edges: readonly PlanEdge[] }) {
   const stages = useStages(edges);
   const names = new Map(STAGES.map((s) => [s.id, s.name]));
   return (
-    <ol aria-label="Delivery stages" className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+    <ol
+      aria-label="Delivery stages"
+      className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3"
+    >
       {stages.map((stage, i) => {
         const look = LOOK[stage.status];
         const duration = stage.startedAt

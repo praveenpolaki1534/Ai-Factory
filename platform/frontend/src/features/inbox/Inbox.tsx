@@ -93,7 +93,7 @@ export function InboxButton({ projectId, myRole }: InboxProps) {
           aria-label={label}
           title={label}
           className={cn(
-            "relative rounded-md p-2 hover:bg-muted",
+            "relative rounded-md p-2 hover:bg-muted max-sm:p-3 pointer-coarse:p-3",
             count > 0 ? "text-warning" : "text-muted-foreground hover:text-foreground",
           )}
         >

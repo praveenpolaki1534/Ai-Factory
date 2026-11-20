@@ -63,7 +63,7 @@ function ProjectToDate({ projectId }: { projectId: string }) {
       <h2 id="to-date" className="sr-only">
         Project to date
       </h2>
-      <div className="grid gap-x-8 gap-y-5 rounded-xl border border-border bg-card p-5 sm:grid-cols-2 lg:grid-cols-[repeat(4,minmax(0,1fr))_minmax(0,1.4fr)]">
+      <div className="grid grid-cols-1 gap-x-8 gap-y-5 rounded-xl border border-border bg-card p-5 sm:grid-cols-2 lg:grid-cols-[repeat(4,minmax(0,1fr))_minmax(0,1.4fr)]">
         <StatTile
           size="lg"
           label="Spent"
@@ -202,7 +202,7 @@ function Breakdowns({ projectId }: { projectId: string }) {
               >
                 <DailyCost report={byDay.data} />
               </Panel>
-              <div className="grid gap-5 lg:grid-cols-2">
+              <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
                 <Panel
                   title="Cost per agent"
                   note="Calls without a role are platform utility calls"
@@ -222,7 +222,7 @@ function Breakdowns({ projectId }: { projectId: string }) {
                   />
                 </Panel>
               </div>
-              <div className="grid gap-5 lg:grid-cols-2">
+              <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
                 <Panel title="Cache effectiveness">
                   <Meter
                     label="Input read from cache"

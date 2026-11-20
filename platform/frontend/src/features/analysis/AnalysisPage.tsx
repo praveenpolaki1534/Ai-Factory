@@ -127,7 +127,7 @@ function Source({ refs }: { refs: string[] }) {
 function UseCases({ model }: { model: AppModel }) {
   const endpoints = new Map(model.endpoints.map((e) => [e.id, e]));
   return (
-    <div className="grid gap-4 lg:grid-cols-2">
+    <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
       {model.modules.map((module) => (
         <Card key={module.id} className="space-y-3">
           <h3 className="flex items-center gap-2 font-semibold">
@@ -235,7 +235,7 @@ function describe(field: Entity["fields"][number]): string {
 function Data({ model }: { model: AppModel }) {
   return (
     <div className="space-y-4">
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         {model.entities.map((entity) => (
           <Card key={entity.id} className="space-y-3">
             <div className="flex items-baseline justify-between gap-2">

@@ -75,7 +75,7 @@ export function SessionBackendCard({ orgId, admin }: { orgId: string; admin: boo
 
       {data.offered ? (
         <>
-          <dl className="grid gap-x-6 gap-y-1 text-sm sm:grid-cols-[auto_1fr]">
+          <dl className="grid grid-cols-1 gap-x-6 gap-y-1 text-sm sm:grid-cols-[auto_1fr]">
             {data.account ? (
               <>
                 <dt className="text-muted-foreground">Account</dt>
@@ -135,7 +135,7 @@ export function SessionBackendCard({ orgId, admin }: { orgId: string; admin: boo
                 onClick={() => {
                   toggle.mutate(!data.enabled);
                 }}
-                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border border-border transition-colors disabled:opacity-50 ${
+                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border border-border transition-colors before:absolute before:-inset-x-1 before:-inset-y-2.5 before:content-[""] disabled:opacity-50 ${
                   data.enabled ? "bg-primary" : "bg-muted"
                 }`}
               >

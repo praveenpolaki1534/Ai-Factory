@@ -70,7 +70,7 @@ export function OrgAnalyticsPage() {
                   setPreset(p.id);
                 }}
                 className={cn(
-                  "inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-sm hover:bg-muted",
+                  "inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-sm hover:bg-muted max-sm:py-2 pointer-coarse:py-2",
                   preset === p.id && "bg-muted font-medium",
                 )}
               >
@@ -90,7 +90,7 @@ function OrgSummary({ orgId }: { orgId: string }) {
   const budget = useOrgBudget(orgId);
   const dashboard = useOrgDashboard(orgId);
   return (
-    <div className="grid gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+    <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
       <section aria-label="Runs and agents" className="rounded-xl border border-border bg-card p-5">
         <h2 className="mb-4 font-medium">Runs and agents, last 30 days</h2>
         {dashboard.notServed ? (
@@ -230,7 +230,7 @@ function OrgBreakdowns({ orgId, range }: { orgId: string; range: DateRange }) {
       <Panel title="Tokens by kind">
         <TokenSegments totals={totals} />
       </Panel>
-      <div className="grid gap-5 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
         <Panel title="Cost by project">
           <GroupBars
             groups={byProject.data.groups}

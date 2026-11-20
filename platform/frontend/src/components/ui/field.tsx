@@ -1,12 +1,14 @@
 import { type ComponentProps, type ReactNode, useId } from "react";
 
+import { CONTROL_HEIGHT } from "@/components/ui/button-variants";
 import { cn } from "@/lib/utils";
 
+// Phones get 16px text in fields: smaller text makes iOS zoom the page on focus.
 const control =
-  "w-full rounded-md border border-border bg-background px-3 py-2 text-sm outline-none transition-colors placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 aria-[invalid=true]:border-destructive";
+  "w-full min-w-0 rounded-md border border-border bg-background px-3 py-2 text-sm max-sm:text-base outline-none transition-colors placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 aria-[invalid=true]:border-destructive";
 
 export function Input({ className, ...props }: ComponentProps<"input">) {
-  return <input className={cn(control, "h-9", className)} {...props} />;
+  return <input className={cn(control, CONTROL_HEIGHT, className)} {...props} />;
 }
 
 export function Textarea({ className, ...props }: ComponentProps<"textarea">) {
@@ -14,7 +16,7 @@ export function Textarea({ className, ...props }: ComponentProps<"textarea">) {
 }
 
 export function Select({ className, ...props }: ComponentProps<"select">) {
-  return <select className={cn(control, "h-9", className)} {...props} />;
+  return <select className={cn(control, CONTROL_HEIGHT, className)} {...props} />;
 }
 
 interface FieldProps {

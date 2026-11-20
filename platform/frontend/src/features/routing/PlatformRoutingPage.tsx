@@ -157,7 +157,7 @@ function Editor({ policy }: { policy: Policy }) {
         className="space-y-4 rounded-xl border border-border bg-card p-5"
       >
         <h2 className="font-semibold">Guardrails</h2>
-        <div className="grid gap-5 text-sm md:grid-cols-2">
+        <div className="grid grid-cols-1 gap-5 text-sm md:grid-cols-2">
           <fieldset className="space-y-2">
             <legend className="font-medium">Allowed providers</legend>
             <div className="flex flex-wrap gap-x-4 gap-y-1">

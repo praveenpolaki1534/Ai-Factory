@@ -437,7 +437,7 @@ function ImpactDetails({ impact }: { impact: Record<string, unknown> }) {
           Files, from the code index{commit ? ` at commit ${commit}` : ""}
           {impact.index_ready === false ? " (still being built: there may be more)" : ""}
         </summary>
-        <div className="mt-1 grid gap-2 sm:grid-cols-2">
+        <div className="mt-1 grid grid-cols-1 gap-2 sm:grid-cols-2">
           <FileList label="Existing files it may change" paths={existing} total={existingTotal} />
           <FileList label="Where it adds files" paths={places} total={places.length} />
           <FileList label="Files that import them" paths={dependents} total={dependentsTotal} />

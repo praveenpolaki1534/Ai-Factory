@@ -41,11 +41,13 @@ export function TopBar({ projectId, onOpenNavigation }: TopBarProps) {
   const data = projectId ? project.data : undefined;
   const inProject = useExecutionStore() !== null;
   return (
-    <header className="sticky top-0 z-40 flex h-14 shrink-0 items-center gap-2 border-b border-border bg-card/95 px-3 backdrop-blur md:px-4">
+    // No backdrop filter on phones: it would become the containing block of the bottom-sheet
+    // popovers (position: fixed) and pin them to the header instead of the screen.
+    <header className="sticky top-0 z-40 flex h-14 shrink-0 items-center gap-2 border-b border-border bg-card px-3 sm:bg-card/95 sm:backdrop-blur md:px-4">
       <button
         type="button"
         aria-label="Open navigation"
-        className="rounded-md p-2 text-muted-foreground hover:bg-muted hover:text-foreground md:hidden"
+        className="rounded-md p-2 text-muted-foreground hover:bg-muted hover:text-foreground max-sm:p-2.5 md:hidden"
         onClick={onOpenNavigation}
       >
         <Menu aria-hidden="true" className="size-5" />
@@ -70,7 +72,7 @@ export function TopBar({ projectId, onOpenNavigation }: TopBarProps) {
           to="/settings"
           aria-label="Settings"
           title="Settings"
-          className="hidden rounded-md p-2 text-muted-foreground hover:bg-muted hover:text-foreground sm:block"
+          className="hidden rounded-md p-2 text-muted-foreground hover:bg-muted hover:text-foreground sm:block pointer-coarse:p-3"
         >
           <Settings aria-hidden="true" className="size-[18px]" />
         </Link>
@@ -128,7 +130,7 @@ function ProjectSwitcher({
           <button
             {...props}
             type="button"
-            className="flex max-w-full min-w-0 items-center gap-1.5 rounded-md px-2 py-1.5 text-sm font-semibold hover:bg-muted"
+            className="flex max-w-full min-w-0 items-center gap-1.5 rounded-md px-2 py-1.5 text-sm font-semibold hover:bg-muted max-sm:py-2.5 pointer-coarse:py-2.5"
           >
             <span className="truncate">{project?.name ?? "Loading project…"}</span>
             <ChevronDown aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
@@ -420,7 +422,7 @@ export function ThemeSwitch() {
           aria-label={label}
           title={label}
           className={cn(
-            "rounded-md p-1.5 text-muted-foreground hover:text-foreground",
+            "rounded-md p-1.5 text-muted-foreground hover:text-foreground max-sm:p-2.5 pointer-coarse:p-2.5",
             theme === value && "bg-muted text-foreground",
           )}
           onClick={() => {
@@ -455,7 +457,7 @@ function UserMenu() {
           {...props}
           type="button"
           aria-label={`Account: ${name}`}
-          className="flex size-8 items-center justify-center rounded-full bg-primary text-xs font-semibold text-primary-foreground hover:opacity-90"
+          className="flex size-8 items-center justify-center rounded-full bg-primary text-xs font-semibold text-primary-foreground hover:opacity-90 max-sm:size-10 pointer-coarse:size-10"
         >
           {initials || "?"}
         </button>

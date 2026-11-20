@@ -339,7 +339,7 @@ function Overview({ scope, roles, status, details, note }: OverviewProps) {
     <section
       aria-labelledby={headingId}
       // On a wide screen the roles sit beside the summary, so the board starts higher.
-      className="grid gap-x-6 gap-y-3 rounded-xl border border-border bg-card p-4 shadow-sm md:p-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,18rem)]"
+      className="grid grid-cols-1 gap-x-6 gap-y-3 rounded-xl border border-border bg-card p-4 shadow-sm md:p-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,18rem)]"
     >
       <div className="min-w-0 space-y-3">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">

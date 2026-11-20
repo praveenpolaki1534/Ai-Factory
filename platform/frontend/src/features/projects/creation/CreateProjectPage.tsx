@@ -487,7 +487,7 @@ export function CreateProjectPage() {
 
       <fieldset>
         <legend className="sr-only">What are you starting from?</legend>
-        <div className="grid gap-3 md:grid-cols-3">
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
           {MODES.map(({ id, title, text, inputs, icon: Icon }) => (
             <label
               key={id}
@@ -528,7 +528,7 @@ export function CreateProjectPage() {
 
       <form
         noValidate
-        className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]"
+        className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]"
         onSubmit={(event) => {
           event.preventDefault();
           void submit();
@@ -618,7 +618,7 @@ export function CreateProjectPage() {
                     Laravel, ASP.NET Core (a web project at the repository's root), FastAPI,
                     Express, NestJS, Next.js and React (Vite) code.
                   </p>
-                  <ul className="grid gap-2 sm:grid-cols-2">
+                  <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                     {MODERNIZE_OPERATIONS.map((op) => (
                       <li key={op.value}>
                         <label className="flex items-center gap-2 rounded-md border border-border px-3 py-2 text-sm has-[:checked]:border-accent has-[:checked]:bg-accent-soft/60">
@@ -658,7 +658,7 @@ export function CreateProjectPage() {
                       </button>
                     ))}
                   </div>
-                  <div className="grid gap-5 md:grid-cols-2">
+                  <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
                     <div className="space-y-3">
                       <h3 className="text-sm font-semibold">From</h3>
                       <StackPicker value={source} onChange={setSource} idPrefix="source" />
@@ -862,7 +862,7 @@ function StackPicker({
     onChange({ ...value, ...patch });
   };
   return (
-    <div className="grid gap-3 sm:grid-cols-2" id={idPrefix}>
+    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2" id={idPrefix}>
       <Field label="Frontend">
         {(props) => (
           <Select
@@ -1020,7 +1020,7 @@ function SourceSection(p: SourceProps) {
         ))}
       </div>
       {p.kind === "git" ? (
-        <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_10rem]">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1fr)_10rem]">
           <Field
             label="Repository URL"
             error={p.error ?? undefined}
