@@ -81,6 +81,7 @@ from aifp.orchestrator import quota_resume
 from aifp.orchestrator import readiness as orchestrator_readiness
 from aifp.orchestrator.service import WAKEUP_CHANNEL
 from aifp.preview import service as preview_service
+from aifp.projects import purge as project_purge
 from aifp.projects import versions as project_versions
 from aifp.requirements import structured as structured_requirements
 from aifp.requirements import unify as unify_requirements
@@ -115,6 +116,7 @@ HANDLERS: dict[str, Handler] = {
     **scorecard_service.HANDLERS,  # scorecard_assess: a checkpoint's production readiness
     **orchestrator_readiness.HANDLERS,  # readiness_review: score a delivery, fix up to the target
     **project_versions.HANDLERS,  # version_checkpoint, version_restore (13 §2.16)
+    **project_purge.HANDLERS,  # purge_project: a deleted project past its window (05 §11)
 }
 # Handlers that unseal credentials: registered only when the worker holds a KEK private key, so
 # a worker without one leaves those jobs queued for a worker that has it.
@@ -183,6 +185,13 @@ APPROVAL_EXPIRY = MaintenanceTask(
     run=orchestrator_approvals.expire,  # 08 §A9: an expired approval counts as a rejection
 )
 BROKERS = ("wakeups", "job_wakeups")
+# 05 §11: deleted projects past their 7-day restore window are queued for purging, hourly.
+PROJECT_PURGE = MaintenanceTask(
+    name="project_purge",
+    lock_key=project_purge.LOCK_KEY,
+    interval_s=project_purge.INTERVAL_S,
+    run=project_purge.queue_due,
+)
 PREVIEW_EXPIRY = MaintenanceTask(
     name="preview_expiry",
     lock_key=0x41494650_0006,
@@ -325,6 +334,7 @@ def build_worker(
             USAGE_ROLLUP,
             APPROVAL_EXPIRY,
             PREVIEW_EXPIRY,
+            PROJECT_PURGE,
             quota_resume_task(settings),
         ),
         config=WorkerConfig(

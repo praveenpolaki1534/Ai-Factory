@@ -685,6 +685,27 @@ class WorkspaceService:
             commits.append(Commit(sha, author, subject, when))
         return commits
 
+    async def delete_project(self, org_id: UUID, project_id: UUID) -> bool:
+        """Remove a purged project's repository and worktrees (05 §11 step 3.2). Git keeps its
+        objects read-only, so those are made writable first. Returns whether anything was there."""
+        path = self.project_dir(org_id, project_id)
+        key = (UUID(str(org_id)), UUID(str(project_id)))
+
+        def remove() -> bool:
+            if not path.exists():
+                return False
+
+            def writable(function: Callable[..., object], name: str, _exc: BaseException) -> None:
+                Path(name).chmod(0o700)
+                function(name)
+
+            shutil.rmtree(path, onexc=writable)
+            return True
+
+        removed = await asyncio.to_thread(remove)
+        self._merge_locks.pop(key, None)
+        return removed
+
     async def restore_main(
         self, org_id: UUID, project_id: UUID, commit: str, *, message: str, person: str
     ) -> str:

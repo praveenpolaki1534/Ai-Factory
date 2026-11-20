@@ -22,6 +22,7 @@ from aifp.core.settings import ObjectStoreKind, Settings
 
 if TYPE_CHECKING:
     from mypy_boto3_s3 import S3Client
+    from mypy_boto3_s3.type_defs import ObjectIdentifierTypeDef
 
 _KEY = re.compile(
     r"^objects/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/"
@@ -56,6 +57,10 @@ class ObjectStore(Protocol):
     async def put_file(self, key: str, source: Path, *, content_type: str) -> None: ...
 
     async def delete(self, key: str) -> None: ...
+
+    async def delete_project(self, org_id: UUID, project_id: UUID) -> int:
+        """Every object of a project (its purge, 05 §11); returns how many were deleted."""
+        ...
 
     async def exists(self, key: str) -> bool: ...
 
@@ -112,6 +117,18 @@ class LocalObjectStore:
 
     async def delete(self, key: str) -> None:
         await asyncio.to_thread(self._path(key).unlink, missing_ok=True)
+
+    async def delete_project(self, org_id: UUID, project_id: UUID) -> int:
+        prefix = self.root / "objects" / str(UUID(str(org_id))) / str(UUID(str(project_id)))
+
+        def remove() -> int:
+            if not prefix.is_dir():
+                return 0
+            count = sum(1 for f in prefix.rglob("*") if f.is_file())
+            shutil.rmtree(prefix)
+            return count
+
+        return await asyncio.to_thread(remove)
 
     async def exists(self, key: str) -> bool:
         return await asyncio.to_thread(self._path(key).is_file)
@@ -189,6 +206,31 @@ class S3ObjectStore:
     async def delete(self, key: str) -> None:
         validate_key(key)
         await asyncio.to_thread(self.client.delete_object, Bucket=self.bucket, Key=key)
+
+    async def delete_project(self, org_id: UUID, project_id: UUID) -> int:
+        prefix = f"objects/{UUID(str(org_id))}/{UUID(str(project_id))}/"
+
+        def remove() -> int:
+            count = 0
+            pages = self.client.get_paginator("list_objects_v2").paginate(
+                Bucket=self.bucket, Prefix=prefix
+            )
+            for page in pages:
+                keys: list[ObjectIdentifierTypeDef] = [
+                    {"Key": item["Key"]} for item in page.get("Contents", [])
+                ]
+                for start in range(0, len(keys), 1000):  # the API's batch limit
+                    batch = keys[start : start + 1000]
+                    self.client.delete_objects(
+                        Bucket=self.bucket, Delete={"Objects": batch, "Quiet": True}
+                    )
+                    count += len(batch)
+            return count
+
+        try:
+            return await asyncio.to_thread(remove)
+        except Exception as exc:
+            raise ObjectStoreError(f"delete failed: {type(exc).__name__}") from exc
 
     async def exists(self, key: str) -> bool:
         validate_key(key)
