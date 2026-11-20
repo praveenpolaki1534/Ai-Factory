@@ -75,6 +75,7 @@ from aifp.llm.health import CircuitBreaker
 from aifp.llm.providers import CredentialProviders
 from aifp.orchestrator import approvals as orchestrator_approvals
 from aifp.orchestrator import checkpoints as orchestrator_checkpoints
+from aifp.orchestrator import delivery as orchestrator_delivery
 from aifp.orchestrator import guards as orchestrator_guards
 from aifp.orchestrator import jobs as orchestrator_jobs
 from aifp.orchestrator import quota_resume
@@ -249,6 +250,8 @@ def build_worker(
         "workspace": WorkspaceService(settings.workspace_root),
         # An export's readiness report (aifp.exports cannot import the scorecard's layer).
         "readiness_reports": scorecard_service.report_files,
+        # An export's delivery/ folder: the demo and readiness review of its version.
+        "delivery_sources": orchestrator_delivery.gather,
     }
     sandbox = create_sandbox_client(settings.sandbox_backend, settings)
     if sandbox is not None and not sandbox.isolated:

@@ -2159,6 +2159,50 @@
         "title": "CheckStatus",
         "type": "object"
       },
+      "CheckpointProgressOut": {
+        "properties": {
+          "failing": {
+            "description": "What the last failed check found, one line a gate",
+            "items": {
+              "type": "string"
+            },
+            "title": "Failing",
+            "type": "array"
+          },
+          "label": {
+            "description": "'Final check', 'Sprint 2 check'...",
+            "title": "Label",
+            "type": "string"
+          },
+          "max_rounds": {
+            "title": "Max Rounds",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "round": {
+            "description": "Fix rounds started since the run was (last) continued",
+            "title": "Round",
+            "type": "integer"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "label",
+          "status",
+          "round",
+          "max_rounds",
+          "failing"
+        ],
+        "title": "CheckpointProgressOut",
+        "type": "object"
+      },
       "ChoiceIn": {
         "additionalProperties": false,
         "properties": {
@@ -4736,6 +4780,12 @@
           "include_ai_factory_context": {
             "default": true,
             "title": "Include Ai Factory Context",
+            "type": "boolean"
+          },
+          "include_delivery": {
+            "default": true,
+            "description": "A delivery/ folder with the proof: the phase demo videos and step screenshots of the run that produced the version, and its production readiness report (READINESS.md and the raw JSON). Clips past the export's size limits are left out and named in delivery/README.md",
+            "title": "Include Delivery",
             "type": "boolean"
           },
           "include_reports": {
@@ -13402,6 +13452,139 @@
         "title": "RunOut",
         "type": "object"
       },
+      "RunProgressOut": {
+        "description": "What the run is doing, in plain language (:mod:`aifp.orchestrator.progress`).",
+        "properties": {
+          "checkpoint": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CheckpointProgressOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "headline": {
+            "description": "One line, e.g. 'Final check, fix round 1 of 5: REQ-0016 story failing'",
+            "title": "Headline",
+            "type": "string"
+          },
+          "managed_tasks": {
+            "description": "Keys of the debugging tasks the platform manages: they are never retried by hand",
+            "items": {
+              "type": "string"
+            },
+            "title": "Managed Tasks",
+            "type": "array"
+          },
+          "run_id": {
+            "format": "uuid",
+            "title": "Run Id",
+            "type": "string"
+          },
+          "run_no": {
+            "title": "Run No",
+            "type": "integer"
+          },
+          "sprint": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The sprint being built (0: the foundation)",
+            "title": "Sprint"
+          },
+          "sprints": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The release's last sprint",
+            "title": "Sprints"
+          },
+          "stage": {
+            "enum": [
+              "queued",
+              "planning",
+              "building",
+              "checking",
+              "fixing",
+              "readiness",
+              "waiting",
+              "paused",
+              "done",
+              "failed",
+              "cancelled"
+            ],
+            "title": "Stage",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "queued",
+              "running",
+              "paused",
+              "waiting_approval",
+              "completed",
+              "failed",
+              "cancelled",
+              "budget_exhausted"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "tasks": {
+            "$ref": "#/components/schemas/TaskCountsOut"
+          },
+          "time_left": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TimeLeftOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An estimate from the finished tasks' durations; None without enough of them"
+          }
+        },
+        "required": [
+          "run_id",
+          "run_no",
+          "status",
+          "stage",
+          "headline",
+          "detail",
+          "tasks",
+          "sprint",
+          "sprints",
+          "checkpoint",
+          "time_left",
+          "managed_tasks"
+        ],
+        "title": "RunProgressOut",
+        "type": "object"
+      },
       "SandboxOut": {
         "properties": {
           "agent_execution_id": {
@@ -13768,6 +13951,12 @@
             },
             "title": "Items",
             "type": "array"
+          },
+          "max_phase_features": {
+            "default": 25,
+            "description": "The most features the platform proposes in one phase; a larger phase is split into consecutive phases when the proposal is stored",
+            "title": "Max Phase Features",
+            "type": "integer"
           },
           "modules": {
             "items": {
@@ -15365,6 +15554,42 @@
         "title": "StylePreviewsOut",
         "type": "object"
       },
+      "TaskCountsOut": {
+        "properties": {
+          "done": {
+            "description": "Completed or skipped",
+            "title": "Done",
+            "type": "integer"
+          },
+          "left": {
+            "description": "Not started yet, ready, waiting or retrying",
+            "title": "Left",
+            "type": "integer"
+          },
+          "running": {
+            "title": "Running",
+            "type": "integer"
+          },
+          "stopped": {
+            "description": "Failed, blocked or cancelled",
+            "title": "Stopped",
+            "type": "integer"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "done",
+          "running",
+          "left",
+          "stopped",
+          "total"
+        ],
+        "title": "TaskCountsOut",
+        "type": "object"
+      },
       "TaskDetailOut": {
         "properties": {
           "attempt_count": {
@@ -16586,6 +16811,36 @@
           "expires_in"
         ],
         "title": "TicketOut",
+        "type": "object"
+      },
+      "TimeLeftOut": {
+        "properties": {
+          "is_estimate": {
+            "const": true,
+            "default": true,
+            "title": "Is Estimate",
+            "type": "boolean"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          },
+          "samples": {
+            "description": "The finished tasks the estimate is drawn from",
+            "title": "Samples",
+            "type": "integer"
+          },
+          "seconds": {
+            "title": "Seconds",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "seconds",
+          "samples",
+          "note"
+        ],
+        "title": "TimeLeftOut",
         "type": "object"
       },
       "TimelineEvent": {
@@ -26926,6 +27181,60 @@
           }
         },
         "summary": "Get Plan",
+        "tags": [
+          "runs"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/runs/{run_id}/progress": {
+      "get": {
+        "description": "What the run is doing now, in plain language, with its task counts and an estimate of the\ntime left. A completed delivery also says how its production readiness review is going.",
+        "operationId": "get_run_progress_api_v1_projects__project_id__runs__run_id__progress_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunProgressOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Run Progress",
         "tags": [
           "runs"
         ]

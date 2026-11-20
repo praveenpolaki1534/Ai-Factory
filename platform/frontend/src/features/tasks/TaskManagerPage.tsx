@@ -13,9 +13,11 @@ import { tabPanelId } from "@/components/ui/tab-ids";
 import { Tabs } from "@/components/ui/tabs";
 import { RobotAvatar } from "@/features/agents/RobotAvatar";
 import { canControlRuns, usePlan, useRetryTask, useTaskDetail } from "@/features/execution/queries";
+import { isPlatformManaged, PLATFORM_MANAGED_NOTE } from "@/features/execution/progress";
 import { roleInfo, tierLabel } from "@/features/execution/roles";
 import { useExecution } from "@/features/execution/store";
 import { useOfficeUi } from "@/features/office/office-ui";
+import { RunProgress } from "@/features/office/RunProgress";
 import { RunSummary } from "@/features/office/RunSummary";
 import { taskStatusTone } from "@/features/projects/project-status";
 import { useProject } from "@/features/projects/queries";
@@ -54,6 +56,7 @@ export function TaskManagerPage() {
             The orchestrator&apos;s plan for the current run, updated live.
           </p>
         </div>
+        <RunProgress />
         <RunSummary />
         <Tabs
           idPrefix={PREFIX}
@@ -280,9 +283,10 @@ function TaskDetailPanel({
   if (!task) return null;
   const tone = taskStatusTone(task.status);
   const d = detail.data;
-  const canRetry =
-    (task.status === "failed" || task.status === "blocked") &&
-    canControlRuns(project.data?.my_role);
+  const stopped = task.status === "failed" || task.status === "blocked";
+  // A checkpoint's debugging task is the platform's: its check runs again by itself.
+  const managed = isPlatformManaged(task);
+  const canRetry = stopped && !managed && canControlRuns(project.data?.my_role);
   const blocked = task.status === "blocked" ? blockedNote(task.blocked_reason) : null;
   return (
     <aside
@@ -376,6 +380,11 @@ function TaskDetailPanel({
           mandatory={task.is_mandatory}
           myRole={project.data?.my_role ?? null}
         />
+        {stopped && managed ? (
+          <p role="note" className="rounded-md border border-border bg-muted/40 p-3 text-sm">
+            {PLATFORM_MANAGED_NOTE}
+          </p>
+        ) : null}
         {canRetry ? (
           <form
             className="space-y-2 rounded-md border border-border p-3"

@@ -89,6 +89,7 @@ const EMPTY: Scope = {
   items: [],
   releases: {},
   built_through: 0,
+  max_phase_features: 25,
 };
 const PROPOSING: Scope = {
   ...EMPTY,

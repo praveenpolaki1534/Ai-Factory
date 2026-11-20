@@ -56,6 +56,8 @@ class Options:
     include_ai_factory_context: bool = True
     include_reports: bool = True
     include_tests: bool = True
+    # The ``delivery/`` folder: the phase demo and the readiness report (aifp.exports.delivery).
+    include_delivery: bool = True
 
 
 @dataclass(frozen=True, slots=True)

@@ -8,6 +8,10 @@ and approves. Approval turns the selected features into **confirmed requirements
 acceptance criteria and release (``project_requirements.release_no``); the rest stay in the
 proposal, unbuilt.
 
+A proposed release (phase) holds at most :data:`aifp.requirements.phases.MAX_PHASE_FEATURES`
+features: a larger one is split into consecutive phases in build order when the proposal is
+stored (:func:`capped`), the foundation first and the later phases renumbered.
+
 A build of release ``n`` is planned from the confirmed requirements of releases ``1..n``
 (:func:`release_brief`); release 1 is the MVP. After approval, the releases no build has started
 yet can still be planned (:func:`plan_releases`): a complex feature moved into the next phase or
@@ -31,11 +35,11 @@ from aifp.events.service import emit
 from aifp.iam.policy import ProjectPermission
 from aifp.projects.models import Project
 from aifp.projects.service import ProjectAccess, require
-from aifp.requirements import service
+from aifp.requirements import phases, service
 
 TIERS = ("prd", "standard", "extra")
 SIZES = ("S", "M", "L")
-MAX_RELEASE = 9
+MAX_RELEASE = phases.MAX_RELEASE
 MAX_BRIEF_ITEMS = 150
 # Rough effort per feature size, in tasks and dollars: shown before approval, not billed.
 SIZE_TASKS = {"S": 1, "M": 2, "L": 4}
@@ -178,7 +182,9 @@ async def store(
     proposal: dict[str, Any],
     cost_usd: float,
 ) -> int:
-    """Write the analyst's proposal; returns the number of features."""
+    """Write the analyst's proposal; returns the number of features. A phase over the cap is
+    split into consecutive phases (:func:`capped`)."""
+    features, modules = capped(proposal["features"], proposal["modules"])
     await session.execute(
         text(
             "UPDATE project_scopes SET status = 'proposed', domain = :d, summary = :s, "
@@ -190,14 +196,11 @@ async def store(
             "d": proposal["domain"][:300],
             "s": proposal["summary"][:4000],
             "r": json.dumps(proposal["roles"]),
-            "m": json.dumps(proposal["modules"]),
+            "m": json.dumps(modules),
             "c": round(cost_usd, 6),
         },
     )
-    for position, f in enumerate(proposal["features"], start=1):
-        selected, release = defaults(f["tier"], f["priority"])
-        if isinstance(f.get("release"), int) and 1 <= f["release"] <= MAX_RELEASE:
-            release = f["release"]  # the analyst planned the releases around the core journey
+    for position, (f, selected, release) in enumerate(features, start=1):
         await session.execute(
             text(
                 "INSERT INTO project_scope_items (id, organization_id, project_id, scope_id, "
@@ -229,6 +232,43 @@ async def store(
         )
     await _event(session, organization_id, project_id, scope_id, "proposed")
     return len(proposal["features"])
+
+
+def capped(
+    features: list[dict[str, Any]], modules: list[dict[str, Any]]
+) -> tuple[list[tuple[dict[str, Any], bool, int]], list[dict[str, Any]]]:
+    """Each feature with whether it starts selected and its phase, no phase holding more than
+    :data:`aifp.requirements.phases.MAX_PHASE_FEATURES` (:func:`aifp.requirements.phases.split`),
+    and the modules with the phase each now starts in."""
+    chosen: list[tuple[bool, int]] = []
+    for f in features:
+        selected, release = defaults(f["tier"], f["priority"])
+        if isinstance(f.get("release"), int) and 1 <= f["release"] <= MAX_RELEASE:
+            release = f["release"]  # the analyst planned the releases around the core journey
+        chosen.append((selected, release))
+    split = phases.split(
+        [
+            phases.PhaseFeature(
+                index=i,
+                release=release,
+                module_key=str(f.get("module") or ""),
+                priority=str(f.get("priority") or ""),
+                selected=selected,
+            )
+            for i, (f, (selected, release)) in enumerate(zip(features, chosen, strict=True))
+        ],
+        modules,
+    )
+    moved = [
+        {**m, "release": split.start_of(m["release"])}
+        if isinstance(m.get("release"), int) and not isinstance(m.get("release"), bool)
+        else m
+        for m in modules
+    ]
+    return [
+        (f, selected, split.release_of[i])
+        for i, (f, (selected, _)) in enumerate(zip(features, chosen, strict=True))
+    ], moved
 
 
 async def fail(

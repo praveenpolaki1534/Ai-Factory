@@ -15,6 +15,7 @@ import { useExecution } from "@/features/execution/store";
 import { OfficeStage } from "@/features/office/OfficeStage";
 import { useOfficeUi } from "@/features/office/office-ui";
 import { collaborationPairs } from "@/features/office/paths";
+import { RunProgress } from "@/features/office/RunProgress";
 import { RunSummary } from "@/features/office/RunSummary";
 import { useProject } from "@/features/projects/queries";
 import { ActivityTimeline } from "@/features/timeline/ActivityTimeline";
@@ -168,10 +169,13 @@ function OfficeNotice({ projectId }: { projectId: string }) {
     );
   }
   if (run) {
-    // A run waiting on a person shows the decision right where its robots stand still.
-    return project.data ? (
-      <InboxInline projectId={projectId} myRole={project.data.my_role} />
-    ) : null;
+    // What the run is doing, then a decision it waits on, right where its robots stand still.
+    return (
+      <div className="flex min-h-0 flex-col gap-2">
+        <RunProgress />
+        {project.data ? <InboxInline projectId={projectId} myRole={project.data.my_role} /> : null}
+      </div>
+    );
   }
   return (
     <div>

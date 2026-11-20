@@ -22,7 +22,6 @@ sprint, builds the sprints one after the other and validates each at a checkpoin
 
 from __future__ import annotations
 
-import re
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -37,6 +36,9 @@ from aifp.iam.policy import ProjectPermission
 from aifp.projects.service import ProjectAccess, require
 from aifp.requirements import scope as scopes
 
+# The foundation and cross-cutting modules are the phases' order too (aifp.requirements.phases).
+from aifp.requirements.phases import PRIORITY_RANK, module_rank
+
 POINTS = {"S": 1, "M": 2, "L": 4}
 DEFAULT_POINTS = 2
 DEFAULT_CAPACITY = 8
@@ -44,14 +46,6 @@ TARGET_SPRINTS = 6
 MIN_CAPACITY = 2
 MAX_CAPACITY = 40
 MAX_SPRINTS = 20
-PRIORITY_RANK = {"must": 0, "should": 1, "could": 2, "wont": 3}
-FOUNDATION_MODULES = re.compile(
-    r"auth|account|user|identity|login|sign.?in|role|permission|access|tenant|organi[sz]ation|"
-    r"team|member|profile|onboard"
-)
-CROSS_MODULES = re.compile(
-    r"report|analytic|dashboard|insight|audit|notif|export|admin|setting|search|integration"
-)
 
 
 def points(size: str | None) -> int:
@@ -64,16 +58,6 @@ def capacity_for(total_points: int, chosen: int | None) -> int:
         return chosen
     sized = -(-total_points // TARGET_SPRINTS)  # ceiling
     return min(MAX_CAPACITY, max(DEFAULT_CAPACITY, sized))
-
-
-def module_rank(key: str, name: str = "") -> int:
-    """0: a foundation module; 1: a core module; 2: one that reads across the others."""
-    words = f"{key} {name}".lower()
-    if FOUNDATION_MODULES.search(words):
-        return 0
-    if CROSS_MODULES.search(words):
-        return 2
-    return 1
 
 
 @dataclass(frozen=True, slots=True)

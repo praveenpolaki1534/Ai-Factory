@@ -13,6 +13,10 @@
   attachment; audit-logged. ``409 export_not_ready`` unless succeeded, ``410`` after
   ``download_expires_at``.
 - ``GET /export``: the latest succeeded ``source_zip``, or ``404``.
+
+``options.include_delivery`` (default on) adds a ``delivery/`` folder
+(:mod:`aifp.exports.delivery`):
+the phase demo and the production readiness report of the exported version.
 """
 
 from __future__ import annotations
@@ -45,6 +49,13 @@ class ExportOptions(RequestModel):
     include_ai_factory_context: bool = True
     include_reports: bool = True
     include_tests: bool = True
+    include_delivery: bool = Field(
+        default=True,
+        description="A delivery/ folder with the proof: the phase demo videos and step "
+        "screenshots of the run that produced the version, and its production readiness report "
+        "(READINESS.md and the raw JSON). Clips past the export's size limits are left out and "
+        "named in delivery/README.md",
+    )
 
 
 class ExportOverrideIn(RequestModel):

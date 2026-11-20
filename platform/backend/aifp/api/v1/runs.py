@@ -28,6 +28,13 @@ resuming a run paused at a role's tokens (``max_tokens_per_agent_role``, 07 §7.
 role's limit covers what the refused call needed. Runs show ``paused_reason`` (``user``,
 ``budget``, ``call_limit``, ``role_token_limit``), ``llm_calls``, and in ``summary.paused_limit``
 the limit that paused them.
+
+``GET /runs/{id}/progress`` says what the run is doing in plain language: its stage (planning,
+building sprint n of m, a checkpoint validating or in fix round c of 5 with what is failing, the
+readiness review after a delivery, how it ended), its task counts and an estimate of the time
+left (:mod:`aifp.orchestrator.progress`). A debugging task a checkpoint inserted is the
+platform's to manage: its checkpoint runs again when it ends and starts the next fix round by
+itself, so retrying it is ``409`` with that explanation.
 """
 
 from __future__ import annotations
@@ -39,7 +46,7 @@ from decimal import Decimal
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Header, Query, status
+from fastapi import APIRouter, Header, Query, Request, status
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select, text
 
@@ -49,11 +56,13 @@ from aifp.api.v1.registry import MoneyOut
 from aifp.api.v1.schemas import RequestModel
 from aifp.core.db import tenant_transaction
 from aifp.core.errors import ProblemCode, conflict, field_error
+from aifp.core.objectstore import ObjectStore, ObjectStoreError
 from aifp.iam import audit
 from aifp.iam.policy import ProjectPermission
 from aifp.llm import budget as budget_manager
-from aifp.orchestrator import approvals, budgets, guards, service
+from aifp.orchestrator import approvals, budgets, guards, readiness, service
 from aifp.orchestrator import estimate as cost_estimate
+from aifp.orchestrator import progress as run_progress
 from aifp.orchestrator.models import ExecutionRun, ExecutionTask, TaskDependency
 from aifp.orchestrator.plan import PlanRejectedError, validate
 from aifp.orchestrator.sprints import sprint_of_task
@@ -212,6 +221,66 @@ class PlanOut(BaseModel):
     edges: list[PlanEdgeOut]
     checkpoints: list[dict[str, Any]]
     notes: list[str]
+
+
+class TaskCountsOut(BaseModel):
+    done: int = Field(description="Completed or skipped")
+    running: int
+    left: int = Field(description="Not started yet, ready, waiting or retrying")
+    stopped: int = Field(description="Failed, blocked or cancelled")
+    total: int
+
+
+class CheckpointProgressOut(BaseModel):
+    name: str
+    label: str = Field(description="'Final check', 'Sprint 2 check'...")
+    status: str
+    round: int = Field(description="Fix rounds started since the run was (last) continued")
+    max_rounds: int
+    failing: list[str] = Field(description="What the last failed check found, one line a gate")
+
+
+class TimeLeftOut(BaseModel):
+    seconds: int
+    samples: int = Field(description="The finished tasks the estimate is drawn from")
+    is_estimate: Literal[True] = True
+    note: str
+
+
+class RunProgressOut(BaseModel):
+    """What the run is doing, in plain language (:mod:`aifp.orchestrator.progress`)."""
+
+    run_id: UUID
+    run_no: int
+    status: RunStatusName
+    stage: Literal[
+        "queued",
+        "planning",
+        "building",
+        "checking",
+        "fixing",
+        "readiness",
+        "waiting",
+        "paused",
+        "done",
+        "failed",
+        "cancelled",
+    ]
+    headline: str = Field(
+        description="One line, e.g. 'Final check, fix round 1 of 5: REQ-0016 story failing'"
+    )
+    detail: str | None
+    tasks: TaskCountsOut
+    sprint: int | None = Field(description="The sprint being built (0: the foundation)")
+    sprints: int | None = Field(description="The release's last sprint")
+    checkpoint: CheckpointProgressOut | None
+    time_left: TimeLeftOut | None = Field(
+        description="An estimate from the finished tasks' durations; None without enough of them"
+    )
+    managed_tasks: list[str] = Field(
+        description="Keys of the debugging tasks the platform manages: they are never retried "
+        "by hand"
+    )
 
 
 class CancelIn(RequestModel):
@@ -559,6 +628,67 @@ async def get_plan(project_id: UUID, run_id: UUID, db: DbDep, principal: Princip
         )
 
 
+@router.get("/projects/{project_id}/runs/{run_id}/progress", response_model=RunProgressOut)
+async def get_run_progress(
+    project_id: UUID, run_id: UUID, request: Request, db: DbDep, principal: PrincipalDep
+) -> RunProgressOut:
+    """What the run is doing now, in plain language, with its task counts and an estimate of the
+    time left. A completed delivery also says how its production readiness review is going."""
+    async with tenant_transaction(db, user_id=principal.user_id):
+        await _access(db, principal.user_id, project_id, ProjectPermission.VIEW)
+        run = await service.get_run(db, project_id, run_id)
+        tasks = list(await db.scalars(select(ExecutionTask).where(ExecutionTask.run_id == run.id)))
+    state = None
+    if run.status == "completed" and run.kind in readiness.LOOP_KINDS:
+        store: ObjectStore | None = getattr(request.app.state, "object_store", None)
+        if store is not None:
+            try:
+                state = await readiness.load_state(store, run.organization_id, project_id)
+            except ObjectStoreError:
+                state = None  # the stage then reads "Done", without the review
+    found = run_progress.describe(run, tasks, readiness_state=state)
+    counts = found.counts
+    return RunProgressOut(
+        run_id=run.id,
+        run_no=run.run_no,
+        status=run.status,  # type: ignore[arg-type]
+        stage=found.stage,  # type: ignore[arg-type]
+        headline=found.headline,
+        detail=found.detail,
+        tasks=TaskCountsOut(
+            done=counts.done,
+            running=counts.running,
+            left=counts.left,
+            stopped=counts.stopped,
+            total=counts.total,
+        ),
+        sprint=found.sprint,
+        sprints=found.sprints,
+        checkpoint=(
+            CheckpointProgressOut(
+                name=found.checkpoint.name,
+                label=found.checkpoint.label,
+                status=found.checkpoint.status,
+                round=found.checkpoint.round,
+                max_rounds=found.checkpoint.max_rounds,
+                failing=found.checkpoint.failing,
+            )
+            if found.checkpoint is not None
+            else None
+        ),
+        time_left=(
+            TimeLeftOut(
+                seconds=found.estimate.seconds,
+                samples=found.estimate.samples,
+                note=found.estimate.note,
+            )
+            if found.estimate is not None
+            else None
+        ),
+        managed_tasks=found.managed_tasks,
+    )
+
+
 @router.post(
     "/projects/{project_id}/runs/{run_id}/cancel",
     response_model=RunOut,
@@ -667,6 +797,12 @@ async def retry_task(
         await _access(db, principal.user_id, project_id, ProjectPermission.CONTROL_RUN)
         # No task lock here: retry_task locks the run first, like the tick (no lock-order cycle).
         task = await service.get_task(db, project_id, task_id)
+        if run_progress.is_platform_managed(task):
+            raise conflict(
+                "The platform manages this fix: when it ends, the check runs again and starts a "
+                "new round by itself, so it is never retried by hand",
+                ProblemCode.INVALID_STATE_TRANSITION,
+            )
         task = await service.retry_task(db, task, tier_hint=body.tier_hint, note=body.note)
         return await _task_detail(db, task)
 

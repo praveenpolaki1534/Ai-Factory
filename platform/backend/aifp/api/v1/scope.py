@@ -1,7 +1,8 @@
 """Product scope routes: propose the whole product from the PRD, review it, approve features.
 
 - ``GET  /projects/{id}/scope``: the latest proposal with its features and, per release, the
-  selected features with rough tasks and cost (``project:view``).
+  selected features with rough tasks and cost (``project:view``). A proposed phase holds at most
+  ``max_phase_features`` features (:mod:`aifp.requirements.phases`).
 - ``POST /projects/{id}/scope/propose``: start a new proposal; the scope analyst runs in a
   worker (``project:manage_sources``). An open proposal is returned instead of a second one.
 - ``POST /projects/{id}/scope/{scope_id}/approve``: the person's choices (selected, priority,
@@ -38,6 +39,7 @@ from aifp.core.objectstore import ObjectStore
 from aifp.iam import audit
 from aifp.iam.policy import ProjectPermission
 from aifp.projects.service import load_access, require
+from aifp.requirements import phases
 from aifp.requirements import scope as service
 
 router = APIRouter(tags=["scope"])
@@ -80,6 +82,11 @@ class ScopeOut(ResponseModel):
         default=0,
         description="Releases 1..n are built or being built (0: none); their features stay where "
         "they are. The next phase to build is n + 1.",
+    )
+    max_phase_features: int = Field(
+        default=phases.MAX_PHASE_FEATURES,
+        description="The most features the platform proposes in one phase; a larger phase is "
+        "split into consecutive phases when the proposal is stored",
     )
 
 
