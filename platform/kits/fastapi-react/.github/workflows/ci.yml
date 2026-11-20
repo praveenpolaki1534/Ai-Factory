@@ -49,4 +49,6 @@ jobs:
     needs: [api, web]
     steps:
       - uses: actions/checkout@v4
+      - name: Deployment scripts parse
+        run: for f in deploy/scripts/*.sh; do bash -n "$f"; done
       - run: docker compose build

@@ -192,6 +192,10 @@ def test_a_build_plan_gets_the_delivery_stages_it_lacks() -> None:
         "Dockerfile",
         "docker-compose.yml",
         ".env.example",
+        ".dockerignore",
+        "deploy/**",
+        ".github/workflows/**",
+        "frontend/nginx.conf",
     )
     assert sum(1 for note in plan.notes if note.startswith("V11 added")) == 7
 

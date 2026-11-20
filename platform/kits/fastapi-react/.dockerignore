@@ -7,3 +7,5 @@
 .env
 frontend
 tests
+backups
+deploy

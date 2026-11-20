@@ -33,6 +33,8 @@ services:
   migrate:
     build: .
     command: ["alembic", "upgrade", "head"]
+    healthcheck:
+      disable: true  # the image's check is the API's; this one runs once and exits
     env_file:
       - path: .env
         required: false
@@ -62,6 +64,8 @@ services:
   worker:
     build: .
     command: ["python", "-m", "app.worker"]
+    healthcheck:
+      disable: true  # the image's check is the API's (port 8000); the worker serves none
     env_file:
       - path: .env
         required: false
