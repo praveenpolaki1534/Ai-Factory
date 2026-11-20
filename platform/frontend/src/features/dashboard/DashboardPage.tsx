@@ -72,12 +72,12 @@ export function DashboardPage() {
         </div>
       </section>
 
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+      <div className="grid gap-5 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
         <SpendPanel orgId={orgId} />
         <QualityPanel dashboard={dashboard} />
       </div>
 
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+      <div className="grid gap-5 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
         <RecentProjects summary={summary} canCreate={canCreate} />
         <RecentActivity dashboard={dashboard} />
       </div>
@@ -321,7 +321,7 @@ function ProjectRow({ project }: { project: Project }) {
       <StatusBadge tone={status.tone} label={status.label} />
       <Link
         to={projectUrl(project.id, "office")}
-        className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-sm text-accent hover:bg-accent-soft max-sm:py-2.5 pointer-coarse:py-2.5"
+        className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-sm text-accent hover:bg-accent-soft"
         aria-label={`Open the Virtual Office of ${project.name}`}
       >
         <Building2 aria-hidden="true" className="size-4" /> Office
