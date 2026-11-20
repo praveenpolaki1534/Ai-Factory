@@ -23,6 +23,7 @@ import {
 } from "@/features/session/org-context";
 import { canCreateProjects, type Me, useMe } from "@/features/session/queries";
 import { VerifyBanner } from "@/features/session/VerifyBanner";
+import { useMediaQuery } from "@/lib/media";
 import { cn } from "@/lib/utils";
 
 export { ThemeSwitch } from "@/app/shell/TopBar";
@@ -121,6 +122,9 @@ interface LayoutProps {
 function Layout({ projectId, fullBleed, canCreate, me, children }: LayoutProps) {
   const [collapsed, setCollapsed] = useState(readCollapsed);
   const [drawer, setDrawer] = useState(false);
+  // Tablets (768-1023px) keep the icon rail so pages get the width; its expand button opens the
+  // full navigation as a drawer instead of pushing the page aside.
+  const tablet = useMediaQuery("(min-width: 768px) and (max-width: 1023px)");
   const sidebarProjectId = projectId ?? readLastProject();
   const sidebarProject = useProject(sidebarProjectId ?? "", sidebarProjectId !== null);
   useEffect(() => {
@@ -139,8 +143,12 @@ function Layout({ projectId, fullBleed, canCreate, me, children }: LayoutProps) 
       <div className="hidden md:block">
         <Sidebar
           {...sidebarProps}
-          collapsed={collapsed}
+          collapsed={collapsed || tablet}
           onToggleCollapsed={() => {
+            if (tablet) {
+              setDrawer(true);
+              return;
+            }
             setCollapsed((value) => {
               try {
                 window.localStorage.setItem(COLLAPSED_KEY, value ? "0" : "1");
@@ -153,7 +161,7 @@ function Layout({ projectId, fullBleed, canCreate, me, children }: LayoutProps) 
         />
       </div>
       {drawer ? (
-        <div className="fixed inset-0 z-50 flex md:hidden">
+        <div className="fixed inset-0 z-50 flex lg:hidden">
           <Sidebar
             {...sidebarProps}
             collapsed={false}

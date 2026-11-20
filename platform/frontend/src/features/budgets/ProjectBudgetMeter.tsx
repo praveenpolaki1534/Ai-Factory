@@ -43,7 +43,7 @@ export function ProjectBudgetMeter({ projectId, live }: { projectId: string; liv
       to={projectUrl(projectId)}
       title={label}
       aria-label={label}
-      className="hidden items-center gap-2 rounded-md px-2 py-1 text-xs hover:bg-muted lg:flex"
+      className="hidden items-center gap-2 rounded-md px-2 py-1 text-xs hover:bg-muted lg:flex pointer-coarse:py-2.5"
     >
       <span className="text-muted-foreground">Budget</span>
       <span

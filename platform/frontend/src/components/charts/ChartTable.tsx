@@ -18,7 +18,7 @@ export function ChartTable<Row>({ caption, rows, columns, rowKey }: ChartTablePr
   if (rows.length === 0) return null;
   return (
     <details className="group text-sm">
-      <summary className="cursor-pointer text-xs text-muted-foreground select-none hover:text-foreground">
+      <summary className="cursor-pointer text-xs text-muted-foreground select-none hover:text-foreground max-sm:py-3 pointer-coarse:py-3">
         Show as table
       </summary>
       <div className="mt-2 max-h-72 overflow-auto rounded-md border border-border">

@@ -118,7 +118,7 @@ export function Sidebar({
           <button
             type="button"
             aria-label="Close navigation"
-            className="ml-auto rounded-md p-1.5 hover:bg-sidebar-hover"
+            className="ml-auto rounded-md p-1.5 hover:bg-sidebar-hover max-sm:p-3 pointer-coarse:p-3"
             onClick={onClose}
           >
             <X aria-hidden="true" className="size-5" />

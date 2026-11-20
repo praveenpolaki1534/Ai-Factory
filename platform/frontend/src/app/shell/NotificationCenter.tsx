@@ -75,7 +75,7 @@ export function NotificationCenter() {
           {...props}
           type="button"
           aria-label={unread > 0 ? `Notifications, ${String(unread)} unread` : "Notifications"}
-          className="relative rounded-md p-2 text-muted-foreground hover:bg-muted hover:text-foreground"
+          className="relative rounded-md p-2 text-muted-foreground hover:bg-muted hover:text-foreground max-sm:p-3 pointer-coarse:p-3"
           onClick={() => {
             props.onClick();
             const newest = items[0];

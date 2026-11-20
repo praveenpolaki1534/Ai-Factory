@@ -81,7 +81,7 @@ function WorkspaceStrip() {
           to={projectUrl(projectId)}
           end
           title="Project overview"
-          className="mr-1 rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+          className="mr-1 shrink-0 rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground max-sm:p-3 pointer-coarse:p-3"
         >
           <LayoutGrid aria-hidden="true" className="size-4" />
           <span className="sr-only">Project overview</span>
@@ -92,7 +92,7 @@ function WorkspaceStrip() {
             to={projectUrl(projectId, view)}
             className={({ isActive }) =>
               cn(
-                "inline-flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1.5 text-sm whitespace-nowrap text-muted-foreground hover:bg-muted hover:text-foreground",
+                "inline-flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1.5 text-sm whitespace-nowrap max-sm:py-2.5 pointer-coarse:py-2.5 text-muted-foreground hover:bg-muted hover:text-foreground",
                 isActive && "bg-accent-soft font-medium text-accent dark:text-[#93c0ff]",
               )
             }
