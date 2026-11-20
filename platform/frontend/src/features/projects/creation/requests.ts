@@ -105,7 +105,8 @@ export function startExecute(
       plan_run_id: null,
       prompt: prompt.trim() || null,
       document_ids: documentIds.length > 0 ? documentIds : null,
-      options: { skip_plan_approval: false, max_parallel_tasks: 4 },
+      // The server's AIFP_RUN_MAX_PARALLEL_TASKS sets how many agents work at once.
+      options: { skip_plan_approval: false },
       budget_usd: null,
     },
   });
