@@ -1,7 +1,8 @@
 """/api/v1/admin: platform administration, registry and routing slice (13 §2.26).
 
 Platform admins (``users.is_platform_admin``, re-read on each request) manage the platform
-registry rows and the platform default routing policy. Browser sessions only: API tokens never
+registry rows and the platform default routing policy, and restore deleted organizations inside
+their window (05 §11 step 4). Browser sessions only: API tokens never
 carry platform-admin rights. Same shapes as the organization routes (13 §2.22).
 """
 
@@ -26,6 +27,7 @@ from aifp.api.v1.registry import (
 )
 from aifp.api.v1.schemas import Page, Timestamp
 from aifp.core.db import tenant_transaction
+from aifp.iam import service as iam
 from aifp.iam.service import now_utc
 from aifp.llm import policies, registry
 from aifp.llm.routing_rules import PlatformRules
@@ -126,3 +128,49 @@ async def put_platform_policy(
             updated_at=row.created_at,
             updated_by=row.created_by,
         )
+
+
+class DeletedOrgOut(BaseModel):
+    id: UUID
+    name: str
+    slug: str
+    deleted_at: Timestamp
+    restorable_until: Timestamp
+
+
+@router.get("/orgs/deleted", response_model=Page[DeletedOrgOut])
+async def list_deleted_orgs(db: DbDep, principal: SessionPrincipalDep) -> Page[DeletedOrgOut]:
+    """Deleted organizations still inside their 30-day restore window (05 §11 step 4)."""
+    async with tenant_transaction(db, user_id=principal.user_id):
+        orgs = await iam.deleted_organizations(db, user_id=principal.user_id)
+        items = []
+        for org in orgs:
+            assert org.deleted_at is not None
+            items.append(
+                DeletedOrgOut(
+                    id=org.id,
+                    name=org.name,
+                    slug=org.slug,
+                    deleted_at=org.deleted_at,
+                    restorable_until=org.deleted_at + iam.ORG_RESTORE_WINDOW,
+                )
+            )
+    return Page(items=items)
+
+
+class RestoredOrgOut(BaseModel):
+    id: UUID
+    name: str
+    slug: str
+
+
+@router.post("/orgs/{org_id}/restore", response_model=RestoredOrgOut)
+async def restore_org(
+    org_id: UUID, db: DbDep, principal: SessionPrincipalDep, meta: MetaDep
+) -> RestoredOrgOut:
+    """Undo an organization's deletion inside its window; past it, ``404``."""
+    async with tenant_transaction(db, user_id=principal.user_id):
+        org = await iam.restore_organization(
+            db, user_id=principal.user_id, org_id=org_id, meta=meta
+        )
+        return RestoredOrgOut(id=org.id, name=org.name, slug=org.slug)

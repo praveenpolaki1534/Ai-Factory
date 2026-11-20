@@ -55,6 +55,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/orgs/deleted": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Deleted Orgs
+         * @description Deleted organizations still inside their 30-day restore window (05 §11 step 4).
+         */
+        get: operations["list_deleted_orgs_api_v1_admin_orgs_deleted_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/orgs/{org_id}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Restore Org
+         * @description Undo an organization's deletion inside its window; past it, ``404``.
+         */
+        post: operations["restore_org_api_v1_admin_orgs__org_id__restore_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/routing-policy": {
         parameters: {
             query?: never;
@@ -425,7 +465,13 @@ export interface paths {
         get: operations["get_org_api_v1_orgs__org_id__get"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Delete Org
+         * @description Delete the organization (owner, browser session only; 05 §11 step 4). Its runs are
+         *     cancelled and previews stopped at once; nobody reaches it any more. A platform admin can
+         *     restore it until ``restorable_until``; then it is purged.
+         */
+        delete: operations["delete_org_api_v1_orgs__org_id__delete"];
         options?: never;
         head?: never;
         /** Update Org */
@@ -463,6 +509,27 @@ export interface paths {
          *     ``org:view_costs``; a rate with no data behind it has ``value: null``.
          */
         get: operations["get_org_dashboard_api_v1_orgs__org_id__dashboard_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/orgs/{org_id}/gate-stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Gate Stats
+         * @description Gate pass rates over the projects the caller can see (E8.5), or one of them: per gate
+         *     type, first time and in all, by day, and the false-pass count (SM-07).
+         */
+        get: operations["get_gate_stats_api_v1_orgs__org_id__gate_stats_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -4415,6 +4482,22 @@ export interface components {
             /** Window */
             window: string;
         };
+        /** DeletedOrgOut */
+        DeletedOrgOut: {
+            /** Deleted At */
+            deleted_at: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+            /** Restorable Until */
+            restorable_until: string;
+            /** Slug */
+            slug: string;
+        };
         /** DeletedOut */
         DeletedOut: {
             /** Deleted At */
@@ -5162,6 +5245,20 @@ export interface components {
             /** Target */
             target?: string | null;
         };
+        /** GateDayOut */
+        GateDayOut: {
+            /**
+             * Day
+             * Format: date
+             */
+            day: string;
+            /** Pass Rate */
+            pass_rate: number | null;
+            /** Passed */
+            passed: number;
+            /** Ran */
+            ran: number;
+        };
         /** GateDetailOut */
         GateDetailOut: {
             /** Attempt */
@@ -5271,6 +5368,63 @@ export interface components {
             task_id: string | null;
             /** Test Run Id */
             test_run_id: string | null;
+        };
+        /** GateStatOut */
+        GateStatOut: {
+            /** Errored */
+            errored: number;
+            /** Failed */
+            failed: number;
+            /**
+             * First Try Pass Rate
+             * @description The same at attempt 1: a task's first attempt, a checkpoint before any debugging cycle
+             */
+            first_try_pass_rate: number | null;
+            /** First Try Ran */
+            first_try_ran: number;
+            /** Gate Type */
+            gate_type: string;
+            /** Not Run */
+            not_run: number;
+            /**
+             * Pass Rate
+             * @description (passed + warned) / ran; null when none ran
+             */
+            pass_rate: number | null;
+            /** Passed */
+            passed: number;
+            /**
+             * Ran
+             * @description Results that passed, warned, failed or errored (not_run apart)
+             */
+            ran: number;
+            /** Warned */
+            warned: number;
+        };
+        /** GateStatsOut */
+        GateStatsOut: {
+            /** Daily */
+            daily: components["schemas"]["GateDayOut"][];
+            /**
+             * False Passes
+             * @description SM-07: recorded passes the false-pass audit finds without their evidence
+             */
+            false_passes: number;
+            /** First Try Pass Rate */
+            first_try_pass_rate: number | null;
+            /** Gates */
+            gates: components["schemas"]["GateStatOut"][];
+            /** Pass Rate */
+            pass_rate: number | null;
+            /** Projects */
+            projects: number;
+            /** Ran */
+            ran: number;
+            /**
+             * Window
+             * @enum {string}
+             */
+            window: "7d" | "30d" | "90d";
         };
         /** GitAuthIn */
         GitAuthIn: {
@@ -5563,6 +5717,49 @@ export interface components {
             joined_at: string;
             role: components["schemas"]["OrgRole"];
             user: components["schemas"]["UserRef"];
+        };
+        /** MemoryChangeOut */
+        MemoryChangeOut: {
+            after: components["schemas"]["MemoryEntryOut"] | null;
+            before: components["schemas"]["MemoryEntryOut"] | null;
+            /** Kind */
+            kind: string;
+            /** Scope Key */
+            scope_key: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "added" | "removed" | "changed";
+        };
+        /** MemoryCompareOut */
+        MemoryCompareOut: {
+            /** Added */
+            added: number;
+            /** Changed */
+            changed: number;
+            /** Changes */
+            changes: components["schemas"]["MemoryChangeOut"][];
+            /** Removed */
+            removed: number;
+            /** Truncated */
+            truncated: boolean;
+            /** Unchanged */
+            unchanged: number;
+        };
+        /** MemoryEntryOut */
+        MemoryEntryOut: {
+            /** Content */
+            content: string;
+            /** Content Truncated */
+            content_truncated: boolean;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Version */
+            version: number;
         };
         /** MigrateIn */
         MigrateIn: {
@@ -6097,6 +6294,24 @@ export interface components {
             test_pass_rate: components["schemas"]["DashboardRate"];
             tokens: components["schemas"]["DashboardTokens"] | null;
         };
+        /** OrgDeletedOut */
+        OrgDeletedOut: {
+            /** Deleted At */
+            deleted_at: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Previews Stopped */
+            previews_stopped: number;
+            /** Projects */
+            projects: number;
+            /** Restorable Until */
+            restorable_until: string;
+            /** Runs Cancelled */
+            runs_cancelled: number;
+        };
         /** OrgOut */
         OrgOut: {
             /** Created At */
@@ -6218,6 +6433,13 @@ export interface components {
         Page_CredentialOut_: {
             /** Items */
             items: components["schemas"]["CredentialOut"][];
+            /** Next Cursor */
+            next_cursor?: string | null;
+        };
+        /** Page[DeletedOrgOut] */
+        Page_DeletedOrgOut_: {
+            /** Items */
+            items: components["schemas"]["DeletedOrgOut"][];
             /** Next Cursor */
             next_cursor?: string | null;
         };
@@ -7427,6 +7649,18 @@ export interface components {
         RestartIn: {
             /** Service */
             service?: ("backend" | "frontend") | null;
+        };
+        /** RestoredOrgOut */
+        RestoredOrgOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+            /** Slug */
+            slug: string;
         };
         /** RetryIn */
         RetryIn: {
@@ -9102,6 +9336,7 @@ export interface components {
             /** Files */
             files: components["schemas"]["CompareFileOut"][];
             from: components["schemas"]["RefOut"];
+            memory: components["schemas"]["MemoryCompareOut"] | null;
             stats: components["schemas"]["CompareStats"];
             to: components["schemas"]["RefOut"];
             /** Truncated */
@@ -9271,6 +9506,57 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ModelOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_deleted_orgs_api_v1_admin_orgs_deleted_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_DeletedOrgOut_"];
+                };
+            };
+        };
+    };
+    restore_org_api_v1_admin_orgs__org_id__restore_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RestoredOrgOut"];
                 };
             };
             /** @description Validation Error */
@@ -9959,6 +10245,37 @@ export interface operations {
             };
         };
     };
+    delete_org_api_v1_orgs__org_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrgDeletedOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     update_org_api_v1_orgs__org_id__patch: {
         parameters: {
             query?: never;
@@ -10082,6 +10399,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OrgDashboardOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_gate_stats_api_v1_orgs__org_id__gate_stats_get: {
+        parameters: {
+            query?: {
+                window?: "7d" | "30d" | "90d";
+                project_id?: string | null;
+            };
+            header?: never;
+            path: {
+                org_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GateStatsOut"];
                 };
             };
             /** @description Validation Error */

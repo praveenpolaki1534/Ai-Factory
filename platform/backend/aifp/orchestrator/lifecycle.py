@@ -26,11 +26,26 @@ The organization's usage history stays (05 §11 step 3.5): in the same transacti
 totals. A purged project has had no usage for the whole window, so the rollup never recomputes
 those days. The per-call ``cost_records`` go with the project's budgets. Audit entries stay; they
 name the project by id.
+
+An organization (05 §11 step 4, P9 slice 9) is deleted by its owner (``delete_organization``):
+in one transaction every live project's run is asked to cancel and its preview stopped
+(``organization_deleted``), and the organization is marked deleted, so no member, API token or
+invitation reaches it any more and ``create_run`` refuses its projects. A platform admin can
+restore it for ``ORG_RESTORE_WINDOW`` (30 days, :func:`aifp.iam.service.restore_organization`).
+After that ``purge_organization`` removes every project of it (deleted or not) with the same
+steps as above, then anonymises its audit entries (``organization_id``, ``ip`` and
+``user_agent`` NULL, ``details`` without names: :func:`aifp.iam.audit.anonymised`; migration
+0031 allows exactly that update), drops its jobs and pending invitations and deletes the
+organization row, whose members, tokens, providers, budgets and usage cascade. That last step
+and its ``org.purge``
+audit entry (kept without an organization, the organization's id as the target) are one
+transaction. Its usage history goes with it: nothing is left to bill.
 """
 
 from __future__ import annotations
 
 import contextlib
+import json
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -43,12 +58,16 @@ from aifp.core.logging import get_logger
 from aifp.core.objectstore import ObjectStore
 from aifp.iam import audit
 from aifp.iam.audit import RequestMeta
+from aifp.iam.models import Organization
+from aifp.iam.policy import OrgPermission, ProjectRole
+from aifp.iam.service import ORG_RESTORE_WINDOW, now_utc, require_org
 from aifp.jobs.queue import Job, enqueue
 from aifp.jobs.worker import Handler, JobContext, PermanentJobError
 from aifp.orchestrator import service as runs
 from aifp.orchestrator.models import ExecutionRun
 from aifp.orchestrator.states import NON_TERMINAL_RUN
 from aifp.preview import service as previews
+from aifp.projects.models import Project
 from aifp.projects.service import RESTORE_WINDOW, ProjectAccess
 from aifp.sandbox.client import SandboxUnavailableError
 from aifp.sandbox.runner import UnknownSandboxError
@@ -58,6 +77,7 @@ from aifp.workspace.service import WorkspaceService
 log = get_logger(__name__)
 
 PURGE_JOB = "purge_project"
+ORG_PURGE_JOB = "purge_organization"
 LOCK_KEY = 0x41494650_0008  # 'AIFP' + task id (aifp.jobs.worker)
 INTERVAL_S = 3600.0
 BATCH = 10_000
@@ -74,6 +94,8 @@ HIGH_VOLUME = (
 )
 _PAST_WINDOW = "deleted_at IS NOT NULL AND deleted_at < now() - make_interval(secs => :window)"
 _THIS = "id = :p AND organization_id = :o"
+_ORG_DUE = f"SELECT 1 FROM organizations WHERE id = :o AND {_PAST_WINDOW}"  # noqa: S608
+_ANONYMISE = "SELECT set_config('aifp.audit_anonymise', 'on', true)"
 _SUMS = (
     "calls",
     "failed_calls",
@@ -106,7 +128,9 @@ def _window(window: timedelta) -> float:
     return window.total_seconds()
 
 
-async def on_project_deleted(session: AsyncSession, access: ProjectAccess) -> dict[str, Any]:
+async def on_project_deleted(
+    session: AsyncSession, access: ProjectAccess, *, reason: str = "project_deleted"
+) -> dict[str, Any]:
     """Stop what the project has going (05 §11 step 1); returns what was stopped."""
     project = access.project
     active = (
@@ -120,53 +144,115 @@ async def on_project_deleted(session: AsyncSession, access: ProjectAccess) -> di
         )
     ).all()
     for run in active:
-        await runs.request_cancel(session, run, reason="project_deleted")
+        await runs.request_cancel(session, run, reason=reason)
     preview = await previews.current(session, project.id)
     stopped = preview is not None and preview.status in previews.ACTIVE
     if stopped:
-        await previews.request_stop(session, access, reason="project_deleted")
+        await previews.request_stop(session, access, reason=reason)
     return {"runs_cancelled": [run.run_no for run in active], "preview_stopped": stopped}
 
 
-async def queue_due(session: AsyncSession, *, window: timedelta = RESTORE_WINDOW) -> int:
-    """Queue a purge for every deleted project past its restore window (``aifp_system``)."""
-    rows = await session.execute(
-        text(
-            f"SELECT organization_id, id FROM projects WHERE {_PAST_WINDOW} "  # noqa: S608
-            "ORDER BY deleted_at LIMIT :limit"
-        ),
-        {"window": _window(window), "limit": DUE_PER_RUN},
+async def delete_organization(
+    session: AsyncSession, *, user_id: UUID, org_id: UUID, meta: RequestMeta
+) -> dict[str, Any]:
+    """The owner deletes the organization (05 §11 step 4); returns what was stopped.
+
+    The organization row and its live projects are locked first, so a run starting meanwhile
+    either finishes starting and is cancelled here, or waits and is then refused.
+    """
+    _, role = await require_org(session, user_id, org_id, OrgPermission.DELETE)
+    org = await session.scalar(
+        select(Organization).where(Organization.id == org_id).with_for_update()
     )
+    assert org is not None
+    projects = (
+        await session.scalars(
+            select(Project)
+            .where(Project.organization_id == org_id, Project.deleted_at.is_(None))
+            .order_by(Project.created_at, Project.id)
+            .with_for_update()
+        )
+    ).all()
+    runs_cancelled = 0
+    previews_stopped = 0
+    for project in projects:
+        # The owner may do anything in every project, private ones included.
+        access = ProjectAccess(project=project, org_role=role, role=ProjectRole.MAINTAINER)
+        stopped = await on_project_deleted(session, access, reason="organization_deleted")
+        runs_cancelled += len(stopped["runs_cancelled"])
+        previews_stopped += int(stopped["preview_stopped"])
+    org.deleted_at = now_utc()
+    await session.flush()
+    details = {
+        "projects": len(projects),
+        "runs_cancelled": runs_cancelled,
+        "previews_stopped": previews_stopped,
+    }
+    await audit.record(
+        session,
+        action="org.delete",
+        meta=meta,
+        actor_id=user_id,
+        organization_id=org_id,
+        target_type="organization",
+        target_id=org_id,
+        details=details,
+    )
+    return {"deleted_at": org.deleted_at, **details}
+
+
+async def queue_due(
+    session: AsyncSession,
+    *,
+    window: timedelta = RESTORE_WINDOW,
+    org_window: timedelta = ORG_RESTORE_WINDOW,
+) -> int:
+    """Queue a purge for every deleted project and organization past its restore window
+    (``aifp_system``)."""
     queued = 0
-    for org, project in rows:
-        if await enqueue(
-            session,
-            job_type=PURGE_JOB,
-            payload={"project_id": str(project)},
-            organization_id=org,
-            queue="maintenance",
-            dedupe_key=str(project),
-            priority=10,
-        ):
-            queued += 1
+    due = [
+        (PURGE_JOB, "project_id", "projects", "organization_id", window),
+        (ORG_PURGE_JOB, "organization_id", "organizations", "id", org_window),
+    ]
+    for job_type, key, table, org_column, limit_window in due:
+        rows = await session.execute(
+            text(
+                f"SELECT {org_column}, id FROM {table} WHERE {_PAST_WINDOW} "  # noqa: S608
+                "ORDER BY deleted_at LIMIT :limit"
+            ),
+            {"window": _window(limit_window), "limit": DUE_PER_RUN},
+        )
+        for org, target in rows:
+            if await enqueue(
+                session,
+                job_type=job_type,
+                payload={key: str(target)},
+                organization_id=org,
+                queue="maintenance",
+                dedupe_key=str(target),
+                priority=10,
+            ):
+                queued += 1
     return queued
 
 
-async def purge_project(job: Job, ctx: JobContext, *, window: timedelta = RESTORE_WINDOW) -> None:
-    org = job.organization_id
-    if org is None or ctx.system_sessions is None:
-        msg = f"{PURGE_JOB} needs the job's organization and the system role"
-        raise PermanentJobError(msg)
+async def _purge_one(
+    ctx: JobContext,
+    org: UUID,
+    project: UUID,
+    *,
+    guard: str,
+    params: dict[str, Any],
+    keep_usage: bool,
+) -> dict[str, Any] | None:
+    """Steps 3.1 to 3.4 for one project. ``guard`` is a query that returns a row while the purge
+    is still due; it is checked first and again, locking, in the last transaction. Returns the
+    counts, or None when the purge is not due (nothing is touched then)."""
     system = ctx.system_sessions
-    project = UUID(str(job.payload["project_id"]))
-    params = {"p": project, "o": org, "window": _window(window)}
+    assert system is not None
+    params = {**params, "p": project, "o": org}
     async with system() as s, s.begin():
-        due = await s.scalar(
-            text(
-                f"SELECT 1 FROM projects WHERE {_THIS} AND {_PAST_WINDOW}"  # noqa: S608
-            ),
-            params,
-        )
+        due = await s.scalar(text(guard), params)
         open_sandboxes = (
             await s.execute(
                 text(
@@ -178,9 +264,8 @@ async def purge_project(job: Job, ctx: JobContext, *, window: timedelta = RESTOR
             )
         ).scalars()
         paths = [str(path) for path in open_sandboxes]
-    if due is None:  # restored, not yet due, or purged already
-        log.info("project.purge_skipped", project_id=str(project))
-        return
+    if due is None:
+        return None
 
     store: ObjectStore = ctx.services["object_store"]
     objects = await store.delete_project(org, project)
@@ -216,15 +301,13 @@ async def purge_project(job: Job, ctx: JobContext, *, window: timedelta = RESTOR
         "rows": rows,
     }
     async with system() as s, s.begin():
-        locked = await s.scalar(
-            text(f"SELECT 1 FROM projects WHERE {_THIS} AND {_PAST_WINDOW} FOR UPDATE"),  # noqa: S608
-            params,
-        )
+        locked = await s.scalar(text(f"{guard} FOR UPDATE"), params)
         if locked is None:
-            return
-        kept = await s.execute(text(_KEEP_USAGE), {"p": project, "o": org})
-        details["usage_rows_kept"] = int(kept.rowcount or 0)  # type: ignore[attr-defined]
-        await s.execute(text(f"DELETE FROM projects WHERE {_THIS}"), {"p": project, "o": org})  # noqa: S608
+            return None
+        if keep_usage:
+            kept = await s.execute(text(_KEEP_USAGE), params)
+            details["usage_rows_kept"] = int(kept.rowcount or 0)  # type: ignore[attr-defined]
+        await s.execute(text(f"DELETE FROM projects WHERE {_THIS}"), params)  # noqa: S608
         await audit.record(
             s,
             action="project.purge",
@@ -237,7 +320,138 @@ async def purge_project(job: Job, ctx: JobContext, *, window: timedelta = RESTOR
             target_id=project,
             details=details,
         )
+    return details
+
+
+async def purge_project(job: Job, ctx: JobContext, *, window: timedelta = RESTORE_WINDOW) -> None:
+    org = job.organization_id
+    if org is None or ctx.system_sessions is None:
+        msg = f"{PURGE_JOB} needs the job's organization and the system role"
+        raise PermanentJobError(msg)
+    project = UUID(str(job.payload["project_id"]))
+    details = await _purge_one(
+        ctx,
+        org,
+        project,
+        guard=f"SELECT 1 FROM projects WHERE {_THIS} AND {_PAST_WINDOW}",  # noqa: S608
+        params={"window": _window(window)},
+        keep_usage=True,
+    )
+    if details is None:  # restored, not yet due, or purged already
+        log.info("project.purge_skipped", project_id=str(project))
+        return
     log.info("project.purged", project_id=str(project), **details)
 
 
-HANDLERS: dict[str, Handler] = {PURGE_JOB: purge_project}
+async def _anonymise_audit(session: AsyncSession, org: UUID, limit: int) -> int:
+    """Anonymise up to ``limit`` of the organization's audit entries; returns how many."""
+    await session.execute(text(_ANONYMISE))
+    entries = (
+        await session.execute(
+            text(
+                "SELECT id, details FROM audit_logs WHERE organization_id = :o "
+                "ORDER BY id LIMIT :n FOR UPDATE"
+            ),
+            {"o": org, "n": limit},
+        )
+    ).all()
+    if entries:
+        await session.execute(
+            text(
+                "UPDATE audit_logs SET organization_id = NULL, ip = NULL, user_agent = NULL, "
+                "details = CAST(:d AS jsonb) WHERE id = :id"
+            ),
+            [
+                {"id": e.id, "d": json.dumps({**audit.anonymised(e.details), "anonymised": True})}
+                for e in entries
+            ],
+        )
+    return len(entries)
+
+
+async def purge_organization(
+    job: Job, ctx: JobContext, *, window: timedelta = ORG_RESTORE_WINDOW
+) -> None:
+    if ctx.system_sessions is None:
+        msg = f"{ORG_PURGE_JOB} needs the system role"
+        raise PermanentJobError(msg)
+    system = ctx.system_sessions
+    org = UUID(str(job.payload["organization_id"]))
+    params = {"o": org, "window": _window(window)}
+    async with system() as s, s.begin():
+        due = await s.scalar(text(_ORG_DUE), params)
+        projects = list(
+            (
+                await s.execute(
+                    text("SELECT id FROM projects WHERE organization_id = :o ORDER BY id"),
+                    {"o": org},
+                )
+            ).scalars()
+        )
+    if due is None:  # restored, not yet due, or purged already
+        log.info("org.purge_skipped", organization_id=str(org))
+        return
+
+    totals = {"projects": 0, "objects": 0, "sandboxes_released": 0, "rows": 0}
+    # Each project only while the organization is still due; the organization row goes last.
+    guard = f"{_ORG_DUE} AND EXISTS (SELECT 1 FROM projects WHERE {_THIS})"  # noqa: S608
+    for project in projects:
+        purged = await _purge_one(ctx, org, project, guard=guard, params=params, keep_usage=False)
+        if purged is None:
+            continue  # gone already (a retry)
+        totals["projects"] += 1
+        totals["objects"] += int(purged["objects"])
+        totals["sandboxes_released"] += int(purged["sandboxes_released"])
+        totals["rows"] += sum(purged["rows"].values())
+
+    anonymised = 0
+    while True:
+        async with system() as s, s.begin():
+            done = await _anonymise_audit(s, org, BATCH)
+        anonymised += done
+        if done < BATCH:
+            break
+    workspace: WorkspaceService = ctx.services["workspace"]
+    async with system() as s, s.begin():
+        locked = await s.scalar(text(f"{_ORG_DUE} FOR UPDATE"), params)
+        if locked is None:
+            return
+        # Entries written since the batches above, then the organization's other jobs.
+        while done := await _anonymise_audit(s, org, BATCH):
+            anonymised += done
+        dropped = await s.execute(
+            text(
+                "DELETE FROM jobs WHERE organization_id = :o AND id <> :job AND status <> 'running'"
+            ),
+            {"o": org, "job": job.id},
+        )
+        # Its invitations name it (and the invited address) only inside their payload.
+        invitations = await s.execute(
+            text(
+                "DELETE FROM user_tokens WHERE purpose = 'org_invite' "
+                "AND payload->>'organization_id' = :org"
+            ),
+            {"org": str(org)},
+        )
+        await s.execute(text("DELETE FROM organizations WHERE id = :o"), {"o": org})
+        details: dict[str, Any] = {
+            **totals,
+            "audit_anonymised": anonymised,
+            "jobs_dropped": int(dropped.rowcount or 0),  # type: ignore[attr-defined]
+            "invitations_dropped": int(invitations.rowcount or 0),  # type: ignore[attr-defined]
+        }
+        await audit.record(
+            s,
+            action="org.purge",
+            meta=RequestMeta(),
+            actor_id="aifp.purge",
+            actor_type="system",
+            target_type="organization",
+            target_id=org,
+            details=details,
+        )
+    details["directory"] = await workspace.delete_organization(org)
+    log.info("org.purged", organization_id=str(org), **details)
+
+
+HANDLERS: dict[str, Handler] = {PURGE_JOB: purge_project, ORG_PURGE_JOB: purge_organization}

@@ -23,8 +23,13 @@ Actual cost can exceed the reservation only by an estimate error on input; outpu
 ``max_tokens``. So concurrent callers overspend by at most one in-flight reservation (P2 exit 3).
 
 **Release.** A reservation that was never used is released. The reaper (:func:`release_expired`,
-worker, every minute) releases expired ones left by crashed calls and marks their usage rows
-``settlement_missing`` for reconciliation.
+worker, every minute) closes expired ones left by crashed calls (a worker that died between
+recording a call and settling it, E8.4): when the call's ``model_usage`` rows were recorded, the
+reservation is **settled** with exactly their cost and tokens (the money was spent, so the budgets
+count it, and the warnings it crosses are emitted); when none were, it is released. A reservation
+is closed once (``ux_cost_records__one_close``), so a stalled call that settles after the reaper
+fails instead of counting the same spend twice. Usage rows that are not settled stay
+``pending``; :func:`release_expired` marks rows of a released reservation ``settlement_missing``.
 """
 
 from __future__ import annotations
@@ -41,10 +46,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from aifp.core.errors import FieldError, ProblemCode, forbidden, problem
 from aifp.core.ids import uuid7
+from aifp.events import service as events
 from aifp.iam import audit
 from aifp.iam.audit import RequestMeta
 from aifp.iam.policy import OrgPermission, OrgRole, ProjectPermission
 from aifp.iam.service import require_org
+from aifp.llm.ledger import CACHE_READ_DIVISOR
 from aifp.llm.router import BudgetPolicy, BudgetView
 from aifp.llm.types import BudgetDenied
 from aifp.projects.service import load_access, require
@@ -541,6 +548,7 @@ async def settle(
     actual_tokens: int,
     usage_source: str,
     model_usage_ids: tuple[UUID, ...] = (),
+    note: str | None = None,
 ) -> list[BudgetEvent]:
     ids = list(reservation.chain.budget_ids)
     await load_rows(session, reservation.chain.budget_ids, lock=True)
@@ -579,6 +587,7 @@ async def settle(
         reservation_id=reservation.id,
         usage_source=usage_source,
         model_usage_id=model_usage_ids[-1] if model_usage_ids else None,
+        note=note,
     )
     if model_usage_ids:
         await session.execute(
@@ -649,8 +658,17 @@ _ANCESTORS = text(
 )
 
 
+_RECORDED = text(
+    "SELECT id, cost_usd, input_tokens, cache_write_input_tokens, cache_read_input_tokens, "
+    "output_tokens, usage_source FROM model_usage WHERE organization_id = :org "
+    "AND settlement_status = 'pending' AND metadata->>'reservation_id' = :reservation "
+    "ORDER BY created_at, id FOR UPDATE"
+)
+
+
 async def release_expired(session: AsyncSession, *, limit: int = 500) -> int:
-    """Reaper (as ``aifp_system``): release expired, unclosed reservations (05 §5.4)."""
+    """Reaper (as ``aifp_system``): close expired, unclosed reservations (05 §5.4): settled with
+    the call's recorded usage when it has any, released otherwise. Returns how many."""
     released = 0
     for raw in list(await session.execute(_EXPIRED, {"limit": limit})):
         chain_ids = tuple(
@@ -667,6 +685,15 @@ async def release_expired(session: AsyncSession, *, limit: int = 500) -> int:
         reservation = Reservation(
             raw.id, chain, raw.amount_usd, int(raw.tokens), raw.is_retry, raw.is_batch
         )
+        recorded = list(
+            await session.execute(
+                _RECORDED, {"org": raw.organization_id, "reservation": str(raw.id)}
+            )
+        )
+        if recorded:
+            await _settle_recorded(session, reservation, recorded)
+            released += 1
+            continue
         await release(session, reservation, note="expired: the call never settled")
         await session.execute(
             text(
@@ -678,6 +705,52 @@ async def release_expired(session: AsyncSession, *, limit: int = 500) -> int:
         )
         released += 1
     return released
+
+
+async def _settle_recorded(
+    session: AsyncSession, reservation: Reservation, recorded: list[Any]
+) -> None:
+    """Settle a crashed call with what it recorded: the same sums the gateway would have used
+    (cache reads count a tenth of their tokens, as :attr:`ledger.UsageRow.budget_tokens`)."""
+    usd = sum((Decimal(r.cost_usd) for r in recorded), ZERO)
+    tokens = sum(
+        r.input_tokens
+        + r.cache_write_input_tokens
+        + r.cache_read_input_tokens // CACHE_READ_DIVISOR
+        + r.output_tokens
+        for r in recorded
+    )
+    reported = any(r.usage_source == "provider" for r in recorded)
+    crossed = await settle(
+        session,
+        reservation,
+        actual_usd=usd,
+        actual_tokens=tokens,
+        usage_source="provider" if reported else "unknown",
+        model_usage_ids=tuple(r.id for r in recorded),
+        note="settled by the reaper: the call recorded its usage but never settled",
+    )
+    chain = reservation.chain
+    if chain.project_id is None:
+        return
+    for event in crossed:
+        await events.emit(
+            session,
+            organization_id=chain.organization_id,
+            project_id=chain.project_id,
+            run_id=chain.run_id,
+            task_id=chain.task_id,
+            type=event.type,
+            data={
+                "scope_type": event.scope_type,
+                "scope_id": str(event.scope_id),
+                "scope": event.scope_type,
+                "budget_id": str(event.budget_id),
+                "pct": event.pct,
+                "spent_usd": str(event.spent_usd),
+                "limit_usd": str(event.limit_usd) if event.limit_usd else None,
+            },
+        )
 
 
 # --- admin views (13 §2.21) ---------------------------------------------------------------------

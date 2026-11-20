@@ -387,6 +387,12 @@ The only sources of truth are Postgres and the git workspace. Every recovery pat
   - **`run_plan`:** the run fails with `planning_failed`, instead of the planner being queued again on every tick.
   - **`run_triage`:** its round ends (`job_dead`).
 
+**Since P8 slice 7 (E8.4):**
+- **The worker survives the database going away.** An error while claiming or doing periodic work no longer ends the worker: it logs `worker.loop_failed` and tries again, waiting longer each time, up to 30 s. A failed heartbeat no longer stops that job's later heartbeats (`job.heartbeat_failed`), so a long job keeps its lease through a short outage. If the outcome of a job cannot be recorded (`job.outcome_unrecorded`), the job stays `running`. The reaper then delivers it again once its lease expires, and the handlers are idempotent for that.
+- **Version jobs delivered again** (`version_checkpoint`, `version_restore`, 13 §2.16) do nothing twice:
+  - the version a job records carries `stats.job_id`, which a later delivery looks for under the project lock;
+  - a restore keeps the head it started from in `refs/aif/jobs/<job id>`. A delivery after git moved `main` but before the database committed reuses that restore commit instead of making a second one.
+
 Not yet: the sandbox-runner reconciliation.
 
 Idempotency keys: `task_execute` is `task_id:attempt_no`; each side-effect step inside an attempt is `(agent_execution_id, step_no)`; merges record `(task_id, merged_commit)`; checkpoints are unique on `(project_id, tag)`.

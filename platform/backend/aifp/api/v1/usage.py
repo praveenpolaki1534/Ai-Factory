@@ -20,6 +20,7 @@ from aifp.analytics import dashboard, usage
 from aifp.api.deps import DbDep, PrincipalDep
 from aifp.api.v1.registry import MoneyOut
 from aifp.core.db import tenant_transaction
+from aifp.gates import stats as gate_stats
 
 router = APIRouter(tags=["usage"])
 
@@ -333,4 +334,66 @@ async def get_org_dashboard(
         test_pass_rate=DashboardRate(**asdict(d.test_pass_rate)),
         recent_activity=[DashboardActivity(**a) for a in d.recent_activity],
         recent_projects=[DashboardProject(**p) for p in d.recent_projects],
+    )
+
+
+class GateStatOut(BaseModel):
+    gate_type: str
+    ran: int = Field(description="Results that passed, warned, failed or errored (not_run apart)")
+    passed: int
+    warned: int
+    failed: int
+    errored: int
+    not_run: int
+    pass_rate: float | None = Field(description="(passed + warned) / ran; null when none ran")
+    first_try_ran: int
+    first_try_pass_rate: float | None = Field(
+        description="The same at attempt 1: a task's first attempt, a checkpoint before any "
+        "debugging cycle"
+    )
+
+
+class GateDayOut(BaseModel):
+    day: date
+    ran: int
+    passed: int
+    pass_rate: float | None
+
+
+class GateStatsOut(BaseModel):
+    window: Literal["7d", "30d", "90d"]
+    projects: int
+    ran: int
+    pass_rate: float | None
+    first_try_pass_rate: float | None
+    gates: list[GateStatOut]
+    daily: list[GateDayOut]
+    false_passes: int = Field(
+        description="SM-07: recorded passes the false-pass audit finds without their evidence"
+    )
+
+
+@router.get("/orgs/{org_id}/gate-stats", response_model=GateStatsOut)
+async def get_gate_stats(
+    org_id: UUID,
+    db: DbDep,
+    principal: PrincipalDep,
+    window: Literal["7d", "30d", "90d"] = "30d",
+    project_id: UUID | None = None,
+) -> GateStatsOut:
+    """Gate pass rates over the projects the caller can see (E8.5), or one of them: per gate
+    type, first time and in all, by day, and the false-pass count (SM-07)."""
+    async with tenant_transaction(db, user_id=principal.user_id):
+        found = await gate_stats.org_gate_stats(
+            db, user_id=principal.user_id, org_id=org_id, window=window, project_id=project_id
+        )
+    return GateStatsOut(
+        window=window,
+        projects=found.projects,
+        ran=found.ran,
+        pass_rate=found.pass_rate,
+        first_try_pass_rate=found.first_try_pass_rate,
+        gates=[GateStatOut(**asdict(g)) for g in found.gates],
+        daily=[GateDayOut(**asdict(d)) for d in found.daily],
+        false_passes=found.false_passes,
     )

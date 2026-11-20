@@ -688,23 +688,15 @@ class WorkspaceService:
     async def delete_project(self, org_id: UUID, project_id: UUID) -> bool:
         """Remove a purged project's repository and worktrees (05 §11 step 3.2). Git keeps its
         objects read-only, so those are made writable first. Returns whether anything was there."""
-        path = self.project_dir(org_id, project_id)
         key = (UUID(str(org_id)), UUID(str(project_id)))
-
-        def remove() -> bool:
-            if not path.exists():
-                return False
-
-            def writable(function: Callable[..., object], name: str, _exc: BaseException) -> None:
-                Path(name).chmod(0o700)
-                function(name)
-
-            shutil.rmtree(path, onexc=writable)
-            return True
-
-        removed = await asyncio.to_thread(remove)
+        removed = await asyncio.to_thread(_remove_tree, self.project_dir(org_id, project_id))
         self._merge_locks.pop(key, None)
         return removed
+
+    async def delete_organization(self, org_id: UUID) -> bool:
+        """Remove what is left of a purged organization's directory (05 §11 step 4), once its
+        projects are gone. Returns whether anything was there."""
+        return await asyncio.to_thread(_remove_tree, self.root / str(UUID(str(org_id))))
 
     async def restore_main(
         self, org_id: UUID, project_id: UUID, commit: str, *, message: str, person: str
@@ -779,3 +771,17 @@ def _ensure_excludes(repo: Path) -> None:
     path.write_text(
         current + ("" if current.endswith("\n") or not current else "\n") + block, encoding="utf-8"
     )
+
+
+def _remove_tree(path: Path) -> bool:
+    """Remove ``path`` and everything under it. Git keeps its objects read-only, so those are made
+    writable first. Returns whether anything was there."""
+    if not path.exists():
+        return False
+
+    def writable(function: Callable[..., object], name: str, _exc: BaseException) -> None:
+        Path(name).chmod(0o700)
+        function(name)
+
+    shutil.rmtree(path, onexc=writable)
+    return True

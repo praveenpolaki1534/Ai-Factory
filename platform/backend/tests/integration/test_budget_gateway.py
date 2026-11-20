@@ -266,10 +266,24 @@ async def test_reaper_releases_expired_reservations(
     async with system_sessions() as s, s.begin():
         assert await budget.release_expired(s) == 0  # closed exactly once
     assert [r.reserved_usd for r in await rows(app_sessions, org, chain)] == [D(0), D(0)]
+    # The call recorded a (failed, unpriced) attempt: settled with it, not released (P8 slice 8).
     state = await owner_sql(db_urls[1], "SELECT settlement_status FROM model_usage")
-    assert [r[0] for r in state] == ["settlement_missing"]
+    assert [r[0] for r in state] == ["settled"]
     kinds = await owner_sql(db_urls[1], "SELECT kind FROM cost_records ORDER BY created_at")
-    assert [r[0] for r in kinds] == ["reservation", "release"]
+    assert [r[0] for r in kinds] == ["reservation", "settlement"]
+    # A reservation whose call recorded nothing is released.
+    async with app_sessions() as s, tenant_transaction(s, user_id=None, org_id=org):
+        await budget.reserve(s, chain, amount_usd=D("0.25"), tokens=1_000)
+    await owner_sql(
+        db_urls[1],
+        "UPDATE cost_records SET expires_at = now() - interval '1 minute' "
+        "WHERE kind = 'reservation'",
+    )
+    async with system_sessions() as s, s.begin():
+        assert await budget.release_expired(s) == 1
+    kinds = await owner_sql(db_urls[1], "SELECT kind FROM cost_records ORDER BY created_at")
+    assert [r[0] for r in kinds] == ["reservation", "settlement", "reservation", "release"]
+    assert [r.reserved_usd for r in await rows(app_sessions, org, chain)] == [D(0), D(0)]
 
 
 # --- gateway ------------------------------------------------------------------------------------

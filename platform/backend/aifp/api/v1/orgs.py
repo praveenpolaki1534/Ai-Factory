@@ -37,6 +37,7 @@ from aifp.core.errors import ProblemCode, problem
 from aifp.iam import invitations, service
 from aifp.iam.models import Organization
 from aifp.iam.policy import OrgPermission, OrgRole
+from aifp.orchestrator import lifecycle
 
 router = APIRouter(prefix="/orgs", tags=["organizations"])
 
@@ -147,6 +148,37 @@ async def update_org(
         )
         response.headers["ETag"] = etag_for(org.id, org.updated_at)
         return _org_out(org, role)
+
+
+class OrgDeletedOut(BaseModel):
+    id: UUID
+    deleted_at: Timestamp
+    restorable_until: Timestamp
+    projects: int
+    runs_cancelled: int
+    previews_stopped: int
+
+
+@router.delete("/{org_id}", status_code=status.HTTP_202_ACCEPTED, response_model=OrgDeletedOut)
+async def delete_org(
+    org_id: UUID, db: DbDep, principal: SessionPrincipalDep, meta: MetaDep
+) -> OrgDeletedOut:
+    """Delete the organization (owner, browser session only; 05 §11 step 4). Its runs are
+    cancelled and previews stopped at once; nobody reaches it any more. A platform admin can
+    restore it until ``restorable_until``; then it is purged."""
+    async with tenant_transaction(db, user_id=principal.user_id):
+        done = await lifecycle.delete_organization(
+            db, user_id=principal.user_id, org_id=org_id, meta=meta
+        )
+    deleted_at = done["deleted_at"]
+    return OrgDeletedOut(
+        id=org_id,
+        deleted_at=deleted_at,
+        restorable_until=deleted_at + service.ORG_RESTORE_WINDOW,
+        projects=done["projects"],
+        runs_cancelled=done["runs_cancelled"],
+        previews_stopped=done["previews_stopped"],
+    )
 
 
 @router.get("/{org_id}/members", response_model=Page[MemberOut])

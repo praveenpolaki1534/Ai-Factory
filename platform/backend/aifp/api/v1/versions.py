@@ -9,7 +9,10 @@
   changed files with their line counts, no hunks (``/files/diff`` has those, per file). ``from``
   and ``to`` are version ids or refs of the file endpoints' grammar (``v3``, ``head``,
   ``run:2``, ``empty`` for ``from``, …). Served where the file endpoints are
-  (``AIFP_API_WORKSPACE_ACCESS``).
+  (``AIFP_API_WORKSPACE_ACCESS``). ``memory`` says how the project memory differs (14 §11):
+  entries added, removed or changed in content, each with both sides' text (cut at
+  ``MEMORY_TEXT`` characters). A side's memory is known for ``v<n>`` (what the checkpoint
+  kept), ``head`` (the memory now) and ``empty`` (none); for any other ref ``memory`` is null.
 
 - ``POST /versions`` (``project:edit_code``) → ``202``: a manual checkpoint of ``main``,
   ``{label, description}``.
@@ -33,7 +36,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 
 from aifp.api.deps import DbDep, MetaDep, PrincipalDep
-from aifp.api.v1.files import RefOut, _open
+from aifp.api.v1.files import _VERSION, RefOut, _open
+from aifp.context import memory
+from aifp.context.memory import MemoryComparison, ProjectMemory
 from aifp.core.db import tenant_transaction
 from aifp.core.errors import not_found
 from aifp.orchestrator import versions
@@ -43,6 +48,8 @@ router = APIRouter(tags=["versions"])
 compare_router = APIRouter(tags=["versions"])
 
 VersionKind = Literal["baseline", "integration", "run_final", "manual", "pre_restore"]
+MEMORY_TEXT = 4000  # characters of each side's text in a memory change
+MEMORY_CHANGES = 200
 RefOrId = Annotated[str, Query(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9:_.-]+$")]
 
 _COLUMNS = (
@@ -91,6 +98,30 @@ class CompareStats(BaseModel):
     deletions: int
 
 
+class MemoryEntryOut(BaseModel):
+    id: UUID
+    version: int
+    content: str
+    content_truncated: bool
+
+
+class MemoryChangeOut(BaseModel):
+    kind: str
+    scope_key: str
+    status: Literal["added", "removed", "changed"]
+    before: MemoryEntryOut | None
+    after: MemoryEntryOut | None
+
+
+class MemoryCompareOut(BaseModel):
+    added: int
+    removed: int
+    changed: int
+    unchanged: int
+    changes: list[MemoryChangeOut]
+    truncated: bool  # more than MEMORY_CHANGES changes; the counts are complete
+
+
 class VersionCompareOut(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
@@ -99,6 +130,7 @@ class VersionCompareOut(BaseModel):
     stats: CompareStats
     files: list[CompareFileOut]
     truncated: bool
+    memory: MemoryCompareOut | None  # null when either side's memory is not known
 
 
 class CheckpointIn(BaseModel):
@@ -165,10 +197,14 @@ async def compare_versions(
     ],
 ) -> VersionCompareOut:
     refs: list[str] = []
+    memory_out: MemoryCompareOut | None = None
     async with tenant_transaction(db, user_id=principal.user_id):
         await load_access(db, user_id=principal.user_id, project_id=project_id)
         for value in (to, from_):
             refs.append(await _ref(db, project_id, value))
+        after, before = [await _memory_at(db, project_id, ref) for ref in refs]
+        if before is not None and after is not None:
+            memory_out = _memory_out(await memory.compare(db, project_id, before, after))
     repo, [new, old] = await _open(request, db, principal.user_id, project_id, *refs)
     found, _ = await repo.read("status", target=new, base_target=old, stats=True)
     return VersionCompareOut(
@@ -177,6 +213,57 @@ async def compare_versions(
         stats=CompareStats(**found["stats"]),
         files=[CompareFileOut(**item) for item in found["items"]],
         truncated=found["truncated"],
+        memory=memory_out,
+    )
+
+
+async def _memory_at(db: DbDep, project_id: UUID, ref: str) -> dict[str, str] | None:
+    """The memory snapshot a ref stands for, when one is known."""
+    if ref == "head":
+        return await memory.snapshot(db, project_id)
+    if ref == "empty":
+        return {}
+    version = _VERSION.fullmatch(ref)
+    if version is None:
+        return None
+    stored = await db.scalar(
+        text(
+            "SELECT memory_snapshot FROM project_versions WHERE project_id = :p AND version_no = :n"
+        ),
+        {"p": project_id, "n": int(version.group(1))},
+    )
+    return {str(k): str(v) for k, v in stored.items()} if isinstance(stored, dict) else None
+
+
+def _entry(row: ProjectMemory | None) -> MemoryEntryOut | None:
+    if row is None:
+        return None
+    return MemoryEntryOut(
+        id=row.id,
+        version=row.version,
+        content=row.content[:MEMORY_TEXT],
+        content_truncated=len(row.content) > MEMORY_TEXT,
+    )
+
+
+def _memory_out(found: MemoryComparison) -> MemoryCompareOut:
+    statuses = [c.status for c in found.changes]
+    return MemoryCompareOut(
+        added=statuses.count("added"),
+        removed=statuses.count("removed"),
+        changed=statuses.count("changed"),
+        unchanged=found.unchanged,
+        changes=[
+            MemoryChangeOut(
+                kind=c.kind,
+                scope_key=c.scope_key,
+                status=c.status,
+                before=_entry(c.before),
+                after=_entry(c.after),
+            )
+            for c in found.changes[:MEMORY_CHANGES]
+        ],
+        truncated=len(found.changes) > MEMORY_CHANGES,
     )
 
 

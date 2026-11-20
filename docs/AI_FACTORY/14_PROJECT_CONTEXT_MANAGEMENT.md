@@ -360,7 +360,8 @@ Master-prompt §8 suggests a file-based layout. In this platform these items liv
 - Each `project_versions` checkpoint records a **memory snapshot**: the `(kind, scope_key) → memory id` map in effect at that commit. Index rows don't need snapshots, because they are keyed by content hash and re-derivable from the commit.
 - **Restore checkpoint:** the workspace resets to the checkpoint commit on a new branch (the baseline and later history are preserved; 08). Memory pointers revert to the snapshot. The live index is incrementally re-synced by diffing the current head against the checkpoint commit.
 - **Compare versions:** memory diffs (e.g. decisions added, requirements changed) are shown next to code diffs.
-- Since P3 slice 7, checkpoints fill `project_versions.memory_snapshot` as `"<kind>:<scope_key>" → memory id`. Restore and compare are not built yet.
+- Since P3 slice 7, checkpoints fill `project_versions.memory_snapshot` as `"<kind>:<scope_key>" → memory id`.
+- Since P9 slice 8, a restore (13 §2.16) brings the memory back with the files (`memory.restore`). Rather than moving pointers back, which would reuse version numbers, each entry whose current version is not the snapshot's gets a **new** version with the snapshot's content, owner and source references (`supersedes_id` names the version it replaces); entries the snapshot does not have stop being current; matching ones are left alone. The restored version's own snapshot then names the new versions. Since P9 slice 10, compare (13 §2.16) also shows how the memory differs between two checkpoints, or a checkpoint and now (`memory.compare`): entries added, removed or changed in content, with both sides' text.
 
 ## 12. Resumability [P3]
 

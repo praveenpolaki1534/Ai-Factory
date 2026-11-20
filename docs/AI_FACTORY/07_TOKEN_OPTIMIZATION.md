@@ -383,7 +383,7 @@ COMMIT;
 
 `BudgetManager.settle(reservation_id, usage)` computes the actual cost (06 §8.2). In one transaction it moves `reserved → spent` with actual values on every scope in the chain, inserts `cost_records(kind='settlement')`, and links them to `model_usage`. Failed transport attempts are settled with whatever usage the provider reports; when none is reported, they are settled at zero tokens with `usage_source = 'unknown'` and flagged.
 
-**Crash safety:** reservations carry `expires_at`. A reaper job (every minute) releases expired reservations (`kind='release'`) and marks the related `model_usage` row `settlement_missing` for reconciliation. A worker crash can therefore never leak budget permanently, or spend it invisibly.
+**Crash safety:** reservations carry `expires_at`. A reaper job (every minute) closes expired reservations. Since P8 slice 8 (E8.4), a call that recorded its `model_usage` rows before its worker died is **settled** with exactly their cost and tokens: the money was spent, so the budgets count it, and any warning it crosses reaches the project. The settlement's note says the reaper made it. A reservation whose call recorded nothing is released (`kind='release'`) and any rows marked `settlement_missing`. A reservation is closed once (unique index), so a stalled call that settles after the reaper is refused rather than counted twice. A worker crash therefore never leaks budget permanently, nor leaves recorded spend uncounted. A crash in the moment between the provider answering and the usage row being written still loses that one call's record.
 
 Settlement and reservation updates write `budget.*` events. Warnings are emitted once per threshold crossing (80%, 90%, 100%) per scope.
 

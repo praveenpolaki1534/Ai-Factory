@@ -17,18 +17,34 @@ between), checks again for an active run, and then:
   version, then commits on ``main`` a new commit whose tree is the chosen version's, authored by
   the person, and records it as a ``manual`` version labelled ``restored from v<n>`` that becomes
   the project's current version (what exports and the scorecard take). Its parent is the version
-  restored, whose gate summary it keeps: the files are the same. History is never rewritten and
-  ``aif/baseline`` is never touched; the code index is queued for the new ``main``.
+  restored, whose gate summary it keeps: the files are the same. The project's memory comes back
+  with the files (14 §11, FR-MEM-05, :func:`aifp.context.memory.restore`): new versions of the
+  version's snapshot entries, later entries retired; ``stats.memory`` counts them. History is
+  never rewritten and ``aif/baseline`` is never touched; the code index is queued for the new
+  ``main``.
 
 Each recorded version emits ``project.checkpoint_created``. A job the worker cannot carry out
 (a run started in between, a git failure) emits ``project.checkpoint_failed`` with the reason and
 fails without retrying. Tags are immutable, so a retried job reuses a tag it made before only when
 it names the same commit.
+
+**Redelivery (E8.4, P8 slice 7).** A worker can die after its work committed but before the job
+is marked done, or (restore) after git moved ``main`` but before the database committed; the job
+is then delivered again. Neither leaves a duplicate:
+
+- the version a job records carries ``stats.job_id``; under the project lock a delivery first
+  looks for it, and a job already done succeeds without doing anything again (even if a run has
+  started since);
+- a restore first keeps the head it starts from in ``refs/aif/jobs/<job id>``. A later delivery
+  starts from that head again, and when ``main`` is already the lost delivery's restore commit
+  (its parent is that head and its tree the version's) it takes that commit instead of making
+  another. The ref is removed once the restore is recorded.
 """
 
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 from uuid import UUID
 
@@ -58,6 +74,7 @@ CHECKPOINT_JOB = "version_checkpoint"
 RESTORE_JOB = "version_restore"
 MANUAL_TAG = "aif/cp/manual/{}"
 PRE_RESTORE_TAG = "aif/cp/pre-restore/{}"
+JOB_REF = "refs/aif/jobs/{}"  # where a restore started (a redelivery starts there again)
 PRIORITY = 85  # a person is waiting to see the checkpoint
 
 
@@ -179,8 +196,13 @@ async def request_restore(
 # --- worker side -----------------------------------------------------------------------------
 
 
-async def _locked_project(session: AsyncSession, project_id: UUID) -> UUID | None:
-    """Lock the project row (as ``create_run`` does) and check that no run is active."""
+class AlreadyDoneError(Exception):
+    """An earlier delivery of this job recorded its version; nothing is left to do."""
+
+
+async def _locked_project(session: AsyncSession, project_id: UUID, job_id: int) -> UUID | None:
+    """Lock the project row (as ``create_run`` does), stop if this job is done already, and
+    check that no run is active."""
     row = (
         await session.execute(
             text(
@@ -193,6 +215,15 @@ async def _locked_project(session: AsyncSession, project_id: UUID) -> UUID | Non
     if row is None:
         msg = "the project no longer exists"
         raise RefusedError(msg)
+    done = await session.scalar(
+        text(
+            "SELECT version_no FROM project_versions WHERE project_id = :p "
+            "AND stats->>'job_id' = :job"
+        ),
+        {"p": project_id, "job": str(job_id)},
+    )
+    if done is not None:
+        raise AlreadyDoneError(f"v{done}")
     active = await _active_run(session, project_id)
     if active is not None:
         msg = f"run {active} started before it could be done; try again when the run ends"
@@ -284,7 +315,7 @@ async def _checkpoint(job: Job, ctx: JobContext, org: UUID, project: UUID, user:
     workspace: WorkspaceService = ctx.services["workspace"]
     label = str(job.payload["label"])
     async with ctx.app_sessions() as s, tenant_transaction(s, user_id=None, org_id=org):
-        current = await _locked_project(s, project)
+        current = await _locked_project(s, project, job.id)
         head = await _main(workspace, org, project)
         number = await _next_number(s, project)
         tag = MANUAL_TAG.format(number)
@@ -292,19 +323,37 @@ async def _checkpoint(job: Job, ctx: JobContext, org: UUID, project: UUID, user:
         await _record(
             s, org=org, project=project, number=number, kind="manual", tag=tag, commit=head,
             label=label, description=job.payload.get("description"), parent=current, user=user,
-            stats={}, gate_summary={},
+            stats={"job_id": job.id}, gate_summary={},
         )  # fmt: skip
     log.info("version.checkpoint", project_id=str(project), version_no=number, commit=head)
 
 
+async def _tree(workspace: WorkspaceService, repo: Path, commit: str) -> str:
+    _, out, _ = await workspace.git(repo, "rev-parse", f"{commit}^{{tree}}")
+    return out.strip()
+
+
+async def _restored(
+    workspace: WorkspaceService, repo: Path, commit: str, *, parent: str, tree: str
+) -> bool:
+    """Whether ``commit`` is a restore made on ``parent`` with ``tree`` (a lost delivery's)."""
+    code, out, _ = await workspace.git(
+        repo, "rev-parse", "--verify", "--quiet", f"{commit}^", check=False
+    )
+    return code == 0 and out.strip() == parent and await _tree(workspace, repo, commit) == tree
+
+
 async def _restore(job: Job, ctx: JobContext, org: UUID, project: UUID, user: UUID) -> None:
     workspace: WorkspaceService = ctx.services["workspace"]
+    repo = workspace.repo_dir(org, project)
+    started = JOB_REF.format(job.id)
     async with ctx.app_sessions() as s, tenant_transaction(s, user_id=None, org_id=org):
-        current = await _locked_project(s, project)
+        current = await _locked_project(s, project, job.id)
         target = (
             await s.execute(
                 text(
-                    "SELECT id, version_no, commit_sha, gate_summary FROM project_versions "
+                    "SELECT id, version_no, commit_sha, gate_summary, memory_snapshot "
+                    "FROM project_versions "
                     "WHERE project_id = :p AND id = :id"
                 ),
                 {"p": project, "id": UUID(str(job.payload["version_id"]))},
@@ -314,7 +363,16 @@ async def _restore(job: Job, ctx: JobContext, org: UUID, project: UUID, user: UU
             msg = "the version no longer exists"
             raise RefusedError(msg)
         person = await s.scalar(text("SELECT display_name FROM users WHERE id = :u"), {"u": user})
-        head = await _main(workspace, org, project)
+        main = await _main(workspace, org, project)
+        tree = await _tree(workspace, repo, str(target.commit_sha).strip())
+        # Where this job started; an earlier delivery may have moved main already.
+        head = await workspace.rev_parse(repo, started)
+        lost = head is not None and main != head and await _restored(
+            workspace, repo, main, parent=head, tree=tree
+        )  # fmt: skip
+        if head is None or (main != head and not lost):
+            head = main  # a first delivery, or main moved on since: start from it
+            await workspace.git(repo, "update-ref", started, head)
 
         # The current state first, so the restore can itself be undone (08 §A15.5).
         before = await _next_number(s, project)
@@ -327,13 +385,20 @@ async def _restore(job: Job, ctx: JobContext, org: UUID, project: UUID, user: UU
             gate_summary={},
         )  # fmt: skip
 
-        restored = await workspace.restore_main(
-            org,
-            project,
-            str(target.commit_sha).strip(),
-            message=f"Restore v{target.version_no}",
-            person=str(person or "a project maintainer"),
+        restored = (
+            main  # the lost delivery's restore commit
+            if lost
+            else await workspace.restore_main(
+                org,
+                project,
+                str(target.commit_sha).strip(),
+                message=f"Restore v{target.version_no}",
+                person=str(person or "a project maintainer"),
+            )
         )
+        # The memory comes back with the files (14 §11, FR-MEM-05): new versions of the
+        # snapshot's entries, before the restored version records its own snapshot.
+        remembered = await memory.restore(s, project, dict(target.memory_snapshot or {}))
         number = before + 1
         tag = MANUAL_TAG.format(number)
         label = f"restored from v{target.version_no}"
@@ -343,7 +408,8 @@ async def _restore(job: Job, ctx: JobContext, org: UUID, project: UUID, user: UU
             label=label, description=None, parent=target.id, user=user,
             stats={"restored_from": {"version_id": str(target.id),
                                      "version_no": target.version_no},
-                   "pre_restore_version_id": str(pre_id)},
+                   "pre_restore_version_id": str(pre_id), "memory": remembered,
+                   "job_id": job.id},
             gate_summary=dict(target.gate_summary or {}),
         )  # fmt: skip
         await s.execute(
@@ -351,6 +417,7 @@ async def _restore(job: Job, ctx: JobContext, org: UUID, project: UUID, user: UU
             {"v": version_id, "p": project},
         )
         await indexing_jobs.request_update(s, organization_id=org, project_id=project, ref="main")
+    await workspace.git(repo, "update-ref", "-d", started, check=False)
     log.info(
         "version.restored",
         project_id=str(project),
@@ -372,6 +439,13 @@ async def _run(job: Job, ctx: JobContext, action: str) -> None:
             await _restore(job, ctx, org, project, user)
         else:
             await _checkpoint(job, ctx, org, project, user)
+    except AlreadyDoneError as exc:
+        if action == "restore":
+            workspace: WorkspaceService = ctx.services["workspace"]
+            repo = workspace.repo_dir(org, project)
+            await workspace.git(repo, "update-ref", "-d", JOB_REF.format(job.id), check=False)
+        log.info("version.already_done", project_id=str(project), job_id=job.id, version=str(exc))
+        return
     except RefusedError as exc:
         reason = str(exc)
     except WorkspaceError as exc:

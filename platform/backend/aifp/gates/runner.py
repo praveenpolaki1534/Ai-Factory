@@ -187,6 +187,9 @@ def _exec_gate(gate: str, scope: str) -> tuple[str | None, str | None]:
     return (None, None) if gate in UNSTORED_GATES else (gate, scope)
 
 
+# A recorded run (the phase demo) plays every test at a person's pace, with a title card and
+# captions: about three times as long. The runner's own limit is an hour.
+RECORDED_E2E_TIMEOUT = 3300
 MIGRATION_STEPS = ("upgrade", "downgrade", "reapply")
 START_PROBE_S = 90.0
 SQLITE_PREFIX = ".aifp-db-"
@@ -2340,15 +2343,27 @@ class GateRunner:
                 answer = await client.e2e(
                     ref.workdir, adapter.image, port=app.port, out_dir=folder, record=record,
                     tests_dir=tests_dir, admin_email=app.email, admin_password=app.password,
-                    timeout_s=timeout_s or TIMEOUTS[gate],
+                    timeout_s=timeout_s or (RECORDED_E2E_TIMEOUT if record else TIMEOUTS[gate]),
                 )  # fmt: skip
                 duration = round((time.perf_counter() - started) * 1000)
                 if answer is None:
                     return GateOutcome(gate, "warn", exec_ids=exec_ids, reason=NO_BROWSER)
-                if answer.get("timed_out"):
-                    return GateOutcome(gate, "warn", exec_ids=exec_ids, duration_ms=duration,
-                                       reason="the end-to-end tests took too long")  # fmt: skip
                 results = await asyncio.to_thread(e2e.read_results, target)
+                if answer.get("timed_out"):
+                    # The harness saves after every test: the finished tests still make the demo.
+                    timed = GateOutcome(
+                        gate, "warn", exec_ids=exec_ids, duration_ms=duration,
+                        reason="the end-to-end tests took too long"
+                        + (f" ({len(results)} finished)" if results else ""),
+                    )  # fmt: skip
+                    if record and self.store is not None and results:
+                        await e2e.store_demo(
+                            self.store, bound.org, bound.project, bound.run_id, target, results,
+                            {"commit": bound.commit_sha, "status": "incomplete",
+                             "recorded_at": datetime.now(UTC).isoformat()},
+                        )  # fmt: skip
+                        timed.metrics["demo"] = True
+                    return timed
                 if results is None:
                     tail = str(answer.get("output_tail") or "").strip()[-400:]
                     return GateOutcome(

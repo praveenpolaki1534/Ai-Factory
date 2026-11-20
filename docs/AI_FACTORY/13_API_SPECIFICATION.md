@@ -338,7 +338,7 @@ Implementation notes (P1 slice 5: email, reset, verification):
 | POST | `/orgs` | user | Create organization (caller becomes owner) |
 | GET | `/orgs/{org_id}` | org:viewer | Details + settings (ETag) |
 | PATCH | `/orgs/{org_id}` | org:admin | Name and settings (`require_plan_approval`, `allowed_providers`, `default_project_budget_usd`, `data_retention_days`) |
-| DELETE | `/orgs/{org_id}` | org:owner | Soft delete (30-day window) |
+| DELETE | `/orgs/{org_id}` | org:owner (session only) | Soft delete (30-day window); `202` |
 | GET | `/orgs/{org_id}/members` | org:viewer | List members |
 | POST | `/orgs/{org_id}/invitations` | org:admin | `{email, role}` → invite email (token in `user_tokens`) |
 | GET | `/orgs/{org_id}/invitations` | org:admin | Pending invitations |
@@ -360,6 +360,11 @@ Implementation notes (P1 slice 5: invitations):
   - Joins with the invited role, marks the email verified, and returns `OrgWithRole`.
   - Accepting again when already a member just uses up the link.
 - **Addition:** `POST /invitations/lookup {token}` (public, auth rate limit) returns `{organization_name, email, role, expires_at}` for the accept/sign-up screen and changes nothing. Invalid, used, revoked or expired tokens return `422` on `body.token`.
+
+Implementation notes (P9 slice 9: deleting an organization, 05 §11 step 4):
+- **`DELETE /orgs/{org_id}`** is for the owner with a browser session (a bearer token is `401`, as for every session-only route), a member who is not the owner gets `403`, a non-member `404`. It returns `202` with `OrgDeletedOut = {id, deleted_at, restorable_until, projects, runs_cancelled, previews_stopped}`: the live projects' active runs were asked to cancel and their previews stopped (`organization_deleted`).
+- From then on the organization, its projects, its API tokens and its invitations answer `404` to everyone, and no run starts in it.
+- A platform admin can restore it until `restorable_until` (§2.26). After that it is purged: projects, rows, objects and repositories go; the audit entries stay, anonymised.
 
 ### 2.3 Personal API tokens [P1]
 
@@ -386,6 +391,7 @@ Implementation notes (P1 slice 6):
 | Method | Path | Role | Description |
 |---|---|---|---|
 | GET | `/orgs/{org_id}/dashboard` | org:viewer | KPIs for the main dashboard |
+| GET | `/orgs/{org_id}/gate-stats` | org:viewer | Gate pass rates (P8 slice 6, E8.5): `?window=7d\|30d\|90d` (30d), `project_id?`. Over the projects the caller can see (as the dashboard), or one of them (`404` when it is not visible): `{window, projects, ran, pass_rate, first_try_pass_rate, gates: [{gate_type, ran, passed, warned, failed, errored, not_run, pass_rate, first_try_ran, first_try_pass_rate}], daily: [{day, ran, passed, pass_rate}], false_passes}`. `ran` counts `pass`, `warn`, `fail` and `error` (`not_run` apart); a pass rate is (pass + warn) / ran, null with nothing behind it; first try means attempt 1 (a task's first attempt, a checkpoint before any debugging cycle; 11 §11). `false_passes` is SM-07 from the false-pass audit over the same projects and window |
 | GET | `/orgs/{org_id}/activity` | org:viewer | Recent activity across visible projects (paginated subset of `run_events`) |
 | GET | `/orgs/{org_id}/events` | org:viewer | SSE: org-level summary events (§3.4) [P4] |
 
@@ -817,12 +823,17 @@ Agent commits follow 08 §A15.2: message `"[<role>] <title>"` with trailers `Tas
 - **Version body:** `id`, `version_no`, `kind`, `label`, `description`, `git_ref`, `commit_sha`, `run_id`, `run_no`, `parent_version_id`, `is_current` (the checkpoint the project points at, which an export without `version_id` takes), `stats`, `gate_summary`, `created_by`, `created_at`. `GET /versions` returns `{items}` with up to `limit` (default 100, at most 200) checkpoints.
 - **Compare:** `from` and `to` are both required; each is a version id or a ref of §2.15 (`empty` only as `from`). The body is `{from, to, stats: {files_changed, insertions, deletions}, files: [{path, status, additions, deletions}], truncated}`; a binary file has null line counts. It needs `project:view_code` and is served where the file endpoints are (`AIFP_API_WORKSPACE_ACCESS`).
 
+**Redelivery (P8 slice 7).** A version recorded by a checkpoint or restore job carries `stats.job_id`, the job that made it. A job delivered again after a lost worker does nothing twice (08 §A14).
+
+**Implementation notes (P9 slice 10: memory in compare).** The compare body adds `memory`: `{added, removed, changed, unchanged, changes: [{kind, scope_key, status: added|removed|changed, before, after}], truncated}`, each side `{id, version, content, content_truncated}` or null, in key order. Entries are compared by content, so an entry a restore wrote again with the same text is unchanged. Each side's text is cut at 4,000 characters and the list at 200 changes; the counts are always complete. A side's memory is known for `v<n>` (the snapshot the checkpoint kept), `head` (the memory now, which during a run may already hold what the run has learned) and `empty` (none). For any other ref (`baseline`, `run:<n>`, a commit) `memory` is null: unknown, not empty.
+
 **Implementation notes (P9 slice 1).**
 
 - **Checkpoint:** `POST /versions` takes `{label (1–120), description (≤ 2000, optional)}` and needs `project:edit_code` (editors and maintainers). **Restore** needs `project:restore` (maintainers). Both answer `202 {status: "queued", restoring_version_no}` (`null` for a checkpoint), `409 run_already_active` while a run of the project is active, and a restore `404` for an unknown version and `409` while another restore of the project is queued. The request is in the audit log (`project.checkpoint_request`, `project.restore_request`).
 - **The worker does the git work** (the repository is the worker's, 12 §3), under the project row lock that `create_run` also takes, checking again for an active run. A checkpoint tags `main` `aif/cp/manual/<version_no>` and records a `manual` version whose parent is the current one. A restore first tags `main` `aif/cp/pre-restore/<version_no>` (a `pre_restore` version labelled `before restoring v<n>`), then adds a commit on `main` whose tree is the version's, authored by the person's display name with the message `Restore v<n>`, and records it as a `manual` version labelled `restored from v<n>`. That version becomes the project's current one (what exports and the scorecard take); its parent is the version restored, whose gate summary it keeps, and `stats` names the restored and the `pre_restore` versions. The code index is queued for the new `main`.
 - **Results** arrive as `project.checkpoint_created` for each version recorded, or as `project.checkpoint_failed` (`action`, `version_id`, `reason`) when the worker cannot carry it out (a run started in between, the project deleted, git failing on the last attempt).
-- **Not yet:** memory revisions are recorded with each checkpoint (`memory_snapshot`) but not restored with the files (FR-MEM-05); the compare and restore screens (E9.4 UI).
+- **Memory (since P9 slice 8, FR-MEM-05):** the restore brings the project's memory back with the files: each entry of the version's `memory_snapshot` whose current version differs gets a new version with the snapshot's content, entries added since are retired, and `stats.memory` of the restored version counts them (`restored`, `retired`, `unchanged`). Memory history is appended to, never rewritten.
+- **Not yet:** memory differences in `compare`; the compare and restore screens (E9.4 UI).
 
 ### 2.17 Features, modernization, migration [P6]
 
@@ -1152,6 +1163,10 @@ Implementation notes (P6 slice 6): a modernize or feature run that completes or 
 | GET/POST/PATCH | `/admin/models/providers`, `/admin/models`, `/admin/models/{id}/verify-pricing` | platform | Platform-scope registry (same shapes as §2.22) |
 | GET/PUT | `/admin/routing-policy` | platform | Platform default routing policy |
 | GET | `/admin/usage` | platform | Cross-org usage and cost |
+| GET | `/admin/orgs/deleted` | platform | Deleted organizations still inside their 30-day window (P9) |
+| POST | `/admin/orgs/{org_id}/restore` | platform | Undo an organization's deletion inside its window (P9) |
+
+**Implementation notes (P9 slice 9).** `GET /admin/orgs/deleted` → `{items: [{id, name, slug, deleted_at, restorable_until}]}`, most recently deleted first. `POST /admin/orgs/{org_id}/restore` → `{id, name, slug}`; `409` when the organization is not deleted, `404` when it does not exist or its 30 days have passed (the purge may have begun). It gets a new slug if another organization took its slug meanwhile. Members, projects and settings come back as they were; runs cancelled by the deletion stay cancelled. Audited as `admin.org_restore`.
 
 **Implementation notes (P2 slice 2).**
 - Implemented: `GET /admin/models`, `PATCH /admin/models/{id}`, `POST /admin/models/{id}/verify-pricing` (same shapes as §2.22), `GET` and `PUT /admin/routing-policy` (`{id, version, seeded, rules, updated_at, updated_by}`; `rules` is the full platform rule set including the §6.4 `table`).

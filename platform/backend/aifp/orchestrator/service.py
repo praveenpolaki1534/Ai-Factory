@@ -190,12 +190,19 @@ async def create_run(
     idempotency_key: str | None = None,
 ) -> ExecutionRun:
     """Allocate ``run_no`` under the project row lock; one non-terminal run per project (v1).
-    A deleted project gets no new run (05 §11 step 1), whoever asks."""
-    live = await session.scalar(
-        text("SELECT id FROM projects WHERE id = :p AND deleted_at IS NULL FOR UPDATE"),
+    A deleted project, or one of a deleted organization, gets no new run (05 §11 steps 1 and
+    4), whoever asks. The organization is read after the project lock, in its own statement, so
+    a deletion that held the lock is seen."""
+    owner = await session.scalar(
+        text(
+            "SELECT organization_id FROM projects WHERE id = :p AND deleted_at IS NULL FOR UPDATE"
+        ),
         {"p": project_id},
     )
-    if live is None:
+    if owner is None or not await session.scalar(
+        text("SELECT 1 FROM organizations WHERE id = :o AND deleted_at IS NULL"),
+        {"o": owner},
+    ):
         raise not_found()
     if idempotency_key is not None:
         existing = await session.scalar(

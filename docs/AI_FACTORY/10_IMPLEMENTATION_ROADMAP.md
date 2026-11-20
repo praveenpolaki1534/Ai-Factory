@@ -1247,6 +1247,40 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
   - **Done:** the integration cleanup fixture, which the scenario suites share, runs the audit on what each test left before emptying the database, with the system role. A pass without its evidence fails the test with the gate or suite, the id, the rule and the detail. So every gate the integration and scenario jobs exercise is audited, in the CI jobs that already run them, with no new job. The audit is skipped when the schema is below head (a migrations test) and for tests marked `forges_passes` (the audit's own).
   - **Tests:** the audit's own test, run without its marker, fails at teardown on the passes it forges; the gate suites (runtime, database migration, equivalence, Express, frontend, coverage, review, security, runtime gate, readiness) pass with the audit on.
   - **Not done:** the gate pass-rate dashboard (E8.5's second half); auditing a deployed platform's database on a schedule (the command exists; no job runs it yet).
+- **Status (2026-11-20), slice 6 of P8, "gate pass rates" (E8.5's second half, SM-07, 11 §11):**
+  - **Done:** `GET /orgs/{org_id}/gate-stats` (`aifp/gates/stats.py`): over the window and the projects the caller can see (the dashboard's visibility, now `analytics.dashboard.visible_projects`), or one of them, each gate type's results by status, its pass rate and its first-try pass rate (attempt 1: no debugging cycle), the overall rates, the pass rate of each day for the trend, and the false-pass count (SM-07) from the audit over the same projects. `openapi.json` and the frontend schema regenerated.
+  - **Tests:** results of each status at attempts 1 and 2, one older than the window and one forged pass give the expected counts and rates per gate and overall, two days in the trend, one false pass; the 30-day window takes the older result in; a member who cannot see the private project gets nothing and `404` for it; another organization's caller is refused. The dashboard's tests pass after its visibility moved into a function.
+  - **Not done:** the screen (the analytics page draws it from this endpoint); a scheduled audit of a deployed platform's database.
+- **Status (2026-11-20), slice 7 of P8, "a killed worker and a lost database" (E8.4, first part):**
+  - **Done:** a chaos test runs the real worker process on the test database and kills it at moments pinned down with database locks:
+    - inside a checkpoint;
+    - after a restore committed, before its job was marked done;
+    - then the database goes away for longer than a lease while a checkpoint runs.
+
+    This slice fixes two kinds of fault, found by the test or by reading the code it exercises:
+    - **The worker loop.** An error while claiming ended the worker process. One failed heartbeat stopped a job's heartbeats for good, so a long job could be delivered to a second worker while still running. A failure to record a job's outcome left an unretrieved task error. Now the loop backs off and keeps going, a heartbeat failure is logged and the next beat tries again, and an unrecorded outcome is left to the reaper.
+    - **The version jobs.** A checkpoint or restore delivered again after a lost worker recorded a second version, and a restore made a second commit. Now the recorded version carries `stats.job_id`, which a later delivery finds under the project lock. A restore keeps its starting head in `refs/aif/jobs/<job id>` and reuses the lost delivery's restore commit.
+  - **Tests:**
+    - The chaos test passes. Every job succeeds once, with exactly the versions, tags, commits and events three jobs should leave.
+    - It fails against the previous worker loop (the process dies and the checkpoint never finishes) and against the previous version jobs (5 commits instead of 4).
+    - `test_version_redelivery.py` covers the same redeliveries in-process, including a restore that died after git moved `main`.
+    - The existing job, orchestrator, recovery and version tests pass.
+  - **Not done (rest of E8.4):**
+    - killing the api mid-request and the sandbox runner (needs the runner);
+    - restarting the Postgres server itself (the test closes and cuts the test database instead, as the server is shared);
+    - the ledger under kills (no double-charged usage): done in-process in slice 8, below;
+    - the same kill points for the other job types (exports, gates, purges).
+- **Status (2026-11-20), slice 8 of P8, "model spend under a lost worker" (E8.4, the ledger):**
+  - **Done:** a model call whose worker died after the usage was recorded but before settling used to have its reservation released at expiry. Its usage was marked `settlement_missing` for a reconciliation that did not exist, so real spend never reached the budgets.
+    - Now the reaper settles such a reservation with exactly the call's recorded cost and tokens (cache reads at a tenth, as the gateway counts them), marks the rows settled and emits the budget warnings that crossing causes. The settlement's note says the reaper made it.
+    - A reservation whose call recorded nothing is still released.
+    - A reservation closes once (unique index), so a stalled call settling after the reaper is refused, not counted twice.
+  - **Tests:**
+    - A real gateway call is stopped between recording and settling. After expiry the reaper charges both budgets $0.0008 and 2,000 tokens, the reservation is back to 0, and the usage row is settled. The project gets its 80% warning.
+    - A second reaper pass does nothing, and the stalled call's late settlement is refused with the spend unchanged.
+    - The test fails against the previous reaper (spend stays $0).
+    - The existing reaper test now expects a settlement when an attempt was recorded and a release when none was. The other budget tests pass.
+  - **Not done:** a call lost in the moment between the provider answering and its usage row being written is still unrecorded. Kills inside the worker process with scripted model calls are not done (in-process here).
 
 ---
 
@@ -1298,6 +1332,28 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
   - **Done:** the FastAPI + React starter kit now carries `deploy/scripts/` adapted from the dockerize templates to its own `docker-compose.yml` (db, redis, migrate, api, worker, web), sharing `common.sh`: `deploy.sh` (refuses an `.env` with short, missing or example secrets; builds; migrations once; starts; waits for health), `update.sh` (backup, optional `--pull`, build, migrations, restart, health; remembers the previous commit), `rollback.sh` (back to that or a named commit; the database is not rolled back), `backup.sh` (database dump and stored files, last 14; `--restore`), `health-check.sh` (containers, `/health`, `/ready`, the web app) and `logs.sh`. `backups/` is kept out of git and the images; the kit's CI checks the scripts parse; `worker` and `migrate` no longer report the API image's health check. The plan's `deployment-setup` task now owns them with `.dockerignore`, the CI workflow and `frontend/nginx.conf`, and keeps them in step with what the application adds. The kit README's local setup no longer puts the example admin password on a command line (it was a secret-scan finding in every export).
   - **Tests:** unit tests render the kit and check every script is there with the project's name, parses with bash, uses only the compose file's services, keeps backups out of git and the image, and passes the export secret scan (as do the CI workflow, compose file and README); the plan test checks the task's paths.
   - **Not done:** building the production images in a sandbox (rootless BuildKit, the `build` gate for images), which needs the runner; TLS in front of the web service (documented as the operator's step); other kits.
+- **Status (2026-11-20), slice 8 of P9, "a restore brings the memory back" (E9.4, FR-MEM-05, 14 §11):**
+  - **Done:** `memory.restore` brings a project's memory to a checkpoint's `memory_snapshot`: an entry whose current version differs gets a new version with the snapshot's content (history appended, version numbers never reused), entries added since are retired, matching ones stay. The restore job runs it after the restore commit and before recording the restored version, so that version's snapshot names the restored entries; its `stats.memory` counts what changed.
+  - **Tests:** the restore test now has version 1 with a decision and a known issue, then a later decision and a new convention; after restoring version 1 the decision is back as version 3 (versions 1 and 2 kept), the convention is no longer current, the known issue is the same entry, and the counts are `restored 1, retired 1, unchanged 1`.
+  - **Not done:** memory differences in `compare`; the compare and restore screens.
+- **Status (2026-11-20), slice 9 of P9, "deleting an organization" (E9.8, 05 §11 step 4):**
+  - **Done:** `DELETE /orgs/{id}` (owner, browser session) cancels every active run and stops every preview in one transaction, then marks the organization deleted: members, API tokens and invitations no longer reach it, and `create_run` refuses its projects. A platform admin lists deleted organizations and restores one within 30 days (`/admin/orgs/deleted`, `/admin/orgs/{id}/restore`). After 30 days the hourly purge task queues `purge_organization`. It purges every project with the project purge's steps, anonymises the audit entries (organization, address and user agent removed; `details` keep only numbers, booleans and ids), drops its jobs and pending invitations, and deletes the organization so the rest cascades. It is audited as `org.purge`. Migration `0031` allows exactly that anonymising update on `audit_logs` and adds the `organization_deleted` preview stop reason. `openapi.json` and the frontend schema regenerated.
+  - **Tests:** an integration test covers:
+    - who may delete, and the cancelled run;
+    - nothing reachable afterwards and no new run;
+    - the admin restore and who may do it;
+    - queueing at 29 and 31 days, and once;
+    - restore refused past the window, and a second purge run doing nothing;
+    - no row in any table naming the organization except the job itself, and no files left;
+    - every audit entry anonymised, with names gone;
+    - other organizations and the people untouched.
+
+    A unit test covers the anonymising rule.
+  - **Not done:** the screens (the danger-zone button and the admin list); notifying members by email.
+- **Status (2026-11-20), slice 10 of P9, "memory in version compare" (E9.4, 14 §11):**
+  - **Done:** `GET /versions/compare` now also says how the project memory differs: counts of added, removed, changed and unchanged entries, and each change with both sides' version and text (cut at 4,000 characters, at most 200 changes). Entries are compared by content, so an entry a restore wrote again with the same text is not a change. The memory is known for checkpoints (`v<n>`), `head` (now) and `empty`; for other refs it is null. `openapi.json` and the frontend schema regenerated.
+  - **Tests:** the restore test checks that version 1 against the restored head has the same memory (2 unchanged); that version 1 against the manual checkpoint shows the decision changed (version 1 "Use SQLite." to version 2 "Use PostgreSQL.") and the convention added; that from `empty` all three entries are added; and that a bare commit's memory is null. The version views test still passes.
+  - **Not done:** the compare screen.
 
 ---
 

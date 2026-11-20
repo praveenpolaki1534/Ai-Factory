@@ -23,7 +23,7 @@ from pydantic import Field, field_validator
 from sandbox_runner.settings import Settings
 from sandbox_runner.spec import CreateSandbox, _Model, companion_args, relative_path
 
-MAX_TIMEOUT_S = 1800
+MAX_TIMEOUT_S = 3600  # a recorded run plays every test at a person's pace
 
 
 class E2ERequest(_Model):
@@ -194,6 +194,17 @@ def short(exc):
 app = App()
 results = []
 clip = 0
+
+
+def save():
+    # After every test, not only at the end: a run stopped by its time limit keeps the results
+    # and clips of the tests that finished (the phase demo is recorded from them).
+    part = out / "results.json.part"
+    with open(part, "w", encoding="utf-8") as f:
+        json.dump(results, f)
+    os.replace(part, out / "results.json")
+
+
 expect.set_options(timeout=STEP_TIMEOUT_MS)
 with sync_playwright() as p:
     browser = p.chromium.launch(
@@ -206,6 +217,7 @@ with sync_playwright() as p:
             results.append({"file": str(path), "test": None, "story": "", "title": path.stem,
                             "status": "error", "error": "the file does not load: " + short(exc),
                             "steps": [], "duration_ms": 0})
+            save()
             continue
         story = str(getattr(module, "STORY", "") or "")[:120]
         doc = (module.__doc__ or "").strip()
@@ -291,7 +303,7 @@ with sync_playwright() as p:
                     entry["video_error"] = short(exc)
             shutil.rmtree(videos, ignore_errors=True)
             results.append(entry)
+            save()
     browser.close()
-with open(out / "results.json", "w", encoding="utf-8") as f:
-    json.dump(results, f)
+save()
 """
