@@ -8461,7 +8461,7 @@ export interface components {
              */
             ref: "head";
             /** Suites */
-            suites: ("unit" | "api" | "integration" | "frontend" | "e2e")[];
+            suites: ("unit" | "api" | "integration" | "frontend" | "e2e" | "accessibility" | "performance")[];
         };
         /** TestRunOut */
         TestRunOut: {

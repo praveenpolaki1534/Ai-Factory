@@ -3,7 +3,8 @@
 - **Gates** ``GET /gates`` (``project:view``): the latest result per gate type of one run
   (``run_id``; the project's latest run by default), or every result of that run, newest first,
   with ``history=true`` (pages of ``limit`` ≤ 500). Items carry the verdict and the number of
-  blockers, not the evidence.
+  blockers, not the evidence. The browser audit's ``accessibility`` and ``performance`` results
+  are kept in the run's summary (:mod:`aifp.gates.webaudit`) and served here like the others.
 - **Gate detail** ``GET /gates/{gate_result_id}`` (``project:view_code``): the stored gate result
   v2 (00 §3.4) with its evidence references. The blockers quote file paths, log lines and test
   output, so it needs the same permission as the code.
@@ -20,6 +21,7 @@ nothing is computed in this module. Not served yet: ``GET /tests/{id}/report``.
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
@@ -33,6 +35,7 @@ from aifp.api.v1.schemas import Page
 from aifp.core.db import tenant_transaction
 from aifp.core.errors import not_found
 from aifp.core.pagination import DEFAULT_LIMIT, decode_cursor, encode_cursor, invalid_cursor
+from aifp.gates import webaudit
 from aifp.iam.policy import ProjectPermission
 from aifp.projects.service import load_access, require
 
@@ -148,6 +151,49 @@ def _gate_fields(row: Any) -> dict[str, Any]:
     }
 
 
+def _kept_fields(record: Any) -> dict[str, Any] | None:
+    """The fields of a gate result kept in a run's summary (the browser audit's), as a row's;
+    None for anything malformed, which is skipped rather than failing the page."""
+    if not isinstance(record, dict) or not isinstance(record.get("result"), dict):
+        return None
+    try:
+        result: dict[str, Any] = record["result"]
+        blockers = _blockers(result)
+        first = blockers[0].get("summary") if blockers else None
+        task = record.get("task_id")
+        return {
+            "id": UUID(str(record["id"])),
+            "run_id": UUID(str(record["run_id"])),
+            "task_id": UUID(str(task)) if task else None,
+            "gate_type": str(record["gate_type"]),
+            "scope": record["scope"],
+            "checkpoint_name": record.get("checkpoint_name"),
+            "status": record["status"],
+            "blocking": bool(record.get("blocking")),
+            "is_mandatory": bool(record.get("is_mandatory")),
+            "attempt": int(record.get("attempt") or 1),
+            "blockers_count": len(blockers),
+            "summary": first[:500] if isinstance(first, str) else result.get("reason"),
+            "evidence_exit_code": record.get("evidence_exit_code"),
+            "test_run_id": None,
+            "commit_sha": record.get("commit_sha"),
+            "created_at": datetime.fromisoformat(str(record["created_at"])),
+        }
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+async def _kept(db: DbDep, project_id: UUID, run_id: UUID) -> list[dict[str, Any]]:
+    """The gate results a run keeps in its summary, oldest first, as rows' fields."""
+    records = await db.scalar(
+        text("SELECT summary -> :key FROM execution_runs WHERE project_id = :p AND id = :r"),
+        {"key": webaudit.SUMMARY_KEY, "p": project_id, "r": run_id},
+    )
+    if not isinstance(records, list):
+        return []
+    return [f for f in map(_kept_fields, records) if f is not None]
+
+
 def _test_run(row: Any) -> TestRunOut:
     coverage = row.coverage_line_pct
     return TestRunOut(
@@ -224,11 +270,17 @@ async def list_gates(
                     {"p": project_id, "r": run_id, "before": before, "n": limit + 1},
                 )
             ).all()
-            more = len(rows) > limit
-            rows = rows[:limit]
+            kept = [
+                k for k in await _kept(db, project_id, run_id) if not before or k["id"] < before
+            ]
+            fields = sorted(
+                [*(_gate_fields(r) for r in rows), *kept], key=lambda f: f["id"], reverse=True
+            )
+            more = len(fields) > limit
+            fields = fields[:limit]
             return Page(
-                items=[GateOut(**_gate_fields(r)) for r in rows],
-                next_cursor=encode_cursor({"before": str(rows[-1].id)}) if more else None,
+                items=[GateOut(**f) for f in fields],
+                next_cursor=encode_cursor({"before": str(fields[-1]["id"])}) if more else None,
             )
         rows = (
             await db.execute(
@@ -240,7 +292,12 @@ async def list_gates(
                 {"p": project_id, "r": run_id},
             )
         ).all()
-    return Page(items=[GateOut(**_gate_fields(r)) for r in rows])
+        latest = {k["gate_type"]: k for k in await _kept(db, project_id, run_id)}
+    items = [GateOut(**_gate_fields(r)) for r in rows]
+    items += [
+        GateOut(**f) for f in latest.values() if f["gate_type"] not in {i.gate_type for i in items}
+    ]
+    return Page(items=sorted(items, key=lambda i: i.gate_type))
 
 
 @router.get("/projects/{project_id}/gates/{gate_result_id}", response_model=GateDetailOut)
@@ -259,8 +316,8 @@ async def get_gate(
                 {"p": project_id, "id": gate_result_id},
             )
         ).one_or_none()
-    if row is None:
-        raise not_found()
+        if row is None:
+            return await _kept_detail(db, project_id, gate_result_id)
     return GateDetailOut(
         **_gate_fields(row),
         result=row.result,
@@ -268,6 +325,33 @@ async def get_gate(
         log_ref=row.log_ref,
         report_artifact_id=row.report_artifact_id,
     )
+
+
+async def _kept_detail(db: DbDep, project_id: UUID, gate_result_id: UUID) -> GateDetailOut:
+    """A gate result kept in a run's summary (the browser audit's), with its stored result."""
+    records = await db.scalar(
+        text(
+            "SELECT summary -> :key FROM execution_runs WHERE project_id = :p "
+            "AND summary -> :key @> CAST(:probe AS jsonb) LIMIT 1"
+        ),
+        {
+            "key": webaudit.SUMMARY_KEY,
+            "p": project_id,
+            "probe": json.dumps([{"id": str(gate_result_id)}]),
+        },
+    )
+    for record in records if isinstance(records, list) else []:
+        fields = _kept_fields(record)
+        if fields is not None and fields["id"] == gate_result_id:
+            execs = [UUID(str(e)) for e in record.get("evidence_exec_ids") or []]
+            return GateDetailOut(
+                **fields,
+                result=record["result"],
+                evidence_exec_ids=execs,
+                log_ref=None,
+                report_artifact_id=None,
+            )
+    raise not_found()
 
 
 @router.get("/projects/{project_id}/tests", response_model=Page[TestRunOut])

@@ -4,10 +4,17 @@
 - ``platform-admin EMAIL``: grant platform-admin rights (``--revoke`` removes them).
 - ``false-pass-audit [--since ISO]``: every recorded ``pass`` without its evidence (SM-07,
   :mod:`aifp.gates.audit`), one JSON line each and the count; exit 1 when there is one (for CI).
+- ``golden-build [--organization SLUG_OR_ID]``: start the golden build now
+  (:mod:`aifp.orchestrator.golden`), whatever the hour and whether or not it is enabled, after
+  recording how earlier golden runs ended; prints the result as JSON, exit 1 when the build could
+  not start. The organization defaults to ``AIFP_GOLDEN_BUILD_ORGANIZATION``. A running worker
+  builds it.
 
-Both connect with ``AIFP_DATABASE_SYSTEM_URL`` (``aifp_system``): platform registry rows are not
+They connect with ``AIFP_DATABASE_SYSTEM_URL`` (``aifp_system``): platform registry rows are not
 writable through tenant RLS, and granting platform admin is an operator act, never an API one.
-Each command writes an audit row with ``actor_type = 'system'``.
+Each command writes an audit row with ``actor_type = 'system'``. ``golden-build`` finds the
+organization that way and does the rest as the application does, in tenant transactions on
+``AIFP_DATABASE_URL``.
 """
 
 from __future__ import annotations
@@ -23,12 +30,15 @@ from sqlalchemy import func, select
 from aifp.agents.definitions import seed_agent_definitions
 from aifp.core.db import create_engine, create_sessionmaker
 from aifp.core.logging import configure_logging, get_logger
+from aifp.core.objectstore import create_object_store
 from aifp.core.settings import Settings
 from aifp.gates.audit import false_pass_count, false_passes
 from aifp.iam import audit
 from aifp.iam.audit import RequestMeta
 from aifp.iam.models import User
 from aifp.llm.seed.loader import apply_seed
+from aifp.orchestrator import golden
+from aifp.workspace.service import WorkspaceService
 
 log = get_logger("aifp.manage")
 
@@ -104,6 +114,43 @@ async def _false_pass_audit(settings: Settings, since: datetime | None) -> int:
     return 1 if count else 0
 
 
+async def _golden_build(settings: Settings, organization: str | None) -> int:
+    assert settings.database_system_url is not None
+    value = organization or settings.golden_build_organization
+    if not value:
+        sys.stderr.write(
+            "name the organization: --organization or AIFP_GOLDEN_BUILD_ORGANIZATION\n"
+        )
+        return 2
+    if settings.database_url is None:
+        sys.stderr.write("AIFP_DATABASE_URL is required\n")
+        return 2
+    system = create_engine(settings.database_system_url, pool_size=1, max_overflow=0)
+    try:
+        async with create_sessionmaker(system)() as session, session.begin():
+            org_id = await golden.organization_id(session, value)
+    finally:
+        await system.dispose()
+    if org_id is None:
+        sys.stderr.write(f"no organization {value}\n")
+        return 1
+    engine = create_engine(settings.database_url, pool_size=2, max_overflow=0)
+    try:
+        result = await golden.nightly(
+            create_sessionmaker(engine),
+            org_id,
+            day=golden.today(),
+            store=create_object_store(settings),
+            workspace=WorkspaceService(settings.workspace_root),
+            force=True,
+        )
+    finally:
+        await engine.dispose()
+    sys.stdout.write(json.dumps(result, default=str) + "\n")
+    started = result.get("started") or {}
+    return 0 if started.get("status") == "running" else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m aifp.manage", description="AI Factory Platform operator commands."
@@ -117,6 +164,8 @@ def main(argv: list[str] | None = None) -> int:
         "false-pass-audit", help="list recorded passes without their evidence (SM-07)"
     )
     audit_cmd.add_argument("--since", type=datetime.fromisoformat, default=None)
+    golden_cmd = commands.add_parser("golden-build", help="start the nightly golden build now")
+    golden_cmd.add_argument("--organization", default=None, help="its slug or id")
     args = parser.parse_args(argv)
 
     settings = Settings()
@@ -128,6 +177,8 @@ def main(argv: list[str] | None = None) -> int:
         return asyncio.run(_seed(settings))
     if args.command == "false-pass-audit":
         return asyncio.run(_false_pass_audit(settings, args.since))
+    if args.command == "golden-build":
+        return asyncio.run(_golden_build(settings, args.organization))
     return asyncio.run(_platform_admin(settings, args.email, revoke=args.revoke))
 
 

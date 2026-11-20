@@ -187,9 +187,12 @@ def test_a_release_ends_with_its_stories_in_a_browser_and_the_kit_writes_their_t
     release = SimpleNamespace(kind="build", params={"release": 1})
     [final] = [c for c in with_final_gates(screens, release).checkpoints if c.name == "final"]  # type: ignore[arg-type]
     assert "e2e_tests" in final.gates
+    # The same served app is audited in a browser (aifp.gates.webaudit), never blocking there.
+    assert {"accessibility", "performance"} <= set(final.gates)
     plain = SimpleNamespace(kind="build", params={"prompt": "A shop."})
     [final] = [c for c in with_final_gates(screens, plain).checkpoints if c.name == "final"]  # type: ignore[arg-type]
     assert "e2e_tests" not in final.gates  # a build that is not a release of a scope
+    assert not {"accessibility", "performance"} & set(final.gates)
 
     asked = brief(
         {"name": "Shop", "mode": "build"},

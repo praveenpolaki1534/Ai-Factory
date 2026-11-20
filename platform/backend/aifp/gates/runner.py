@@ -56,6 +56,7 @@ backend; in a frontend-only project ``unit_tests`` runs the frontend's suite.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import re
@@ -64,7 +65,7 @@ import socket
 import sqlite3
 import subprocess
 import time
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -86,14 +87,26 @@ from aifp.adapters.base import (
 from aifp.adapters.config_env import example_env
 from aifp.core.db import tenant_transaction
 from aifp.core.ids import uuid7
+from aifp.core.logging import get_logger
 from aifp.core.objectstore import ObjectStore
 from aifp.exports import rules
-from aifp.gates import contract, e2e, equivalence, logscan, markers, regression, security
+from aifp.gates import (
+    contract,
+    e2e,
+    equivalence,
+    logscan,
+    markers,
+    regression,
+    security,
+    webaudit,
+)
 from aifp.migration import dataload, effects, golden, recording, snapshot, visual
 from aifp.migration.ui import SCREENS_DIR  # where planning commits the source's pages
 from aifp.requirements import coverage
 from aifp.sandbox.client import ExecResult, SandboxUnavailableError, ServiceHandle
 from aifp.sandbox.service import SandboxRef, SandboxService
+
+log = get_logger(__name__)
 
 Status = Literal["pass", "warn", "fail", "not_run", "error"]
 ORDER = (
@@ -112,6 +125,8 @@ ORDER = (
     "equivalence",
     "visual_parity",
     "e2e_tests",
+    "accessibility",
+    "performance",
     "security",
 )
 FRONTEND_GATES = frozenset({"frontend_start", "build"})
@@ -130,6 +145,8 @@ NEEDS_COMPILE = frozenset(
         "equivalence",
         "visual_parity",
         "e2e_tests",
+        "accessibility",
+        "performance",
     }
 )
 MAX_GOLDEN_BYTES = 32 * 1024 * 1024
@@ -156,7 +173,20 @@ TIMEOUTS = {
     "visual_parity": 600,
     "equivalence": 900,
     "e2e_tests": 1500,  # the web app's build, the backend's start and every story in a browser
+    "accessibility": 1200,  # the web app served and audited once for both browser audit gates
+    "performance": 1200,
 }
+WEB_AUDIT_TIMEOUT_S = 600  # the browser companion: sign-in, then every main page measured
+# Gates whose names the database's gate checks do not list: their commands are recorded without a
+# gate type and their results are kept in the run's summary (aifp.gates.webaudit).
+UNSTORED_GATES = frozenset(webaudit.GATES)
+
+
+def _exec_gate(gate: str, scope: str) -> tuple[str | None, str | None]:
+    """The gate type and scope a gate's command is recorded under in ``sandbox_execs``."""
+    return (None, None) if gate in UNSTORED_GATES else (gate, scope)
+
+
 MIGRATION_STEPS = ("upgrade", "downgrade", "reapply")
 START_PROBE_S = 90.0
 SQLITE_PREFIX = ".aifp-db-"
@@ -246,6 +276,25 @@ class _Bound:
     run_id: UUID
     task_id: UUID | None
     commit_sha: str
+
+
+@dataclass
+class _WebApp:
+    """The web app a browser gate opens (``e2e_tests``, the browser audit): built, with the
+    backend serving the build on ``port`` and the administrator it seeded. ``early`` is the gate's
+    outcome when it could not be served; the rest is what the cleanup needs."""
+
+    dist: Path
+    early: GateOutcome | None = None
+    handle: ServiceHandle | None = None
+    port: int = 0
+    email: str = ""
+    password: str = ""
+    argv: list[str] = field(default_factory=list)
+    exec_ids: list[UUID] = field(default_factory=list)
+    env: dict[str, str] = field(default_factory=dict)
+    server_id: UUID | None = None
+    output: str = ""
 
 
 # `regression_tests`: the checkpoint name the untouched code's results are stored under (15 §14).
@@ -587,11 +636,14 @@ class GateRunner:
         *,
         probe_timeout_s: float = START_PROBE_S,
         store: ObjectStore | None = None,
+        accessibility_blocking: frozenset[str] = webaudit.DEFAULT_BLOCKING_IMPACTS,
     ) -> None:
         self.sessions = sessions
         self.sandboxes = sandboxes
         self.probe_timeout_s = probe_timeout_s
         self.store = store  # large artifacts the gates read (a migration's golden cases)
+        # The axe-core impacts that fail `accessibility` where it may block (AIFP setting).
+        self.accessibility_blocking = accessibility_blocking
 
     async def run(
         self,
@@ -607,9 +659,12 @@ class GateRunner:
         attempt: int = 1,
         checkpoint_name: str | None = None,
         baseline: bool = False,
+        advisory: frozenset[str] = frozenset(),
     ) -> list[GateOutcome]:
         """Run ``gates`` on ``workdir`` and store each result. With ``baseline``, the test suites
-        ``regression_tests`` runs are recorded as the untouched code's (15 §14)."""
+        ``regression_tests`` runs are recorded as the untouched code's (15 §14). The gates in
+        ``advisory`` report what they find without blocking (the browser audit at a build's
+        checkpoints)."""
         wanted = [g for g in ORDER if g in gates] + [g for g in gates if g not in ORDER]
         outcomes: list[GateOutcome] = []
         adapter = await asyncio.to_thread(detect, workdir)
@@ -629,6 +684,7 @@ class GateRunner:
         ):
             wanted.insert(0, "install")
         ref: SandboxRef | None = None
+        web: dict[str, GateOutcome] | None = None  # one browser audit for both of its gates
         if self.sandboxes is not None and (adapter is not None or front is not None):
             ref = await self.sandboxes.open(
                 organization_id=organization_id,
@@ -672,6 +728,12 @@ class GateRunner:
                             # A release's final checkpoint records the phase's demo.
                             record=scope == "final",
                         )
+                    elif gate in webaudit.GATES:
+                        if web is None:
+                            web = await self._web_audit(
+                                adapter, front, ref, scope, outcomes, advisory=advisory
+                            )
+                        outcome = web[gate]
                     elif gate == "equivalence":
                         outcome = await self._equivalence(
                             organization_id, run_id, adapter, ref, scope, outcomes
@@ -815,13 +877,14 @@ class GateRunner:
         image: str | None = None,
     ) -> GateOutcome:
         assert self.sandboxes is not None
+        gate_type, gate_scope = _exec_gate(gate, scope)
         exec_id, result = await self.sandboxes.exec(
             ref,
             argv,
             origin="gate",
             timeout_s=TIMEOUTS.get(gate, 900),
-            gate_type=gate,
-            gate_scope=scope,
+            gate_type=gate_type,
+            gate_scope=gate_scope,
             egress=egress,
             cwd=cwd,
             image=image,
@@ -955,13 +1018,14 @@ class GateRunner:
                 plan.env_key: plan.sqlite_url.format(name=f"{SQLITE_PREFIX}{uuid7().hex}.sqlite3")
             }
             database = "sqlite"
+        gate_type, gate_scope = _exec_gate(gate, scope)
         exec_id, result = await self.sandboxes.exec(
             ref,
             plan.up,
             origin="gate",
             timeout_s=TIMEOUTS["db_migration"],
-            gate_type=gate,
-            gate_scope=scope,
+            gate_type=gate_type,
+            gate_scope=gate_scope,
             env=env,
             image=adapter.image,
         )
@@ -2044,6 +2108,127 @@ class GateRunner:
             outcome.status = "fail"
         return outcome
 
+    async def _serve_web_app(
+        self,
+        app: _WebApp,
+        gate: str,
+        ref: SandboxRef,
+        adapter: TechnologyAdapter,
+        front: Stack,
+        scope: str,
+    ) -> GateOutcome | None:
+        """Build the web app and start the backend on a new migrated database serving that build
+        (``FRONTEND_DIST``: one origin for the screens and the API, as production has behind its
+        proxy) with a new administrator. Fills ``app``; returns the gate's outcome when the app
+        cannot be served, None when ``GET /`` answers."""
+        assert self.sandboxes is not None
+        client = self.sandboxes.client
+        build = front.adapter.build_cmd()
+        if build is None:
+            return GateOutcome(gate, "warn", reason="the web app has no build step")
+        built = await self._command(
+            gate, ref, build, scope, cwd=front.root, image=front.adapter.image
+        )
+        app.exec_ids += built.exec_ids
+        if built.status != "pass":
+            for blocker in built.blockers:
+                blocker["summary"] = f"the web app did not build: {blocker['summary']}"[:300]
+            built.reason = built.reason and f"the web app's build: {built.reason}"
+            return built
+        app.env, migrated, failed = await self._migrated(ref, adapter, scope, gate)
+        app.exec_ids += migrated
+        if failed is not None:
+            return failed
+        app.email, app.password = e2e.admin()
+        app.port = _free_port()
+        app.argv = adapter.dev_cmd(app.port)
+        gate_type, gate_scope = _exec_gate(gate, scope)
+        app.server_id = await self.sandboxes.record_start(
+            ref, app.argv, origin="gate", timeout_s=TIMEOUTS[gate], gate_type=gate_type,
+            gate_scope=gate_scope,
+        )  # fmt: skip
+        app.exec_ids.append(app.server_id)
+        example = await asyncio.to_thread(example_env, ref.workdir)
+        app.handle = await client.start_service(
+            ref.workdir,
+            "backend",
+            app.argv,
+            port=app.port,
+            env={**app.env, **adapter.service_env(app.port, "dev")} or None,
+            image=adapter.image,
+            # Application settings travel with the example file's (the runner passes the
+            # platform's own env keys only): one origin, the API serving the build (the
+            # starter kit's FRONTEND_DIST), the administrator the browser signs in as, and no
+            # sign-in rate limit in the way of a story per test.
+            config_env={
+                **example,
+                "FRONTEND_DIST": app.dist.relative_to(ref.workdir).as_posix(),
+                "ADMIN_EMAIL": app.email,
+                "ADMIN_PASSWORD": app.password,
+                "AUTH_RATE_LIMIT": e2e.RATE_LIMIT,
+            },
+        )
+        status_code, last_error = await self._healthy(app.handle, adapter)
+        if status_code != 200:
+            detail = last_error or f"{adapter.health_path} answered {status_code}"
+            prefix = "e2e" if gate == "e2e_tests" else "audit"
+            return GateOutcome(
+                gate, "fail", exec_ids=list(app.exec_ids), command=app.argv,
+                blockers=[{"id": f"{prefix}-start", "severity": "error",
+                           "summary": f"the backend did not start: {detail}"[:300]}],
+            )  # fmt: skip
+        served = await client.probe(app.handle, "/")
+        if served != 200:
+            # A backend that does not serve the build (a stack without the starter kit's
+            # FRONTEND_DIST): its screens cannot be opened on one origin. What it logged says
+            # why.
+            app.output = await client.stop_service(app.handle)
+            app.handle = None
+            tail = " ".join(app.output.strip().splitlines()[-4:])[-300:]
+            return GateOutcome(
+                gate, "warn", exec_ids=list(app.exec_ids),
+                reason=f"the backend does not serve the built web app (FRONTEND_DIST): "
+                       f"GET / answered {served}" + (f"; its log: {tail}" if tail else ""),
+            )  # fmt: skip
+        return None
+
+    @contextlib.asynccontextmanager
+    async def _web_app(
+        self,
+        gate: str,
+        ref: SandboxRef,
+        adapter: TechnologyAdapter,
+        front: Stack,
+        scope: str,
+    ) -> AsyncIterator[_WebApp]:
+        """The web app served for a browser gate (:meth:`_serve_web_app`) while the block runs;
+        ``early`` says why when it is not. Afterwards the server is stopped and its exec ended,
+        the gate's SQLite file and a build the gate made are removed, whatever happened."""
+        assert self.sandboxes is not None
+        dist = front.path(ref.workdir) / front.adapter.build_dir
+        app = _WebApp(dist=dist)
+        existed = await asyncio.to_thread(dist.exists)
+        started = time.perf_counter()
+        try:
+            app.early = await self._serve_web_app(app, gate, ref, adapter, front, scope)
+            yield app
+        finally:
+            client = self.sandboxes.client
+            if app.handle is not None:
+                app.output = await client.stop_service(app.handle)
+            if app.server_id is not None:
+                await self.sandboxes.record_end(
+                    ref,
+                    app.server_id,
+                    ExecResult(
+                        status="killed", exit_code=None, stdout="", stderr=app.output[-8000:],
+                        duration_ms=round((time.perf_counter() - started) * 1000),
+                    ),
+                )  # fmt: skip
+            await self._drop_sqlite(ref, app.env)
+            if not existed:
+                await asyncio.to_thread(shutil.rmtree, dist, True)
+
     async def _e2e_tests(
         self,
         bound: _Bound,
@@ -2056,8 +2241,9 @@ class GateRunner:
         record: bool = False,
     ) -> GateOutcome:
         """The project's end-to-end tests in a browser (:mod:`aifp.gates.e2e`): the web app
-        built, the backend started on a new migrated database serving it, and every story's test
-        run by the runner's harness; with ``record``, kept as the phase's demo.
+        built, the backend started on a new migrated database serving it (:meth:`_web_app`), and
+        every story's test run by the runner's harness; with ``record``, kept as the phase's
+        demo.
 
         Only tests that ran and failed fail the gate. What keeps them from running (no tests yet,
         no web app, no browser image, a harness that did not finish) is a ``warn`` with its
@@ -2075,133 +2261,150 @@ class GateRunner:
             )
         if any(o.gate_type == "compile" and o.status == "fail" for o in done):
             return GateOutcome(gate, "not_run", reason="prerequisite compile failed")
-        build = front.adapter.build_cmd()
-        if build is None:
+        if front.adapter.build_cmd() is None:
             return GateOutcome(gate, "warn", reason="the web app has no build step")
         client = self.sandboxes.client
-        dist = front.path(ref.workdir) / front.adapter.build_dir
-        existed = await asyncio.to_thread(dist.exists)
         folder = f".aifp-e2e-{uuid7().hex}"
         started = time.perf_counter()
-        env: dict[str, str] = {}
-        handle: ServiceHandle | None = None
-        server_id: UUID | None = None
-        output = ""
         try:
-            built = await self._command(
-                gate, ref, build, scope, cwd=front.root, image=front.adapter.image
-            )
-            if built.status != "pass":
-                for blocker in built.blockers:
-                    blocker["summary"] = f"the web app did not build: {blocker['summary']}"[:300]
-                built.reason = built.reason and f"the web app's build: {built.reason}"
-                return built
-            env, migrated, failed = await self._migrated(ref, adapter, scope, gate)
-            if failed is not None:
-                return failed
-            email, password = e2e.admin()
-            port = _free_port()
-            argv = adapter.dev_cmd(port)
-            server_id = await self.sandboxes.record_start(
-                ref, argv, origin="gate", timeout_s=TIMEOUTS[gate], gate_type=gate,
-                gate_scope=scope,
-            )  # fmt: skip
-            example = await asyncio.to_thread(example_env, ref.workdir)
-            handle = await client.start_service(
-                ref.workdir,
-                "backend",
-                argv,
-                port=port,
-                env={**env, **adapter.service_env(port, "dev")} or None,
-                image=adapter.image,
-                # Application settings travel with the example file's (the runner passes the
-                # platform's own env keys only): one origin, the API serving the build (the
-                # starter kit's FRONTEND_DIST), the administrator the tests sign in as, and no
-                # sign-in rate limit in the way of a story per test.
-                config_env={
-                    **example,
-                    "FRONTEND_DIST": dist.relative_to(ref.workdir).as_posix(),
-                    "ADMIN_EMAIL": email,
-                    "ADMIN_PASSWORD": password,
-                    "AUTH_RATE_LIMIT": e2e.RATE_LIMIT,
-                },
-            )
-            exec_ids = [*built.exec_ids, *migrated, server_id]
-            status_code, last_error = await self._healthy(handle, adapter)
-            if status_code != 200:
-                detail = last_error or f"{adapter.health_path} answered {status_code}"
-                return GateOutcome(
-                    gate, "fail", exec_ids=exec_ids, command=argv,
-                    blockers=[{"id": "e2e-start", "severity": "error",
-                               "summary": f"the backend did not start: {detail}"[:300]}],
+            async with self._web_app(gate, ref, adapter, front, scope) as app:
+                if app.early is not None:
+                    return app.early
+                exec_ids = list(app.exec_ids)
+                target = ref.workdir / folder
+                await asyncio.to_thread(target.mkdir, 0o777, True, True)
+                # The companion writes as its own user.
+                await asyncio.to_thread(target.chmod, 0o777)
+                answer = await client.e2e(
+                    ref.workdir, adapter.image, port=app.port, out_dir=folder, record=record,
+                    admin_email=app.email, admin_password=app.password, timeout_s=TIMEOUTS[gate],
                 )  # fmt: skip
-            served = await client.probe(handle, "/")
-            if served != 200:
-                # A backend that does not serve the build (a stack without the starter kit's
-                # FRONTEND_DIST): its screens cannot be opened on one origin. What it logged
-                # says why.
-                output = await client.stop_service(handle)
-                handle = None
-                tail = " ".join(output.strip().splitlines()[-4:])[-300:]
-                return GateOutcome(
-                    gate, "warn", exec_ids=exec_ids,
-                    reason=f"the backend does not serve the built web app (FRONTEND_DIST): "
-                           f"GET / answered {served}" + (f"; its log: {tail}" if tail else ""),
+                duration = round((time.perf_counter() - started) * 1000)
+                if answer is None:
+                    return GateOutcome(
+                        gate, "warn", exec_ids=exec_ids,
+                        reason="end-to-end tests need the sandbox-runner's browser image",
+                    )  # fmt: skip
+                if answer.get("timed_out"):
+                    return GateOutcome(gate, "warn", exec_ids=exec_ids, duration_ms=duration,
+                                       reason="the end-to-end tests took too long")  # fmt: skip
+                results = await asyncio.to_thread(e2e.read_results, target)
+                if results is None:
+                    tail = str(answer.get("output_tail") or "").strip()[-400:]
+                    return GateOutcome(
+                        gate, "warn", exec_ids=exec_ids, duration_ms=duration,
+                        reason="the browser harness did not finish: "
+                               f"{tail or answer.get('exit_code')}",
+                    )  # fmt: skip
+                status, blockers, metrics = e2e.judge(results)
+                outcome = GateOutcome(
+                    gate, status, exec_ids=exec_ids, command=["e2e", *app.argv],
+                    duration_ms=duration, metrics=metrics, blockers=blockers,
                 )  # fmt: skip
-            target = ref.workdir / folder
-            await asyncio.to_thread(target.mkdir, 0o777, True, True)
-            await asyncio.to_thread(target.chmod, 0o777)  # the companion writes as its own user
-            answer = await client.e2e(
-                ref.workdir, adapter.image, port=port, out_dir=folder, record=record,
-                admin_email=email, admin_password=password, timeout_s=TIMEOUTS[gate],
-            )  # fmt: skip
-            duration = round((time.perf_counter() - started) * 1000)
-            if answer is None:
-                return GateOutcome(
-                    gate, "warn", exec_ids=exec_ids,
-                    reason="end-to-end tests need the sandbox-runner's browser image",
-                )  # fmt: skip
-            if answer.get("timed_out"):
-                return GateOutcome(gate, "warn", exec_ids=exec_ids, duration_ms=duration,
-                                   reason="the end-to-end tests took too long")  # fmt: skip
-            results = await asyncio.to_thread(e2e.read_results, target)
-            if results is None:
-                tail = str(answer.get("output_tail") or "").strip()[-400:]
-                return GateOutcome(
-                    gate, "warn", exec_ids=exec_ids, duration_ms=duration,
-                    reason=f"the browser harness did not finish: {tail or answer.get('exit_code')}",
-                )  # fmt: skip
-            status, blockers, metrics = e2e.judge(results)
-            outcome = GateOutcome(
-                gate, status, exec_ids=exec_ids, command=["e2e", *argv], duration_ms=duration,
-                metrics=metrics, blockers=blockers,
-            )  # fmt: skip
-            if status == "not_run":
-                outcome.status, outcome.reason = "warn", "no end-to-end test ran"
-            if record and self.store is not None and results:
-                await e2e.store_demo(
-                    self.store, bound.org, bound.project, bound.run_id, target, results,
-                    {"commit": bound.commit_sha, "status": status,
-                     "recorded_at": datetime.now(UTC).isoformat()},
-                )  # fmt: skip
-                outcome.metrics["demo"] = True
-            return outcome
+                if status == "not_run":
+                    outcome.status, outcome.reason = "warn", "no end-to-end test ran"
+                if record and self.store is not None and results:
+                    await e2e.store_demo(
+                        self.store, bound.org, bound.project, bound.run_id, target, results,
+                        {"commit": bound.commit_sha, "status": status,
+                         "recorded_at": datetime.now(UTC).isoformat()},
+                    )  # fmt: skip
+                    outcome.metrics["demo"] = True
+                return outcome
         finally:
-            if handle is not None:
-                output = await client.stop_service(handle)
-            if server_id is not None:
-                await self.sandboxes.record_end(
-                    ref,
-                    server_id,
-                    ExecResult(
-                        status="killed", exit_code=None, stdout="", stderr=output[-8000:],
-                        duration_ms=round((time.perf_counter() - started) * 1000),
-                    ),
-                )  # fmt: skip
-            await self._drop_sqlite(ref, env)
             await asyncio.to_thread(shutil.rmtree, ref.workdir / folder, True)
-            if not existed:
-                await asyncio.to_thread(shutil.rmtree, dist, True)
+
+    async def _web_audit(
+        self,
+        adapter: TechnologyAdapter | None,
+        front: Stack | None,
+        ref: SandboxRef | None,
+        scope: str,
+        done: list[GateOutcome],
+        *,
+        advisory: frozenset[str] = frozenset(),
+    ) -> dict[str, GateOutcome]:
+        """``accessibility`` and ``performance`` (:mod:`aifp.gates.webaudit`) from one audit:
+        the web app served as for ``e2e_tests`` (:meth:`_web_app`), then the runner's browser
+        companion signs in as the administrator and audits the app's main pages.
+
+        These gates never stop a delivery by not running: whatever keeps the audit from running
+        (no web app, no browser, a backend that does not serve the build, the runner's
+        infrastructure) makes both ``not_run`` with the reason, and a checkpoint does not count
+        them as missing (:data:`aifp.orchestrator.checkpoints.OPTIONAL_GATES`). In ``advisory``,
+        ``accessibility`` blocks on nothing."""
+
+        def neither(reason: str, exec_ids: list[UUID] | None = None) -> dict[str, GateOutcome]:
+            return {
+                gate: GateOutcome(gate, "not_run", reason=reason[:500], exec_ids=exec_ids or [])
+                for gate in webaudit.GATES
+            }
+
+        if self.sandboxes is None:
+            return neither("no sandbox backend is configured")
+        if adapter is None or front is None or ref is None:
+            return neither("the browser audit needs a backend and a web app")
+        if any(o.gate_type == "compile" and o.status == "fail" for o in done):
+            return neither("prerequisite compile failed")
+        client = self.sandboxes.client
+        folder = f".aifp-audit-{uuid7().hex}"
+        started = time.perf_counter()
+        try:
+            async with self._web_app(webaudit.ACCESSIBILITY, ref, adapter, front, scope) as app:
+                exec_ids = list(app.exec_ids)
+                if app.early is not None:
+                    early = app.early
+                    why = early.reason or next(
+                        (str(b.get("summary")) for b in early.blockers), early.status
+                    )
+                    return neither(f"the web app could not be served: {why}", exec_ids)
+                target = ref.workdir / folder
+                await asyncio.to_thread(target.mkdir, 0o777, True, True)
+                # The companion writes as its own user.
+                await asyncio.to_thread(target.chmod, 0o777)
+                answer = await client.audit(
+                    ref.workdir, adapter.image, port=app.port, out_dir=folder,
+                    max_pages=webaudit.MAX_PAGES, admin_email=app.email,
+                    admin_password=app.password, timeout_s=WEB_AUDIT_TIMEOUT_S,
+                )  # fmt: skip
+                duration = round((time.perf_counter() - started) * 1000)
+                if answer is None:
+                    return neither("the browser audit needs the sandbox-runner's browser image")
+                if answer.get("timed_out"):
+                    return neither("the browser audit took too long", exec_ids)
+                results = await asyncio.to_thread(webaudit.read_results, target)
+                if results is None:
+                    tail = str(answer.get("output_tail") or "").strip()[-400:]
+                    return neither(
+                        f"the browser audit did not finish: {tail or answer.get('exit_code')}",
+                        exec_ids,
+                    )
+                command = ["audit", *app.argv]
+        except Exception as exc:  # these gates never fail a checkpoint by not running
+            log.warning("gates.web_audit_failed", error=f"{type(exc).__name__}: {exc}"[:500])
+            return neither(f"the browser audit could not run: {type(exc).__name__}: {exc}")
+        finally:
+            await asyncio.to_thread(shutil.rmtree, ref.workdir / folder, True)
+        blocking = (
+            frozenset() if webaudit.ACCESSIBILITY in advisory else self.accessibility_blocking
+        )
+        verdicts = {
+            webaudit.ACCESSIBILITY: webaudit.judge_accessibility(results, blocking=blocking),
+            webaudit.PERFORMANCE: webaudit.judge_performance(results),
+        }
+        return {
+            gate: GateOutcome(
+                gate,
+                status,
+                blockers=blockers,
+                metrics=metrics,
+                reason=reason,
+                exec_ids=exec_ids,
+                command=command,
+                duration_ms=duration,
+            )
+            for gate, (status, blockers, metrics, reason) in verdicts.items()
+        }
 
     async def _record_equivalence(
         self, organization_id: UUID, run_id: UUID, outcome: GateOutcome
@@ -2839,6 +3042,60 @@ class GateRunner:
             outcome,
         )
 
+    async def _keep_in_summary(
+        self,
+        checkpoint_name: str | None,
+        org: UUID,
+        run_id: UUID,
+        task_id: UUID | None,
+        scope: str,
+        attempt: int,
+        commit_sha: str,
+        outcome: GateOutcome,
+    ) -> None:
+        """The result of a gate the database's gate checks do not list (the browser audit), kept
+        in the run's summary (``web_gates``, newest last, the last :data:`webaudit.MAX_KEPT`)
+        with the fields a ``quality_gate_results`` row has, so the gate API serves it like the
+        others. The run row is locked, as every writer of its summary locks it."""
+        record = {
+            "id": str(uuid7()),
+            "run_id": str(run_id),
+            "task_id": str(task_id) if task_id else None,
+            "gate_type": outcome.gate_type,
+            "scope": scope,
+            "checkpoint_name": checkpoint_name,
+            "status": outcome.status,
+            "blocking": outcome.blocking,
+            "is_mandatory": False,
+            "attempt": attempt,
+            "evidence_exit_code": outcome.exit_code,
+            "evidence_exec_ids": [str(e) for e in outcome.exec_ids],
+            "commit_sha": commit_sha,
+            "created_at": datetime.now(UTC).isoformat(),
+            "result": outcome.result_v2(),
+        }
+        async with (
+            self.sessions() as session,
+            tenant_transaction(session, user_id=None, org_id=org),
+        ):
+            kept = await session.scalar(
+                text("SELECT summary -> :key FROM execution_runs WHERE id = :r FOR UPDATE"),
+                {"r": run_id, "key": webaudit.SUMMARY_KEY},
+            )
+            records = [r for r in kept if isinstance(r, dict)] if isinstance(kept, list) else []
+            records = [*records, record][-webaudit.MAX_KEPT :]
+            await session.execute(
+                text(
+                    "UPDATE execution_runs SET summary = jsonb_set(COALESCE(summary, '{}'), "
+                    "CAST(:path AS text[]), CAST(:kept AS jsonb)) WHERE id = :r"
+                ),
+                {
+                    "r": run_id,
+                    "path": [webaudit.SUMMARY_KEY],
+                    "kept": json.dumps(records, default=str),
+                },
+            )
+
     async def _persist(
         self,
         checkpoint_name: str | None,
@@ -2851,6 +3108,11 @@ class GateRunner:
         commit_sha: str,
         outcome: GateOutcome,
     ) -> None:
+        if outcome.gate_type in UNSTORED_GATES:
+            await self._keep_in_summary(
+                checkpoint_name, org, run_id, task_id, scope, attempt, commit_sha, outcome
+            )
+            return
         async with (
             self.sessions() as session,
             tenant_transaction(session, user_id=None, org_id=org),

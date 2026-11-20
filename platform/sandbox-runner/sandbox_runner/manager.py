@@ -37,6 +37,7 @@ from typing import Literal
 from uuid import UUID
 
 from sandbox_runner import snapshot
+from sandbox_runner.audit import AXE_FILE, AuditRequest, audit_args, axe_source
 from sandbox_runner.e2e import E2ERequest, e2e_args
 from sandbox_runner.engine import Completed, Engine, EngineError
 from sandbox_runner.settings import Settings
@@ -569,6 +570,37 @@ class SandboxManager:
         sandbox = self._ready(sandbox_id)
         expires_at = int(time.time()) + request.timeout_s + 60
         args = e2e_args(sandbox.spec, self.settings, request, sandbox.name, expires_at=expires_at)
+        sandbox.used_at = time.time()
+        return await self.engine.run_once(args, timeout_s=request.timeout_s)
+
+    async def audit(self, sandbox_id: UUID, request: AuditRequest) -> Completed:
+        """Accessibility and performance of the sandbox's own web app (:class:`AuditRequest`):
+        the vendored axe-core written into ``out_dir`` through the sandbox (the companion fetches
+        nothing), then a browser companion run once and removed; ``results.json`` lands in
+        ``out_dir``. When the file cannot be written the companion is not started: the answer is
+        that exit, with why."""
+        sandbox = self._ready(sandbox_id)
+        target = f"{request.out_dir}/{AXE_FILE}"
+        written = await self.engine.exec(
+            sandbox.name,
+            ["sh", "-c", 'cat > "$1"', "aifp", target],
+            workdir="/workspace",
+            env={},
+            stdin=axe_source(),
+            timeout_s=60,
+        )
+        if written.exit_code != 0:
+            reason = written.stderr.decode("utf-8", "replace")[-500:]
+            return Completed(
+                written.exit_code,
+                b"",
+                f"axe-core could not be written to the workspace: {reason}".encode(),
+                0,
+                0,
+                False,
+            )
+        expires_at = int(time.time()) + request.timeout_s + 60
+        args = audit_args(sandbox.spec, self.settings, request, sandbox.name, expires_at=expires_at)
         sandbox.used_at = time.time()
         return await self.engine.run_once(args, timeout_s=request.timeout_s)
 

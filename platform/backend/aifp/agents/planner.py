@@ -40,6 +40,7 @@ from aifp.context.memory import MemoryKind
 from aifp.core.db import tenant_transaction
 from aifp.core.ids import uuid7
 from aifp.core.logging import get_logger
+from aifp.gates import webaudit
 from aifp.jobs.queue import Job
 from aifp.jobs.worker import Handler, JobContext, PermanentJobError
 from aifp.llm.gateway import CallContext, LLMGateway
@@ -923,9 +924,11 @@ def with_final_gates(plan: ValidatedPlan, run: ExecutionRun | None = None) -> Va
     # A readiness round plans no review tasks (V9): a code_review gate would never have one.
     unreviewed = run is not None and is_readiness_round(run.params)
     # A release of an approved scope ends with its stories in a browser, recorded as its demo
-    # (aifp.gates.e2e): a project without end-to-end tests gets a warning, never a failure.
+    # (aifp.gates.e2e): a project without end-to-end tests gets a warning, never a failure. The
+    # same served web app is audited for accessibility and performance (aifp.gates.webaudit),
+    # which at a build's checkpoints never block (checkpoints.OPTIONAL_GATES).
     stories = (
-        ("e2e_tests",)
+        ("e2e_tests", *webaudit.GATES)
         if frontend
         and run is not None
         and run.kind == "build"
