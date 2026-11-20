@@ -111,6 +111,11 @@ function renderPage() {
   );
 }
 
+/** The editor keeps each choice in its own tab: open it as a person would. */
+async function openTab(name: string) {
+  fireEvent.click(await screen.findByRole("tab", { name }));
+}
+
 describe("look and feel", () => {
   it("previews the suggested theme and saves the one the person picks", async () => {
     const requests = stubApi(
@@ -159,6 +164,7 @@ describe("look and feel", () => {
     );
     renderPage();
 
+    await openTab("Name and logo");
     const name = await screen.findByRole("textbox", { name: "Application name" });
     expect(name).toHaveAttribute("placeholder", "Academy (the project's name)");
     const save = screen.getByRole("button", { name: "Save" });
@@ -204,6 +210,7 @@ describe("look and feel", () => {
     );
     renderPage();
 
+    await openTab("Name and logo");
     fireEvent.click(await screen.findByRole("button", { name: "Design logo ideas with AI" }));
     expect(await screen.findByText(/Designing four logo ideas/)).toBeInTheDocument();
     const idea = await screen.findByRole(
@@ -258,6 +265,7 @@ describe("look and feel", () => {
     );
     renderPage();
 
+    await openTab("Colours");
     const panel = await screen.findByRole("region", { name: "Your own colours" });
     const save = within(panel).getByRole("button", { name: "Save my colours" });
     await waitFor(() => {
@@ -299,6 +307,7 @@ describe("look and feel", () => {
     );
     renderPage();
 
+    await openTab("Name and logo");
     const first = await screen.findByRole("textbox", { name: "Highlight 1" });
     expect(first).toHaveAttribute("placeholder", "Courses & Enrollment"); // the product's default
     await waitFor(() => {
@@ -326,6 +335,7 @@ describe("look and feel", () => {
     )) {
       expect(radio).toBeDisabled();
     }
+    await openTab("Name and logo");
     expect(screen.queryByRole("button", { name: "Upload logo" })).not.toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: "Application name" })).toBeDisabled();
   });

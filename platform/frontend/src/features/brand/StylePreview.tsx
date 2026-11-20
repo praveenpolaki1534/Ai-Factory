@@ -1,7 +1,7 @@
 import { CheckCircle2, Clock, Users } from "lucide-react";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
-import type { Mode } from "@/features/brand/palette";
+import { initials, type Mode } from "@/features/brand/palette";
 import type { StylePreviews, ThemeInfo } from "@/features/brand/queries";
 import { themeVars } from "@/features/brand/style-vars";
 
@@ -209,6 +209,211 @@ function TaskForm() {
           <span className="btn btn-primary btn-sm">Create task</span>
         </div>
       </div>
+    </div>
+  );
+}
+
+/** The screens the Look and feel stage can show inside the application's shell. */
+export type StageScreen = "dashboard" | "board" | "form";
+
+/** The width the stage lays the application out at: a laptop's content area, scaled to fit. */
+const STAGE = 900;
+
+const STAGE_NAV: readonly (readonly [StageScreen | null, string])[] = [
+  ["dashboard", "Dashboard"],
+  ["board", "Board"],
+  ["form", "New task"],
+  [null, "People"],
+  [null, "Settings"],
+];
+
+function PageTitle({ title, description }: { title: string; description: string }) {
+  return (
+    <div className="page-header" style={{ marginBottom: 14 }}>
+      <div>
+        <h1 style={{ fontSize: 22 }}>{title}</h1>
+        <p className="page-description">{description}</p>
+      </div>
+    </div>
+  );
+}
+
+interface StageProps {
+  styleKey: string;
+  theme: ThemeInfo;
+  mode: Mode;
+  screen: StageScreen;
+  appName: string;
+  /** The logo to show in the sidebar; the monogram is drawn from the theme when null. */
+  logoUrl: string | null;
+}
+
+/**
+ * One screen of the application inside its shell (the sidebar with the name and logo), in a
+ * theme and a UI style, drawn with the same scoped CSS as the samples. The Look and feel page's
+ * stage: every choice on the page shows here at once. A picture, hidden from assistive
+ * technology.
+ */
+export function StyleStage({ styleKey, theme, mode, screen, appName, logoUrl }: StageProps) {
+  return (
+    <div aria-hidden="true" data-testid="look-stage-canvas" data-style={styleKey}>
+      <Scaled width={STAGE}>
+        <div className="ui-style-tokens" data-theme={mode}>
+          <div style={themeVars(theme, mode)}>
+            <div
+              className="ui-style-preview"
+              data-style={styleKey}
+              data-theme={mode}
+              style={{
+                display: "grid",
+                gridTemplateColumns: "188px minmax(0, 1fr)",
+                minHeight: 470,
+                lineHeight: 1.45,
+              }}
+            >
+              <div
+                style={{
+                  background: "var(--sidebar-bg)",
+                  borderRight: "1px solid var(--sidebar-border)",
+                  padding: "16px 12px",
+                  display: "grid",
+                  alignContent: "start",
+                  gap: 3,
+                }}
+              >
+                <div
+                  style={{ display: "flex", alignItems: "center", gap: 9, padding: "2px 6px 16px" }}
+                >
+                  {logoUrl ? (
+                    <img
+                      src={logoUrl}
+                      alt=""
+                      style={{ width: 28, height: 28, borderRadius: 7, objectFit: "contain" }}
+                    />
+                  ) : (
+                    <span
+                      style={{
+                        width: 28,
+                        height: 28,
+                        borderRadius: 7,
+                        display: "grid",
+                        placeItems: "center",
+                        background: "var(--gradient-brand)",
+                        color: "var(--color-on-primary)",
+                        fontSize: 11.5,
+                        fontWeight: 700,
+                      }}
+                    >
+                      {initials(appName)}
+                    </span>
+                  )}
+                  <span
+                    style={{
+                      color: "var(--sidebar-text-strong)",
+                      fontFamily: "var(--font-heading)",
+                      fontSize: 14,
+                      fontWeight: 650,
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {appName}
+                  </span>
+                </div>
+                {STAGE_NAV.map(([key, label]) => {
+                  const active = key === screen;
+                  return (
+                    <span
+                      key={label}
+                      style={{
+                        padding: "7px 10px",
+                        borderRadius: "var(--radius-sm)",
+                        fontSize: 13,
+                        fontWeight: active ? 600 : 500,
+                        color: active ? "var(--sidebar-active-text)" : "var(--sidebar-text)",
+                        background: active ? "var(--sidebar-active-bg)" : "transparent",
+                      }}
+                    >
+                      {label}
+                    </span>
+                  );
+                })}
+              </div>
+              <div style={{ padding: 22, minWidth: 0 }}>
+                {screen === "dashboard" ? (
+                  <>
+                    <Dashboard bento={styleKey === "bento"} />
+                    <div
+                      style={{
+                        display: "grid",
+                        gridTemplateColumns: "minmax(0, 1.4fr) minmax(0, 1fr)",
+                        gap: 12,
+                        alignItems: "start",
+                      }}
+                    >
+                      <Board />
+                      <TaskForm />
+                    </div>
+                  </>
+                ) : screen === "board" ? (
+                  <>
+                    <PageTitle title="Board" description="Every task, by where it stands." />
+                    <Board />
+                  </>
+                ) : (
+                  <>
+                    <PageTitle title="Tasks" description="Write it down and give it an owner." />
+                    <div style={{ maxWidth: 440 }}>
+                      <TaskForm />
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      </Scaled>
+    </div>
+  );
+}
+
+/**
+ * A style's material in a thumbnail: a small card with a field and a button, which is where the
+ * styles differ most (surface, depth, border, corners). For compact lists.
+ */
+export function MaterialSwatch({ styleKey, theme, mode }: Omit<SampleProps, "className">) {
+  return (
+    <div
+      aria-hidden="true"
+      data-testid={`style-swatch-${styleKey}`}
+      className="w-24 shrink-0 overflow-hidden rounded-md border border-border"
+    >
+      <Scaled width={232}>
+        <div className="ui-style-tokens" data-theme={mode}>
+          <div style={themeVars(theme, mode)}>
+            <div
+              className="ui-style-preview"
+              data-style={styleKey}
+              data-theme={mode}
+              style={{ padding: 14, lineHeight: 1.4 }}
+            >
+              <div className="card" style={{ margin: 0, padding: 12, display: "grid", gap: 8 }}>
+                <span style={{ fontSize: 13, fontWeight: 650 }}>Design review</span>
+                <span
+                  className="input"
+                  style={{ display: "flex", alignItems: "center", height: 28, fontSize: 12 }}
+                >
+                  Medium
+                </span>
+                <span style={{ display: "flex", justifyContent: "flex-end" }}>
+                  <span className="btn btn-primary btn-sm">Save</span>
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </Scaled>
     </div>
   );
 }

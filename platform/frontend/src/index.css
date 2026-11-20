@@ -199,6 +199,17 @@ body {
   animation: aifp-flow 0.9s linear infinite;
 }
 
+/* Look and feel's stage: a short fade when the composition changes (off for reduced motion). */
+@keyframes aifp-stage-in {
+  from {
+    opacity: 0.35;
+  }
+}
+
+.stage-in {
+  animation: aifp-stage-in 0.22s ease-out;
+}
+
 /* Thin scrollbars inside IDE panels. */
 .ide-scroll {
   scrollbar-width: thin;

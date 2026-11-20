@@ -117,7 +117,13 @@ function renderAt(element: ReactNode) {
   );
 }
 
-async function picker() {
+/** The Look and feel page keeps the styles in their own tab of the editor. */
+async function openStyles() {
+  fireEvent.click(await screen.findByRole("tab", { name: "UI style" }));
+}
+
+async function picker({ inTab = true } = {}) {
+  if (inTab) await openStyles();
   const group = await screen.findByRole("radiogroup", { name: "UI style" });
   await waitFor(() => {
     expect(within(group).getByRole("radio", { name: /Glassmorphism/ })).toBeEnabled();
@@ -148,20 +154,30 @@ describe("UI style picker", () => {
       /Approximation/,
     );
 
-    // The previews are drawn with the served CSS, in the project's theme colours.
+    // The swatches are drawn with the served CSS, in the project's theme colours.
     const sheet = await screen.findByTestId("ui-style-css");
     expect(sheet.textContent).toContain(".ui-style-preview .card");
     expect(sheet.textContent).toContain(".ui-style-preview[data-style='spatial'] .card");
-    const sample = screen.getByTestId("style-sample-glassmorphism");
-    expect(sample).toHaveAttribute("aria-hidden", "true");
-    const scoped = sample.querySelector(".ui-style-preview");
+    const swatch = await screen.findByTestId("style-swatch-glassmorphism");
+    expect(swatch).toHaveAttribute("aria-hidden", "true");
+    const scoped = swatch.querySelector(".ui-style-preview");
     expect(scoped).toHaveAttribute("data-style", "glassmorphism");
     expect(scoped).toHaveAttribute("data-theme", "light");
-    expect(sample.querySelectorAll(".stat-card")).toHaveLength(3);
-    expect(sample.querySelector(".input")).not.toBeNull();
-    expect(screen.getByTestId("style-sample-bento").querySelector(".bento-grid")).not.toBeNull();
+    expect(swatch.querySelector(".card .input")).not.toBeNull();
+    expect(swatch.querySelector(".btn-primary")).not.toBeNull();
+
+    // The stage shows the application in the style being looked at, before it is saved.
+    const stage = screen.getByTestId("look-stage-canvas");
+    expect(stage).toHaveAttribute("aria-hidden", "true");
+    expect(stage).toHaveAttribute("data-style", "minimalism");
+    expect(stage.querySelectorAll(".stat-card")).toHaveLength(3);
+    fireEvent.click(within(group).getByRole("radio", { name: /Bento Grid/ }));
+    const bento = screen.getByTestId("look-stage-canvas");
+    expect(bento).toHaveAttribute("data-style", "bento");
+    expect(bento.querySelector(".bento-grid")).not.toBeNull();
     // Nothing in a picture is focusable.
-    expect(sample.querySelector("button, input, a, [tabindex]")).toBeNull();
+    expect(bento.querySelector("button, input, a, [tabindex]")).toBeNull();
+    expect(swatch.querySelector("button, input, a, [tabindex]")).toBeNull();
   });
 
   it("saves the chosen style with a toast", async () => {
@@ -184,7 +200,12 @@ describe("UI style picker", () => {
     expect(screen.getByText(/Minimalism, the starter kit's own look/)).toBeInTheDocument();
     fireEvent.click(within(group).getByRole("radio", { name: /Glassmorphism/ }));
     expect(within(group).getByRole("radio", { name: /Glassmorphism/ })).toBeChecked();
-    expect(screen.getByText("Glassmorphism is selected, not saved yet.")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Showing Glassmorphism on the preview. Save it to build the application in it.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText("on the preview, not saved yet")).toBeInTheDocument();
     // Choosing saves nothing; the button does.
     expect(requests.some((r) => r.method === "PATCH")).toBe(false);
     fireEvent.click(save);
@@ -204,12 +225,12 @@ describe("UI style picker", () => {
         }),
       );
     });
-    expect(await screen.findByText("Your style.")).toBeInTheDocument();
+    expect(
+      await screen.findByText("This is the style the application is built in."),
+    ).toBeInTheDocument();
+    expect(screen.getByText("your style")).toBeInTheDocument();
     const saved = await screen.findByRole("radiogroup", { name: "UI style" });
     expect(within(saved).getByRole("radio", { name: /Glassmorphism/ })).toBeChecked();
-    expect(within(saved).getByRole("radio", { name: /Glassmorphism/ })).toHaveAccessibleName(
-      /Selected/,
-    );
   });
 
   it("says why a style could not be saved", async () => {
@@ -251,6 +272,7 @@ describe("UI style picker", () => {
     stubApi(routes({}, "viewer"));
     renderAt(<BrandPage />);
 
+    await openStyles();
     const group = await screen.findByRole("radiogroup", { name: "UI style" });
     await screen.findByText(/Only project editors and maintainers/);
     for (const radio of within(group).getAllByRole("radio")) {
@@ -263,8 +285,8 @@ describe("UI style picker", () => {
     stubApi(routes({}, "editor", OPS.slice(0, 2)));
     renderAt(<BrandPage />);
 
-    expect(await screen.findByRole("heading", { name: "Theme" })).toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: "UI style" })).not.toBeInTheDocument();
+    expect(await screen.findByRole("tab", { name: "Theme" })).toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: "UI style" })).not.toBeInTheDocument();
     expect(screen.queryByRole("radiogroup")).not.toBeInTheDocument();
   });
 
@@ -286,7 +308,7 @@ describe("UI style picker", () => {
     expect(open).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(open);
     expect(open).toHaveAttribute("aria-expanded", "true");
-    const group = await picker();
+    const group = await picker({ inTab: false }); // the card has no tabs
     fireEvent.click(within(group).getByRole("radio", { name: /Spatial UI/ }));
     fireEvent.click(screen.getByRole("button", { name: "Save UI style" }));
     await waitFor(() => {
