@@ -338,14 +338,14 @@ function CodeBlock({ lang, text }: { lang: string | null; text: string }) {
     }
   };
   return (
-    <figure className="my-5 overflow-hidden rounded-lg border border-ide-border bg-ide-bg text-ide-foreground">
+    <figure className="my-5 overflow-hidden [contain:inline-size] rounded-lg border border-ide-border bg-ide-bg text-ide-foreground">
       <figcaption className="flex items-center justify-between gap-2 border-b border-ide-border bg-ide-panel py-1 pr-1 pl-3 text-xs text-ide-muted">
         <span className="font-mono">{lang ?? "text"}</span>
         <button
           type="button"
           onClick={copy}
           aria-label="Copy code"
-          className="inline-flex h-8 items-center gap-1.5 rounded-md px-2 hover:bg-ide-raised hover:text-ide-foreground"
+          className="inline-flex h-8 items-center gap-1.5 rounded-md px-2 hover:bg-ide-raised hover:text-ide-foreground max-sm:h-10 pointer-coarse:h-10"
         >
           {copied ? (
             <Check aria-hidden="true" className="size-3.5" />
@@ -382,24 +382,27 @@ function Quote({ block }: { block: Extract<Block, { t: "quote" }> }) {
   return (
     <blockquote
       className={cn(
-        "my-5 rounded-r-md border-l-4 py-2 pr-4 pl-4 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0",
+        "my-5 rounded-r-md border-l-4 py-3 pr-4 pl-4",
         kind ? kind.className : "border-border bg-muted/40 text-muted-foreground",
       )}
     >
       {kind ? <p className="mb-1 text-sm font-semibold">{kind.label}</p> : null}
-      <Blocks blocks={block.blocks} />
+      <div className="[&>*:first-child]:mt-0 [&>*:last-child]:mb-0">
+        <Blocks blocks={block.blocks} />
+      </div>
     </blockquote>
   );
 }
 
 function Table({ block }: { block: Extract<Block, { t: "table" }> }) {
   return (
-    // The box scrolls sideways on narrow screens; the page itself never does.
+    // The box scrolls sideways on narrow screens; the page itself never does. Inline-size
+    // containment keeps a wide table from widening the grid or flex column around the document.
     <div
       role="region"
       aria-label="Table"
       tabIndex={0}
-      className="my-5 max-w-full overflow-x-auto rounded-lg border border-border"
+      className="my-5 max-w-full overflow-x-auto rounded-lg [contain:inline-size] border border-border"
     >
       <table className="w-full border-collapse text-sm [overflow-wrap:normal]">
         <thead className="bg-muted/70">
@@ -483,7 +486,7 @@ function Contents({ headings, compact }: { headings: HeadingBlock[]; compact: bo
         <li key={h.id} className={h.level === 3 ? "pl-3" : undefined}>
           <a
             href={`#${ctx.idPrefix}${h.id}`}
-            className="block rounded px-2 py-1.5 leading-snug text-muted-foreground hover:bg-muted hover:text-foreground"
+            className="block rounded px-2 py-1.5 leading-snug text-muted-foreground hover:bg-muted hover:text-foreground max-sm:py-2.5 pointer-coarse:py-2.5"
             onClick={(event) => {
               event.preventDefault();
               ctx.scrollTo(h.id);
@@ -537,9 +540,9 @@ export function Markdown({
     <MarkdownContext.Provider value={context}>
       <div ref={root} className={showContents ? "@container" : undefined}>
         {showContents ? (
-          <div className="@4xl:grid @4xl:grid-cols-[minmax(0,1fr)_13rem] @4xl:gap-10">
+          <div className="@3xl:grid @3xl:grid-cols-[minmax(0,1fr)_13rem] @3xl:gap-10">
             <div className="min-w-0">
-              <details className="group mb-6 rounded-lg border border-border bg-muted/30 px-3 py-2 @4xl:hidden">
+              <details className="group mb-6 max-w-[72ch] rounded-lg border border-border bg-muted/30 px-3 py-2 @3xl:hidden">
                 <summary className="flex min-h-9 cursor-pointer items-center gap-2 text-sm font-medium select-none">
                   <ListTree aria-hidden="true" className="size-4 text-muted-foreground" />
                   On this page
@@ -555,7 +558,7 @@ export function Markdown({
             </div>
             <nav
               aria-label="On this page"
-              className="sticky top-4 hidden max-h-[calc(100vh-6rem)] self-start overflow-y-auto @4xl:block"
+              className="sticky top-4 hidden max-h-[calc(100vh-6rem)] self-start overflow-y-auto @3xl:block"
             >
               <p className="mb-2 px-2 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
                 On this page

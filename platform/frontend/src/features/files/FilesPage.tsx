@@ -135,7 +135,7 @@ export function FilesPage() {
       <aside
         aria-label="Files"
         className={cn(
-          "flex min-h-0 w-full flex-col border-r border-ide-border bg-ide-panel md:w-72 md:shrink-0",
+          "flex min-h-0 w-full flex-col border-r border-ide-border bg-ide-panel md:w-60 md:shrink-0 xl:w-72",
           mobilePane === "main" && "hidden md:flex",
         )}
       >
@@ -220,7 +220,7 @@ export function FilesPage() {
           mobilePane === "side" && "hidden md:flex",
         )}
       >
-        <div className="flex h-9 shrink-0 items-stretch border-b border-ide-border bg-ide-panel">
+        <div className="flex h-9 shrink-0 items-stretch border-b border-ide-border bg-ide-panel max-sm:h-11 pointer-coarse:h-11">
           <button
             type="button"
             className="flex min-w-10 items-center justify-center px-2 text-ide-muted hover:text-ide-foreground md:hidden"
@@ -266,7 +266,7 @@ export function FilesPage() {
                   <button
                     type="button"
                     aria-label={`Close ${file.path}`}
-                    className="mr-1 rounded p-0.5 opacity-70 hover:bg-ide-raised hover:opacity-100 max-sm:p-2 pointer-coarse:p-2"
+                    className="mr-1 rounded p-0.5 opacity-70 hover:bg-ide-raised hover:opacity-100 max-sm:p-2.5 pointer-coarse:p-2.5"
                     onClick={() => {
                       closeFile(file.path);
                     }}
@@ -333,7 +333,7 @@ function IdeSurface({ children }: { children: ReactNode }) {
 }
 
 const ideSelect =
-  "h-8 w-full rounded-md border border-ide-border bg-ide-bg px-2 text-[13px] text-ide-foreground outline-none focus-visible:ring-1 focus-visible:ring-ide-accent";
+  "h-8 w-full rounded-md border border-ide-border bg-ide-bg px-2 text-[13px] text-ide-foreground outline-none focus-visible:ring-1 focus-visible:ring-ide-accent max-sm:h-10 max-sm:text-base pointer-coarse:h-10";
 
 /** Compact IDE header buttons; 40px tall on phones and touch screens. */
 const ideButton =
@@ -545,7 +545,8 @@ function FileView({
                 />
               </select>
               <button type="submit" className={ideButton}>
-                <GitCompare aria-hidden="true" className="size-3.5" /> Compare
+                <GitCompare aria-hidden="true" className="size-3.5" />
+                <span className="sr-only sm:not-sr-only">Compare</span>
               </button>
             </form>
           )}
