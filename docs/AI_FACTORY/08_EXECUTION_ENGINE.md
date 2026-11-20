@@ -392,6 +392,11 @@ The only sources of truth are Postgres and the git workspace. Every recovery pat
 - **Version jobs delivered again** (`version_checkpoint`, `version_restore`, 13 §2.16) do nothing twice:
   - the version a job records carries `stats.job_id`, which a later delivery looks for under the project lock;
   - a restore keeps the head it started from in `refs/aif/jobs/<job id>`. A delivery after git moved `main` but before the database committed reuses that restore commit instead of making a second one.
+- **Since P8 slice 9, the other jobs:**
+  - `export_build` records its end only while the export is still `running`, so one delivery finishes it: one status event, one rebuild check;
+  - `export_rebuild` does not run again once its export has a result, and records a result once;
+  - `gate_run` was already safe: it acts only while its checkpoint is `running` at the job's cycle;
+  - `purge_project` and `purge_organization` check that the purge is still due, so a second run finds nothing to do.
 
 Not yet: the sandbox-runner reconciliation.
 

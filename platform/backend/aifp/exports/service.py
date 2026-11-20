@@ -446,11 +446,14 @@ async def _finish(
         ctx.app_sessions() as session,
         tenant_transaction(session, user_id=None, org_id=org_id),
     ):
-        await session.execute(
+        # Only the delivery that finishes it records the end (a worker that stalled and was
+        # replaced may also get here, E8.4): one status event, one rebuild check.
+        finished = await session.execute(
             text(
                 "UPDATE export_jobs SET status = :s, secret_scan = CAST(:scan AS jsonb), "
                 "error = CAST(:err AS jsonb), object_key = :key, size_bytes = :size, "
-                "sha256 = :sha, download_expires_at = :exp, completed_at = now() WHERE id = :id"
+                "sha256 = :sha, download_expires_at = :exp, completed_at = now() "
+                "WHERE id = :id AND status = 'running'"
             ),
             {
                 "s": status,
@@ -463,6 +466,9 @@ async def _finish(
                 "id": export.id,
             },
         )
+        if not finished.rowcount:  # type: ignore[attr-defined]
+            log.info("export.already_finished", export_id=str(export.id))
+            return
         await _changed(
             session, org_id, project_id, export.id, export.kind, "running", status, size_bytes
         )

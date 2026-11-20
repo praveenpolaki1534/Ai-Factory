@@ -1281,6 +1281,17 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - The test fails against the previous reaper (spend stays $0).
     - The existing reaper test now expects a settlement when an attempt was recorded and a release when none was. The other budget tests pass.
   - **Not done:** a call lost in the moment between the provider answering and its usage row being written is still unrecorded. Kills inside the worker process with scripted model calls are not done (in-process here).
+- **Status (2026-11-21), slice 9 of P8, "exports and gates delivered again" (E8.4, the other jobs):**
+  - **Done:** the remaining job types were checked for what a second delivery does.
+    - `export_build` recorded its end unconditionally. A worker that stalled and was replaced could finish the export a second time: a second status event and an overwritten result. It now records its end only while the export is still `running`.
+    - `export_rebuild` ran again after it had a result: a new sandbox, a second set of gate results and a second event. It now stops when the export already has a result, and records a result once.
+    - `gate_run` was already safe: it acts only while its checkpoint is `running` at the job's cycle. The project and organization purges re-check that they are due, and their tests already run them twice.
+  - **Tests:** the export-rebuild test now adds:
+    - a stalled build delivery held inside the build while a replacement finishes the export: one finish event (two against the previous code);
+    - a second rebuild delivery after the check: the same result and no new gate results (the previous code ran the gates again).
+
+    The export tests pass.
+  - **Not done:** killing the API mid-request and the sandbox runner; a real Postgres server restart.
 
 ---
 
