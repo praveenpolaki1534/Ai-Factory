@@ -14,7 +14,7 @@ import os
 import socket
 import time
 import traceback
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -29,6 +29,7 @@ log = get_logger(__name__)
 
 REAP_LOCK_KEY = 0x41494650_0001  # 'AIFP' + task id, for pg advisory locks
 PARTITION_LOCK_KEY = 0x41494650_0002
+LOOP_BACKOFF_CAP_S = 30.0  # the longest wait between tries while the database is away
 
 
 class PermanentJobError(Exception):
@@ -142,26 +143,50 @@ class Worker:
             job_types=sorted(self.handlers),
             concurrency=self.config.concurrency,
         )
+        failures = 0
         try:
             while not self._stopping.is_set():
                 self._touch_heartbeat_file()
-                await self._periodic()
-                self._wake.clear()  # a notification from here on is seen by the wait below
-                claimed = 0
-                for job_types, free, express in self._lanes():
-                    for job in await self._claim(free, job_types) if free > 0 else []:
-                        task = asyncio.create_task(self._execute(job), name=f"job-{job.id}")
-                        self._running[job.id] = task
-                        if express:
-                            self._express.add(job.id)
-                        task.add_done_callback(functools.partial(self._forget, job.id))
-                        claimed += 1
+                try:
+                    claimed = await self._turn()
+                except Exception as exc:  # the database went away: keep going
+                    # A restarted or unreachable database must not end the process (E8.4):
+                    # wait, longer each time up to LOOP_BACKOFF_CAP_S, and try again.
+                    failures += 1
+                    delay = min(self.config.poll_interval_s * 2**failures, LOOP_BACKOFF_CAP_S)
+                    log.warning(
+                        "worker.loop_failed",
+                        error_type=type(exc).__name__,
+                        error=redact_text(str(exc))[:300],
+                        retry_in_s=delay,
+                    )
+                    with contextlib.suppress(TimeoutError):
+                        await asyncio.wait_for(self._stopping.wait(), delay)
+                    continue
+                if failures:
+                    log.info("worker.loop_recovered", after_failures=failures)
+                    failures = 0
                 if not claimed and not self._stopping.is_set():
                     with contextlib.suppress(TimeoutError):
                         await asyncio.wait_for(self._wake.wait(), self.config.poll_interval_s)
         finally:
             await self._drain()
             log.info("worker.stopped", worker_id=self.worker_id, processed=self.processed)
+
+    async def _turn(self) -> int:
+        """One look at the queue: periodic work, then claim what fits. Returns jobs claimed."""
+        await self._periodic()
+        self._wake.clear()  # a notification from here on is seen by the wait in run()
+        claimed = 0
+        for job_types, free, express in self._lanes():
+            for job in await self._claim(free, job_types) if free > 0 else []:
+                task = asyncio.create_task(self._execute(job), name=f"job-{job.id}")
+                self._running[job.id] = task
+                if express:
+                    self._express.add(job.id)
+                task.add_done_callback(functools.partial(self._forget, job.id))
+                claimed += 1
+        return claimed
 
     def _forget(self, job_id: int, _task: asyncio.Task[None]) -> None:
         self._running.pop(job_id, None)
@@ -192,9 +217,10 @@ class Worker:
             await handler(job, self.context)
         except asyncio.CancelledError:
             beat.cancel()
-            async with self.system_sessions() as session, session.begin():
-                await queue.release(session, job_id=job.id, worker_id=self.worker_id)
-            bound.info("job.released")
+            with self._unrecorded(bound, "release"):
+                async with self.system_sessions() as session, session.begin():
+                    await queue.release(session, job_id=job.id, worker_id=self.worker_id)
+                bound.info("job.released")
             raise
         except Exception as exc:
             beat.cancel()
@@ -206,29 +232,61 @@ class Worker:
                 "message": redact_text(str(exc))[:500],
                 "trace": redact_text(traceback.format_exc(limit=5))[-2000:],
             }
-            async with self.system_sessions() as session, session.begin():
-                outcome = await queue.fail(
-                    session, job=job, worker_id=self.worker_id, error=error, retryable=retryable
-                )
-            bound.warning("job.failed", outcome=outcome, error_type=type(exc).__name__)
+            with self._unrecorded(bound, "fail"):
+                async with self.system_sessions() as session, session.begin():
+                    outcome = await queue.fail(
+                        session, job=job, worker_id=self.worker_id, error=error, retryable=retryable
+                    )
+                bound.warning("job.failed", outcome=outcome, error_type=type(exc).__name__)
         else:
             beat.cancel()
-            async with self.system_sessions() as session, session.begin():
-                still_owned = await queue.complete(session, job_id=job.id, worker_id=self.worker_id)
-            bound.info(
-                "job.succeeded" if still_owned else "job.completed_after_lease_loss",
-                duration_ms=round((time.perf_counter() - started) * 1000, 1),
-            )
+            with self._unrecorded(bound, "complete"):
+                async with self.system_sessions() as session, session.begin():
+                    still_owned = await queue.complete(
+                        session, job_id=job.id, worker_id=self.worker_id
+                    )
+                bound.info(
+                    "job.succeeded" if still_owned else "job.completed_after_lease_loss",
+                    duration_ms=round((time.perf_counter() - started) * 1000, 1),
+                )
         finally:
             self.processed += 1
+
+    @staticmethod
+    @contextlib.contextmanager
+    def _unrecorded(bound: Any, step: str) -> Iterator[None]:
+        """Recording a job's outcome failed (the database went away): the job stays
+        ``running`` and the reaper delivers it again once its lease expires; the handlers are
+        idempotent for that (08 §A14)."""
+        try:
+            yield
+        except Exception as exc:
+            bound.warning(
+                "job.outcome_unrecorded",
+                step=step,
+                error_type=type(exc).__name__,
+                error=redact_text(str(exc))[:300],
+            )
 
     async def _heartbeat_loop(self, job: Job) -> None:
         while True:
             await asyncio.sleep(self.config.heartbeat_s)
-            async with self.system_sessions() as session, session.begin():
-                owned = await queue.heartbeat(
-                    session, job_id=job.id, worker_id=self.worker_id, lease_s=self.config.lease_s
+            try:
+                async with self.system_sessions() as session, session.begin():
+                    owned = await queue.heartbeat(
+                        session,
+                        job_id=job.id,
+                        worker_id=self.worker_id,
+                        lease_s=self.config.lease_s,
+                    )
+            except Exception as exc:  # one lost beat must not end the others
+                log.warning(
+                    "job.heartbeat_failed",
+                    job_id=job.id,
+                    error_type=type(exc).__name__,
+                    error=redact_text(str(exc))[:300],
                 )
+                continue
             if not owned:
                 log.warning("job.lease_lost", job_id=job.id, job_type=job.job_type)
                 return

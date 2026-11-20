@@ -1251,6 +1251,25 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
   - **Done:** `GET /orgs/{org_id}/gate-stats` (`aifp/gates/stats.py`): over the window and the projects the caller can see (the dashboard's visibility, now `analytics.dashboard.visible_projects`), or one of them, each gate type's results by status, its pass rate and its first-try pass rate (attempt 1: no debugging cycle), the overall rates, the pass rate of each day for the trend, and the false-pass count (SM-07) from the audit over the same projects. `openapi.json` and the frontend schema regenerated.
   - **Tests:** results of each status at attempts 1 and 2, one older than the window and one forged pass give the expected counts and rates per gate and overall, two days in the trend, one false pass; the 30-day window takes the older result in; a member who cannot see the private project gets nothing and `404` for it; another organization's caller is refused. The dashboard's tests pass after its visibility moved into a function.
   - **Not done:** the screen (the analytics page draws it from this endpoint); a scheduled audit of a deployed platform's database.
+- **Status (2026-11-20), slice 7 of P8, "a killed worker and a lost database" (E8.4, first part):**
+  - **Done:** a chaos test runs the real worker process on the test database and kills it at moments pinned down with database locks:
+    - inside a checkpoint;
+    - after a restore committed, before its job was marked done;
+    - then the database goes away for longer than a lease while a checkpoint runs.
+
+    This slice fixes two kinds of fault, found by the test or by reading the code it exercises:
+    - **The worker loop.** An error while claiming ended the worker process. One failed heartbeat stopped a job's heartbeats for good, so a long job could be delivered to a second worker while still running. A failure to record a job's outcome left an unretrieved task error. Now the loop backs off and keeps going, a heartbeat failure is logged and the next beat tries again, and an unrecorded outcome is left to the reaper.
+    - **The version jobs.** A checkpoint or restore delivered again after a lost worker recorded a second version, and a restore made a second commit. Now the recorded version carries `stats.job_id`, which a later delivery finds under the project lock. A restore keeps its starting head in `refs/aif/jobs/<job id>` and reuses the lost delivery's restore commit.
+  - **Tests:**
+    - The chaos test passes. Every job succeeds once, with exactly the versions, tags, commits and events three jobs should leave.
+    - It fails against the previous worker loop (the process dies and the checkpoint never finishes) and against the previous version jobs (5 commits instead of 4).
+    - `test_version_redelivery.py` covers the same redeliveries in-process, including a restore that died after git moved `main`.
+    - The existing job, orchestrator, recovery and version tests pass.
+  - **Not done (rest of E8.4):**
+    - killing the api mid-request and the sandbox runner (needs the runner);
+    - restarting the Postgres server itself (the test closes and cuts the test database instead, as the server is shared);
+    - the ledger under kills (no double-charged usage), which needs scripted model calls in the worker process;
+    - the same kill points for the other job types (exports, gates, purges).
 
 ---
 
