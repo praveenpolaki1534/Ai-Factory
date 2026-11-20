@@ -89,8 +89,11 @@ from aifp.orchestrator import delivery as orchestrator_delivery
 from aifp.orchestrator import golden as orchestrator_golden
 from aifp.orchestrator import guards as orchestrator_guards
 from aifp.orchestrator import jobs as orchestrator_jobs
+from aifp.orchestrator import lifecycle as project_lifecycle
 from aifp.orchestrator import quota_resume
 from aifp.orchestrator import readiness as orchestrator_readiness
+from aifp.orchestrator import rebuild as export_rebuild
+from aifp.orchestrator import versions as project_versions
 from aifp.orchestrator.service import WAKEUP_CHANNEL
 from aifp.preview import service as preview_service
 from aifp.requirements import structured as structured_requirements
@@ -126,6 +129,9 @@ HANDLERS: dict[str, Handler] = {
     **scorecard_service.HANDLERS,  # scorecard_assess: a checkpoint's production readiness
     **orchestrator_readiness.HANDLERS,  # readiness_review: score a delivery, fix up to the target
     **orchestrator_golden.HANDLERS,  # golden_build: the nightly golden build and its outcome
+    **project_versions.HANDLERS,  # version_checkpoint, version_restore (13 §2.16)
+    **project_lifecycle.HANDLERS,  # purge_project: a deleted project past its window (05 §11)
+    **export_rebuild.HANDLERS,  # export_rebuild: does a source ZIP build and start on its own
 }
 # Handlers that unseal credentials: registered only when the worker holds a KEK private key, so
 # a worker without one leaves those jobs queued for a worker that has it.
@@ -194,6 +200,13 @@ APPROVAL_EXPIRY = MaintenanceTask(
     run=orchestrator_approvals.expire,  # 08 §A9: an expired approval counts as a rejection
 )
 BROKERS = ("wakeups", "job_wakeups")
+# 05 §11: deleted projects past their 7-day restore window are queued for purging, hourly.
+PROJECT_PURGE = MaintenanceTask(
+    name="project_purge",
+    lock_key=project_lifecycle.LOCK_KEY,
+    interval_s=project_lifecycle.INTERVAL_S,
+    run=project_lifecycle.queue_due,
+)
 PREVIEW_EXPIRY = MaintenanceTask(
     name="preview_expiry",
     lock_key=0x41494650_0006,
@@ -377,6 +390,7 @@ def build_worker(
             USAGE_ROLLUP,
             APPROVAL_EXPIRY,
             PREVIEW_EXPIRY,
+            PROJECT_PURGE,
             quota_resume_task(settings),
             sandbox_orphans_task(sandbox),
             orchestrator_golden.schedule_task(settings),  # the nightly golden build

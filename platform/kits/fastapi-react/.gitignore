@@ -13,3 +13,8 @@ frontend/dist/
 .env
 .env.*
 !.env.example
+
+# Deployment (deploy/scripts): database dumps and the running release
+backups/
+deploy/.release
+deploy/.previous-release

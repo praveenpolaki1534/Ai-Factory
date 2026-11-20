@@ -1,8 +1,9 @@
 """Exports (13 §2.23, 09 SC-44).
 
-- ``POST /exports`` (``project:export``): queue a ``source_zip`` of a checkpoint
-  (``version_id``; the project's current checkpoint when null) → ``202``. An identical export
-  that is still queued or running is returned instead of a second one (``200``).
+- ``POST /exports`` (``project:export``): queue a ``source_zip``, ``docs_zip`` or
+  ``test_reports`` of a checkpoint (``version_id``; the project's current checkpoint when
+  null) → ``202``. An identical export that is still queued or running is returned instead of a
+  second one (``200``).
   With ``override`` (``project:override_export_finding``, audited) a maintainer overrides the
   findings of an export the secret scan blocked, with a justification: the new export is of the
   same checkpoint and options, and holds the reviewed files while their content is unchanged.
@@ -79,6 +80,22 @@ class ExportIn(RequestModel):
     )
 
 
+class RebuildGateOut(BaseModel):
+    gate_type: str
+    status: Literal["pass", "warn", "fail", "not_run", "error"]
+    reason: str | None = None
+
+
+class RebuildOut(BaseModel):
+    """The export-rebuild check of a source ZIP (FR-DEL-02): did a clean sandbox build and start
+    the project from the ZIP alone. Null for other kinds and before the export succeeds."""
+
+    status: Literal["queued", "running", "passed", "failed", "not_run"]
+    gates: list[RebuildGateOut] = Field(default_factory=list)
+    reason: str | None = None
+    checked_at: datetime | None = None
+
+
 class ExportOut(BaseModel):
     id: UUID
     kind: ExportKind
@@ -96,6 +113,7 @@ class ExportOut(BaseModel):
     requested_by: UUID | None
     created_at: datetime
     completed_at: datetime | None
+    rebuild: RebuildOut | None = None
 
 
 class ExportListOut(BaseModel):
@@ -127,6 +145,7 @@ def _out(row: service.ExportRow) -> ExportOut:
         requested_by=row.requested_by,
         created_at=row.created_at,
         completed_at=row.completed_at,
+        rebuild=RebuildOut.model_validate(row.rebuild) if row.rebuild else None,
     )
 
 
@@ -213,7 +232,8 @@ async def download_export(
         if _expired(row):
             raise problem(ProblemCode.GONE, 410, "The download link expired; export again")
         await service.record_download(db, access, row, principal.user_id, meta)
-        filename = f"{access.project.slug}-v{row.version_no}.zip"
+        suffix = {"docs_zip": "-docs", "test_reports": "-test-reports"}.get(row.kind, "")
+        filename = f"{access.project.slug}-v{row.version_no}{suffix}.zip"
     store: ObjectStore = request.app.state.object_store
     url = await store.presigned_download_url(
         row.object_key,

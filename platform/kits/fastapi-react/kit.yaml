@@ -77,4 +77,5 @@ provides: |
   Delivery: Dockerfile (gunicorn, several workers), frontend/Dockerfile with nginx (gzip, CSP and
   security headers), docker-compose.yml (PostgreSQL, Redis, a one-off migrate step, api, worker,
   web), .github/workflows/ci.yml (tests, migrations, lint, types, build, images), .env.example
-  and README.md.
+  and README.md; deploy/scripts (deploy, update, rollback, backup, health-check, logs: one
+  machine with Docker Compose, sharing common.sh) start, check and back up those services.

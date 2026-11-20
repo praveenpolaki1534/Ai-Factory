@@ -20,8 +20,9 @@ Without Docker:
 ```bash
 python -m venv .venv && . .venv/bin/activate
 pip install -r requirements.txt
+cp .env.example .env                 # the app reads it: sign in with ADMIN_EMAIL / ADMIN_PASSWORD
 alembic upgrade head                 # SQLite (app.db) unless DATABASE_URL is set
-ADMIN_EMAIL=admin@example.com ADMIN_PASSWORD=Admin-Passw0rd! LOG_FORMAT=text uvicorn app.main:app --reload
+LOG_FORMAT=text uvicorn app.main:app --reload
 python -m app.worker                 # background jobs, in a second terminal
 
 cd frontend && npm install && npm run dev   # http://localhost:5173, /api goes to port 8000
@@ -58,6 +59,22 @@ records them as each phase's demo video.
 | Logs | One JSON line per event with the request id (`LOG_FORMAT=text` to read them locally) |
 | Health | `GET /health` (the process) and `GET /ready` (it reaches the database) |
 | Database | Connection pool per process (`DB_POOL_SIZE`, `DB_MAX_OVERFLOW`); pages counted and cut in SQL |
+
+### Deploying on one machine
+
+The scripts in `deploy/scripts` run the Docker Compose setup on a server:
+
+| Command | What it does |
+|---|---|
+| `bash deploy/scripts/deploy.sh` | First deployment: checks `.env` (no example secrets), builds, runs the migrations once, starts everything, checks health |
+| `bash deploy/scripts/update.sh [--pull]` | Backs up, builds the checked-out (or pulled) code, migrates, restarts, checks health; remembers the previous commit |
+| `bash deploy/scripts/rollback.sh [commit]` | Returns the code to the previous (or named) commit and restarts. The database is not rolled back |
+| `bash deploy/scripts/backup.sh` | Dumps the database and the stored files into `backups/` (the last 14 of each); `--restore <dump>` restores a database dump |
+| `bash deploy/scripts/health-check.sh` | The containers, `/health`, `/ready` and the web app; exits 1 when anything fails |
+| `bash deploy/scripts/logs.sh [service] [--follow] [--errors]` | The services' logs |
+
+`backups/` stays out of git and out of the images. Put TLS in front (a load balancer or a reverse
+proxy with certificates) before exposing port 8080.
 
 ## How the code is organised
 

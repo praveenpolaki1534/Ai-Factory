@@ -2159,6 +2159,34 @@
         "title": "CheckStatus",
         "type": "object"
       },
+      "CheckpointIn": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label"
+        ],
+        "title": "CheckpointIn",
+        "type": "object"
+      },
       "CheckpointProgressOut": {
         "properties": {
           "failing": {
@@ -2673,6 +2701,458 @@
           "deletions"
         ],
         "title": "CompareStats",
+        "type": "object"
+      },
+      "ConfigBrand": {
+        "additionalProperties": false,
+        "properties": {
+          "app_name": {
+            "anyOf": [
+              {
+                "maxLength": 60,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "App Name"
+          },
+          "colors": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Colors"
+          },
+          "highlights": {
+            "anyOf": [
+              {
+                "items": {
+                  "maxLength": 60,
+                  "type": "string"
+                },
+                "maxItems": 3,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Highlights"
+          },
+          "logo": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ConfigLogo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tagline": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tagline"
+          },
+          "theme_key": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Theme Key"
+          }
+        },
+        "title": "ConfigBrand",
+        "type": "object"
+      },
+      "ConfigLogo": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "maxLength": 720000,
+            "title": "Data",
+            "type": "string"
+          },
+          "media_type": {
+            "maxLength": 40,
+            "title": "Media Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "media_type",
+          "data"
+        ],
+        "title": "ConfigLogo",
+        "type": "object"
+      },
+      "ConfigProject": {
+        "additionalProperties": false,
+        "properties": {
+          "ai_mode": {
+            "default": "balanced",
+            "enum": [
+              "economy",
+              "balanced",
+              "quality"
+            ],
+            "title": "Ai Mode",
+            "type": "string"
+          },
+          "app_type": {
+            "anyOf": [
+              {
+                "enum": [
+                  "web_app",
+                  "api_service",
+                  "fullstack",
+                  "admin_dashboard",
+                  "static_site",
+                  "cli_tool",
+                  "other"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "App Type"
+          },
+          "autonomy": {
+            "default": "supervised",
+            "enum": [
+              "autonomous",
+              "supervised"
+            ],
+            "title": "Autonomy",
+            "type": "string"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "maxLength": 10000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "mode": {
+            "enum": [
+              "build",
+              "modernize",
+              "migrate"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "settings": {
+            "$ref": "#/components/schemas/ConfigSettings"
+          },
+          "source_stack": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Stack"
+          },
+          "target_stack": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Stack"
+          },
+          "tech_stack": {
+            "additionalProperties": true,
+            "title": "Tech Stack",
+            "type": "object"
+          }
+        },
+        "required": [
+          "name",
+          "mode"
+        ],
+        "title": "ConfigProject",
+        "type": "object"
+      },
+      "ConfigRequirement": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "default": "",
+            "maxLength": 20000,
+            "title": "Description",
+            "type": "string"
+          },
+          "key": {
+            "pattern": "^(REQ|US|AC)-[0-9]{3,5}(\\.[0-9]{1,3})?$",
+            "title": "Key",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "functional",
+              "non_functional",
+              "constraint",
+              "user_story",
+              "acceptance_criterion"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "module_key": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Module Key"
+          },
+          "parent": {
+            "anyOf": [
+              {
+                "pattern": "^(REQ|US|AC)-[0-9]{3,5}(\\.[0-9]{1,3})?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent"
+          },
+          "priority": {
+            "default": "should",
+            "enum": [
+              "must",
+              "should",
+              "could",
+              "wont"
+            ],
+            "title": "Priority",
+            "type": "string"
+          },
+          "release_no": {
+            "anyOf": [
+              {
+                "maximum": 9.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release No"
+          },
+          "status": {
+            "default": "draft",
+            "enum": [
+              "draft",
+              "confirmed",
+              "conflicting",
+              "duplicate",
+              "rejected",
+              "superseded"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "kind",
+          "title"
+        ],
+        "title": "ConfigRequirement",
+        "type": "object"
+      },
+      "ConfigSettings": {
+        "additionalProperties": false,
+        "properties": {
+          "budget_enforced": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Budget Enforced"
+          },
+          "max_llm_calls_per_run": {
+            "anyOf": [
+              {
+                "maximum": 100000.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Llm Calls Per Run"
+          },
+          "max_tokens_per_agent_role": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "maximum": 1000000000.0,
+                  "minimum": 10000.0,
+                  "type": "integer"
+                },
+                "propertyNames": {
+                  "enum": [
+                    "requirements_analyst",
+                    "research",
+                    "architect",
+                    "database",
+                    "uiux",
+                    "frontend_dev",
+                    "backend_dev",
+                    "integrator",
+                    "migration",
+                    "testing",
+                    "debugging",
+                    "code_review",
+                    "devops",
+                    "documentation",
+                    "security"
+                  ]
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Tokens Per Agent Role"
+          },
+          "max_tokens_per_task": {
+            "anyOf": [
+              {
+                "maximum": 100000000.0,
+                "minimum": 10000.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Tokens Per Task"
+          },
+          "readiness": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Readiness"
+          },
+          "require_plan_approval": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Require Plan Approval"
+          }
+        },
+        "title": "ConfigSettings",
+        "type": "object"
+      },
+      "ConfigurationImport": {
+        "additionalProperties": false,
+        "properties": {
+          "configuration": {
+            "$ref": "#/components/schemas/ProjectConfiguration"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "organization_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Organization Id"
+          }
+        },
+        "required": [
+          "configuration"
+        ],
+        "title": "ConfigurationImport",
         "type": "object"
       },
       "ConflictResolution": {
@@ -4877,6 +5357,16 @@
             "additionalProperties": true,
             "title": "Options",
             "type": "object"
+          },
+          "rebuild": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RebuildOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "requested_by": {
             "anyOf": [
@@ -10670,6 +11160,62 @@
         "title": "ProjectBudgetIn",
         "type": "object"
       },
+      "ProjectConfiguration": {
+        "additionalProperties": false,
+        "description": "What ``GET /projects/{id}/configuration`` writes and ``POST /projects/import`` reads.",
+        "properties": {
+          "brand": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ConfigBrand"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "exported_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exported At"
+          },
+          "project": {
+            "$ref": "#/components/schemas/ConfigProject"
+          },
+          "requirements": {
+            "items": {
+              "$ref": "#/components/schemas/ConfigRequirement"
+            },
+            "maxItems": 5000,
+            "title": "Requirements",
+            "type": "array"
+          },
+          "schema": {
+            "const": "aifp.project-configuration",
+            "title": "Schema",
+            "type": "string"
+          },
+          "version": {
+            "const": 1,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "schema",
+          "version",
+          "project"
+        ],
+        "title": "ProjectConfiguration",
+        "type": "object"
+      },
       "ProjectCostOut": {
         "properties": {
           "budget": {
@@ -11938,6 +12484,93 @@
           "checks"
         ],
         "title": "ReadinessResponse",
+        "type": "object"
+      },
+      "RebuildGateOut": {
+        "properties": {
+          "gate_type": {
+            "title": "Gate Type",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "status": {
+            "enum": [
+              "pass",
+              "warn",
+              "fail",
+              "not_run",
+              "error"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "gate_type",
+          "status"
+        ],
+        "title": "RebuildGateOut",
+        "type": "object"
+      },
+      "RebuildOut": {
+        "description": "The export-rebuild check of a source ZIP (FR-DEL-02): did a clean sandbox build and start\nthe project from the ZIP alone. Null for other kinds and before the export succeeds.",
+        "properties": {
+          "checked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checked At"
+          },
+          "gates": {
+            "items": {
+              "$ref": "#/components/schemas/RebuildGateOut"
+            },
+            "title": "Gates",
+            "type": "array"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "status": {
+            "enum": [
+              "queued",
+              "running",
+              "passed",
+              "failed",
+              "not_run"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "RebuildOut",
         "type": "object"
       },
       "RefOut": {
@@ -17814,6 +18447,29 @@
         "title": "VersionOut",
         "type": "object"
       },
+      "VersionQueuedOut": {
+        "properties": {
+          "restoring_version_no": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Restoring Version No"
+          },
+          "status": {
+            "const": "queued",
+            "default": "queued",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "title": "VersionQueuedOut",
+        "type": "object"
+      },
       "aifp__api__v1__inbox__ApproveIn": {
         "additionalProperties": false,
         "properties": {
@@ -20810,6 +21466,48 @@
         ]
       }
     },
+    "/api/v1/projects/import": {
+      "post": {
+        "description": "A new project from an exported configuration (FR-DEL-06); the importer is its maintainer.\nNothing is created when any part of the configuration is refused.",
+        "operationId": "import_project_api_v1_projects_import_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfigurationImport"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Import Project",
+        "tags": [
+          "projects"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}": {
       "delete": {
         "operationId": "delete_project_api_v1_projects__project_id__delete",
@@ -22470,6 +23168,50 @@
         "summary": "Commits",
         "tags": [
           "files"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/configuration": {
+      "get": {
+        "description": "The project's configuration (FR-DEL-06): settings, specification and brand, as a file\n``POST /projects/import`` makes a new project from (``project:export``).",
+        "operationId": "export_configuration_api_v1_projects__project_id__configuration_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectConfiguration"
+                }
+              }
+            },
+            "description": "The configuration, as a JSON attachment"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Export Configuration",
+        "tags": [
+          "projects"
         ]
       }
     },
@@ -29587,6 +30329,57 @@
         "tags": [
           "versions"
         ]
+      },
+      "post": {
+        "operationId": "create_checkpoint_api_v1_projects__project_id__versions_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CheckpointIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VersionQueuedOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Checkpoint",
+        "tags": [
+          "versions"
+        ]
       }
     },
     "/api/v1/projects/{project_id}/versions/compare": {
@@ -29704,6 +30497,59 @@
           }
         },
         "summary": "Get Version",
+        "tags": [
+          "versions"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/versions/{version_id}/restore": {
+      "post": {
+        "operationId": "restore_version_api_v1_projects__project_id__versions__version_id__restore_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Version Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VersionQueuedOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Restore Version",
         "tags": [
           "versions"
         ]

@@ -456,6 +456,17 @@ Idempotency-Key: 7c1d…
 | `max_tokens_per_task` | 10,000–100,000,000 (default 400,000) | The token limit of each new task budget (07 §7.7b, P3 slice 24) |
 | `max_tokens_per_agent_role` | `{role: tokens}`, roles that run tasks, 10,000–1,000,000,000 each | Each listed role's tokens in one run; no limit by default. The map is replaced as a whole and `{}` removes every limit (07 §7.7b, P3 slice 24) |
 
+**Configuration export and import (P9 slice 4, FR-DEL-06).**
+
+| Method | Path | Role | Description |
+|---|---|---|---|
+| GET | `/projects/{project_id}/configuration` | proj:editor (`project:export`) | The project's configuration as a JSON attachment (`<slug>-configuration.json`) |
+| POST | `/projects/import` | org:member (`create_project`) | `{organization_id?, name?, configuration}` → `201 Project`: a new project made from an exported configuration; the importer is its maintainer |
+
+- **The document** (`ProjectConfiguration`): `{schema: "aifp.project-configuration", version: 1, exported_at, project, requirements, brand}`. `project` holds `name`, `description`, `mode`, `app_type`, `tech_stack`, `source_stack`, `target_stack`, `ai_mode`, `autonomy` and `settings` (only the known keys: the five of `ProjectSettings` and `readiness`, normalised). `requirements` (at most 5000) holds each unified requirement's `key`, `kind`, `parent` (a key), `title`, `description`, `priority`, `module_key`, `status` and `release_no`; implementation status, evidence and source references are left out (they name this project's documents and code). `brand` holds `app_name`, `tagline`, `theme_key`, `colors`, `highlights` and `logo` (`{media_type, data}` in base64), or is null.
+- **Import** creates the project and its budget chain as `POST /projects` does, then the requirements with their keys and parents (`not_implemented`, `created_by: user`) and the brand through the brand service, so the theme, colours, highlights and logo are checked as when a person sets them (an SVG is rebuilt from its drawing; a script is refused). Any refusal answers `422` and nothing is created. Both directions write an audit entry (`project.configuration_export`, `project.configuration_import`).
+- **Difference from §2.23:** the configuration is a small document a person is waiting for, so it is served directly rather than as a `project_config` export job.
+
 ### 2.6 Project members [P1]
 
 | Method | Path | Role | Description |
@@ -802,9 +813,16 @@ Agent commits follow 08 §A15.2: message `"[<role>] <title>"` with trailers `Tas
 
 **Implementation notes (P4 slice 37).**
 
-- **Served:** `GET /versions`, `GET /versions/{version_id}` and `GET /versions/compare`. `POST /versions` and `POST /versions/{version_id}/restore` are not served yet.
+- **Served:** `GET /versions`, `GET /versions/{version_id}` and `GET /versions/compare`; since P9 slice 1 also `POST /versions` and `POST /versions/{version_id}/restore` (below).
 - **Version body:** `id`, `version_no`, `kind`, `label`, `description`, `git_ref`, `commit_sha`, `run_id`, `run_no`, `parent_version_id`, `is_current` (the checkpoint the project points at, which an export without `version_id` takes), `stats`, `gate_summary`, `created_by`, `created_at`. `GET /versions` returns `{items}` with up to `limit` (default 100, at most 200) checkpoints.
 - **Compare:** `from` and `to` are both required; each is a version id or a ref of §2.15 (`empty` only as `from`). The body is `{from, to, stats: {files_changed, insertions, deletions}, files: [{path, status, additions, deletions}], truncated}`; a binary file has null line counts. It needs `project:view_code` and is served where the file endpoints are (`AIFP_API_WORKSPACE_ACCESS`).
+
+**Implementation notes (P9 slice 1).**
+
+- **Checkpoint:** `POST /versions` takes `{label (1–120), description (≤ 2000, optional)}` and needs `project:edit_code` (editors and maintainers). **Restore** needs `project:restore` (maintainers). Both answer `202 {status: "queued", restoring_version_no}` (`null` for a checkpoint), `409 run_already_active` while a run of the project is active, and a restore `404` for an unknown version and `409` while another restore of the project is queued. The request is in the audit log (`project.checkpoint_request`, `project.restore_request`).
+- **The worker does the git work** (the repository is the worker's, 12 §3), under the project row lock that `create_run` also takes, checking again for an active run. A checkpoint tags `main` `aif/cp/manual/<version_no>` and records a `manual` version whose parent is the current one. A restore first tags `main` `aif/cp/pre-restore/<version_no>` (a `pre_restore` version labelled `before restoring v<n>`), then adds a commit on `main` whose tree is the version's, authored by the person's display name with the message `Restore v<n>`, and records it as a `manual` version labelled `restored from v<n>`. That version becomes the project's current one (what exports and the scorecard take); its parent is the version restored, whose gate summary it keeps, and `stats` names the restored and the `pre_restore` versions. The code index is queued for the new `main`.
+- **Results** arrive as `project.checkpoint_created` for each version recorded, or as `project.checkpoint_failed` (`action`, `version_id`, `reason`) when the worker cannot carry it out (a run started in between, the project deleted, git failing on the last attempt).
+- **Not yet:** memory revisions are recorded with each checkpoint (`memory_snapshot`) but not restored with the files (FR-MEM-05); the compare and restore screens (E9.4 UI).
 
 ### 2.17 Features, modernization, migration [P6]
 
@@ -1087,7 +1105,7 @@ GET /api/v1/projects/{project_id}/cost
 | GET | `/projects/{project_id}/exports/{export_id}/download` | proj:viewer | `302` to a signed URL (valid ≤ 24 h, `download_expires_at`); audit-logged. `410 gone` after expiry; `409 export_not_ready` |
 | GET | `/projects/{project_id}/export` | proj:viewer | **Alias (master prompt §20):** latest succeeded `source_zip` export → same body as the GET above, or `404` |
 
-Export kinds: `source_zip`, `docs_zip`, `test_reports`, `migration_report`, `project_config` (P9), `git_push` (Later; requires a stored push credential and an `external_side_effect` approval). A blocking secret finding → job `failed` with `export_blocked_secrets` and the affected paths.
+Export kinds: `source_zip`, `docs_zip`, `test_reports`, `migration_report`, `project_config` (P9; served since P9 slice 4 as `GET /projects/{id}/configuration`, §2.5), `git_push` (Later; requires a stored push credential and an `external_side_effect` approval). A blocking secret finding → job `failed` with `export_blocked_secrets` and the affected paths.
 
 Implementation notes (P4 slice 21):
 - **Served:** all five routes, for `kind: "source_zip"` (other kinds answer `422`).
@@ -1095,6 +1113,11 @@ Implementation notes (P4 slice 21):
 - **ExportJob** is `{id, kind, status, version_id, version_no, commit_sha, options, size_bytes, sha256, secret_scan, excluded_paths, error, download_expires_at, requested_by, created_at, completed_at}`. `secret_scan` is `{scanner, files_exported, findings_count, blocked, hard_block, findings: [{path, rules}], excluded_count, excluded_paths, checks: {readme, env_example}}`. A blocked job has `error: {code: "export_blocked_secrets", message, paths}`.
 - **Status** reads `expired` once `download_expires_at` has passed; the download then answers `410 gone`.
 - **Download** answers `302` to a signed URL when the object store can sign, else the bytes, as an attachment with `nosniff`; each download writes an `export.download` audit row.
+
+Implementation notes (P9 slice 5): `kind` is `source_zip`, `docs_zip` or `test_reports` (others answer `422`); every kind is of a checkpoint and goes through the same secret scan, override and download as `source_zip`. The file is named `<slug>-v<n>.zip`, `<slug>-v<n>-docs.zip` or `<slug>-v<n>-test-reports.zip`.
+- **`docs_zip`** holds the checkpoint's documentation (`rules.is_doc`): READMEs, changelogs, licences and contributing guides; Markdown, reStructuredText and AsciiDoc files anywhere; everything in a `docs`/`doc`/`documentation` directory; API contracts (`openapi.*`, `swagger.*`); and the `.ai-factory/` context the path rules allow. The path rules still apply (no `.env`, keys, build output or logs). `SECURITY_REPORT.md` is added, and with `include_reports` the readiness report.
+- **Export-rebuild check (P9 slice 6, FR-DEL-02):** a succeeded `source_zip` queues `export_rebuild` (queue `gates`). The worker unpacks the stored ZIP into an empty directory (relative plain files only: no `..`, absolute paths or links; at most 50 000 files and 1 GB) and runs `compile`, `backend_start` and `frontend_start` in a new sandbox (`install` first when the runner has the egress proxy). The gates are recorded with their evidence as the checkpoint `export_rebuild` against the checkpoint's run (else the project's latest), so the false-pass audit covers them. ExportJob gains `rebuild`: `{status: queued | running | passed | failed | not_run, gates: [{gate_type, status, reason}], reason, checked_at}`, null for other kinds and before success; `passed` means every gate that applied to the stack passed. The ZIP stays downloadable whatever the check finds. `export.rebuild_checked` is emitted with the status.
+- **`test_reports`** is generated from the records of the checkpoint's commit: `TEST_REPORT.md` and `test-report.json` (the gates with status and blockers; the test runs with framework, command, status, exit code, counts, coverage, duration and failed tests) and `output/<n>-<suite>.txt` (each run's stored console output, else its excerpt, at most 256 KB). Test output can print a credential, so these files are scanned like source files: a finding blocks the download as for `source_zip`.
 
 ### 2.24 Reports [P6/P9]
 
@@ -1209,6 +1232,7 @@ data: {"type":"task.status_changed","ts":"2026-11-03T10:15:30.123Z","project_id"
 | `project.status_changed` | `from`, `to`, `reason` |
 | `project.updated` | `fields[]` (names of changed fields) |
 | `project.checkpoint_created` | `version_id`, `version_no`, `git_ref`, `commit_sha`, `kind` |
+| `project.checkpoint_failed` | `action` (`checkpoint`/`restore`), `version_id` (a restore's), `reason` |
 | `document.uploaded` | `document_id`, `filename`, `size_bytes` |
 | `document.status_changed` | `document_id`, `from`, `to`, `error` (problem detail or null) |
 | `document.ingested` | `document_id`, `chunks`, `token_count`, `page_count`, `injection_verdict` |
@@ -1242,6 +1266,7 @@ data: {"type":"task.status_changed","ts":"2026-11-03T10:15:30.123Z","project_id"
 | `budget.warning` | `scope_type`, `scope_id`, `spent_usd`, `limit_usd`, `pct` (plus `scope` and `budget_id`, the P2 names) |
 | `budget.exhausted` | `scope_type`, `scope_id`, `policy`, `approval_id` (if `pause_for_approval`). From the orchestrator also `budget_id`, `spent_usd`, `limit_usd`, `pct` and `run_status`; the settlement's 100% crossing has `pct` and no `policy` |
 | `export.status_changed` | `export_id`, `kind`, `from`, `to`, `size_bytes` |
+| `export.rebuild_checked` | `export_id`, `status` (`passed`/`failed`/`not_run`), `reason` |
 
 Namespaces `export.*` and `question.*` and the events `project.checkpoint_created`, `run.plan_ready` and `task.committed` extend the 03 §10 list. JSON Schemas for every event are published at `GET /api/v1/events/schema.json` (generated from the Pydantic event models).
 

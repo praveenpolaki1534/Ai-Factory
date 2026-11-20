@@ -833,6 +833,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Import Project
+         * @description A new project from an exported configuration (FR-DEL-06); the importer is its maintainer.
+         *     Nothing is created when any part of the configuration is refused.
+         */
+        post: operations["import_project_api_v1_projects_import_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}": {
         parameters: {
             query?: never;
@@ -1232,6 +1253,27 @@ export interface paths {
         };
         /** Commits */
         get: operations["commits_api_v1_projects__project_id__commits_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/configuration": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export Configuration
+         * @description The project's configuration (FR-DEL-06): settings, specification and brand, as a file
+         *     ``POST /projects/import`` makes a new project from (``project:export``).
+         */
+        get: operations["export_configuration_api_v1_projects__project_id__configuration_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2985,7 +3027,8 @@ export interface paths {
         /** List Versions */
         get: operations["list_versions_api_v1_projects__project_id__versions_get"];
         put?: never;
-        post?: never;
+        /** Create Checkpoint */
+        post: operations["create_checkpoint_api_v1_projects__project_id__versions_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3020,6 +3063,23 @@ export interface paths {
         get: operations["get_version_api_v1_projects__project_id__versions__version_id__get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/versions/{version_id}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Restore Version */
+        post: operations["restore_version_api_v1_projects__project_id__versions__version_id__restore_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3813,6 +3873,13 @@ export interface components {
              */
             status: "ok" | "fail";
         };
+        /** CheckpointIn */
+        CheckpointIn: {
+            /** Description */
+            description?: string | null;
+            /** Label */
+            label: string;
+        };
         /** CheckpointProgressOut */
         CheckpointProgressOut: {
             /**
@@ -3984,6 +4051,130 @@ export interface components {
             files_changed: number;
             /** Insertions */
             insertions: number;
+        };
+        /** ConfigBrand */
+        ConfigBrand: {
+            /** App Name */
+            app_name?: string | null;
+            /** Colors */
+            colors?: {
+                [key: string]: unknown;
+            } | null;
+            /** Highlights */
+            highlights?: string[] | null;
+            logo?: components["schemas"]["ConfigLogo"] | null;
+            /** Tagline */
+            tagline?: string | null;
+            /** Theme Key */
+            theme_key?: string | null;
+        };
+        /** ConfigLogo */
+        ConfigLogo: {
+            /** Data */
+            data: string;
+            /** Media Type */
+            media_type: string;
+        };
+        /** ConfigProject */
+        ConfigProject: {
+            /**
+             * Ai Mode
+             * @default balanced
+             * @enum {string}
+             */
+            ai_mode: "economy" | "balanced" | "quality";
+            /** App Type */
+            app_type?: ("web_app" | "api_service" | "fullstack" | "admin_dashboard" | "static_site" | "cli_tool" | "other") | null;
+            /**
+             * Autonomy
+             * @default supervised
+             * @enum {string}
+             */
+            autonomy: "autonomous" | "supervised";
+            /** Description */
+            description?: string | null;
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "build" | "modernize" | "migrate";
+            /** Name */
+            name: string;
+            settings?: components["schemas"]["ConfigSettings"];
+            /** Source Stack */
+            source_stack?: {
+                [key: string]: unknown;
+            } | null;
+            /** Target Stack */
+            target_stack?: {
+                [key: string]: unknown;
+            } | null;
+            /** Tech Stack */
+            tech_stack?: {
+                [key: string]: unknown;
+            };
+        };
+        /** ConfigRequirement */
+        ConfigRequirement: {
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /** Key */
+            key: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "functional" | "non_functional" | "constraint" | "user_story" | "acceptance_criterion";
+            /** Module Key */
+            module_key?: string | null;
+            /** Parent */
+            parent?: string | null;
+            /**
+             * Priority
+             * @default should
+             * @enum {string}
+             */
+            priority: "must" | "should" | "could" | "wont";
+            /** Release No */
+            release_no?: number | null;
+            /**
+             * Status
+             * @default draft
+             * @enum {string}
+             */
+            status: "draft" | "confirmed" | "conflicting" | "duplicate" | "rejected" | "superseded";
+            /** Title */
+            title: string;
+        };
+        /** ConfigSettings */
+        ConfigSettings: {
+            /** Budget Enforced */
+            budget_enforced?: boolean | null;
+            /** Max Llm Calls Per Run */
+            max_llm_calls_per_run?: number | null;
+            /** Max Tokens Per Agent Role */
+            max_tokens_per_agent_role?: {
+                [key: string]: number;
+            } | null;
+            /** Max Tokens Per Task */
+            max_tokens_per_task?: number | null;
+            /** Readiness */
+            readiness?: {
+                [key: string]: unknown;
+            } | null;
+            /** Require Plan Approval */
+            require_plan_approval?: boolean | null;
+        };
+        /** ConfigurationImport */
+        ConfigurationImport: {
+            configuration: components["schemas"]["ProjectConfiguration"];
+            /** Name */
+            name?: string | null;
+            /** Organization Id */
+            organization_id?: string | null;
         };
         /** ConflictResolution */
         ConflictResolution: {
@@ -4716,6 +4907,7 @@ export interface components {
             options: {
                 [key: string]: unknown;
             };
+            rebuild?: components["schemas"]["RebuildOut"] | null;
             /** Requested By */
             requested_by: string | null;
             /** Secret Scan */
@@ -6450,6 +6642,28 @@ export interface components {
             /** Warn Threshold Pct */
             warn_threshold_pct?: number | null;
         };
+        /**
+         * ProjectConfiguration
+         * @description What ``GET /projects/{id}/configuration`` writes and ``POST /projects/import`` reads.
+         */
+        ProjectConfiguration: {
+            brand?: components["schemas"]["ConfigBrand"] | null;
+            /** Exported At */
+            exported_at?: string | null;
+            project: components["schemas"]["ConfigProject"];
+            /** Requirements */
+            requirements?: components["schemas"]["ConfigRequirement"][];
+            /**
+             * Schema
+             * @constant
+             */
+            schema: "aifp.project-configuration";
+            /**
+             * Version
+             * @constant
+             */
+            version: 1;
+        };
         /** ProjectCostOut */
         ProjectCostOut: {
             budget: components["schemas"]["CostBudgetOut"];
@@ -6864,6 +7078,36 @@ export interface components {
              * @enum {string}
              */
             status: "ready" | "not_ready";
+        };
+        /** RebuildGateOut */
+        RebuildGateOut: {
+            /** Gate Type */
+            gate_type: string;
+            /** Reason */
+            reason?: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "pass" | "warn" | "fail" | "not_run" | "error";
+        };
+        /**
+         * RebuildOut
+         * @description The export-rebuild check of a source ZIP (FR-DEL-02): did a clean sandbox build and start
+         *     the project from the ZIP alone. Null for other kinds and before the export succeeds.
+         */
+        RebuildOut: {
+            /** Checked At */
+            checked_at?: string | null;
+            /** Gates */
+            gates?: components["schemas"]["RebuildGateOut"][];
+            /** Reason */
+            reason?: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "queued" | "running" | "passed" | "failed" | "not_run";
         };
         /** RefOut */
         RefOut: {
@@ -8914,6 +9158,17 @@ export interface components {
             /** Version No */
             version_no: number;
         };
+        /** VersionQueuedOut */
+        VersionQueuedOut: {
+            /** Restoring Version No */
+            restoring_version_no?: number | null;
+            /**
+             * Status
+             * @default queued
+             * @constant
+             */
+            status: "queued";
+        };
         /** ApproveIn */
         aifp__api__v1__inbox__ApproveIn: {
             /** Increase Usd */
@@ -10889,6 +11144,39 @@ export interface operations {
             };
         };
     };
+    import_project_api_v1_projects_import_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfigurationImport"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_project_api_v1_projects__project_id__get: {
         parameters: {
             query?: never;
@@ -11809,6 +12097,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CommitListOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    export_configuration_api_v1_projects__project_id__configuration_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The configuration, as a JSON attachment */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectConfiguration"];
                 };
             };
             /** @description Validation Error */
@@ -15405,6 +15724,41 @@ export interface operations {
             };
         };
     };
+    create_checkpoint_api_v1_projects__project_id__versions_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CheckpointIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VersionQueuedOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     compare_versions_api_v1_projects__project_id__versions_compare_get: {
         parameters: {
             query: {
@@ -15458,6 +15812,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["VersionOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    restore_version_api_v1_projects__project_id__versions__version_id__restore_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                version_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VersionQueuedOut"];
                 };
             };
             /** @description Validation Error */

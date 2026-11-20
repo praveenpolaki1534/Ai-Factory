@@ -42,7 +42,7 @@ from aifp.core.errors import ProblemCode, conflict, field_error, not_found
 from aifp.core.ids import uuid7
 from aifp.core.objectstore import ObjectStore, ObjectStoreError, project_key
 from aifp.events.service import emit
-from aifp.exports import delivery, rules
+from aifp.exports import delivery, rules, testreport
 from aifp.iam import audit
 from aifp.iam.audit import RequestMeta
 from aifp.iam.policy import ProjectPermission
@@ -54,15 +54,19 @@ from aifp.workspace.service import WorkspaceError, WorkspaceService
 log = structlog.get_logger(__name__)
 
 EXPORT_JOB = "export_build"
+# The export-rebuild check of a source ZIP (FR-DEL-02): a job of the orchestrator's layer
+# (aifp.orchestrator.rebuild), which may run gates; queued here by its name.
+REBUILD_JOB = "export_rebuild"
 DOWNLOAD_TTL = timedelta(hours=24)
 MAX_TOTAL_BYTES = 512 * 1024 * 1024
-SUPPORTED_KINDS = frozenset({"source_zip"})
+# P9 slice 5: the documentation and the test reports of a checkpoint, as separate downloads.
+SUPPORTED_KINDS = frozenset({"source_zip", "docs_zip", "test_reports"})
 # The boolean options of an export; ``options.override`` holds a maintainer's override.
 OPTION_KEYS = frozenset(f.name for f in fields(rules.Options))
 _COLUMNS = (
     "e.id, e.kind, e.status, e.version_id, v.version_no, v.commit_sha, e.options, e.object_key, "
     "e.size_bytes, e.sha256, e.secret_scan, e.error, e.download_expires_at, e.requested_by, "
-    "e.created_at, e.completed_at"
+    "e.created_at, e.completed_at, e.rebuild"
 )
 _FROM = "FROM export_jobs e JOIN project_versions v ON v.id = e.version_id "
 
@@ -85,6 +89,7 @@ class ExportRow:
     requested_by: UUID | None
     created_at: datetime
     completed_at: datetime | None
+    rebuild: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,6 +118,7 @@ def _row(row: Any) -> ExportRow:
         requested_by=row.requested_by,
         created_at=row.created_at,
         completed_at=row.completed_at,
+        rebuild=row.rebuild,
     )
 
 
@@ -185,7 +191,9 @@ async def create_export(
     has the hash the maintainer reviewed."""
     require(access, ProjectPermission.EXPORT)
     if kind not in SUPPORTED_KINDS:
-        raise field_error("kind", "Only source_zip exports are available yet", "unsupported")
+        raise field_error(
+            "kind", "Exports are source_zip, docs_zip or test_reports for now", "unsupported"
+        )
     project = access.project
     settings: dict[str, Any] = asdict(options)
     overridden: dict[str, str] = {}
@@ -464,6 +472,21 @@ async def _finish(
         await _changed(
             session, org_id, project_id, export.id, export.kind, "running", status, size_bytes
         )
+        if status == "succeeded" and export.kind == "source_zip":
+            await session.execute(
+                text("UPDATE export_jobs SET rebuild = CAST(:r AS jsonb) WHERE id = :id"),
+                {"r": json.dumps({"status": "queued"}), "id": export.id},
+            )
+            await enqueue(
+                session,
+                job_type=REBUILD_JOB,
+                payload={"export_id": str(export.id), "project_id": str(project_id)},
+                organization_id=org_id,
+                queue="gates",
+                dedupe_key=str(export.id),
+                priority=40,
+                max_attempts=2,
+            )
 
 
 async def export_build(job: Job, ctx: JobContext) -> None:
@@ -491,27 +514,41 @@ async def export_build(job: Job, ctx: JobContext) -> None:
     options = rules.Options(**{k: bool(v) for k, v in export.options.items() if k in OPTION_KEYS})
     override = _override_of(export)
 
-    try:
-        tree = await workspace.tree(org_id, project_id, export.commit_sha)
-    except WorkspaceError as exc:
-        await _finish(
-            ctx, org_id, project_id, export, status="failed", secret_scan=None,
-            error={"code": "workspace_unavailable", "message": "The checkpoint could not be read"},
-        )  # fmt: skip
-        log.warning("export.workspace_unavailable", export_id=str(export_id), error=str(exc))
-        return
-    candidates = [f for f in tree if rules.exclusion(f.path, options) is None]
-    if sum(f.size for f in candidates) > MAX_TOTAL_BYTES:
-        await _finish(
-            ctx, org_id, project_id, export, status="failed", secret_scan=None,
-            error={"code": "payload_too_large", "message": "The checkpoint is too large to export"},
-        )  # fmt: skip
-        return
-    blobs = await workspace.read_blobs(org_id, project_id, [f.blob for f in candidates])
-    contents = {f.path: blobs[f.blob] for f in candidates if f.blob in blobs}
-    plan = rules.plan(
-        [f.path for f in tree], contents, options, override.files if override else None
-    )
+    if export.kind == "test_reports":
+        # Generated from the gates' and test runs' records of the commit, then scanned as files.
+        async with (
+            ctx.app_sessions() as session,
+            tenant_transaction(session, user_id=None, org_id=org_id),
+        ):
+            contents = await testreport.files(
+                session, store, project_id, export.commit_sha, version_no=export.version_no
+            )
+        paths = list(contents)
+    else:
+        try:
+            tree = await workspace.tree(org_id, project_id, export.commit_sha)
+        except WorkspaceError as exc:
+            await _finish(
+                ctx, org_id, project_id, export, status="failed", secret_scan=None,
+                error={"code": "workspace_unavailable",
+                       "message": "The checkpoint could not be read"},
+            )  # fmt: skip
+            log.warning("export.workspace_unavailable", export_id=str(export_id), error=str(exc))
+            return
+        if export.kind == "docs_zip":
+            tree = [f for f in tree if rules.is_doc(f.path)]
+        candidates = [f for f in tree if rules.exclusion(f.path, options) is None]
+        if sum(f.size for f in candidates) > MAX_TOTAL_BYTES:
+            await _finish(
+                ctx, org_id, project_id, export, status="failed", secret_scan=None,
+                error={"code": "payload_too_large",
+                       "message": "The checkpoint is too large to export"},
+            )  # fmt: skip
+            return
+        blobs = await workspace.read_blobs(org_id, project_id, [f.blob for f in candidates])
+        contents = {f.path: blobs[f.blob] for f in candidates if f.blob in blobs}
+        paths = [f.path for f in tree]
+    plan = rules.plan(paths, contents, options, override.files if override else None)
     summary = _summary(plan)
     if plan.blocked:
         message = (
@@ -542,7 +579,7 @@ async def export_build(job: Job, ctx: JobContext) -> None:
     )
     files = [(path, contents[path]) for path in plan.included]
     files.append(("SECURITY_REPORT.md", report.encode("utf-8")))
-    if options.include_reports:
+    if options.include_reports and export.kind != "test_reports":
         files += await _readiness_reports(ctx, org_id, project_id, export)
     if options.include_delivery:
         room = MAX_TOTAL_BYTES - sum(len(content) for _, content in files)

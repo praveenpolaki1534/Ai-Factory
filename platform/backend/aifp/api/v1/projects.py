@@ -6,11 +6,13 @@ pause/resume/lifecycle (P3), ``active_run``/``current_version`` values (P3), Ide
 
 from __future__ import annotations
 
+from datetime import datetime
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Header, Query, Response, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -24,6 +26,7 @@ from aifp.iam import service as iam_service
 from aifp.iam.policy import ProjectRole
 from aifp.iam.service import Principal
 from aifp.llm import budget
+from aifp.orchestrator import configuration, lifecycle
 from aifp.projects import service
 from aifp.projects.models import Project
 
@@ -103,6 +106,79 @@ class ProjectCreate(RequestModel):
     settings: ProjectSettings = Field(default_factory=ProjectSettings)
     # The project budget (13 §2.5); default: the org's default_project_budget_usd, else USD 25.
     budget_usd: Annotated[Decimal, Field(ge=0, max_digits=14, decimal_places=6)] | None = None
+
+
+# --- Configuration export and import (FR-DEL-06, E9.3) ---------------------------------------
+
+ReqKey = Annotated[str, Field(pattern=r"^(REQ|US|AC)-[0-9]{3,5}(\.[0-9]{1,3})?$")]
+
+
+class ConfigSettings(ProjectSettings):
+    readiness: dict[str, Any] | None = None  # normalised as the readiness loop reads it
+
+
+class ConfigProject(RequestModel):
+    name: Name
+    mode: ProjectMode
+    app_type: AppType | None = None
+    description: Annotated[str, Field(max_length=10_000)] | None = None
+    tech_stack: dict[str, Any] = Field(default_factory=dict)
+    source_stack: dict[str, Any] | None = None
+    target_stack: dict[str, Any] | None = None
+    ai_mode: AiMode = "balanced"
+    autonomy: Autonomy = "supervised"
+    settings: ConfigSettings = Field(default_factory=ConfigSettings)
+
+
+class ConfigRequirement(RequestModel):
+    key: ReqKey
+    kind: Literal[
+        "functional", "non_functional", "constraint", "user_story", "acceptance_criterion"
+    ]
+    parent: ReqKey | None = None
+    title: Annotated[str, Field(min_length=1, max_length=300)]
+    description: Annotated[str, Field(max_length=20_000)] = ""
+    priority: Literal["must", "should", "could", "wont"] = "should"
+    module_key: Annotated[str, Field(max_length=120)] | None = None
+    status: Literal["draft", "confirmed", "conflicting", "duplicate", "rejected", "superseded"] = (
+        "draft"
+    )
+    release_no: Annotated[int, Field(ge=1, le=9)] | None = None
+
+
+class ConfigLogo(RequestModel):
+    media_type: Annotated[str, Field(max_length=40)]
+    data: Annotated[str, Field(max_length=720_000)]  # base64 of at most 512 KB
+
+
+class ConfigBrand(RequestModel):
+    app_name: Annotated[str, Field(max_length=60)] | None = None
+    tagline: Annotated[str, Field(max_length=160)] | None = None
+    theme_key: Annotated[str, Field(max_length=40)] | None = None
+    colors: dict[str, Any] | None = None
+    highlights: (
+        Annotated[list[Annotated[str, Field(max_length=60)]], Field(max_length=3)] | None
+    ) = None
+    logo: ConfigLogo | None = None
+
+
+class ProjectConfiguration(RequestModel):
+    """What ``GET /projects/{id}/configuration`` writes and ``POST /projects/import`` reads."""
+
+    schema_: Literal["aifp.project-configuration"] = Field(alias="schema")
+    version: Literal[1]
+    exported_at: datetime | None = None
+    project: ConfigProject
+    requirements: Annotated[
+        list[ConfigRequirement], Field(max_length=configuration.MAX_REQUIREMENTS)
+    ] = Field(default_factory=list)
+    brand: ConfigBrand | None = None
+
+
+class ConfigurationImport(RequestModel):
+    organization_id: UUID | None = None
+    name: Name | None = None  # instead of the configuration's own
+    configuration: ProjectConfiguration
 
 
 class ProjectPatch(RequestModel):
@@ -201,6 +277,41 @@ async def create_project(
         return _out(access.project, access.role, documents=0)
 
 
+@router.post("/import", status_code=status.HTTP_201_CREATED, response_model=ProjectOut)
+async def import_project(
+    body: ConfigurationImport,
+    response: Response,
+    db: DbDep,
+    principal: PrincipalDep,
+    meta: MetaDep,
+) -> ProjectOut:
+    """A new project from an exported configuration (FR-DEL-06); the importer is its maintainer.
+    Nothing is created when any part of the configuration is refused."""
+    config = body.configuration
+    data = config.project.model_dump(exclude={"settings"})
+    if body.name is not None:
+        data["name"] = body.name
+    data["settings"] = configuration.settings_of(
+        config.project.settings.model_dump(exclude_none=True)
+    )
+    async with tenant_transaction(db, user_id=principal.user_id):
+        org_id = body.organization_id or await _default_org(db, principal)
+        if org_id is None:
+            raise field_error(
+                "organization_id", "No organization selected and no default organization"
+            )
+        access = await service.create_project(
+            db, user_id=principal.user_id, org_id=org_id, data=data, meta=meta
+        )
+        await budget.ensure_chain(db, org_id=org_id, project_id=access.project.id)
+        await configuration.import_document(
+            db, access, config.model_dump(by_alias=True), user_id=principal.user_id, meta=meta
+        )
+        response.headers["Location"] = f"/api/v1/projects/{access.project.id}"
+        response.headers["ETag"] = etag_for(access.project.id, access.project.updated_at)
+        return _out(access.project, access.role, documents=0)
+
+
 @router.get("", response_model=Page[ProjectOut])
 async def list_projects(
     db: DbDep,
@@ -277,10 +388,38 @@ async def delete_project(
         project = await service.delete_project(
             db, access=access, user_id=principal.user_id, meta=meta
         )
+        # 05 §11 step 1: its run is cancelled and its preview stopped in the same transaction.
+        await lifecycle.on_project_deleted(db, access)
     deleted_at = project.deleted_at
     assert deleted_at is not None
     return DeletedOut(
         id=project_id, deleted_at=deleted_at, restorable_until=deleted_at + service.RESTORE_WINDOW
+    )
+
+
+@router.get(
+    "/{project_id}/configuration",
+    response_model=ProjectConfiguration,
+    response_model_by_alias=True,
+    responses={200: {"description": "The configuration, as a JSON attachment"}},
+)
+async def export_configuration(
+    project_id: UUID, db: DbDep, principal: PrincipalDep, meta: MetaDep
+) -> JSONResponse:
+    """The project's configuration (FR-DEL-06): settings, specification and brand, as a file
+    ``POST /projects/import`` makes a new project from (``project:export``)."""
+    async with tenant_transaction(db, user_id=principal.user_id):
+        access = await service.load_access(db, user_id=principal.user_id, project_id=project_id)
+        document = await configuration.export_document(
+            db, access, user_id=principal.user_id, meta=meta
+        )
+        slug = access.project.slug
+    return JSONResponse(
+        document,
+        headers={
+            "Content-Disposition": f'attachment; filename="{slug}-configuration.json"',
+            "X-Content-Type-Options": "nosniff",
+        },
     )
 
 

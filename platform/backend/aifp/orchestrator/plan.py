@@ -474,8 +474,19 @@ def _with_stages(graph: TaskGraph, notes: list[str], request: str | None = None)
             "real secrets. When they already exist (the starter kit's), keep their production "
             "setup (several server workers, migrations as a one-off release step, the worker "
             "service, health checks) and add only what the application needs: its own settings "
-            "and services.",
-            owned=("Dockerfile", "docker-compose.yml", ".env.example"),
+            "and services. Keep the operations scripts in deploy/scripts (deploy, update, "
+            "rollback, backup, health-check, logs), the web server's nginx.conf and the CI "
+            "workflow in step with that: every service, setting and health endpoint the "
+            "application adds is started, checked and backed up there too.",
+            owned=(
+                "Dockerfile",
+                "docker-compose.yml",
+                ".env.example",
+                ".dockerignore",
+                "deploy/**",
+                ".github/workflows/**",
+                "frontend/nginx.conf",
+            ),
             depends_on=integrated,
             priority=30,
         )
