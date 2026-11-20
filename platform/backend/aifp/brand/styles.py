@@ -7,7 +7,10 @@ the theme's tokens (``var(--color-*)``, ``var(--sidebar-*)``) and never names on
 
 :func:`css` renders ``frontend/src/styles/style.css``, the layer the starter kit imports after its
 components, targeting the kit's own class names (``.card``, ``.btn``, ``.input``, ``.table``,
-``.sidebar``, ``.modal``...) in light and dark mode (``:root[data-theme='dark']``).
+``.sidebar``, ``.modal``...) and, above all, its component tokens (``--card-radius``,
+``--control-shadow``, ``--button-shadow``...), in light and dark mode
+(``:root[data-theme='dark']``). A style changes surfaces only: control heights, spacing and form
+alignment are the same in every style.
 :func:`preview_css` renders the same rules scoped under ``.ui-style-preview[data-style=<key>]``
 and :func:`preview_base_css` the kit's own tokens and components scoped the same way, so the
 platform's previews are drawn with exactly the CSS the application gets.
@@ -119,28 +122,32 @@ def get(key: str | None) -> Style:
 
 
 # ---------------------------------------------------------------- the style layers
-# Written against the kit's class names and tokens. Colours come only from the theme's tokens
-# (directly or mixed with transparency); light rules first, then the dark ones.
+# Each layer first restyles the kit's component tokens on :root (--card-*, --control-*,
+# --button-*, --overlay-*, --page-bg...: the top of components.css), so every component, new
+# ones included, takes the style; then a few rules for what only that style has (bento tiles,
+# ink offsets, a floating sidebar). Never a height, padding, gap or font size of a control or a
+# form: alignment is the same in every style (tests/unit/test_brand_styles.py). Colours come
+# only from the theme's tokens (directly or mixed with transparency); light first, then dark.
 
 _LAYERS: dict[str, str] = {
     "minimalism": "",
     "bento": """
-body {
-  background: var(--color-bg);
+:root {
+  --card-radius: calc(var(--radius-lg) + 8px);
+  --card-shadow: 0 1px 2px rgba(16, 24, 40, 0.04);
+  --overlay-radius: calc(var(--radius-lg) + 8px);
+  --control-radius: calc(var(--radius) + 2px);
+  --icon-tile-radius: calc(var(--radius) + 4px);
+  --table-head-bg: transparent;
+  --badge-radius: var(--radius-sm);
 }
-.card,
-.stat-card {
-  border: 1px solid var(--color-border);
-  border-radius: calc(var(--radius-lg) + 10px);
-  background: var(--color-surface);
-  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04);
+:root[data-theme='dark'] {
+  --card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
 }
 .card-header {
-  border-bottom: 0;
-  padding: var(--space-5) var(--space-5) 0;
+  border-bottom-color: transparent;
 }
 .card-title {
-  font-size: 17px;
   letter-spacing: -0.01em;
 }
 .stat-card {
@@ -148,27 +155,17 @@ body {
   align-items: flex-start;
   gap: var(--space-3);
   min-height: 140px;
-  padding: var(--space-5);
 }
 .stat-value {
-  font-size: 30px;
+  font-size: var(--text-2xl);
   letter-spacing: -0.02em;
-}
-.stat-icon {
-  border-radius: calc(var(--radius) + 4px);
-}
-.grid {
-  gap: 14px;
-}
-.grid-stats {
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
 }
 .bento-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   grid-auto-rows: minmax(140px, auto);
   grid-auto-flow: dense;
-  gap: 14px;
+  gap: var(--space-4);
   margin-bottom: var(--space-5);
 }
 .bento-grid > .card {
@@ -184,36 +181,12 @@ body {
   grid-column: span 2;
   grid-row: span 2;
 }
-.btn {
-  border-radius: calc(var(--radius) + 2px);
-}
-.input {
-  border-radius: calc(var(--radius) + 2px);
-  background: var(--color-surface-2);
-}
-.badge {
-  border-radius: var(--radius-sm);
-}
-.nav-link {
-  border-radius: calc(var(--radius) + 2px);
-}
-.table th {
-  background: transparent;
-}
-.toolbar {
-  border-bottom: 0;
-}
-.modal,
-.menu,
-.toast {
-  border-radius: calc(var(--radius-lg) + 10px);
-}
-@media (max-width: 900px) {
+@media (max-width: 1023px) {
   .bento-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
-@media (max-width: 560px) {
+@media (max-width: 639px) {
   .bento-grid {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -226,1110 +199,500 @@ body {
     grid-row: auto;
   }
 }
-:root[data-theme='dark'] .card,
-:root[data-theme='dark'] .stat-card {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
-}
 """,
     "glassmorphism": """
-body {
-  background:
-    radial-gradient(
-      at 8% 4%,
-      color-mix(in srgb, var(--color-primary) 30%, transparent) 0,
-      transparent 42%
-    ),
-    radial-gradient(
-      at 92% 10%,
-      color-mix(in srgb, var(--color-accent) 26%, transparent) 0,
-      transparent 46%
-    ),
-    radial-gradient(
-      at 60% 100%,
-      color-mix(in srgb, var(--color-primary) 18%, transparent) 0,
-      transparent 50%
-    ),
+:root {
+  --page-bg:
+    radial-gradient(at 8% 4%, color-mix(in srgb, var(--color-primary) 22%, transparent) 0, transparent 42%),
+    radial-gradient(at 92% 10%, color-mix(in srgb, var(--color-accent) 18%, transparent) 0, transparent 46%),
     var(--color-bg);
-  background-attachment: fixed;
+  --card-bg: color-mix(in srgb, var(--color-surface) 74%, transparent);
+  --card-border: color-mix(in srgb, var(--color-border-strong) 70%, transparent);
+  --card-radius: calc(var(--radius-lg) + 4px);
+  --card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.6), 0 8px 32px rgba(15, 23, 42, 0.08);
+  --card-blur: blur(16px) saturate(140%);
+  --overlay-bg: color-mix(in srgb, var(--color-surface) 86%, transparent);
+  --overlay-border: color-mix(in srgb, var(--color-border-strong) 70%, transparent);
+  --overlay-radius: calc(var(--radius-lg) + 4px);
+  --overlay-blur: blur(20px) saturate(140%);
+  --topbar-bg: color-mix(in srgb, var(--color-surface) 66%, transparent);
+  --topbar-border: color-mix(in srgb, var(--color-border-strong) 60%, transparent);
+  --topbar-blur: blur(16px) saturate(140%);
+  --control-bg: color-mix(in srgb, var(--color-surface) 88%, transparent);
+  --button-secondary-bg: color-mix(in srgb, var(--color-surface) 72%, transparent);
+  --table-head-bg: color-mix(in srgb, var(--color-surface-2) 55%, transparent);
+  --table-row-hover: color-mix(in srgb, var(--color-surface-2) 60%, transparent);
+  --divider: color-mix(in srgb, var(--color-border-strong) 55%, transparent);
+  --color-backdrop: rgba(10, 12, 20, 0.35);
 }
-.card,
-.stat-card,
-.modal,
-.menu,
-.toast {
-  background: color-mix(in srgb, var(--color-surface) 66%, transparent);
-  border: 1px solid color-mix(in srgb, var(--color-border-strong) 75%, transparent);
-  border-radius: calc(var(--radius-lg) + 6px);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.6), 0 8px 32px rgba(15, 23, 42, 0.1);
-  backdrop-filter: blur(16px) saturate(140%);
-  -webkit-backdrop-filter: blur(16px) saturate(140%);
+:root[data-theme='dark'] {
+  --page-bg:
+    radial-gradient(at 8% 4%, color-mix(in srgb, var(--color-primary) 16%, transparent) 0, transparent 42%),
+    radial-gradient(at 92% 10%, color-mix(in srgb, var(--color-accent) 12%, transparent) 0, transparent 46%),
+    var(--color-bg);
+  --card-bg: color-mix(in srgb, var(--color-surface) 64%, transparent);
+  --card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 8px 32px rgba(0, 0, 0, 0.35);
 }
-.topbar {
-  background: color-mix(in srgb, var(--color-surface) 60%, transparent);
-  border-bottom-color: color-mix(in srgb, var(--color-border-strong) 60%, transparent);
-  backdrop-filter: blur(16px) saturate(140%);
-  -webkit-backdrop-filter: blur(16px) saturate(140%);
-}
-.card-header,
-.toolbar,
-.pagination,
-.modal-header,
-.modal-footer {
-  border-color: color-mix(in srgb, var(--color-border-strong) 55%, transparent);
-}
-.table th {
-  background: color-mix(in srgb, var(--color-surface-2) 55%, transparent);
-}
-.table td {
-  border-top-color: color-mix(in srgb, var(--color-border) 80%, transparent);
-}
-.row-clickable:hover td {
-  background: color-mix(in srgb, var(--color-surface-2) 60%, transparent);
-}
-.input {
-  background: color-mix(in srgb, var(--color-surface) 78%, transparent);
-  border-color: var(--color-border-strong);
-}
-.btn-secondary {
-  background: color-mix(in srgb, var(--color-surface) 60%, transparent);
-  border-color: var(--color-border-strong);
-}
-.btn-primary {
-  box-shadow: 0 6px 18px -6px color-mix(in srgb, var(--color-primary) 60%, transparent);
-}
-.badge {
-  border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
-}
+.badge,
 .stat-icon {
-  border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
-}
-.modal-backdrop {
-  background: rgba(10, 12, 20, 0.35);
-}
-:root[data-theme='dark'] body {
-  background:
-    radial-gradient(
-      at 8% 4%,
-      color-mix(in srgb, var(--color-primary) 20%, transparent) 0,
-      transparent 42%
-    ),
-    radial-gradient(
-      at 92% 10%,
-      color-mix(in srgb, var(--color-accent) 16%, transparent) 0,
-      transparent 46%
-    ),
-    radial-gradient(
-      at 60% 100%,
-      color-mix(in srgb, var(--color-primary) 12%, transparent) 0,
-      transparent 50%
-    ),
-    var(--color-bg);
-  background-attachment: fixed;
-}
-:root[data-theme='dark'] .card,
-:root[data-theme='dark'] .stat-card,
-:root[data-theme='dark'] .modal,
-:root[data-theme='dark'] .menu,
-:root[data-theme='dark'] .toast {
-  background: color-mix(in srgb, var(--color-surface) 58%, transparent);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 8px 32px rgba(0, 0, 0, 0.35);
-}
-/* Cards in a card (a board's cards, a list's items) never blur: one blur per panel. */
-.card .card,
-.card .stat-card {
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
+  border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
 }
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .card,
-  .stat-card,
-  .modal,
-  .menu,
-  .toast,
-  .topbar {
-    background: color-mix(in srgb, var(--color-surface) 94%, transparent);
+  :root {
+    --card-bg: color-mix(in srgb, var(--color-surface) 96%, transparent);
+    --overlay-bg: var(--color-surface);
+    --topbar-bg: var(--color-surface);
   }
 }
 @media (prefers-reduced-transparency: reduce) {
-  .card,
-  .stat-card,
-  .modal,
-  .menu,
-  .toast,
-  .topbar,
-  .input,
-  .btn-secondary {
-    background: var(--color-surface);
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
+  :root {
+    --card-bg: var(--color-surface);
+    --overlay-bg: var(--color-surface);
+    --topbar-bg: var(--color-surface);
+    --control-bg: var(--color-surface);
+    --button-secondary-bg: var(--color-surface);
+    --card-blur: none;
+    --overlay-blur: none;
+    --topbar-blur: none;
   }
 }
 """,
     "neumorphism": """
-body {
-  background: var(--color-bg);
-}
-.card,
-.stat-card {
-  background: var(--color-bg);
-  border: 1px solid color-mix(in srgb, var(--color-border) 70%, transparent);
-  border-radius: calc(var(--radius-lg) + 8px);
-  box-shadow:
-    8px 8px 18px color-mix(in srgb, var(--color-text) 13%, transparent),
+:root {
+  --card-bg: var(--color-bg);
+  --card-border: color-mix(in srgb, var(--color-border) 70%, transparent);
+  --card-radius: calc(var(--radius-lg) + 6px);
+  --card-shadow:
+    8px 8px 18px color-mix(in srgb, var(--color-text) 12%, transparent),
     -8px -8px 18px rgba(255, 255, 255, 0.85);
-}
-.card-header,
-.toolbar,
-.pagination {
-  border-color: color-mix(in srgb, var(--color-border) 70%, transparent);
-}
-.topbar {
-  background: var(--color-bg);
-  border-bottom: 1px solid var(--color-border);
-}
-.stat-icon,
-.empty-icon {
-  box-shadow:
-    inset 3px 3px 6px color-mix(in srgb, var(--color-text) 12%, transparent),
-    inset -3px -3px 6px rgba(255, 255, 255, 0.8);
-}
-.btn {
-  border-radius: calc(var(--radius) + 4px);
-  transition: box-shadow 0.15s, background 0.15s, color 0.15s;
-}
-.btn-primary,
-.btn-secondary,
-.btn-danger {
-  box-shadow:
-    4px 4px 10px color-mix(in srgb, var(--color-text) 16%, transparent),
+  --control-bg: var(--color-bg);
+  --control-radius: calc(var(--radius) + 2px);
+  --control-shadow:
+    inset 2px 2px 5px color-mix(in srgb, var(--color-text) 10%, transparent),
+    inset -2px -2px 5px rgba(255, 255, 255, 0.8);
+  --button-shadow:
+    4px 4px 10px color-mix(in srgb, var(--color-text) 14%, transparent),
     -4px -4px 10px rgba(255, 255, 255, 0.85);
-}
-.btn-secondary {
-  background: var(--color-bg);
-  border: 1px solid var(--color-border-strong);
-}
-.btn:active:not(:disabled) {
-  box-shadow:
+  --button-shadow-active:
     inset 3px 3px 7px color-mix(in srgb, var(--color-text) 18%, transparent),
     inset -3px -3px 7px rgba(255, 255, 255, 0.7);
+  --button-secondary-bg: var(--color-bg);
+  --button-secondary-bg-hover: var(--color-surface-2);
+  --overlay-bg: var(--color-bg);
+  --overlay-radius: calc(var(--radius-lg) + 6px);
+  --overlay-shadow:
+    12px 12px 28px color-mix(in srgb, var(--color-text) 18%, transparent),
+    -10px -10px 24px rgba(255, 255, 255, 0.6);
+  --menu-shadow:
+    6px 6px 16px color-mix(in srgb, var(--color-text) 16%, transparent),
+    -6px -6px 16px rgba(255, 255, 255, 0.6);
+  --topbar-bg: var(--color-bg);
+  --table-head-bg: transparent;
+  --icon-tile-radius: calc(var(--radius) + 4px);
 }
-.input {
-  background: var(--color-bg);
-  border: 1px solid var(--color-border-strong);
-  border-radius: calc(var(--radius) + 2px);
-  box-shadow:
-    inset 3px 3px 6px color-mix(in srgb, var(--color-text) 10%, transparent),
-    inset -3px -3px 6px rgba(255, 255, 255, 0.8);
+:root[data-theme='dark'] {
+  --card-shadow: 8px 8px 18px rgba(0, 0, 0, 0.55), -6px -6px 16px rgba(255, 255, 255, 0.035);
+  --control-shadow: inset 3px 3px 6px rgba(0, 0, 0, 0.5), inset -2px -2px 5px rgba(255, 255, 255, 0.04);
+  --button-shadow: 4px 4px 10px rgba(0, 0, 0, 0.55), -3px -3px 8px rgba(255, 255, 255, 0.04);
+  --button-shadow-active: inset 3px 3px 7px rgba(0, 0, 0, 0.6), inset -2px -2px 6px rgba(255, 255, 255, 0.04);
+  --overlay-shadow: 12px 12px 28px rgba(0, 0, 0, 0.6), -8px -8px 20px rgba(255, 255, 255, 0.03);
+  --menu-shadow: 6px 6px 16px rgba(0, 0, 0, 0.6), -4px -4px 12px rgba(255, 255, 255, 0.03);
 }
+.stat-icon,
+.empty-icon,
 .badge {
   box-shadow:
-    inset 1px 1px 3px color-mix(in srgb, var(--color-text) 12%, transparent),
-    inset -1px -1px 3px rgba(255, 255, 255, 0.7);
-}
-.table th {
-  background: transparent;
-}
-.nav-link {
-  border-radius: calc(var(--radius) + 2px);
+    inset 2px 2px 5px color-mix(in srgb, var(--color-text) 12%, transparent),
+    inset -2px -2px 5px rgba(255, 255, 255, 0.8);
 }
 .nav-link-active {
   box-shadow: inset 2px 2px 5px rgba(0, 0, 0, 0.12), inset -2px -2px 5px rgba(255, 255, 255, 0.1);
 }
-.modal,
-.menu,
-.toast {
-  background: var(--color-bg);
-  border: 1px solid var(--color-border);
-  border-radius: calc(var(--radius-lg) + 8px);
-  box-shadow:
-    12px 12px 28px color-mix(in srgb, var(--color-text) 18%, transparent),
-    -10px -10px 24px rgba(255, 255, 255, 0.6);
-}
-:root[data-theme='dark'] .card,
-:root[data-theme='dark'] .stat-card {
-  box-shadow: 8px 8px 18px rgba(0, 0, 0, 0.55), -6px -6px 16px rgba(255, 255, 255, 0.035);
-}
-:root[data-theme='dark'] .btn-primary,
-:root[data-theme='dark'] .btn-secondary,
-:root[data-theme='dark'] .btn-danger {
-  box-shadow: 4px 4px 10px rgba(0, 0, 0, 0.55), -3px -3px 8px rgba(255, 255, 255, 0.04);
-}
-:root[data-theme='dark'] .btn:active:not(:disabled) {
-  box-shadow: inset 3px 3px 7px rgba(0, 0, 0, 0.6), inset -2px -2px 6px rgba(255, 255, 255, 0.04);
-}
-:root[data-theme='dark'] .input,
 :root[data-theme='dark'] .stat-icon,
 :root[data-theme='dark'] .empty-icon,
 :root[data-theme='dark'] .badge {
   box-shadow: inset 3px 3px 6px rgba(0, 0, 0, 0.5), inset -2px -2px 5px rgba(255, 255, 255, 0.04);
 }
-:root[data-theme='dark'] .modal,
-:root[data-theme='dark'] .menu,
-:root[data-theme='dark'] .toast {
-  box-shadow: 12px 12px 28px rgba(0, 0, 0, 0.6), -8px -8px 20px rgba(255, 255, 255, 0.03);
-}
 """,
     "claymorphism": """
-body {
-  background: color-mix(in srgb, var(--color-primary-soft) 45%, var(--color-bg));
+:root {
+  --page-bg: color-mix(in srgb, var(--color-primary-soft) 40%, var(--color-bg));
+  --heading-weight: var(--weight-bold);
+  --card-border: color-mix(in srgb, var(--color-primary) 12%, var(--color-border));
+  --card-radius: calc(var(--radius-lg) + 12px);
+  --card-shadow:
+    0 14px 30px -14px color-mix(in srgb, var(--color-primary) 28%, transparent),
+    inset -4px -4px 10px color-mix(in srgb, var(--color-primary) 6%, transparent),
+    inset 4px 4px 10px rgba(255, 255, 255, 0.7);
+  --control-radius: calc(var(--radius) + 6px);
+  --choice-radius: calc(var(--radius-sm) + 2px);
+  --control-shadow: inset 2px 3px 6px rgba(15, 23, 42, 0.06);
+  --button-shadow:
+    0 6px 14px -8px color-mix(in srgb, var(--color-primary) 45%, transparent),
+    inset 0 -3px 0 rgba(0, 0, 0, 0.12),
+    inset 0 2px 0 rgba(255, 255, 255, 0.25);
+  --button-shadow-active: inset 0 2px 4px rgba(0, 0, 0, 0.16);
+  --button-lift: 1px;
+  --overlay-radius: calc(var(--radius-lg) + 12px);
+  --overlay-shadow: 0 24px 48px -18px rgba(15, 23, 42, 0.4), inset 4px 4px 10px rgba(255, 255, 255, 0.6);
+  --icon-tile-radius: calc(var(--radius) + 8px);
+  --table-head-bg: color-mix(in srgb, var(--color-primary-soft) 60%, var(--color-surface));
+  --nav-radius: var(--radius-full);
+  --topbar-border: transparent;
 }
-.card,
-.stat-card {
-  background: var(--color-surface);
-  border: 1px solid color-mix(in srgb, var(--color-primary) 12%, var(--color-border));
-  border-radius: calc(var(--radius-lg) + 14px);
-  box-shadow:
-    0 18px 36px -14px color-mix(in srgb, var(--color-primary) 30%, transparent),
-    inset -6px -6px 14px color-mix(in srgb, var(--color-primary) 8%, transparent),
-    inset 6px 6px 14px rgba(255, 255, 255, 0.75);
+:root[data-theme='dark'] {
+  --page-bg: color-mix(in srgb, var(--color-primary-soft) 30%, var(--color-bg));
+  --card-shadow:
+    0 14px 30px -14px rgba(0, 0, 0, 0.6),
+    inset -4px -4px 10px rgba(0, 0, 0, 0.25),
+    inset 4px 4px 10px rgba(255, 255, 255, 0.05);
+  --control-shadow: inset 2px 3px 6px rgba(0, 0, 0, 0.35);
+  --button-shadow: 0 6px 14px -8px rgba(0, 0, 0, 0.6), inset 0 -3px 0 rgba(0, 0, 0, 0.2), inset 0 2px 0 rgba(255, 255, 255, 0.2);
+  --overlay-shadow: 0 24px 48px -18px rgba(0, 0, 0, 0.7), inset 4px 4px 10px rgba(255, 255, 255, 0.04);
 }
-.card-header {
-  border-bottom: 0;
-}
-.stat-card {
-  transition: transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1);
-}
-.stat-card:hover {
-  transform: translateY(-2px);
+.topbar {
+  box-shadow: 0 8px 20px -16px rgba(15, 23, 42, 0.35);
 }
 .stat-icon,
 .empty-icon {
-  border-radius: calc(var(--radius) + 8px);
   box-shadow: inset -3px -3px 6px rgba(0, 0, 0, 0.08), inset 3px 3px 6px rgba(255, 255, 255, 0.6);
-}
-h1,
-h2,
-h3 {
-  font-weight: 750;
-}
-.btn {
-  border-radius: 999px;
-  transition: transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1), background 0.15s, box-shadow 0.15s;
-}
-.btn:hover:not(:disabled) {
-  transform: translateY(-1px);
-}
-.btn:active:not(:disabled) {
-  transform: translateY(1px) scale(0.98);
-}
-.btn-primary {
-  box-shadow:
-    0 8px 16px -6px color-mix(in srgb, var(--color-primary) 55%, transparent),
-    inset 0 -3px 0 rgba(0, 0, 0, 0.16),
-    inset 0 2px 0 rgba(255, 255, 255, 0.3);
-}
-.btn-secondary {
-  border: 1px solid var(--color-border-strong);
-  box-shadow: 0 6px 14px -8px rgba(15, 23, 42, 0.25), inset 0 -3px 0 rgba(0, 0, 0, 0.05);
-}
-.input {
-  border-radius: calc(var(--radius) + 8px);
-  border: 1px solid var(--color-border-strong);
-  background: var(--color-surface);
-  box-shadow: inset 2px 3px 6px rgba(15, 23, 42, 0.08);
-}
-.badge {
-  padding: 3px 12px;
-  box-shadow: inset 0 -2px 0 rgba(0, 0, 0, 0.06);
-}
-.table th {
-  background: color-mix(in srgb, var(--color-primary-soft) 60%, var(--color-surface));
-}
-.nav-link {
-  border-radius: 999px;
-}
-.topbar {
-  border-bottom: 0;
-  box-shadow: 0 8px 20px -16px rgba(15, 23, 42, 0.35);
-}
-.modal,
-.menu,
-.toast {
-  border-radius: calc(var(--radius-lg) + 14px);
-  border: 1px solid var(--color-border);
-  box-shadow: 0 24px 48px -18px rgba(15, 23, 42, 0.4), inset 4px 4px 10px rgba(255, 255, 255, 0.6);
-}
-:root[data-theme='dark'] body {
-  background: color-mix(in srgb, var(--color-primary-soft) 35%, var(--color-bg));
-}
-:root[data-theme='dark'] .card,
-:root[data-theme='dark'] .stat-card {
-  box-shadow:
-    0 18px 36px -14px rgba(0, 0, 0, 0.6),
-    inset -6px -6px 14px rgba(0, 0, 0, 0.25),
-    inset 6px 6px 14px rgba(255, 255, 255, 0.05);
-}
-:root[data-theme='dark'] .stat-icon,
-:root[data-theme='dark'] .empty-icon {
-  box-shadow: inset -3px -3px 6px rgba(0, 0, 0, 0.3), inset 3px 3px 6px rgba(255, 255, 255, 0.06);
-}
-:root[data-theme='dark'] .btn-primary {
-  box-shadow:
-    0 8px 16px -6px rgba(0, 0, 0, 0.6),
-    inset 0 -3px 0 rgba(0, 0, 0, 0.2),
-    inset 0 2px 0 rgba(255, 255, 255, 0.25);
-}
-:root[data-theme='dark'] .input {
-  box-shadow: inset 2px 3px 6px rgba(0, 0, 0, 0.35);
-}
-:root[data-theme='dark'] .modal,
-:root[data-theme='dark'] .menu,
-:root[data-theme='dark'] .toast {
-  box-shadow: 0 24px 48px -18px rgba(0, 0, 0, 0.7), inset 4px 4px 10px rgba(255, 255, 255, 0.04);
 }
 """,
     "brutalism": """
-body {
-  background: var(--color-bg);
+:root {
+  --heading-weight: 800;
+  --heading-tracking: -0.02em;
+  --divider: var(--color-text);
+  --card-border: var(--color-text);
+  --card-border-width: 2px;
+  --card-radius: 0px;
+  --card-shadow: 4px 4px 0 var(--color-text);
+  --control-border: var(--color-text);
+  --control-border-hover: var(--color-text);
+  --control-border-width: 2px;
+  --control-radius: 0px;
+  --choice-radius: 0px;
+  --button-weight: var(--weight-bold);
+  --button-case: uppercase;
+  --button-tracking: 0.04em;
+  --button-shadow: 3px 3px 0 var(--color-text);
+  --button-shadow-hover: 4px 4px 0 var(--color-text);
+  --button-shadow-active: 0 0 0 0 transparent;
+  --button-lift: 1px;
+  --button-secondary-border: var(--color-text);
+  --overlay-border: var(--color-text);
+  --overlay-border-width: 2px;
+  --overlay-radius: 0px;
+  --overlay-shadow: 6px 6px 0 var(--color-text);
+  --menu-shadow: 4px 4px 0 var(--color-text);
+  --table-head-bg: var(--color-text);
+  --table-head-text: var(--color-surface);
+  --badge-radius: 0px;
+  --icon-tile-radius: 0px;
+  --nav-radius: 0px;
+  --topbar-border: var(--color-text);
 }
-h1,
-h2,
-h3 {
-  font-weight: 800;
-  letter-spacing: -0.02em;
-}
-.page-header h1 {
-  font-size: 30px;
-}
-.card,
-.stat-card {
-  background: var(--color-surface);
-  border: 2px solid var(--color-text);
-  border-radius: 0;
-  box-shadow: 6px 6px 0 var(--color-text);
-}
-.card-header,
-.toolbar,
-.pagination,
-.modal-header,
-.modal-footer {
+.btn-primary,
+.btn-danger {
   border-color: var(--color-text);
-  border-width: 2px;
 }
+.badge,
 .stat-icon,
-.empty-icon {
-  border: 2px solid var(--color-text);
+.empty-icon,
+.error-icon {
+  border: 1px solid currentColor;
   border-radius: 0;
-}
-.btn,
-.icon-button {
-  border-radius: 0;
-}
-.btn {
-  border: 2px solid var(--color-text);
-  box-shadow: 3px 3px 0 var(--color-text);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  font-weight: 800;
-  transition: transform 0.1s, box-shadow 0.1s, background 0.15s;
-}
-.btn-ghost {
-  border-color: transparent;
-  box-shadow: none;
-}
-.btn:hover:not(:disabled) {
-  transform: translate(-1px, -1px);
-  box-shadow: 4px 4px 0 var(--color-text);
-}
-.btn-ghost:hover:not(:disabled) {
-  box-shadow: none;
-}
-.btn:active:not(:disabled) {
-  transform: translate(3px, 3px);
-  box-shadow: none;
-}
-.input {
-  border: 2px solid var(--color-text);
-  border-radius: 0;
-}
-.badge {
-  border: 2px solid currentColor;
-  border-radius: 0;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-.table th {
-  background: var(--color-text);
-  color: var(--color-surface);
-}
-.table td {
-  border-top: 2px solid var(--color-border-strong);
 }
 .sidebar {
-  border-right: 3px solid var(--color-text);
+  border-right: 2px solid var(--color-text);
 }
 .topbar {
-  border-bottom: 3px solid var(--color-text);
-}
-.nav-link {
-  border-radius: 0;
+  border-bottom-width: 2px;
 }
 .nav-link-active,
 .nav-link-active:hover {
   box-shadow: inset 4px 0 0 var(--sidebar-active-text);
 }
 .tab-active {
-  border-bottom-width: 4px;
+  border-bottom-width: 3px;
 }
 .user-button {
   border: 2px solid var(--color-text);
   border-radius: 0;
 }
-.modal,
-.menu,
 .toast {
-  border: 3px solid var(--color-text);
-  border-radius: 0;
-  box-shadow: 8px 8px 0 var(--color-text);
-}
-.toast {
-  border-left-width: 8px;
-}
-.form-error {
-  border: 2px solid var(--color-danger);
-  border-radius: 0;
+  border-left-width: 6px;
 }
 """,
     "skeuomorphism": """
-body {
-  background-color: var(--color-bg);
-  background-image:
-    repeating-linear-gradient(0deg, rgba(0, 0, 0, 0.014) 0 1px, transparent 1px 3px),
-    repeating-linear-gradient(90deg, rgba(0, 0, 0, 0.01) 0 1px, transparent 1px 4px);
+:root {
+  --page-bg:
+    repeating-linear-gradient(0deg, rgba(0, 0, 0, 0.012) 0 1px, transparent 1px 3px),
+    var(--color-bg);
+  --divider: var(--color-border-strong);
+  --card-bg: linear-gradient(180deg, var(--color-surface), color-mix(in srgb, var(--color-surface) 97%, var(--color-text)));
+  --card-border: var(--color-border-strong);
+  --card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8), 0 1px 2px rgba(0, 0, 0, 0.12), 0 4px 10px rgba(0, 0, 0, 0.06);
+  --control-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.12);
+  --button-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3), 0 1px 2px rgba(0, 0, 0, 0.2);
+  --button-shadow-active: inset 0 2px 4px rgba(0, 0, 0, 0.25);
+  --button-primary-bg: linear-gradient(180deg, var(--color-primary), var(--color-primary-hover));
+  --button-primary-bg-hover: linear-gradient(180deg, var(--color-primary-hover), var(--color-primary-hover));
+  --button-secondary-bg: linear-gradient(180deg, var(--color-surface), var(--color-surface-2));
+  --button-secondary-bg-hover: linear-gradient(180deg, var(--color-surface-2), var(--color-surface-2));
+  --table-head-bg: linear-gradient(180deg, var(--color-surface), var(--color-surface-2));
+  --topbar-bg: linear-gradient(180deg, var(--color-surface), var(--color-surface-2));
+  --topbar-border: var(--color-border-strong);
+  --overlay-border: var(--color-border-strong);
+  --overlay-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7), 0 18px 40px rgba(0, 0, 0, 0.22);
 }
-.card,
-.stat-card {
-  background: linear-gradient(
-      180deg,
-      var(--color-surface),
-      color-mix(in srgb, var(--color-surface) 96%, var(--color-text))
-    );
-  border: 1px solid var(--color-border-strong);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.8),
-    0 1px 2px rgba(0, 0, 0, 0.12),
-    0 6px 14px rgba(0, 0, 0, 0.08);
+:root[data-theme='dark'] {
+  --page-bg:
+    repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.012) 0 1px, transparent 1px 3px),
+    var(--color-bg);
+  --card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 1px 2px rgba(0, 0, 0, 0.5), 0 4px 10px rgba(0, 0, 0, 0.35);
+  --control-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.5);
+  --button-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 1px 2px rgba(0, 0, 0, 0.5);
+  --overlay-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 18px 40px rgba(0, 0, 0, 0.6);
 }
 .card-header {
   background: linear-gradient(180deg, var(--color-surface), var(--color-surface-2));
-  border-bottom-color: var(--color-border-strong);
-  box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.7);
-}
-.card-title,
-.page-header h1 {
-  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.7);
-}
-.stat-icon,
-.empty-icon {
-  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.45), rgba(255, 255, 255, 0));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.6), 0 1px 2px rgba(0, 0, 0, 0.2);
-}
-.btn {
-  border: 1px solid var(--color-border-strong);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.6), 0 1px 2px rgba(0, 0, 0, 0.18);
 }
 .btn-primary {
-  background: linear-gradient(
-      180deg,
-      color-mix(in srgb, var(--color-primary) 90%, white),
-      var(--color-primary) 55%,
-      var(--color-primary-hover)
-    );
   border-color: var(--color-primary-hover);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 1px 2px rgba(0, 0, 0, 0.3);
 }
-.btn-primary:hover:not(:disabled) {
-  background: linear-gradient(180deg, var(--color-primary), var(--color-primary-hover));
-}
-.btn-secondary {
-  background: linear-gradient(180deg, var(--color-surface), var(--color-surface-2));
-}
-.btn-ghost {
-  border-color: transparent;
-  box-shadow: none;
-}
-.btn:active:not(:disabled) {
-  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.25);
-}
-.input {
-  background: linear-gradient(
-      180deg,
-      color-mix(in srgb, var(--color-surface) 94%, var(--color-text)),
-      var(--color-surface) 40%
-    );
-  border-color: var(--color-border-strong);
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.14), 0 1px 0 rgba(255, 255, 255, 0.7);
-}
+.stat-icon,
+.empty-icon,
 .badge {
-  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.5), rgba(255, 255, 255, 0));
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.5), 0 1px 1px rgba(0, 0, 0, 0.12);
 }
-.table th {
-  background: linear-gradient(180deg, var(--color-surface), var(--color-surface-2));
-  border-bottom: 1px solid var(--color-border-strong);
-}
-.topbar {
-  background: linear-gradient(180deg, var(--color-surface), var(--color-surface-2));
-  border-bottom-color: var(--color-border-strong);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
-}
-.sidebar {
-  box-shadow: inset -1px 0 0 rgba(255, 255, 255, 0.05), 2px 0 8px rgba(0, 0, 0, 0.08);
-}
 .nav-link-active {
-  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.18);
-}
-.tabs {
-  border-bottom-color: var(--color-border-strong);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.16);
 }
 .tab-active {
   background: linear-gradient(180deg, var(--color-surface), var(--color-surface-2));
   border-radius: var(--radius-sm) var(--radius-sm) 0 0;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7), 0 -1px 2px rgba(0, 0, 0, 0.06);
 }
-.modal,
-.menu,
-.toast {
-  border: 1px solid var(--color-border-strong);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7), 0 18px 40px rgba(0, 0, 0, 0.25);
-}
-:root[data-theme='dark'] body {
-  background-image:
-    repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.012) 0 1px, transparent 1px 3px),
-    repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.008) 0 1px, transparent 1px 4px);
-}
-:root[data-theme='dark'] .card,
-:root[data-theme='dark'] .stat-card {
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.06),
-    0 1px 2px rgba(0, 0, 0, 0.5),
-    0 6px 14px rgba(0, 0, 0, 0.35);
-}
-:root[data-theme='dark'] .card-header {
-  box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.03);
-}
-:root[data-theme='dark'] .card-title,
-:root[data-theme='dark'] .page-header h1 {
-  text-shadow: 0 1px 0 rgba(0, 0, 0, 0.6);
-}
-:root[data-theme='dark'] .btn {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 1px 2px rgba(0, 0, 0, 0.5);
-}
-:root[data-theme='dark'] .btn-ghost {
-  box-shadow: none;
-}
-:root[data-theme='dark'] .input {
-  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.5), 0 1px 0 rgba(255, 255, 255, 0.04);
+.sidebar {
+  box-shadow: 2px 0 8px rgba(0, 0, 0, 0.06);
 }
 :root[data-theme='dark'] .stat-icon,
 :root[data-theme='dark'] .empty-icon,
 :root[data-theme='dark'] .badge {
-  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.1), rgba(255, 255, 255, 0));
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 1px 1px rgba(0, 0, 0, 0.4);
-}
-:root[data-theme='dark'] .tab-active {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
-}
-:root[data-theme='dark'] .modal,
-:root[data-theme='dark'] .menu,
-:root[data-theme='dark'] .toast {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 18px 40px rgba(0, 0, 0, 0.6);
 }
 """,
     "maximalism": """
-body {
-  background:
-    radial-gradient(
-      color-mix(in srgb, var(--color-primary) 16%, transparent) 1.5px,
-      transparent 1.6px
-    ) 0 0 / 22px 22px,
-    linear-gradient(
-      135deg,
-      color-mix(in srgb, var(--color-primary) 10%, var(--color-bg)),
-      color-mix(in srgb, var(--color-accent) 12%, var(--color-bg))
-    );
-  background-attachment: fixed;
+:root {
+  --page-bg:
+    radial-gradient(color-mix(in srgb, var(--color-primary) 12%, transparent) 1.5px, transparent 1.6px) 0 0 / 22px 22px,
+    color-mix(in srgb, var(--color-primary) 6%, var(--color-bg));
+  --heading-weight: 800;
+  --heading-tracking: -0.02em;
+  --card-border: color-mix(in srgb, var(--color-primary) 35%, var(--color-border));
+  --card-border-width: 2px;
+  --card-shadow: 6px 6px 0 color-mix(in srgb, var(--color-accent) 35%, transparent);
+  --control-border: color-mix(in srgb, var(--color-primary) 45%, var(--color-text));
+  --control-border-width: 2px;
+  --button-weight: 800;
+  --button-shadow: 3px 3px 0 var(--color-accent);
+  --button-shadow-hover: 4px 4px 0 var(--color-accent);
+  --button-shadow-active: 0 0 0 0 transparent;
+  --button-lift: 1px;
+  --button-secondary-border: var(--color-primary);
+  --overlay-border: var(--color-primary);
+  --overlay-border-width: 2px;
+  --overlay-shadow: 8px 8px 0 color-mix(in srgb, var(--color-accent) 40%, transparent), 0 24px 60px rgba(15, 23, 42, 0.25);
+  --menu-shadow: 4px 4px 0 color-mix(in srgb, var(--color-accent) 40%, transparent);
+  --table-head-bg: var(--color-primary-soft);
+  --table-head-text: var(--color-primary);
+  --topbar-border: var(--color-primary);
 }
-h1,
-h2,
-h3 {
-  font-weight: 800;
-  letter-spacing: -0.02em;
+:root[data-theme='dark'] {
+  --page-bg:
+    radial-gradient(color-mix(in srgb, var(--color-primary) 10%, transparent) 1.5px, transparent 1.6px) 0 0 / 22px 22px,
+    color-mix(in srgb, var(--color-primary) 5%, var(--color-bg));
+  --card-shadow: 6px 6px 0 color-mix(in srgb, var(--color-accent) 30%, transparent);
+  --overlay-shadow: 8px 8px 0 color-mix(in srgb, var(--color-accent) 30%, transparent), 0 24px 60px rgba(0, 0, 0, 0.6);
 }
 .page-header h1 {
-  font-size: 34px;
   text-decoration: underline;
   text-decoration-color: var(--color-accent);
-  text-decoration-thickness: 6px;
-  text-underline-offset: 8px;
-}
-.card,
-.stat-card {
-  background: var(--color-surface);
-  border: 2px solid color-mix(in srgb, var(--color-primary) 40%, var(--color-border));
-  border-radius: calc(var(--radius-lg) + 6px);
-  box-shadow:
-    8px 8px 0 color-mix(in srgb, var(--color-accent) 40%, transparent),
-    0 18px 40px -18px color-mix(in srgb, var(--color-primary) 45%, transparent);
+  text-decoration-thickness: 4px;
+  text-underline-offset: 6px;
 }
 .card-header {
-  background: linear-gradient(
-      90deg,
-      var(--color-primary-soft),
-      color-mix(in srgb, var(--color-accent) 12%, var(--color-surface))
-    );
-  border-bottom: 2px solid color-mix(in srgb, var(--color-primary) 30%, var(--color-border));
+  background: var(--color-primary-soft);
 }
 .stat-card {
-  border-top-width: 8px;
+  border-top: 6px solid var(--color-primary);
 }
-.stat-card:nth-child(3n + 1) {
-  border-top-color: var(--color-primary);
-}
-.stat-card:nth-child(3n + 2) {
+.stat-card:nth-child(2n) {
   border-top-color: var(--color-accent);
 }
-.stat-card:nth-child(3n) {
-  border-top-color: var(--color-warning);
-}
-.stat-value {
-  font-size: 28px;
-  font-weight: 800;
-}
-.stat-icon {
-  border-radius: 50%;
-  box-shadow: 3px 3px 0 color-mix(in srgb, var(--color-accent) 50%, transparent);
-}
-.btn {
-  border-radius: calc(var(--radius) + 2px);
-  font-weight: 800;
-  transition: transform 0.15s, box-shadow 0.15s, background 0.15s;
-}
-.btn-primary {
-  background: linear-gradient(135deg, var(--color-primary), var(--color-primary-hover));
-  box-shadow: 4px 4px 0 var(--color-accent);
-}
-.btn-primary:hover:not(:disabled) {
-  transform: translate(-1px, -1px);
-  box-shadow: 6px 6px 0 var(--color-accent);
-}
 .btn-secondary {
-  border: 2px solid var(--color-primary);
   color: var(--color-primary);
-}
-.input {
-  border: 2px solid color-mix(in srgb, var(--color-primary) 35%, var(--color-border-strong));
-  border-radius: calc(var(--radius) + 2px);
 }
 .badge {
-  border: 2px solid currentColor;
-  font-weight: 800;
+  border: 1px solid currentColor;
   text-transform: uppercase;
   letter-spacing: 0.03em;
-}
-.table th {
-  background: var(--color-primary-soft);
-  color: var(--color-primary);
-}
-.row-clickable:hover td {
-  background: color-mix(in srgb, var(--color-accent) 10%, var(--color-surface));
-}
-.sidebar {
-  background-image: linear-gradient(
-      180deg,
-      transparent 40%,
-      color-mix(in srgb, var(--color-primary) 10%, transparent)
-    );
 }
 .nav-link-active,
 .nav-link-active:hover {
   box-shadow: inset 4px 0 0 var(--color-accent);
 }
 .topbar {
-  border-bottom: 3px solid var(--color-primary);
+  border-bottom-width: 3px;
 }
 .tab-active {
-  border-bottom-width: 4px;
-}
-.modal,
-.menu,
-.toast {
-  border: 2px solid var(--color-primary);
-  box-shadow:
-    10px 10px 0 color-mix(in srgb, var(--color-accent) 45%, transparent),
-    0 24px 60px rgba(15, 23, 42, 0.3);
-}
-:root[data-theme='dark'] body {
-  background:
-    radial-gradient(
-      color-mix(in srgb, var(--color-primary) 14%, transparent) 1.5px,
-      transparent 1.6px
-    ) 0 0 / 22px 22px,
-    linear-gradient(
-      135deg,
-      color-mix(in srgb, var(--color-primary) 8%, var(--color-bg)),
-      color-mix(in srgb, var(--color-accent) 8%, var(--color-bg))
-    );
-  background-attachment: fixed;
-}
-:root[data-theme='dark'] .card,
-:root[data-theme='dark'] .stat-card {
-  box-shadow:
-    8px 8px 0 color-mix(in srgb, var(--color-accent) 35%, transparent),
-    0 18px 40px -18px rgba(0, 0, 0, 0.7);
-}
-:root[data-theme='dark'] .modal,
-:root[data-theme='dark'] .menu,
-:root[data-theme='dark'] .toast {
-  box-shadow:
-    10px 10px 0 color-mix(in srgb, var(--color-accent) 35%, transparent),
-    0 24px 60px rgba(0, 0, 0, 0.6);
+  border-bottom-width: 3px;
 }
 """,
     "liquid-glass": """
-body {
-  background:
-    radial-gradient(
-      at 0% 0%,
-      color-mix(in srgb, var(--color-primary) 38%, transparent) 0,
-      transparent 45%
-    ),
-    radial-gradient(
-      at 100% 0%,
-      color-mix(in srgb, var(--color-accent) 34%, transparent) 0,
-      transparent 45%
-    ),
-    radial-gradient(
-      at 100% 100%,
-      color-mix(in srgb, var(--color-primary) 26%, transparent) 0,
-      transparent 50%
-    ),
-    radial-gradient(
-      at 0% 100%,
-      color-mix(in srgb, var(--color-accent) 22%, transparent) 0,
-      transparent 50%
-    ),
+:root {
+  --page-bg:
+    radial-gradient(at 0% 0%, color-mix(in srgb, var(--color-primary) 26%, transparent) 0, transparent 45%),
+    radial-gradient(at 100% 0%, color-mix(in srgb, var(--color-accent) 22%, transparent) 0, transparent 45%),
+    radial-gradient(at 100% 100%, color-mix(in srgb, var(--color-primary) 16%, transparent) 0, transparent 50%),
     var(--color-bg);
-  background-attachment: fixed;
-}
-.card,
-.stat-card,
-.modal,
-.menu,
-.toast {
-  background: linear-gradient(
-      135deg,
-      color-mix(in srgb, var(--color-surface) 74%, transparent),
-      color-mix(in srgb, var(--color-surface) 58%, transparent)
-    );
-  border: 1px solid color-mix(in srgb, var(--color-border-strong) 60%, rgba(255, 255, 255, 0.5));
-  border-radius: calc(var(--radius-lg) + 12px);
-  box-shadow:
+  --card-bg: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--color-surface) 80%, transparent),
+    color-mix(in srgb, var(--color-surface) 68%, transparent)
+  );
+  --card-border: color-mix(in srgb, var(--color-border-strong) 55%, rgba(255, 255, 255, 0.5));
+  --card-radius: calc(var(--radius-lg) + 10px);
+  --card-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.85),
-    inset 1px 0 0 rgba(255, 255, 255, 0.4),
-    inset 0 -1px 0 rgba(255, 255, 255, 0.2),
-    inset 0 0 24px rgba(255, 255, 255, 0.18),
-    0 12px 32px rgba(15, 23, 42, 0.14);
-  backdrop-filter: blur(22px) saturate(180%);
-  -webkit-backdrop-filter: blur(22px) saturate(180%);
+    inset 0 0 20px rgba(255, 255, 255, 0.15),
+    0 12px 32px rgba(15, 23, 42, 0.12);
+  --card-blur: blur(22px) saturate(180%);
+  --overlay-bg: color-mix(in srgb, var(--color-surface) 88%, transparent);
+  --overlay-border: color-mix(in srgb, var(--color-border-strong) 55%, rgba(255, 255, 255, 0.5));
+  --overlay-radius: calc(var(--radius-lg) + 10px);
+  --overlay-blur: blur(22px) saturate(180%);
+  --control-radius: calc(var(--radius) + 10px);
+  --choice-radius: calc(var(--radius-sm) + 2px);
+  --control-bg: color-mix(in srgb, var(--color-surface) 82%, transparent);
+  --button-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4), 0 6px 16px -8px color-mix(in srgb, var(--color-primary) 55%, transparent);
+  --button-secondary-bg: color-mix(in srgb, var(--color-surface) 66%, transparent);
+  --topbar-bg: color-mix(in srgb, var(--color-surface) 66%, transparent);
+  --topbar-border: color-mix(in srgb, var(--color-border-strong) 50%, rgba(255, 255, 255, 0.5));
+  --topbar-blur: blur(22px) saturate(180%);
+  --table-head-bg: transparent;
+  --table-row-hover: color-mix(in srgb, var(--color-surface-2) 60%, transparent);
+  --divider: color-mix(in srgb, var(--color-border-strong) 45%, transparent);
+  --icon-tile-radius: 50%;
+  --color-backdrop: rgba(10, 12, 20, 0.3);
 }
-.topbar {
-  margin: var(--space-2) var(--space-3) 0;
-  border: 1px solid color-mix(in srgb, var(--color-border-strong) 50%, rgba(255, 255, 255, 0.5));
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--color-surface) 62%, transparent);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8), 0 8px 24px rgba(15, 23, 42, 0.12);
-  backdrop-filter: blur(22px) saturate(180%);
-  -webkit-backdrop-filter: blur(22px) saturate(180%);
-}
-.card-header,
-.toolbar,
-.pagination,
-.modal-header,
-.modal-footer {
-  border-color: color-mix(in srgb, var(--color-border-strong) 45%, transparent);
-}
-.table th {
-  background: transparent;
-}
-.table td {
-  border-top-color: color-mix(in srgb, var(--color-border) 70%, transparent);
-}
-.btn,
-.icon-button,
-.user-button,
-.nav-link,
-.badge {
-  border-radius: 999px;
-}
-.btn-primary {
-  background: linear-gradient(
-      180deg,
-      color-mix(in srgb, var(--color-primary) 86%, white),
-      var(--color-primary)
-    );
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.45),
-    0 6px 16px -6px color-mix(in srgb, var(--color-primary) 70%, transparent);
-}
-.btn-secondary {
-  background: color-mix(in srgb, var(--color-surface) 60%, transparent);
-  border-color: var(--color-border-strong);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7);
-}
-.input {
-  border-radius: calc(var(--radius) + 6px);
-  background: color-mix(in srgb, var(--color-surface) 72%, transparent);
-  border-color: var(--color-border-strong);
-  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.08);
-}
-.stat-icon,
-.empty-icon {
-  border-radius: 50%;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7);
-}
-.modal-backdrop {
-  background: rgba(10, 12, 20, 0.3);
-}
-:root[data-theme='dark'] body {
-  background:
-    radial-gradient(
-      at 0% 0%,
-      color-mix(in srgb, var(--color-primary) 24%, transparent) 0,
-      transparent 45%
-    ),
-    radial-gradient(
-      at 100% 0%,
-      color-mix(in srgb, var(--color-accent) 20%, transparent) 0,
-      transparent 45%
-    ),
-    radial-gradient(
-      at 100% 100%,
-      color-mix(in srgb, var(--color-primary) 16%, transparent) 0,
-      transparent 50%
-    ),
+:root[data-theme='dark'] {
+  --page-bg:
+    radial-gradient(at 0% 0%, color-mix(in srgb, var(--color-primary) 18%, transparent) 0, transparent 45%),
+    radial-gradient(at 100% 0%, color-mix(in srgb, var(--color-accent) 14%, transparent) 0, transparent 45%),
     var(--color-bg);
-  background-attachment: fixed;
+  --card-bg: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--color-surface) 72%, transparent),
+    color-mix(in srgb, var(--color-surface) 60%, transparent)
+  );
+  --card-border: color-mix(in srgb, var(--color-border-strong) 70%, rgba(255, 255, 255, 0.12));
+  --card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), inset 0 0 20px rgba(255, 255, 255, 0.03), 0 12px 32px rgba(0, 0, 0, 0.45);
+  --overlay-border: color-mix(in srgb, var(--color-border-strong) 70%, rgba(255, 255, 255, 0.12));
+  --topbar-border: color-mix(in srgb, var(--color-border-strong) 70%, rgba(255, 255, 255, 0.12));
+  --button-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25), 0 6px 16px -8px rgba(0, 0, 0, 0.6);
 }
-:root[data-theme='dark'] .card,
-:root[data-theme='dark'] .stat-card,
-:root[data-theme='dark'] .modal,
-:root[data-theme='dark'] .menu,
-:root[data-theme='dark'] .toast {
-  background: linear-gradient(
-      135deg,
-      color-mix(in srgb, var(--color-surface) 66%, transparent),
-      color-mix(in srgb, var(--color-surface) 50%, transparent)
-    );
-  border-color: color-mix(in srgb, var(--color-border-strong) 70%, rgba(255, 255, 255, 0.12));
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.16),
-    inset 1px 0 0 rgba(255, 255, 255, 0.06),
-    inset 0 0 24px rgba(255, 255, 255, 0.03),
-    0 12px 32px rgba(0, 0, 0, 0.45);
-}
-:root[data-theme='dark'] .topbar {
-  border-color: color-mix(in srgb, var(--color-border-strong) 70%, rgba(255, 255, 255, 0.12));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 8px 24px rgba(0, 0, 0, 0.4);
-}
-:root[data-theme='dark'] .btn-primary {
-  background: linear-gradient(
-      180deg,
-      color-mix(in srgb, var(--color-primary) 88%, white),
-      var(--color-primary)
-    );
-}
-:root[data-theme='dark'] .btn-secondary,
-:root[data-theme='dark'] .stat-icon,
-:root[data-theme='dark'] .empty-icon {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
-}
-/* Cards in a card (a board's cards, a list's items) never blur: one blur per panel. */
-.card .card,
-.card .stat-card {
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
+@media (min-width: 1024px) {
+  .topbar {
+    top: var(--space-2);
+    margin: var(--space-2) var(--space-3) 0;
+    border: 1px solid var(--topbar-border);
+    border-radius: var(--radius-full);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.6), 0 8px 24px rgba(15, 23, 42, 0.1);
+  }
 }
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .card,
-  .stat-card,
-  .modal,
-  .menu,
-  .toast,
-  .topbar {
-    background: color-mix(in srgb, var(--color-surface) 94%, transparent);
+  :root {
+    --card-bg: color-mix(in srgb, var(--color-surface) 96%, transparent);
+    --overlay-bg: var(--color-surface);
+    --topbar-bg: var(--color-surface);
   }
 }
 @media (prefers-reduced-transparency: reduce) {
-  .card,
-  .stat-card,
-  .modal,
-  .menu,
-  .toast,
-  .topbar,
-  .input,
-  .btn-secondary {
-    background: var(--color-surface);
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
-  }
-}
-@media (max-width: 900px) {
-  .topbar {
-    margin: 0;
-    border-radius: 0;
+  :root {
+    --card-bg: var(--color-surface);
+    --overlay-bg: var(--color-surface);
+    --topbar-bg: var(--color-surface);
+    --control-bg: var(--color-surface);
+    --button-secondary-bg: var(--color-surface);
+    --card-blur: none;
+    --overlay-blur: none;
+    --topbar-blur: none;
   }
 }
 """,
     "spatial": """
-body {
-  background:
-    radial-gradient(
-      ellipse 80% 60% at 50% -10%,
-      color-mix(in srgb, var(--color-primary) 22%, transparent),
-      transparent 70%
-    ),
-    radial-gradient(
-      ellipse 60% 50% at 100% 110%,
-      color-mix(in srgb, var(--color-accent) 14%, transparent),
-      transparent 70%
-    ),
+:root {
+  --page-bg:
+    radial-gradient(ellipse 80% 60% at 50% -10%, color-mix(in srgb, var(--color-primary) 16%, transparent), transparent 70%),
     var(--color-bg);
-  background-attachment: fixed;
-}
-.card,
-.stat-card {
-  background: color-mix(in srgb, var(--color-surface) 82%, transparent);
-  border: 1px solid color-mix(in srgb, var(--color-border-strong) 65%, transparent);
-  border-radius: calc(var(--radius-lg) + 12px);
-  box-shadow:
+  --card-bg: color-mix(in srgb, var(--color-surface) 88%, transparent);
+  --card-border: color-mix(in srgb, var(--color-border-strong) 60%, transparent);
+  --card-radius: calc(var(--radius-lg) + 8px);
+  --card-shadow:
     0 1px 1px rgba(15, 23, 42, 0.04),
     0 4px 8px rgba(15, 23, 42, 0.05),
     0 16px 32px -8px rgba(15, 23, 42, 0.12),
-    0 40px 64px -24px rgba(15, 23, 42, 0.2);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-}
-.stat-card {
-  transition: transform 0.25s ease, box-shadow 0.25s ease;
-}
-.stat-card:hover {
-  transform: translateY(-3px);
-  box-shadow:
-    0 2px 2px rgba(15, 23, 42, 0.05),
-    0 8px 16px rgba(15, 23, 42, 0.07),
-    0 24px 44px -10px rgba(15, 23, 42, 0.16),
-    0 56px 80px -28px rgba(15, 23, 42, 0.24);
-}
-.card-header,
-.toolbar,
-.pagination {
-  border-color: color-mix(in srgb, var(--color-border-strong) 50%, transparent);
-}
-.table th {
-  background: transparent;
-}
-.btn,
-.icon-button,
-.user-button,
-.badge {
-  border-radius: 999px;
-}
-.btn {
-  transition: transform 0.2s ease, box-shadow 0.2s ease, background 0.15s;
-}
-.btn-primary {
-  box-shadow:
-    0 2px 4px rgba(15, 23, 42, 0.12),
-    0 10px 22px -8px color-mix(in srgb, var(--color-primary) 65%, transparent);
-}
-.btn-primary:hover:not(:disabled) {
-  transform: translateY(-1px);
-}
-.btn-secondary {
-  background: color-mix(in srgb, var(--color-surface) 80%, transparent);
-  border-color: var(--color-border-strong);
-  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08);
-}
-.input {
-  border-radius: calc(var(--radius) + 6px);
-  border-color: var(--color-border-strong);
-  background: color-mix(in srgb, var(--color-surface) 88%, transparent);
-}
-.nav-link {
-  border-radius: calc(var(--radius) + 4px);
-}
-.modal,
-.menu,
-.toast {
-  border: 1px solid color-mix(in srgb, var(--color-border-strong) 65%, transparent);
-  border-radius: calc(var(--radius-lg) + 12px);
-  box-shadow:
+    0 40px 64px -24px rgba(15, 23, 42, 0.18);
+  --card-blur: blur(12px);
+  --overlay-radius: calc(var(--radius-lg) + 8px);
+  --overlay-shadow:
     0 2px 4px rgba(15, 23, 42, 0.06),
     0 24px 48px -12px rgba(15, 23, 42, 0.25),
-    0 64px 96px -32px rgba(15, 23, 42, 0.35);
+    0 64px 96px -32px rgba(15, 23, 42, 0.3);
+  --control-radius: calc(var(--radius) + 4px);
+  --button-shadow: 0 1px 2px rgba(15, 23, 42, 0.1), 0 6px 14px -8px rgba(15, 23, 42, 0.3);
+  --button-lift: 1px;
+  --table-head-bg: transparent;
+  --divider: color-mix(in srgb, var(--color-border-strong) 50%, transparent);
+  --topbar-bg: color-mix(in srgb, var(--color-surface) 86%, transparent);
+  --topbar-blur: blur(12px);
 }
-@media (min-width: 901px) {
+:root[data-theme='dark'] {
+  --card-bg: color-mix(in srgb, var(--color-surface) 82%, transparent);
+  --card-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 4px 8px rgba(0, 0, 0, 0.25),
+    0 16px 32px -8px rgba(0, 0, 0, 0.4),
+    0 40px 64px -24px rgba(0, 0, 0, 0.5);
+  --overlay-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 24px 48px -12px rgba(0, 0, 0, 0.6), 0 64px 96px -32px rgba(0, 0, 0, 0.7);
+  --button-shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 6px 14px -8px rgba(0, 0, 0, 0.6);
+}
+@media (min-width: 1024px) {
   .sidebar {
     top: var(--space-3);
     height: calc(100vh - 2 * var(--space-3));
     margin: var(--space-3) 0 var(--space-3) var(--space-3);
     border: 1px solid var(--sidebar-border);
-    border-radius: calc(var(--radius-lg) + 10px);
+    border-radius: var(--card-radius);
     box-shadow: 0 16px 40px -12px rgba(15, 23, 42, 0.25), 0 2px 6px rgba(15, 23, 42, 0.06);
   }
   .topbar {
     top: var(--space-3);
     margin: var(--space-3) var(--space-3) 0;
-    border: 1px solid color-mix(in srgb, var(--color-border-strong) 60%, transparent);
-    border-radius: calc(var(--radius-lg) + 6px);
-    background: color-mix(in srgb, var(--color-surface) 80%, transparent);
+    border: 1px solid var(--card-border);
+    border-radius: calc(var(--radius-lg) + 4px);
     box-shadow: 0 10px 30px -12px rgba(15, 23, 42, 0.2);
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
   }
-}
-:root[data-theme='dark'] .card,
-:root[data-theme='dark'] .stat-card {
-  background: color-mix(in srgb, var(--color-surface) 78%, transparent);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.06),
-    0 4px 8px rgba(0, 0, 0, 0.25),
-    0 16px 32px -8px rgba(0, 0, 0, 0.4),
-    0 40px 64px -24px rgba(0, 0, 0, 0.55);
-}
-:root[data-theme='dark'] .stat-card:hover {
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.08),
-    0 8px 16px rgba(0, 0, 0, 0.3),
-    0 24px 44px -10px rgba(0, 0, 0, 0.5),
-    0 56px 80px -28px rgba(0, 0, 0, 0.6);
-}
-:root[data-theme='dark'] .modal,
-:root[data-theme='dark'] .menu,
-:root[data-theme='dark'] .toast {
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.06),
-    0 24px 48px -12px rgba(0, 0, 0, 0.6),
-    0 64px 96px -32px rgba(0, 0, 0, 0.7);
-}
-@media (min-width: 901px) {
   :root[data-theme='dark'] .sidebar,
   :root[data-theme='dark'] .topbar {
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 16px 40px -12px rgba(0, 0, 0, 0.6);
   }
 }
-/* Cards in a card (a board's cards, a list's items) never blur: one blur per panel. */
-.card .card,
-.card .stat-card {
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-}
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .card,
-  .stat-card,
-  .topbar {
-    background: var(--color-surface);
+  :root {
+    --card-bg: var(--color-surface);
+    --topbar-bg: var(--color-surface);
   }
 }
 """,

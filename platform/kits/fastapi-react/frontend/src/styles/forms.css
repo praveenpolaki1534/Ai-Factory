@@ -105,7 +105,8 @@
 .textarea {
   height: auto;
   min-height: var(--textarea-min-height);
-  padding: 9px var(--control-pad-x);
+  /* The border is inside the height: a thicker border (a style's) takes it from the padding. */
+  padding: calc(10px - var(--control-border-width)) var(--control-pad-x);
   line-height: var(--leading-normal);
   resize: vertical;
 }
