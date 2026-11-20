@@ -127,15 +127,16 @@ def test_each_task_is_in_its_features_sprint_and_never_before_what_it_waits_for(
     }
 
 
-def test_the_sprints_are_built_in_order_and_each_but_the_last_ends_at_a_checkpoint() -> None:
-    planned = with_sprints(plan(), SPRINT_OF)
+def test_a_sprint_is_no_barrier_and_each_but_the_last_ends_at_a_checkpoint() -> None:
+    """A real build ran two of four agents: every first task of a sprint waited for every last
+    task of the one before. A task of a later sprint waits only for its own dependencies (and the
+    plan's edges between tasks whose owned paths overlap)."""
+    raw = plan()
+    planned = with_sprints(raw, SPRINT_OF)
     assert {t.key: t.sprint for t in planned.tasks}["reports"] == 2
-    order_edges = {(e.task, e.depends_on) for e in planned.edges if e.kind == "order"}
-    # Sprint 2 starts once sprint 1's last tasks are over; sprint 1 after the foundation.
-    assert ("reports", "orders-ui") in order_edges
-    assert ("reports", "migration-1") in order_edges
-    assert ("reports", "orders") not in order_edges  # orders-ui waits for it already
-    assert ("signin", "design") not in order_edges  # a hard dependency already
+    assert planned.edges == raw.edges  # no edge between sprints
+    reports = next(t for t in planned.tasks if t.key == "reports")
+    assert reports.depends_on == ("design",)  # it may start alongside sprint 1
     [sprint_one] = [c for c in planned.checkpoints if c.name == "sprint-1"]
     assert set(sprint_one.after) == {"signin", "orders", "orders-ui", "migration-1"}
     assert sprint_one.gates == SPRINT_GATES

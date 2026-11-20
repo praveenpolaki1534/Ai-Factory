@@ -316,8 +316,9 @@ SPRINT_MIGRATION = """one
 SPRINT_RULES = """
 - The release is built in sprints: its features are listed below by sprint. Plan each sprint's
   features in tasks of their own (a task builds the features of one sprint only) and never make
-  a task depend on a task of a later sprint. The platform builds the sprints one after the
-  other and validates each sprint's code before the next one starts."""
+  a task depend on a task of a later sprint. A sprint does not wait for the one before: a task
+  starts once the tasks it depends on are done, so list every earlier task whose code it builds
+  on in its `depends_on`. The platform validates each sprint's code once its tasks are done."""
 
 
 # The starter kit's end-to-end tests (e2e/README.md): one per story, run in a browser at every
@@ -834,7 +835,7 @@ class Planner:
                         required=[f.key for f in planned],  # V3: every feature gets a task
                         kit=kit_plan(*kit) if kit else None,  # V14: start from the kit
                     ),
-                    # The release's sprints, built in order (aifp.orchestrator.sprints).
+                    # The release's sprints and their checkpoints (aifp.orchestrator.sprints).
                     sprints,
                 )
                 # A release's requirements are approved: the platform writes them.
