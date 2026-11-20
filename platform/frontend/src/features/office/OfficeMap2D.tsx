@@ -6,7 +6,7 @@ import { roleInfo } from "@/features/execution/roles";
 import { useAgent, useExecution } from "@/features/execution/store";
 import { DESKS, FLOOR, spotFor, ZONES } from "@/features/office/layout";
 import { useOfficeUi } from "@/features/office/office-ui";
-import { STATE_LOOK } from "@/features/office/robot-state";
+import { STATE_LOOK, stationOf } from "@/features/office/robot-state";
 import { cn } from "@/lib/utils";
 
 const S = 14;
@@ -119,7 +119,7 @@ const MapRobot = memo(function MapRobot({
   const department = useOfficeUi((s) => s.department);
   if (!view) return null;
   const info = roleInfo(role);
-  const spot = spotFor(role, view.placement);
+  const spot = spotFor(role, stationOf(view.placement));
   const [x, y] = iso(spot.x, spot.z);
   const look = STATE_LOOK[view.robot];
   const dimmed = department !== "all" && info.department !== department;
@@ -128,6 +128,7 @@ const MapRobot = memo(function MapRobot({
       role="button"
       tabIndex={0}
       aria-label={`${info.name}: ${view.label}`}
+      data-agent-button={role}
       aria-pressed={selected}
       onClick={() => {
         onSelect(role);

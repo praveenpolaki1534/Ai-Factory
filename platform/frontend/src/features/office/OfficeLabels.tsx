@@ -1,11 +1,16 @@
-import { memo, useEffect, useRef } from "react";
+import { memo, useEffect, useMemo, useRef } from "react";
 import { useShallow } from "zustand/react/shallow";
 
 import { roleInfo } from "@/features/execution/roles";
 import { useAgent, useExecution } from "@/features/execution/store";
 import { DESKS, ZONES, zoneCenter } from "@/features/office/layout";
 import { useOfficeUi } from "@/features/office/office-ui";
-import { STATE_LOOK } from "@/features/office/robot-state";
+import {
+  STATE_LOOK,
+  STATUS_BADGE,
+  STATUS_BADGE_LOOK,
+  stationOf,
+} from "@/features/office/robot-state";
 import { deskKey, type OfficeRegistry, robotKey, zoneKey } from "@/features/office/scene/registry";
 import { cn } from "@/lib/utils";
 
@@ -23,6 +28,16 @@ export function OfficeLabels({
 }) {
   const roles = useExecution(useShallow((s) => Object.keys(s.agents)));
   const showWorkstations = useOfficeUi((s) => s.showWorkstationLabels);
+  // Desks whose agent is away (in the meeting room) keep a name plate so the desk stays findable.
+  const awayKey = useExecution((s) =>
+    Object.values(s.agents)
+      .filter((v) => stationOf(v.placement) !== "desk")
+      .map((v) => v.role)
+      .sort()
+      .join(","),
+  );
+  const away = useMemo(() => new Set(awayKey.split(",").filter(Boolean)), [awayKey]);
+  const selected = useOfficeUi((s) => s.selectedRole);
 
   useEffect(() => {
     for (const zone of ZONES) {
@@ -38,7 +53,7 @@ export function OfficeLabels({
     }
     for (const desk of DESKS) {
       if (desk.role)
-        registry.anchors.set(deskKey(desk.id), { position: [desk.x, 0.8, desk.z], lift: 0.85 });
+        registry.anchors.set(deskKey(desk.id), { position: [desk.x, 0.8, desk.z], lift: 0 });
     }
     return () => {
       for (const zone of ZONES) registry.anchors.delete(zoneKey(zone.id));
@@ -53,20 +68,32 @@ export function OfficeLabels({
     >
       {ZONES.map((zone) => (
         <Positioned key={zone.id} id={zoneKey(zone.id)} registry={registry}>
-          <span className="-translate-x-1/2 rounded bg-white/70 px-1.5 py-0.5 text-[11px] font-medium whitespace-nowrap text-slate-600 dark:bg-slate-900/60 dark:text-slate-300">
+          <span
+            aria-hidden="true"
+            className="block -translate-x-1/2 rounded-sm bg-white/85 px-1.5 py-px text-[10px] font-semibold tracking-wider whitespace-nowrap text-slate-600 uppercase shadow-sm dark:bg-slate-900/80 dark:text-slate-300"
+          >
             {zone.name}
           </span>
         </Positioned>
       ))}
-      {showWorkstations
-        ? DESKS.filter((d) => d.role).map((desk) => (
-            <Positioned key={desk.id} id={deskKey(desk.id)} registry={registry}>
-              <span className="-translate-x-1/2 -translate-y-full rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[10px] whitespace-nowrap text-slate-700 shadow-sm dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200">
-                {roleInfo(desk.role ?? "").name}
-              </span>
-            </Positioned>
-          ))
-        : null}
+      {DESKS.filter(
+        (d) => d.role && (showWorkstations || away.has(d.role) || d.role === selected),
+      ).map((desk) => (
+        <Positioned key={desk.id} id={deskKey(desk.id)} registry={registry}>
+          <span
+            aria-hidden="true"
+            className={cn(
+              "block -translate-x-1/2 translate-y-1 rounded-sm border px-1 py-px text-[10px] whitespace-nowrap shadow-sm",
+              desk.role === selected
+                ? "border-accent bg-white text-slate-800 dark:bg-slate-900 dark:text-slate-100"
+                : "border-slate-300 bg-white/90 text-slate-600 dark:border-slate-600 dark:bg-slate-800/90 dark:text-slate-300",
+            )}
+          >
+            {roleInfo(desk.role ?? "").name}
+            {desk.role && away.has(desk.role) ? " · away" : ""}
+          </span>
+        </Positioned>
+      ))}
       {roles.map((role) => (
         <RobotLabel key={role} role={role} registry={registry} onSelect={onSelect} />
       ))}
@@ -119,51 +146,71 @@ const RobotLabel = memo(function RobotLabel({
   const info = roleInfo(role);
   if (!view) return null;
   const look = STATE_LOOK[view.robot];
+  const badge = STATUS_BADGE_LOOK[STATUS_BADGE[view.robot]];
   const Icon = look.icon;
   const dimmed = department !== "all" && info.department !== department;
-  const expanded = selected || (showActivity && look.active);
-  // Robots standing by in the lounge get a status dot only; their name and state stay in the
-  // accessible name and appear when selected. Keeps the shared lounge readable.
-  const quiet = !selected && view.placement === "lounge";
+  // The current activity ("Editing cart.py") shows for working agents and the selected one; the
+  // name plate and status badge always show.
+  const detail = (selected || (showActivity && look.active)) && view.label !== badge.label;
   return (
     <Positioned id={robotKey(role)} registry={registry}>
-      <button
-        type="button"
-        onClick={() => {
-          onSelect(role);
-        }}
-        aria-label={`${info.name}: ${view.label}${view.activity ? `. ${view.activity}` : ""}`}
-        aria-pressed={selected}
+      <div
         className={cn(
-          "pointer-events-auto flex -translate-x-1/2 -translate-y-full items-center gap-1 rounded-full border bg-white/95 text-[11px] leading-4 whitespace-nowrap text-slate-800 shadow-sm transition-opacity dark:bg-slate-900/90 dark:text-slate-100",
-          quiet ? "p-0.5" : "py-0.5 pr-2 pl-1",
-          selected
-            ? "border-accent ring-2 ring-accent/40"
-            : "border-slate-200 dark:border-slate-700",
+          "flex -translate-x-1/2 -translate-y-full flex-col items-center gap-0.5 transition-opacity",
           dimmed && "opacity-25",
+          selected && "z-10",
         )}
       >
-        <span
-          className="flex size-4 items-center justify-center rounded-full"
-          style={{ backgroundColor: look.color }}
-        >
-          <Icon
+        {detail ? (
+          <span
             aria-hidden="true"
-            className={cn(
-              "size-2.5 text-white",
-              (view.robot === "working" || view.robot === "thinking") &&
-                "motion-safe:animate-pulse",
-            )}
-          />
-        </span>
-        {quiet ? null : <span className="font-medium">{expanded ? info.name : view.label}</span>}
-        {expanded ? <span className="text-slate-500 dark:text-slate-400">{view.label}</span> : null}
-        {expanded && view.progress !== null && view.totals.total > 1 ? (
-          <span className="tabular text-slate-500 dark:text-slate-400">
-            {view.totals.completed}/{view.totals.total}
+            className="max-w-[13rem] truncate rounded-sm bg-white/95 px-1.5 text-[10px] leading-4 text-slate-600 shadow-sm dark:bg-slate-900/90 dark:text-slate-300"
+          >
+            {view.label}
           </span>
         ) : null}
-      </button>
+        <button
+          type="button"
+          data-agent-button={role}
+          onClick={() => {
+            onSelect(role);
+          }}
+          aria-label={`${info.name}: ${view.label}${view.activity ? `. ${view.activity}` : ""}`}
+          aria-pressed={selected}
+          className={cn(
+            "pointer-events-auto flex items-center gap-1 rounded-md border bg-white py-0.5 pr-0.5 pl-1 text-[11px] leading-4 whitespace-nowrap text-slate-800 shadow-sm outline-none focus-visible:ring-2 focus-visible:ring-accent dark:bg-slate-900 dark:text-slate-100",
+            selected
+              ? "border-accent ring-2 ring-accent/30"
+              : "border-slate-200 dark:border-slate-700",
+          )}
+        >
+          <span
+            aria-hidden="true"
+            className="flex size-3.5 shrink-0 items-center justify-center rounded-full"
+            style={{ backgroundColor: look.color }}
+          >
+            <Icon className="size-2 text-white" />
+          </span>
+          <span className="font-medium">{info.name}</span>
+          <span
+            aria-hidden="true"
+            className={cn(
+              "rounded-sm border px-1 text-[9px] leading-3.5 font-semibold tracking-wide uppercase",
+              badge.className,
+            )}
+          >
+            {badge.label}
+          </span>
+          {view.progress !== null && view.totals.total > 1 ? (
+            <span
+              aria-hidden="true"
+              className="tabular pr-0.5 text-[10px] text-slate-500 dark:text-slate-400"
+            >
+              {view.totals.completed}/{view.totals.total}
+            </span>
+          ) : null}
+        </button>
+      </div>
     </Positioned>
   );
 });

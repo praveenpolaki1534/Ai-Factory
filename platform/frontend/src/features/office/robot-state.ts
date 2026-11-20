@@ -13,7 +13,8 @@ import {
 } from "lucide-react";
 
 import type { Tone } from "@/components/status";
-import type { RobotState } from "@/features/execution/model";
+import type { Placement, RobotState } from "@/features/execution/model";
+import type { Station } from "@/features/office/layout";
 
 export interface StateLook {
   /** Light / status colour used on the robot chest light and the workstation screen. */
@@ -40,3 +41,56 @@ export const STATE_LOOK: Record<RobotState, StateLook> = {
 export function isActiveState(state: RobotState): boolean {
   return STATE_LOOK[state].active;
 }
+
+/**
+ * Where a robot stands in the office, from the derived placement only. Every agent belongs at its
+ * own workstation, also while it is idle or waits on dependencies; it walks to the meeting room
+ * only while the run shows it in a real exchange with another agent (a requested change).
+ */
+export function stationOf(placement: Placement): Station {
+  return placement === "meeting" ? "meeting" : "desk";
+}
+
+/** The five states a person scans for at a glance, one badge per robot. */
+export type StatusBadgeKind = "working" | "waiting" | "blocked" | "done" | "idle";
+
+export const STATUS_BADGE: Record<RobotState, StatusBadgeKind> = {
+  idle: "idle",
+  working: "working",
+  thinking: "working",
+  collaborating: "working",
+  reviewing: "working",
+  testing: "working",
+  debugging: "working",
+  completed: "done",
+  failed: "blocked",
+  waiting: "waiting",
+};
+
+export const STATUS_BADGE_LOOK: Record<StatusBadgeKind, { label: string; className: string }> = {
+  working: {
+    label: "Working",
+    className:
+      "border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-800 dark:bg-blue-950 dark:text-blue-200",
+  },
+  waiting: {
+    label: "Waiting",
+    className:
+      "border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200",
+  },
+  blocked: {
+    label: "Blocked",
+    className:
+      "border-red-200 bg-red-50 text-red-700 dark:border-red-800 dark:bg-red-950 dark:text-red-200",
+  },
+  done: {
+    label: "Done",
+    className:
+      "border-green-200 bg-green-50 text-green-700 dark:border-green-800 dark:bg-green-950 dark:text-green-200",
+  },
+  idle: {
+    label: "Idle",
+    className:
+      "border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300",
+  },
+};

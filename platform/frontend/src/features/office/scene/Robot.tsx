@@ -2,12 +2,12 @@ import { type ThreeEvent, useFrame, useThree } from "@react-three/fiber";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { type Group, type Mesh, MeshBasicMaterial, MeshStandardMaterial } from "three";
 
-import type { Placement, RobotState } from "@/features/execution/model";
+import type { RobotState } from "@/features/execution/model";
 import { roleInfo } from "@/features/execution/roles";
 import { useAgent } from "@/features/execution/store";
-import { routeTo, type Spot, spotFor, type Vec2 } from "@/features/office/layout";
+import { routeTo, type Spot, spotFor, type Station, type Vec2 } from "@/features/office/layout";
 import { useOfficeUi } from "@/features/office/office-ui";
-import { isActiveState, STATE_LOOK } from "@/features/office/robot-state";
+import { isActiveState, STATE_LOOK, stationOf } from "@/features/office/robot-state";
 import type { ScenePalette } from "@/features/office/scene/palette";
 import { type OfficeRegistry, robotKey } from "@/features/office/scene/registry";
 import type { RobotGeometry } from "@/features/office/scene/robot-geometry";
@@ -49,7 +49,7 @@ function angleDelta(from: number, to: number): number {
 }
 
 /**
- * One agent robot. Where it stands comes from the agent's placement (lounge / desk / meeting);
+ * One agent robot. Where it stands comes from the agent's station (its desk or the meeting room);
  * what it does comes from the derived robot state. Both change only when execution data changes.
  */
 export const Robot = memo(function Robot({
@@ -68,7 +68,7 @@ export const Robot = memo(function Robot({
   const gl = useThree((s) => s.gl);
   const info = roleInfo(role);
   const state: RobotState = view?.robot ?? "idle";
-  const placement: Placement = view?.placement ?? "lounge";
+  const station: Station = stationOf(view?.placement ?? "desk");
   const dimmed = department !== "all" && info.department !== department;
 
   const root = useRef<Group>(null);
@@ -94,10 +94,10 @@ export const Robot = memo(function Robot({
     celebrate: false,
     phase: (role.length * 1.37) % (Math.PI * 2),
   });
-  const latest = useRef({ state, placement });
+  const latest = useRef({ state, station });
   useLayoutEffect(() => {
-    latest.current = { state, placement };
-  }, [state, placement]);
+    latest.current = { state, station };
+  }, [state, station]);
   const rings = useRef<Group>(null);
 
   const materials = useMemo(
@@ -163,10 +163,10 @@ export const Robot = memo(function Robot({
     };
   }, [registry, role]);
 
-  // Placement change → walk there (or snap on first render / reduced motion).
+  // Station change → walk there (or snap on first render / reduced motion).
   useEffect(() => {
     const m = motion.current;
-    const spot = spotFor(role, placement);
+    const spot = spotFor(role, station);
     if (!m.ready || reducedMotion) {
       m.ready = true;
       m.pos = { x: spot.x, z: spot.z };
@@ -183,7 +183,7 @@ export const Robot = memo(function Robot({
     m.target = spot;
     m.walking = true;
     invalidate();
-  }, [role, placement, reducedMotion, invalidate]);
+  }, [role, station, reducedMotion, invalidate]);
 
   // State change → remember when, and celebrate only live completions (not history replays).
   const since = view?.since ?? null;
@@ -230,7 +230,7 @@ export const Robot = memo(function Robot({
     if (!moving && m.target)
       m.yaw += angleDelta(m.yaw, m.target.rot) * Math.min(1, TURN_SPEED * dt);
 
-    const seated = !moving && latest.current.placement === "desk";
+    const seated = !moving && latest.current.station === "desk";
     let lift = seated ? SEAT_LIFT : 0;
     const since = performance.now() - m.stateStartedAt;
     if (animate && m.celebrate && since < CELEBRATE_MS && s === "completed") {

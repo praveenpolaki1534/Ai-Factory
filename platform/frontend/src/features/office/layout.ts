@@ -4,7 +4,7 @@
  *   z = -16 ┌────────┬──────────┬────────┬────────┬────────┐
  *           │Planning│Architect.│ Design │  Docs  │ DevOps │   back row (rooms)
  *   z = -6  ├────────┼──────────┴────────┴────────┼────────┤
- *           │Frontend│   Command center + lounge   │Backend │   open plan
+ *           │Frontend│   Command center + lounge   │Backend │   open plan (lounge is decor)
  *   z = 5   ├────────┼──────────┬────────┬────────┼────────┤
  *           │  Data  │ Test lab │ Debug  │ Review │Meeting │   front row (rooms)
  *   z = 16  └────────┴──────────┴────────┴────────┴────────┘
@@ -420,25 +420,6 @@ export function deskOf(role: string): Desk | undefined {
   return DESKS.find((d) => d.role === role);
 }
 
-const LOUNGE_RADIUS = 2.4;
-
-/** Standby spots in two lounge clusters, eight robots each. */
-function loungeSpot(index: number): Spot {
-  const left = index % 2 === 0;
-  const slot = Math.floor(index / 2) % 8;
-  const center = left ? { x: -7, z: 1.2 } : { x: 7, z: 1.2 };
-  const angle = (slot / 8) * Math.PI * 2 + (left ? 0.2 : -0.2);
-  const x = center.x + Math.cos(angle) * LOUNGE_RADIUS;
-  const z = center.z + Math.sin(angle) * LOUNGE_RADIUS;
-  // Face the cluster centre.
-  return {
-    x,
-    z,
-    rot: Math.atan2(center.x - x, center.z - z),
-    access: left ? "lounge:left" : "lounge:right",
-  };
-}
-
 const MEETING_CENTER = { x: 19.5, z: 11 };
 
 function meetingSpot(index: number): Spot {
@@ -463,15 +444,15 @@ function roleIndex(role: string): number {
   return ROLES.length + (hash % 8);
 }
 
-/** Unknown roles get the spare desk of the command center. */
-export function spotFor(role: string, placement: "lounge" | "desk" | "meeting"): Spot {
-  if (placement === "meeting") return meetingSpot(roleIndex(role) % 10);
-  if (placement === "desk") {
-    const desk = deskOf(role);
-    if (desk) return seatOf(desk);
-    return { x: 4 + (roleIndex(role) % 4) * 1.2, z: -2.5, rot: FACE_BACK, access: "command:desk" };
-  }
-  return loungeSpot(roleIndex(role));
+/** Where a robot stands: its own workstation, or a chair in the meeting room. */
+export type Station = "desk" | "meeting";
+
+/** Unknown roles get a spare seat by the command center desk. */
+export function spotFor(role: string, station: Station): Spot {
+  if (station === "meeting") return meetingSpot(roleIndex(role) % 10);
+  const desk = deskOf(role);
+  if (desk) return seatOf(desk);
+  return { x: 4 + (roleIndex(role) % 4) * 1.2, z: -2.5, rot: FACE_BACK, access: "command:desk" };
 }
 
 /**
