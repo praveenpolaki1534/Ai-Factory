@@ -339,7 +339,7 @@ function PreviewWorkspace({ projectId, sandbox, sessions, canEdit }: WorkspacePr
                     setDevice(d.id);
                   }}
                   className={cn(
-                    "rounded-md p-1.5 text-muted-foreground hover:text-foreground",
+                    "rounded-md p-1.5 text-muted-foreground hover:text-foreground max-sm:p-2.5 pointer-coarse:p-2.5",
                     device === d.id && "bg-muted text-foreground",
                   )}
                 >

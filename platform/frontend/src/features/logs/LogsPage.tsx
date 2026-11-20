@@ -180,7 +180,7 @@ function LogsView({ projectId }: { projectId: string }) {
                     setQuery(e.target.value);
                   }}
                   placeholder="Search lines"
-                  className="h-8 w-full rounded-md border border-ide-border bg-ide-panel pr-2 pl-7 text-sm text-ide-foreground outline-none placeholder:text-ide-muted focus-visible:ring-2 focus-visible:ring-ide-accent"
+                  className="h-8 w-full rounded-md border border-ide-border bg-ide-panel pr-2 pl-7 text-sm text-ide-foreground outline-none max-sm:h-10 max-sm:text-base pointer-coarse:h-10 placeholder:text-ide-muted focus-visible:ring-2 focus-visible:ring-ide-accent"
                 />
               </label>
               <label className="flex items-center gap-1.5 text-xs text-ide-muted">
@@ -190,7 +190,7 @@ function LogsView({ projectId }: { projectId: string }) {
                   onChange={(e) => {
                     setStream(e.target.value as LogFilter["stream"]);
                   }}
-                  className="h-8 rounded-md border border-ide-border bg-ide-panel px-2 text-sm text-ide-foreground"
+                  className="h-8 rounded-md border border-ide-border bg-ide-panel px-2 text-sm text-ide-foreground max-sm:h-10 pointer-coarse:h-10"
                 >
                   <option value="all">All</option>
                   <option value="stdout">stdout</option>

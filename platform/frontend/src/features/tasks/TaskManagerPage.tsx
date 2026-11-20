@@ -306,7 +306,7 @@ function TaskDetailPanel({
           type="button"
           aria-label="Close task details"
           onClick={onClose}
-          className="rounded-md p-1.5 text-muted-foreground hover:bg-muted"
+          className="rounded-md p-1.5 text-muted-foreground hover:bg-muted max-sm:p-3 pointer-coarse:p-3"
         >
           <X aria-hidden="true" className="size-4" />
         </button>

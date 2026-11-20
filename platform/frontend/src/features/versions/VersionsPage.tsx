@@ -72,7 +72,7 @@ export function VersionsPage() {
           </p>
         </header>
         <ExportSection projectId={projectId} canEdit={canEdit} canOverride={canOverride} />
-        <div className="grid gap-6 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+        <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
           <CheckpointsSection projectId={projectId} canEdit={canEdit} canRestore={canRestore} />
           <CommitsSection projectId={projectId} />
         </div>

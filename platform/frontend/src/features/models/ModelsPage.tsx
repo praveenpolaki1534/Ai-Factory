@@ -175,7 +175,7 @@ export function ModelsPage() {
                           onClick={() => {
                             toggle.mutate(model);
                           }}
-                          className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border border-border transition-colors disabled:opacity-50 ${
+                          className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border border-border transition-colors before:absolute before:-inset-x-1 before:-inset-y-2.5 before:content-[""] disabled:opacity-50 ${
                             model.enabled ? "bg-primary" : "bg-muted"
                           }`}
                         >
@@ -305,7 +305,7 @@ function VerifyPricingForm({
             />
           )}
         </Field>
-        <div className="grid gap-3 sm:grid-cols-5">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-5">
           {PRICE_NAMES.map((name) => (
             <Field key={name} label={PRICE_LABELS[name]} error={fields[name]}>
               {(props) => (

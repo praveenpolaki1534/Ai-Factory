@@ -324,7 +324,7 @@ export function UiChoicePanel({
             <Skeleton className="h-48" />
           ) : null}
           {layouts.query.isError ? <ProblemAlert error={layouts.query.error} /> : null}
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             {items.map((layout) => (
               <Option
                 key={layout.id}

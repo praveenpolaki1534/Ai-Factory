@@ -217,7 +217,7 @@ function Guardrails({
   const yesNo = (value: boolean) => (value ? "Yes" : "No");
   return (
     <Section title="Guardrails" description="Limits every agent call must respect.">
-      <div className="grid gap-5 md:grid-cols-2">
+      <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
         <fieldset className="space-y-2" disabled={!manage}>
           <legend className="text-sm font-medium">Allowed providers</legend>
           <label className="flex items-center gap-2 text-sm">
@@ -302,7 +302,7 @@ function Guardrails({
         {models.length === 0 ? (
           <p className="text-sm text-muted-foreground">No models visible to this organization.</p>
         ) : (
-          <ul className="grid gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
+          <ul className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
             {models.map((m) => (
               <li key={m.id}>
                 <label className="flex items-center gap-2 text-sm">
@@ -381,7 +381,7 @@ function TierModels({
       title="Preferred model per tier"
       description="The router prefers this model when it picks a tier; it still falls back when the model is unavailable or over budget."
     >
-      <div className="grid gap-4 md:grid-cols-3">
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
         {TIERS.map((tier) => {
           // Eligible: allowed for the tier, enabled and priced (06 §5; the server checks again).
           const eligible = models.filter(
@@ -598,7 +598,7 @@ function Simulator({
       description={`Shows which model a task would get and why the others would not. Nothing is called or charged.${dirty ? " This uses the saved policy; save your changes to try them." : ""}`}
     >
       <form
-        className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6"
+        className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-6"
         onSubmit={(event) => {
           event.preventDefault();
           run();

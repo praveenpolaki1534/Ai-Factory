@@ -77,7 +77,7 @@ export function SettingsPage() {
           Organization access, models and your own preferences.
         </p>
       </div>
-      <ul className="grid gap-3 sm:grid-cols-2">
+      <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         {sections.map(({ to, title, detail, icon: Icon }) => (
           <li key={to}>
             <Link

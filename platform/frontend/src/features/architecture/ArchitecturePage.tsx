@@ -73,7 +73,7 @@ export function ArchitecturePage() {
             phase="P3–P4"
           />
         ) : (
-          <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_16rem]">
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_16rem]">
             <Card className="min-w-0">
               {current.query.isPending ? (
                 <div className="space-y-3">

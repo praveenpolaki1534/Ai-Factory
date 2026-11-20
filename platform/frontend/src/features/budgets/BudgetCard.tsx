@@ -174,7 +174,7 @@ function BudgetForm({
         Change the budget
       </h3>
       {save.error && !Object.keys(fields).length ? <ProblemAlert error={save.error} /> : null}
-      <div className="grid gap-3 sm:grid-cols-3">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <Field
           label="Limit (USD)"
           error={fields.limit_usd}

@@ -373,15 +373,16 @@ function RequirementList({
   }
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <label className="relative">
+      {/* Phones: search on its own row, filters two by two; wider screens: one wrapping row. */}
+      <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
+        <label className="relative col-span-2">
           <span className="sr-only">Search requirements</span>
           <Search
             aria-hidden="true"
-            className="pointer-events-none absolute top-2.5 left-2.5 size-4 text-muted-foreground"
+            className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground"
           />
           <Input
-            className="w-56 pl-8"
+            className="w-full pl-8 sm:w-56"
             placeholder="Search"
             value={filters.q}
             onChange={(e) => {
@@ -391,7 +392,7 @@ function RequirementList({
         </label>
         <Select
           aria-label="Kind"
-          className="w-auto"
+          className="w-full sm:w-auto"
           value={filters.kind}
           onChange={(e) => {
             set("kind", e.target.value as RequirementFilters["kind"]);
@@ -406,7 +407,7 @@ function RequirementList({
         </Select>
         <Select
           aria-label="Status"
-          className="w-auto"
+          className="w-full sm:w-auto"
           value={filters.reqStatus}
           onChange={(e) => {
             set("reqStatus", e.target.value as RequirementFilters["reqStatus"]);
@@ -421,7 +422,7 @@ function RequirementList({
         </Select>
         <Select
           aria-label="Implementation"
-          className="w-auto"
+          className="w-full sm:w-auto"
           value={filters.implStatus}
           onChange={(e) => {
             set("implStatus", e.target.value as RequirementFilters["implStatus"]);
@@ -438,7 +439,7 @@ function RequirementList({
         </Select>
         <Select
           aria-label="Priority"
-          className="w-auto"
+          className="w-full sm:w-auto"
           value={filters.priority}
           onChange={(e) => {
             set("priority", e.target.value as RequirementFilters["priority"]);
@@ -566,7 +567,7 @@ function SpecView({ projectId, onOpen }: { projectId: string; onOpen: (id: strin
     return <ProblemAlert error={spec.query.error} onRetry={() => void spec.query.refetch()} />;
   const s = spec.query.data;
   return (
-    <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_20rem]">
+    <div className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,1fr)_20rem]">
       <article className="rounded-lg border border-border bg-card p-5">
         {s.count === 0 ? (
           <p className="text-muted-foreground">
@@ -667,7 +668,7 @@ function TraceView({ projectId, onOpen }: { projectId: string; onOpen: (id: stri
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-end justify-between gap-3">
-        <dl className="grid flex-1 gap-3 sm:grid-cols-3">
+        <dl className="grid grid-cols-1 flex-1 gap-3 sm:grid-cols-3">
           <Coverage
             label="Implemented (gate evidence)"
             value={totals.implemented}

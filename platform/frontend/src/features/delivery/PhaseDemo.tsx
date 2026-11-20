@@ -130,7 +130,7 @@ function DemoView({ demo }: { demo: Demo }) {
       {clip === undefined ? (
         <p className="text-sm text-muted-foreground">The recording has no stories.</p>
       ) : (
-        <div className="grid gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
           <Player clip={clip} />
           <ol aria-label="Stories" className="max-h-[32rem] space-y-1 overflow-y-auto">
             {demo.clips.map((c, i) => (

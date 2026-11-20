@@ -84,7 +84,7 @@ export function AgentWorkforcePage() {
                 setFilter(f.id);
               }}
               className={cn(
-                "rounded-full border px-3 py-1 text-sm",
+                "rounded-full border px-3 py-1 text-sm max-sm:py-2 pointer-coarse:py-2",
                 filter === f.id
                   ? "border-accent bg-accent-soft font-medium text-accent dark:text-[#93c0ff]"
                   : "border-border text-muted-foreground hover:text-foreground",

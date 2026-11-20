@@ -60,11 +60,13 @@ export function ThemeGallery({
           <Sparkles aria-hidden="true" className="size-4 text-accent" />
           {domain ? `Suggested for ${domain}` : "Suggested"}
         </h3>
-        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">{first.map(card)}</div>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
+          {first.map(card)}
+        </div>
       </div>
       <div className="space-y-2">
         <h3 className="text-sm font-semibold">More themes</h3>
-        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">{rest.map(card)}</div>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">{rest.map(card)}</div>
       </div>
     </fieldset>
   );

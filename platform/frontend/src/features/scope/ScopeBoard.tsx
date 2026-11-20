@@ -664,7 +664,7 @@ function FeatureDrawer({
           </button>
         </div>
         <div className="flex-1 space-y-4 overflow-y-auto p-4">
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <label className="block space-y-1">
               <span className="text-xs font-medium text-muted-foreground">Phase</span>
               <Select

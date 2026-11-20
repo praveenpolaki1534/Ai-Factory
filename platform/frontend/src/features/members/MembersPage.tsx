@@ -252,7 +252,7 @@ function InviteForm({
     <Card>
       <h2 className="mb-4 text-lg font-semibold">Invite someone</h2>
       <form
-        className="grid gap-3 sm:grid-cols-[2fr_1fr_auto] sm:items-end"
+        className="grid grid-cols-1 gap-3 sm:grid-cols-[2fr_1fr_auto] sm:items-end"
         onSubmit={onSubmit}
         noValidate
       >

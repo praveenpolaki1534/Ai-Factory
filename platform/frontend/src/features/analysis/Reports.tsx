@@ -203,7 +203,7 @@ export function AnalysisReports({
     );
   }
   return (
-    <div className="grid gap-4 lg:grid-cols-[12rem_minmax(0,1fr)]">
+    <div className="grid grid-cols-1 gap-4 lg:grid-cols-[12rem_minmax(0,1fr)]">
       <nav aria-label="Analysis reports">
         <ul className="flex flex-wrap gap-2 lg:flex-col">
           {available.map((r) => (

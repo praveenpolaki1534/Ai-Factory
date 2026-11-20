@@ -128,7 +128,7 @@ function AddProvider({ orgId }: { orgId: string }) {
   return (
     <Card>
       <h2 className="mb-4 text-lg font-semibold">Add a provider</h2>
-      <form className="grid gap-4 sm:grid-cols-2" onSubmit={onSubmit} noValidate>
+      <form className="grid grid-cols-1 gap-4 sm:grid-cols-2" onSubmit={onSubmit} noValidate>
         {create.error && !Object.keys(fields).length ? (
           <div className="sm:col-span-2">
             <ProblemAlert error={create.error} />
@@ -332,7 +332,7 @@ function KeyForm({
   const fields = save.error instanceof ApiProblem ? save.error.fieldErrors() : {};
   return (
     <form
-      className="grid gap-3 sm:grid-cols-[1fr_2fr_auto] sm:items-end"
+      className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_2fr_auto] sm:items-end"
       onSubmit={(e) => {
         e.preventDefault();
         save.mutate();
@@ -428,7 +428,7 @@ function CredentialView({
 
   return (
     <div className="space-y-3 rounded-md border border-border p-3">
-      <dl className="grid gap-x-6 gap-y-1 text-sm sm:grid-cols-[auto_1fr]">
+      <dl className="grid grid-cols-1 gap-x-6 gap-y-1 text-sm sm:grid-cols-[auto_1fr]">
         <dt className="text-muted-foreground">Key</dt>
         <dd>
           {credential.label} · <span className="font-mono">{credential.fingerprint}</span>

@@ -134,7 +134,7 @@ export function DeliveryPage() {
 
         <PhaseDemoSection projectId={projectId} canEdit={canEditProject(p.my_role)} />
 
-        <div className="grid gap-5 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
           <div className="space-y-5">
             <Section title="Summary">
               {p.description ? (

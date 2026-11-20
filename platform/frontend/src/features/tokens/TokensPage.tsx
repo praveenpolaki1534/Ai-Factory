@@ -223,7 +223,7 @@ function CreateTokenForm({
       </h2>
       <form className="space-y-4" aria-labelledby={headingId} onSubmit={onSubmit} noValidate>
         {create.error && !Object.keys(fields).length ? <ProblemAlert error={create.error} /> : null}
-        <div className="grid gap-4 sm:grid-cols-3">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
           <Field label="Name" error={fields.name} hint="What will use it, e.g. “CI deploy”.">
             {(props) => (
               <Input
@@ -273,7 +273,7 @@ function CreateTokenForm({
         </div>
         <fieldset className="space-y-2">
           <legend className="mb-1 text-sm font-medium">Access</legend>
-          <div className="grid gap-2 sm:grid-cols-3">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
             {ACCESS.map((option) => (
               <label
                 key={option.scope}

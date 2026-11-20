@@ -40,7 +40,7 @@ export function FeatureDetails({
     <dl
       id={id}
       className={cn(
-        "mt-3 grid gap-3 rounded-lg border border-border bg-background p-3 text-sm sm:grid-cols-2",
+        "mt-3 grid grid-cols-1 gap-3 rounded-lg border border-border bg-background p-3 text-sm sm:grid-cols-2",
         indent && "lg:ml-7",
         className,
       )}

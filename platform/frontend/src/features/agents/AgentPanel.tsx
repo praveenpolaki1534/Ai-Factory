@@ -75,7 +75,7 @@ export function AgentPanel({
           type="button"
           aria-label="Close agent details"
           onClick={onClose}
-          className="rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+          className="rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground max-sm:p-3 pointer-coarse:p-3"
         >
           <X aria-hidden="true" className="size-4" />
         </button>
