@@ -456,6 +456,17 @@ Idempotency-Key: 7c1d…
 | `max_tokens_per_task` | 10,000–100,000,000 (default 400,000) | The token limit of each new task budget (07 §7.7b, P3 slice 24) |
 | `max_tokens_per_agent_role` | `{role: tokens}`, roles that run tasks, 10,000–1,000,000,000 each | Each listed role's tokens in one run; no limit by default. The map is replaced as a whole and `{}` removes every limit (07 §7.7b, P3 slice 24) |
 
+**Configuration export and import (P9 slice 4, FR-DEL-06).**
+
+| Method | Path | Role | Description |
+|---|---|---|---|
+| GET | `/projects/{project_id}/configuration` | proj:editor (`project:export`) | The project's configuration as a JSON attachment (`<slug>-configuration.json`) |
+| POST | `/projects/import` | org:member (`create_project`) | `{organization_id?, name?, configuration}` → `201 Project`: a new project made from an exported configuration; the importer is its maintainer |
+
+- **The document** (`ProjectConfiguration`): `{schema: "aifp.project-configuration", version: 1, exported_at, project, requirements, brand}`. `project` holds `name`, `description`, `mode`, `app_type`, `tech_stack`, `source_stack`, `target_stack`, `ai_mode`, `autonomy` and `settings` (only the known keys: the five of `ProjectSettings` and `readiness`, normalised). `requirements` (at most 5000) holds each unified requirement's `key`, `kind`, `parent` (a key), `title`, `description`, `priority`, `module_key`, `status` and `release_no`; implementation status, evidence and source references are left out (they name this project's documents and code). `brand` holds `app_name`, `tagline`, `theme_key`, `colors`, `highlights` and `logo` (`{media_type, data}` in base64), or is null.
+- **Import** creates the project and its budget chain as `POST /projects` does, then the requirements with their keys and parents (`not_implemented`, `created_by: user`) and the brand through the brand service, so the theme, colours, highlights and logo are checked as when a person sets them (an SVG is rebuilt from its drawing; a script is refused). Any refusal answers `422` and nothing is created. Both directions write an audit entry (`project.configuration_export`, `project.configuration_import`).
+- **Difference from §2.23:** the configuration is a small document a person is waiting for, so it is served directly rather than as a `project_config` export job.
+
 ### 2.6 Project members [P1]
 
 | Method | Path | Role | Description |
@@ -1094,7 +1105,7 @@ GET /api/v1/projects/{project_id}/cost
 | GET | `/projects/{project_id}/exports/{export_id}/download` | proj:viewer | `302` to a signed URL (valid ≤ 24 h, `download_expires_at`); audit-logged. `410 gone` after expiry; `409 export_not_ready` |
 | GET | `/projects/{project_id}/export` | proj:viewer | **Alias (master prompt §20):** latest succeeded `source_zip` export → same body as the GET above, or `404` |
 
-Export kinds: `source_zip`, `docs_zip`, `test_reports`, `migration_report`, `project_config` (P9), `git_push` (Later; requires a stored push credential and an `external_side_effect` approval). A blocking secret finding → job `failed` with `export_blocked_secrets` and the affected paths.
+Export kinds: `source_zip`, `docs_zip`, `test_reports`, `migration_report`, `project_config` (P9; served since P9 slice 4 as `GET /projects/{id}/configuration`, §2.5), `git_push` (Later; requires a stored push credential and an `external_side_effect` approval). A blocking secret finding → job `failed` with `export_blocked_secrets` and the affected paths.
 
 Implementation notes (P4 slice 21):
 - **Served:** all five routes, for `kind: "source_zip"` (other kinds answer `422`).
