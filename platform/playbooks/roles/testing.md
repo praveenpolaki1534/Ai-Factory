@@ -34,7 +34,8 @@ free of waits on fixed times.
 
 ### Use the names the screens show
 The screens are built before you write the tests. Read each screen's code
-(`frontend/src/features/<name>/`) and the feature's `SCREENS.md` first, and copy every heading,
+(`frontend/src/features/<name>/`), the feature's `SCREENS.md` and its screen spec
+(`docs/design/<module>.md`, when it exists) first, and copy every heading,
 button, link, tab and field label from there, character for character. A criterion describes
 behaviour: its wording ("Lookup Buyer") is not the button's name.
 - Buttons, links, headings, tabs: `get_by_role("button", name="Look up buyer", exact=True)`, the

@@ -272,7 +272,13 @@ KIT_FRONTEND_FOUNDATION = """\
   use its components (`@/components`), the API client (`@/api/client`) and `useAuth`
   (`@/auth/AuthContext`), and each feature registers its screens and menu entries in
   `frontend/src/features/<module>/index.tsx` with `defineFeature`: no task edits
-  `frontend/src/App.tsx`, the layout or the design system;"""
+  `frontend/src/App.tsx`, the layout or the design system;
+- one `screen-design` task (role `uiux`, task_type `design_ui`, no gates) that owns
+  `docs/design/**` and writes the screen specs before the screens: `docs/design/DESIGN.md`
+  (personas, journeys, navigation) and `docs/design/<module>.md` (each screen's layout,
+  components, states and exact headings, labels and buttons). It waits only for the design
+  stages, so it runs beside the backend tasks; every frontend task depends on it and reads
+  `docs/design/**`;"""
 FRONTEND_TESTS = """\
 - frontend tests with Vitest and Testing Library, role `testing`, task_type `generate_tests`,
   gate `unit_tests`: one test task per two or three screens, each owning the test files of its
@@ -352,9 +358,11 @@ E2E_RULES = """
   and at the release's end they are recorded as its demo. Its spec says to read the screens'
   code and each feature's `SCREENS.md` first and find elements by the exact names written
   there, never by names guessed from the acceptance criteria.
-- {when_design}, one task (role `uiux`, task_type `design_ui`) polishes {whose} screens to the
-  screen design standard (page headers and toolbars, cards, avatars, chips, menus, states). It
-  depends on the frontend tasks of those screens, owns `frontend/src/features/**`,
+- {when_design}, one task (role `uiux`, task_type `design_ui`) reviews {whose} screens against
+  their design spec and the design review checklist (alignment, control heights, states,
+  responsive, contrast, consistency) and polishes them, asking the owner of anything outside
+  its paths for the change. It depends on the frontend tasks of those screens, owns
+  `frontend/src/features/**`,
   `frontend/src/components/**` and `frontend/src/styles/**`, keeps every label and test id,
   writes or updates each feature's `SCREENS.md` (every screen's route and exact headings,
   button, link, tab and field names) for the end-to-end tests, and lists the gates `build` and
