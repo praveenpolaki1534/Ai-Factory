@@ -382,12 +382,12 @@ export function StyleStage({ styleKey, theme, mode, screen, appName, logoUrl }: 
  * A style's material in a thumbnail: a small card with a field and a button, which is where the
  * styles differ most (surface, depth, border, corners). For compact lists.
  */
-export function MaterialSwatch({ styleKey, theme, mode }: Omit<SampleProps, "className">) {
+export function MaterialSwatch({ styleKey, theme, mode, className }: SampleProps) {
   return (
     <div
       aria-hidden="true"
       data-testid={`style-swatch-${styleKey}`}
-      className="w-24 shrink-0 overflow-hidden rounded-md border border-border"
+      className={className ?? "w-24 shrink-0 overflow-hidden rounded-md border border-border"}
     >
       <Scaled width={232}>
         <div className="ui-style-tokens" data-theme={mode}>

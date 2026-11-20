@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { describe, expect, it } from "vitest";
 
+import { useToasts } from "@/components/toast-store";
 import { BrandPage } from "@/features/brand/BrandPage";
 import type { Brand, Palette, ThemeInfo } from "@/features/brand/queries";
 import { stubApi } from "@/test/api-stub";
@@ -150,6 +151,50 @@ describe("look and feel", () => {
     expect(JSON.parse(patch()?.body ?? "{}")).toEqual({ theme_key: "aurora" });
     expect(await screen.findByText("your theme")).toBeInTheDocument();
     expect(within(gallery).getByRole("radio", { name: /Aurora/ })).toBeChecked();
+  });
+
+  it("sets the person's own colours aside when they pick a theme, and says so", async () => {
+    const colors = {
+      primary: "#4338ca",
+      accent: null,
+      sidebar: "dark" as const,
+      corners: null,
+      fonts: null,
+    };
+    const requests = stubApi(
+      routes({
+        [`GET ${BASE}/brand`]: { status: 200, body: { ...BRAND, colors } },
+        [`PATCH ${BASE}/brand`]: (request) => ({
+          status: 200,
+          body: { ...BRAND, theme_chosen: true, ...(JSON.parse(request.body) as object) },
+        }),
+      }),
+    );
+    renderPage();
+
+    expect(
+      await screen.findByText(/Your own colours are on \(brand colour #4338ca\)/),
+    ).toBeInTheDocument();
+    const gallery = screen.getByRole("group", { name: "Theme" });
+    const aurora = within(gallery).getByRole("radio", { name: /Aurora/ });
+    await waitFor(() => {
+      expect(aurora).toBeEnabled();
+    });
+    fireEvent.click(aurora);
+    const patch = () => requests.find((r) => r.method === "PATCH");
+    await waitFor(() => {
+      expect(patch()).toBeDefined();
+    });
+    // The theme's colours, not the person's on top of them.
+    expect(JSON.parse(patch()?.body ?? "{}")).toEqual({ theme_key: "aurora", colors: null });
+    await waitFor(() => {
+      expect(useToasts.getState().toasts).toContainEqual(
+        expect.objectContaining({
+          tone: "ok",
+          detail: "Your own colours were set aside. Set them again on the Colours tab.",
+        }),
+      );
+    });
   });
 
   it("saves the name and tagline, empty fields going back to the defaults", async () => {

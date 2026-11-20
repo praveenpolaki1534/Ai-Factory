@@ -350,7 +350,7 @@ function Studio({
             </div>
           </div>
           <p className="text-xs text-muted-foreground">
-            {`What the starter kit builds: ${shown.name} colours${style && view !== "signin" ? `, ${style.name} surfaces` : ""}, in ${mode} mode.`}
+            {`What the starter kit builds: ${draft || brand.colors ? `the ${selected.name} theme in your colours` : `${selected.name} colours`}${style && view !== "signin" ? `, ${style.name} surfaces` : ""}, in ${mode} mode.`}
             {note ? ` ${note}` : ""}
           </p>
         </section>
@@ -370,7 +370,13 @@ function Studio({
                 Colours, fonts, corners and the sidebar, in light and dark. Choosing a theme saves
                 it.
               </p>
-              {!chosenTheme ? (
+              {brand.colors ? (
+                <p className="flex items-start gap-2 rounded-lg border border-accent/40 bg-accent-soft/40 p-3 text-sm">
+                  <Info aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-accent" />
+                  {`Your own colours are on (brand colour ${brand.colors.primary}), on top of the theme. Picking a theme uses its colours instead and sets yours aside.`}
+                </p>
+              ) : null}
+              {!chosenTheme && !brand.colors ? (
                 <p className="flex items-start gap-2 rounded-lg border border-border bg-muted/40 p-3 text-sm">
                   <Info aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-accent" />
                   {`No theme is chosen yet: the application is built with ${selected.name}, the best match${brand.domain ? ` for ${brand.domain}` : ""}. Pick any theme to make it yours.`}
@@ -384,9 +390,21 @@ function Studio({
                 disabled={readOnly}
                 domain={brand.domain}
                 onSelect={(key) => {
+                  // Own colours sit on top of any theme: picking a theme means its colours, so
+                  // they are set aside (and the person is told), or the pick would seem to do
+                  // nothing.
+                  const ownColours = brand.colors !== null;
                   update.mutation.mutate(
-                    { theme_key: key },
+                    ownColours ? { theme_key: key, colors: null } : { theme_key: key },
                     {
+                      onSuccess: (saved) => {
+                        if (!ownColours) return;
+                        const name = saved.themes.find((t) => t.key === saved.theme_key)?.name;
+                        toast.ok(
+                          `${name ?? "The theme"} is on`,
+                          "Your own colours were set aside. Set them again on the Colours tab.",
+                        );
+                      },
                       onError: (error) => {
                         toast.error("Could not choose the theme", readableProblem(error));
                       },
