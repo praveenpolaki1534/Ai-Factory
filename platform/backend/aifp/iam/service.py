@@ -54,6 +54,8 @@ from aifp.iam.policy import (
 LOCKOUT_THRESHOLD = 5  # failed logins (13 §1.9)
 LOCKOUT_DURATION = timedelta(minutes=15)
 SESSION_TOUCH_INTERVAL = timedelta(seconds=60)  # limit last_seen writes
+# A deleted organization can be restored for 30 days, then it is purged (05 §11 step 4).
+ORG_RESTORE_WINDOW = timedelta(days=30)
 
 _SLUG_INVALID = re.compile(r"[^a-z0-9]+")
 _SLUG_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]{1,62}$")
@@ -710,3 +712,66 @@ async def change_password(
         target_id=user.id,
     )
     return issued
+
+
+async def _require_platform_admin(session: AsyncSession, user_id: UUID) -> None:
+    """403 unless the user is a platform admin now (re-read, not trusted from the session)."""
+    user = await session.get(User, user_id)
+    if user is None or user.deleted_at is not None or not user.is_platform_admin:
+        raise forbidden()
+
+
+async def deleted_organizations(session: AsyncSession, *, user_id: UUID) -> list[Organization]:
+    """Platform admins: the deleted organizations still inside their restore window."""
+    await _require_platform_admin(session, user_id)
+    rows = await session.scalars(
+        select(Organization)
+        .where(
+            Organization.deleted_at.is_not(None),
+            Organization.deleted_at > now_utc() - ORG_RESTORE_WINDOW,
+        )
+        .order_by(Organization.deleted_at.desc(), Organization.id)
+    )
+    return list(rows)
+
+
+async def restore_organization(
+    session: AsyncSession, *, user_id: UUID, org_id: UUID, meta: RequestMeta
+) -> Organization:
+    """Platform admins: undo an organization's deletion inside its window (05 §11 step 4).
+
+    Its members, projects and settings come back as they were; runs cancelled by the deletion
+    stay cancelled. Past the window it is ``404``, as the purge may have begun. If another
+    organization took the slug meanwhile, this one gets a new one.
+    """
+    await _require_platform_admin(session, user_id)
+    org = await session.scalar(
+        select(Organization).where(Organization.id == org_id).with_for_update()
+    )
+    if org is None or org.deleted_at is None:
+        raise not_found() if org is None else conflict("Organization is not deleted")
+    if now_utc() - org.deleted_at > ORG_RESTORE_WINDOW:
+        raise not_found()
+    deleted_at = org.deleted_at
+    taken = await session.scalar(
+        select(func.count())
+        .select_from(Organization)
+        .where(Organization.slug == org.slug, Organization.deleted_at.is_(None))
+    )
+    if taken:
+        org.slug = await _unique_org_slug(session, org.name)
+    org.deleted_at = None
+    await session.flush()
+    await set_org(session, org.id)
+    await audit.record(
+        session,
+        action="admin.org_restore",
+        meta=meta,
+        actor_id=user_id,
+        organization_id=org.id,
+        target_type="organization",
+        target_id=org.id,
+        details={"deleted_at": deleted_at.isoformat(), "slug_changed": bool(taken)},
+    )
+    await session.refresh(org)
+    return org

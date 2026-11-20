@@ -3739,6 +3739,40 @@
         "title": "DashboardTokens",
         "type": "object"
       },
+      "DeletedOrgOut": {
+        "properties": {
+          "deleted_at": {
+            "title": "Deleted At",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "restorable_until": {
+            "title": "Restorable Until",
+            "type": "string"
+          },
+          "slug": {
+            "title": "Slug",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "slug",
+          "deleted_at",
+          "restorable_until"
+        ],
+        "title": "DeletedOrgOut",
+        "type": "object"
+      },
       "DeletedOut": {
         "properties": {
           "deleted_at": {
@@ -9228,6 +9262,45 @@
         "title": "OrgDashboardOut",
         "type": "object"
       },
+      "OrgDeletedOut": {
+        "properties": {
+          "deleted_at": {
+            "title": "Deleted At",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "previews_stopped": {
+            "title": "Previews Stopped",
+            "type": "integer"
+          },
+          "projects": {
+            "title": "Projects",
+            "type": "integer"
+          },
+          "restorable_until": {
+            "title": "Restorable Until",
+            "type": "string"
+          },
+          "runs_cancelled": {
+            "title": "Runs Cancelled",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "deleted_at",
+          "restorable_until",
+          "projects",
+          "runs_cancelled",
+          "previews_stopped"
+        ],
+        "title": "OrgDeletedOut",
+        "type": "object"
+      },
       "OrgOut": {
         "properties": {
           "created_at": {
@@ -9671,6 +9744,33 @@
           "items"
         ],
         "title": "Page[CredentialOut]",
+        "type": "object"
+      },
+      "Page_DeletedOrgOut_": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/DeletedOrgOut"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "Page[DeletedOrgOut]",
         "type": "object"
       },
       "Page_DocumentOut_": {
@@ -13538,6 +13638,30 @@
           }
         },
         "title": "RestartIn",
+        "type": "object"
+      },
+      "RestoredOrgOut": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "slug": {
+            "title": "Slug",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "slug"
+        ],
+        "title": "RestoredOrgOut",
         "type": "object"
       },
       "RetryIn": {
@@ -18462,6 +18586,72 @@
         ]
       }
     },
+    "/api/v1/admin/orgs/deleted": {
+      "get": {
+        "description": "Deleted organizations still inside their 30-day restore window (05 §11 step 4).",
+        "operationId": "list_deleted_orgs_api_v1_admin_orgs_deleted_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_DeletedOrgOut_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Deleted Orgs",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/api/v1/admin/orgs/{org_id}/restore": {
+      "post": {
+        "description": "Undo an organization's deletion inside its window; past it, ``404``.",
+        "operationId": "restore_org_api_v1_admin_orgs__org_id__restore_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Org Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RestoredOrgOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Restore Org",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
     "/api/v1/admin/routing-policy": {
       "get": {
         "operationId": "get_platform_policy_api_v1_admin_routing_policy_get",
@@ -19199,6 +19389,48 @@
       }
     },
     "/api/v1/orgs/{org_id}": {
+      "delete": {
+        "description": "Delete the organization (owner, browser session only; 05 §11 step 4). Its runs are\ncancelled and previews stopped at once; nobody reaches it any more. A platform admin can\nrestore it until ``restorable_until``; then it is purged.",
+        "operationId": "delete_org_api_v1_orgs__org_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Org Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrgDeletedOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Org",
+        "tags": [
+          "organizations"
+        ]
+      },
       "get": {
         "operationId": "get_org_api_v1_orgs__org_id__get",
         "parameters": [

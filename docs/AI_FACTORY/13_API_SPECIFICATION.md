@@ -338,7 +338,7 @@ Implementation notes (P1 slice 5: email, reset, verification):
 | POST | `/orgs` | user | Create organization (caller becomes owner) |
 | GET | `/orgs/{org_id}` | org:viewer | Details + settings (ETag) |
 | PATCH | `/orgs/{org_id}` | org:admin | Name and settings (`require_plan_approval`, `allowed_providers`, `default_project_budget_usd`, `data_retention_days`) |
-| DELETE | `/orgs/{org_id}` | org:owner | Soft delete (30-day window) |
+| DELETE | `/orgs/{org_id}` | org:owner (session only) | Soft delete (30-day window); `202` |
 | GET | `/orgs/{org_id}/members` | org:viewer | List members |
 | POST | `/orgs/{org_id}/invitations` | org:admin | `{email, role}` → invite email (token in `user_tokens`) |
 | GET | `/orgs/{org_id}/invitations` | org:admin | Pending invitations |
@@ -360,6 +360,11 @@ Implementation notes (P1 slice 5: invitations):
   - Joins with the invited role, marks the email verified, and returns `OrgWithRole`.
   - Accepting again when already a member just uses up the link.
 - **Addition:** `POST /invitations/lookup {token}` (public, auth rate limit) returns `{organization_name, email, role, expires_at}` for the accept/sign-up screen and changes nothing. Invalid, used, revoked or expired tokens return `422` on `body.token`.
+
+Implementation notes (P9 slice 9: deleting an organization, 05 §11 step 4):
+- **`DELETE /orgs/{org_id}`** is for the owner with a browser session (a bearer token is `401`, as for every session-only route), a member who is not the owner gets `403`, a non-member `404`. It returns `202` with `OrgDeletedOut = {id, deleted_at, restorable_until, projects, runs_cancelled, previews_stopped}`: the live projects' active runs were asked to cancel and their previews stopped (`organization_deleted`).
+- From then on the organization, its projects, its API tokens and its invitations answer `404` to everyone, and no run starts in it.
+- A platform admin can restore it until `restorable_until` (§2.26). After that it is purged: projects, rows, objects and repositories go; the audit entries stay, anonymised.
 
 ### 2.3 Personal API tokens [P1]
 
@@ -1154,6 +1159,10 @@ Implementation notes (P6 slice 6): a modernize or feature run that completes or 
 | GET/POST/PATCH | `/admin/models/providers`, `/admin/models`, `/admin/models/{id}/verify-pricing` | platform | Platform-scope registry (same shapes as §2.22) |
 | GET/PUT | `/admin/routing-policy` | platform | Platform default routing policy |
 | GET | `/admin/usage` | platform | Cross-org usage and cost |
+| GET | `/admin/orgs/deleted` | platform | Deleted organizations still inside their 30-day window (P9) |
+| POST | `/admin/orgs/{org_id}/restore` | platform | Undo an organization's deletion inside its window (P9) |
+
+**Implementation notes (P9 slice 9).** `GET /admin/orgs/deleted` → `{items: [{id, name, slug, deleted_at, restorable_until}]}`, most recently deleted first. `POST /admin/orgs/{org_id}/restore` → `{id, name, slug}`; `409` when the organization is not deleted, `404` when it does not exist or its 30 days have passed (the purge may have begun). It gets a new slug if another organization took its slug meanwhile. Members, projects and settings come back as they were; runs cancelled by the deletion stay cancelled. Audited as `admin.org_restore`.
 
 **Implementation notes (P2 slice 2).**
 - Implemented: `GET /admin/models`, `PATCH /admin/models/{id}`, `POST /admin/models/{id}/verify-pricing` (same shapes as §2.22), `GET` and `PUT /admin/routing-policy` (`{id, version, seeded, rules, updated_at, updated_by}`; `rules` is the full platform rule set including the §6.4 `table`).

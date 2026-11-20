@@ -1306,6 +1306,20 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
   - **Done:** `memory.restore` brings a project's memory to a checkpoint's `memory_snapshot`: an entry whose current version differs gets a new version with the snapshot's content (history appended, version numbers never reused), entries added since are retired, matching ones stay. The restore job runs it after the restore commit and before recording the restored version, so that version's snapshot names the restored entries; its `stats.memory` counts what changed.
   - **Tests:** the restore test now has version 1 with a decision and a known issue, then a later decision and a new convention; after restoring version 1 the decision is back as version 3 (versions 1 and 2 kept), the convention is no longer current, the known issue is the same entry, and the counts are `restored 1, retired 1, unchanged 1`.
   - **Not done:** memory differences in `compare`; the compare and restore screens.
+- **Status (2026-11-20), slice 9 of P9, "deleting an organization" (E9.8, 05 §11 step 4):**
+  - **Done:** `DELETE /orgs/{id}` (owner, browser session) cancels every active run and stops every preview in one transaction, then marks the organization deleted: members, API tokens and invitations no longer reach it, and `create_run` refuses its projects. A platform admin lists deleted organizations and restores one within 30 days (`/admin/orgs/deleted`, `/admin/orgs/{id}/restore`). After 30 days the hourly purge task queues `purge_organization`. It purges every project with the project purge's steps, anonymises the audit entries (organization, address and user agent removed; `details` keep only numbers, booleans and ids), drops its jobs and pending invitations, and deletes the organization so the rest cascades. It is audited as `org.purge`. Migration `0031` allows exactly that anonymising update on `audit_logs` and adds the `organization_deleted` preview stop reason. `openapi.json` and the frontend schema regenerated.
+  - **Tests:** an integration test covers:
+    - who may delete, and the cancelled run;
+    - nothing reachable afterwards and no new run;
+    - the admin restore and who may do it;
+    - queueing at 29 and 31 days, and once;
+    - restore refused past the window, and a second purge run doing nothing;
+    - no row in any table naming the organization except the job itself, and no files left;
+    - every audit entry anonymised, with names gone;
+    - other organizations and the people untouched.
+
+    A unit test covers the anonymising rule.
+  - **Not done:** the screens (the danger-zone button and the admin list); notifying members by email.
 
 ---
 

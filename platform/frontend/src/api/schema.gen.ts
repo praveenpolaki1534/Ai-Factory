@@ -55,6 +55,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/orgs/deleted": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Deleted Orgs
+         * @description Deleted organizations still inside their 30-day restore window (05 §11 step 4).
+         */
+        get: operations["list_deleted_orgs_api_v1_admin_orgs_deleted_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/orgs/{org_id}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Restore Org
+         * @description Undo an organization's deletion inside its window; past it, ``404``.
+         */
+        post: operations["restore_org_api_v1_admin_orgs__org_id__restore_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/routing-policy": {
         parameters: {
             query?: never;
@@ -425,7 +465,13 @@ export interface paths {
         get: operations["get_org_api_v1_orgs__org_id__get"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Delete Org
+         * @description Delete the organization (owner, browser session only; 05 §11 step 4). Its runs are
+         *     cancelled and previews stopped at once; nobody reaches it any more. A platform admin can
+         *     restore it until ``restorable_until``; then it is purged.
+         */
+        delete: operations["delete_org_api_v1_orgs__org_id__delete"];
         options?: never;
         head?: never;
         /** Update Org */
@@ -4355,6 +4401,22 @@ export interface components {
             /** Window */
             window: string;
         };
+        /** DeletedOrgOut */
+        DeletedOrgOut: {
+            /** Deleted At */
+            deleted_at: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+            /** Restorable Until */
+            restorable_until: string;
+            /** Slug */
+            slug: string;
+        };
         /** DeletedOut */
         DeletedOut: {
             /** Deleted At */
@@ -6097,6 +6159,24 @@ export interface components {
             test_pass_rate: components["schemas"]["DashboardRate"];
             tokens: components["schemas"]["DashboardTokens"] | null;
         };
+        /** OrgDeletedOut */
+        OrgDeletedOut: {
+            /** Deleted At */
+            deleted_at: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Previews Stopped */
+            previews_stopped: number;
+            /** Projects */
+            projects: number;
+            /** Restorable Until */
+            restorable_until: string;
+            /** Runs Cancelled */
+            runs_cancelled: number;
+        };
         /** OrgOut */
         OrgOut: {
             /** Created At */
@@ -6218,6 +6298,13 @@ export interface components {
         Page_CredentialOut_: {
             /** Items */
             items: components["schemas"]["CredentialOut"][];
+            /** Next Cursor */
+            next_cursor?: string | null;
+        };
+        /** Page[DeletedOrgOut] */
+        Page_DeletedOrgOut_: {
+            /** Items */
+            items: components["schemas"]["DeletedOrgOut"][];
             /** Next Cursor */
             next_cursor?: string | null;
         };
@@ -7427,6 +7514,18 @@ export interface components {
         RestartIn: {
             /** Service */
             service?: ("backend" | "frontend") | null;
+        };
+        /** RestoredOrgOut */
+        RestoredOrgOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+            /** Slug */
+            slug: string;
         };
         /** RetryIn */
         RetryIn: {
@@ -9137,6 +9236,57 @@ export interface operations {
             };
         };
     };
+    list_deleted_orgs_api_v1_admin_orgs_deleted_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_DeletedOrgOut_"];
+                };
+            };
+        };
+    };
+    restore_org_api_v1_admin_orgs__org_id__restore_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RestoredOrgOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_platform_policy_api_v1_admin_routing_policy_get: {
         parameters: {
             query?: never;
@@ -9799,6 +9949,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OrgOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_org_api_v1_orgs__org_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrgDeletedOut"];
                 };
             };
             /** @description Validation Error */

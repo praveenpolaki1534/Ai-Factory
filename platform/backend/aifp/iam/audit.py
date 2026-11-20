@@ -107,3 +107,28 @@ async def record(
             "details": json.dumps(safe_details, default=str),
         },
     )
+
+
+def anonymised(details: Any) -> Any:
+    """``details`` with every name gone (05 §11 step 4): what an anonymised entry keeps.
+
+    Kept: numbers, booleans, nulls and identifiers (UUID strings), in the same structure, so the
+    counts and ids of an entry stay. Every other string (a name, a slug, an e-mail address, a
+    title, a file name, a message) is dropped, with no attempt to guess which ones are safe.
+    """
+    if isinstance(details, dict):
+        kept = {key: anonymised(value) for key, value in details.items()}
+        return {key: value for key, value in kept.items() if value is not _DROP}
+    if isinstance(details, list):
+        return [item for item in (anonymised(v) for v in details) if item is not _DROP]
+    if details is None or isinstance(details, bool | int | float):
+        return details
+    if isinstance(details, str):
+        try:
+            return str(UUID(details))
+        except ValueError:
+            return _DROP
+    return _DROP
+
+
+_DROP = object()

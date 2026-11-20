@@ -50,7 +50,7 @@ AI Factory accepts untrusted inputs (documents, archives, Git repositories, free
 | Uploaded documents, imported source code, generated code | **Confidential (tenant)** | Object store, workspaces | Tenant isolation, signed URLs, sandbox mounts per project (SC-08..13) |
 | Requirements, architecture, memory, prompts, agent messages | **Confidential (tenant)** | Postgres | RLS, app scoping (SC-08) |
 | Cost and usage data | **Confidential (tenant)** | Postgres | RBAC `view_costs` |
-| Audit logs | **Confidential (platform)** | Postgres (append-only) | INSERT-only grants, retention (SC-43) |
+| Audit logs | **Confidential (platform)** | Postgres (append-only) | INSERT-only grants, retention (SC-43); anonymised in place, never deleted, when their organization is purged (05 §9, §11 step 4) |
 | Preview sessions | **Confidential (tenant)** | Sandbox host | Signed tokens, separate domain (SC-34..36) |
 
 ## 4. Threat actors
