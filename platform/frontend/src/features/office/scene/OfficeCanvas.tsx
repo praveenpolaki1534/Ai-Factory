@@ -10,6 +10,7 @@ import { roleInfo } from "@/features/execution/roles";
 import { useExecution } from "@/features/execution/store";
 import { useOfficeUi } from "@/features/office/office-ui";
 import { isActiveState } from "@/features/office/robot-state";
+import { isoOffset } from "@/features/office/scene/camera-math";
 import { CameraRig } from "@/features/office/scene/CameraRig";
 import { CollaborationPaths, type RolePair } from "@/features/office/scene/CollaborationPaths";
 import { Environment } from "@/features/office/scene/Environment";
@@ -31,6 +32,8 @@ const RUN_COLOR: Record<string, string> = {
   failed: "#DC2626",
   cancelled: "#64748B",
 };
+
+const ISO = isoOffset();
 
 export interface OfficeCanvasProps {
   registry: OfficeRegistry;
@@ -72,6 +75,7 @@ export default function OfficeCanvas({
   );
   const department = useOfficeUi((s) => s.department);
   const showPaths = useOfficeUi((s) => s.showPaths);
+  const selectedRole = useOfficeUi((s) => s.selectedRole);
   const dimmedZones = useMemo(
     () =>
       new Set(
@@ -86,7 +90,7 @@ export default function OfficeCanvas({
       shadows="percentage"
       dpr={[1, 1.75]}
       frameloop={reducedMotion ? "demand" : "always"}
-      camera={{ position: [42, 44, 42], zoom: 14, near: 0.1, far: 500 }}
+      camera={{ position: [ISO.x, ISO.y, ISO.z], zoom: 14, near: 0.1, far: 500 }}
       gl={{ antialias: true, powerPreference: "high-performance" }}
       onPointerMissed={onMissed}
       style={{ touchAction: "none" }}
@@ -137,7 +141,7 @@ export default function OfficeCanvas({
         activeDepartments={activeDepartments}
         dimmedZones={dimmedZones}
       />
-      <Workstations palette={palette} />
+      <Workstations palette={palette} selectedRole={selectedRole} />
       {roles.map((role) => (
         <Robot
           key={role}

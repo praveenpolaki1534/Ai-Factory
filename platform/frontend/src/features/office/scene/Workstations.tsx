@@ -1,5 +1,12 @@
 import { useEffect, useMemo } from "react";
-import { BoxGeometry, MeshBasicMaterial, MeshStandardMaterial, PlaneGeometry } from "three";
+import {
+  BoxGeometry,
+  EdgesGeometry,
+  LineBasicMaterial,
+  MeshBasicMaterial,
+  MeshStandardMaterial,
+  PlaneGeometry,
+} from "three";
 
 import type { RobotState } from "@/features/execution/model";
 import { useExecution } from "@/features/execution/store";
@@ -21,7 +28,13 @@ const SCREEN: Record<RobotState, string> = {
   waiting: "#B7791F",
 };
 
-export function Workstations({ palette }: { palette: ScenePalette }) {
+export function Workstations({
+  palette,
+  selectedRole,
+}: {
+  palette: ScenePalette;
+  selectedRole: string | null;
+}) {
   const agents = useExecution((s) => s.agents);
   const resources = useMemo(
     () => ({
@@ -29,6 +42,14 @@ export function Workstations({ palette }: { palette: ScenePalette }) {
       plane: new PlaneGeometry(1, 1),
       body: new MeshStandardMaterial({ color: palette.monitor, roughness: 0.4, metalness: 0.35 }),
       screen: new MeshBasicMaterial({ color: "#ffffff", toneMapped: false }),
+      highlight: new MeshBasicMaterial({
+        color: palette.selection,
+        transparent: true,
+        opacity: 0.22,
+        depthWrite: false,
+      }),
+      outline: new LineBasicMaterial({ color: palette.selection }),
+      outlineGeometry: new EdgesGeometry(new PlaneGeometry(1, 1)),
     }),
     [palette],
   );
@@ -38,6 +59,9 @@ export function Workstations({ palette }: { palette: ScenePalette }) {
       resources.plane.dispose();
       resources.body.dispose();
       resources.screen.dispose();
+      resources.highlight.dispose();
+      resources.outline.dispose();
+      resources.outlineGeometry.dispose();
     },
     [resources],
   );
@@ -82,8 +106,22 @@ export function Workstations({ palette }: { palette: ScenePalette }) {
     return items;
   }, [agents, palette]);
 
+  // The selected agent's workstation: a flat outlined patch of floor under desk and chair.
+  const desk = selectedRole ? DESKS.find((d) => d.role === selectedRole) : undefined;
+  const patch = desk ? monitorAt(desk.x, desk.z, desk.rot, -0.45, 0) : null;
+
   return (
     <group>
+      {desk && patch ? (
+        <group position={[patch.x, 0.03, patch.z]} rotation={[-Math.PI / 2, 0, -desk.rot]}>
+          <mesh geometry={resources.plane} material={resources.highlight} scale={[2.6, 2.4, 1]} />
+          <lineSegments
+            geometry={resources.outlineGeometry}
+            material={resources.outline}
+            scale={[2.6, 2.4, 1]}
+          />
+        </group>
+      ) : null}
       <Instances geometry={resources.box} material={resources.body} items={bodies} castShadow />
       <Instances
         geometry={resources.plane}

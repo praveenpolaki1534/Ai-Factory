@@ -119,7 +119,7 @@ export const Robot = memo(function Robot({
         depthWrite: false,
       }),
       selection: new MeshBasicMaterial({
-        color: "#60A5FA",
+        color: palette.selection,
         transparent: true,
         opacity: 0.95,
         depthWrite: false,
@@ -359,12 +359,12 @@ export const Robot = memo(function Robot({
     const ringMesh = ring.current;
     if (ringMesh) {
       ringMesh.visible = highlight && isActiveState(s) && !dimmed;
-      materials.ring.opacity = 0.45 + (animate ? 0.25 * Math.sin(t * 2.5) : 0.2);
+      materials.ring.opacity = 0.55;
     }
     const sel = selection.current;
     if (sel) {
+      // Steady highlight: the selection is shown, never animated or zoomed to.
       sel.visible = selected;
-      if (selected) sel.scale.setScalar(1 + (animate ? 0.05 * Math.sin(t * 3) : 0));
     }
   });
 
