@@ -59,7 +59,9 @@ provides: |
   - Rich text is shown only with `<SafeHtml html={...} />` (DOMPurify); the linter refuses
     dangerouslySetInnerHTML. Signing out clears the query cache.
   - frontend/src/api/client.ts (`api.get/post/patch/put/delete`, the token, ApiError) and
-    frontend/src/auth (AuthProvider, useAuth, RequireAuth with roles, login and sign-up pages).
+    frontend/src/auth (AuthProvider, useAuth, RequireAuth with roles, the sign-in page at /login
+    and the sign-up page at /sign-up). Those two paths are the kit's; every other one, /register
+    included, is free for the application's screens.
   - The design system in frontend/src/components (Button, Card, Field, Input, Select, Textarea,
     Modal, ConfirmDialog, Toast with useToast, DataTable, Pagination, SearchInput, Badge, Avatar,
     Skeleton, EmptyState, PageHeader, StatCard, Tabs, Spinner) on the tokens in

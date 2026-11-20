@@ -114,6 +114,10 @@ export default defineFeature({
 
 It appears in the menu and the routes by itself, and its code loads when it is first opened.
 
+The kit's own pages are the sign-in page at `/login` and the sign-up page at `/sign-up`; they match
+before any feature's routes, so a screen never uses those two paths. Every other path, `/register`
+included, is free for the application's screens.
+
 ## Configuration
 
 Every setting is an environment variable; `.env.example` lists them with their defaults.
