@@ -60,6 +60,7 @@ from aifp.context.memory import MemoryKind
 from aifp.core.db import tenant_transaction
 from aifp.core.logging import get_logger
 from aifp.core.objectstore import ObjectStore
+from aifp.gates.runner import GateRunner
 from aifp.llm.caching import canonical_json
 from aifp.llm.gateway import CallContext, LLMGateway
 from aifp.llm.router import CapabilityNeeds
@@ -300,9 +301,12 @@ class AgentRuntime:
         self.object_store = object_store
 
     def _exec_access(self, ctx: AttemptContext) -> ExecAccess | None:
-        """exec.* only on an isolated sandbox (08 §C12); never on the local development backend."""
+        """exec.* only on an isolated sandbox (08 §C12); never on the local development backend.
+        ``e2e.run`` runs the end-to-end tests with the gate's own machinery in the same
+        sandbox."""
         if self.sandboxes is None or not self.sandboxes.client.isolated:
             return None
+        gates = GateRunner(self.sessions, self.sandboxes, store=self.object_store)
         return ExecAccess(
             sandboxes=self.sandboxes,
             store=self.object_store,
@@ -312,6 +316,7 @@ class AgentRuntime:
             task_id=ctx.task_id,
             agent_execution_id=ctx.execution_id,
             workdir=ctx.worktree.path,
+            e2e=gates.e2e_for_tool,
         )
 
     async def _context_items(self, ctx: AttemptContext) -> list[ContextItem]:

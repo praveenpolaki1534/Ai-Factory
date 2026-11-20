@@ -128,6 +128,7 @@ export function doingLabel(tool: { tool: string; summary: string } | null): stri
   if (name.startsWith("context.")) return "Reading the project brief";
   if (name.startsWith("git.")) return "Checking its changes";
   if (name === "task.report") return "Writing its report";
+  if (name === "e2e.run") return "Testing in a browser";
   if (name.startsWith("exec.")) {
     if (isTestActivity(rest)) return "Running the tests";
     if (/\b(tsc|build|compile|mypy|ruff|eslint|lint)\b/i.test(rest)) return "Checking the build";

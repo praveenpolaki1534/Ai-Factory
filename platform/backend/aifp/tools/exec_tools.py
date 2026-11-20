@@ -20,7 +20,7 @@ import hashlib
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 from uuid import UUID
 
 from sqlalchemy import text
@@ -41,9 +41,27 @@ INSTALL_TIMEOUT_S = 1200
 MANIFESTS = ("requirements.txt", "pyproject.toml", "package.json", "package-lock.json")
 
 
+class BrowserRun(Protocol):
+    """Runs the work directory's end-to-end tests in ``ref`` as the ``e2e_tests`` gate does
+    (:meth:`aifp.gates.runner.GateRunner.e2e_for_tool`, injected by the agent runtime: the tool
+    layer does not import the gates). Returns plain data, :func:`aifp.tools.e2e_tools.summarize`
+    reads it."""
+
+    async def __call__(
+        self,
+        ref: SandboxRef,
+        *,
+        files: list[str],
+        tests: list[str],
+        timeout_s: int,
+        agent_execution_id: UUID | None,
+    ) -> dict[str, Any]: ...
+
+
 @dataclass
 class ExecAccess:
-    """One attempt's sandbox, opened lazily on the first command and closed with the attempt."""
+    """One attempt's sandbox, opened lazily on the first command and closed with the attempt.
+    ``e2e`` runs the end-to-end tests in it (``e2e.run``); None where the runtime has none."""
 
     sandboxes: SandboxService
     store: ObjectStore | None
@@ -58,6 +76,7 @@ class ExecAccess:
     database_asked: bool = False
     # stack root -> digest of the manifests its dependencies were last installed from
     installed: dict[str, str] = field(default_factory=dict)
+    e2e: BrowserRun | None = None
 
     async def sandbox(self) -> SandboxRef:
         if self.ref is None:

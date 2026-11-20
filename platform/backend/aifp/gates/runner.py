@@ -88,7 +88,7 @@ from aifp.adapters.config_env import example_env
 from aifp.core.db import tenant_transaction
 from aifp.core.ids import uuid7
 from aifp.core.logging import get_logger
-from aifp.core.objectstore import ObjectStore
+from aifp.core.objectstore import ObjectStore, project_key
 from aifp.exports import rules
 from aifp.gates import (
     contract,
@@ -276,6 +276,45 @@ class _Bound:
     run_id: UUID
     task_id: UUID | None
     commit_sha: str
+
+
+@dataclass(frozen=True, slots=True)
+class ExecTags:
+    """How a gate's commands are recorded in ``sandbox_execs``: as the gate's (origin ``gate``
+    with its type and scope), or as an agent's tool call that reuses the gate's machinery
+    (``e2e.run``: origin ``agent_tool`` and the attempt's execution, no gate type, so nothing
+    that reads gate evidence mistakes a debugger's run for the checkpoint's)."""
+
+    origin: Literal["gate", "agent_tool"] = "gate"
+    agent_execution_id: UUID | None = None
+
+    def of(self, gate: str, scope: str) -> dict[str, Any]:
+        if self.origin == "gate":
+            gate_type, gate_scope = _exec_gate(gate, scope)
+            return {"origin": "gate", "gate_type": gate_type, "gate_scope": gate_scope}
+        return {
+            "origin": self.origin,
+            "gate_type": None,
+            "gate_scope": None,
+            "agent_execution_id": self.agent_execution_id,
+        }
+
+
+GATE_TAGS = ExecTags()
+NO_BROWSER = "end-to-end tests need the sandbox-runner's browser image"
+E2E_LOG_CHARS = 6000  # the end of the backend's log an e2e.run keeps
+E2E_RUN_PARTS = ("e2e-runs",)  # object keys of the screenshots an e2e.run keeps
+
+
+@dataclass
+class E2eWatch:
+    """What an ``e2e.run`` keeps of a run besides its outcome: the harness's results, the
+    screenshots that end the failing tests (stored before the run's folder is removed) and the
+    end of the backend's log, where a failing request says why."""
+
+    results: list[dict[str, Any]] | None = None
+    shots: dict[str, str] = field(default_factory=dict)
+    server_log: str = ""
 
 
 @dataclass
@@ -875,19 +914,18 @@ class GateRunner:
         egress: str | None = None,
         cwd: str = ".",
         image: str | None = None,
+        *,
+        tags: ExecTags = GATE_TAGS,
     ) -> GateOutcome:
         assert self.sandboxes is not None
-        gate_type, gate_scope = _exec_gate(gate, scope)
         exec_id, result = await self.sandboxes.exec(
             ref,
             argv,
-            origin="gate",
             timeout_s=TIMEOUTS.get(gate, 900),
-            gate_type=gate_type,
-            gate_scope=gate_scope,
             egress=egress,
             cwd=cwd,
             image=image,
+            **tags.of(gate, scope),
         )
         outcome = GateOutcome(
             gate,
@@ -1000,7 +1038,13 @@ class GateRunner:
         return outcome
 
     async def _migrated(
-        self, ref: SandboxRef, adapter: TechnologyAdapter, scope: str, gate: str
+        self,
+        ref: SandboxRef,
+        adapter: TechnologyAdapter,
+        scope: str,
+        gate: str,
+        *,
+        tags: ExecTags = GATE_TAGS,
     ) -> tuple[dict[str, str], list[UUID], GateOutcome | None]:
         """A new database with the migrations applied, as a deployment would have it (08 §D):
         its environment, the migration's exec, and the gate's outcome when the migration failed.
@@ -1018,16 +1062,13 @@ class GateRunner:
                 plan.env_key: plan.sqlite_url.format(name=f"{SQLITE_PREFIX}{uuid7().hex}.sqlite3")
             }
             database = "sqlite"
-        gate_type, gate_scope = _exec_gate(gate, scope)
         exec_id, result = await self.sandboxes.exec(
             ref,
             plan.up,
-            origin="gate",
             timeout_s=TIMEOUTS["db_migration"],
-            gate_type=gate_type,
-            gate_scope=gate_scope,
             env=env,
             image=adapter.image,
+            **tags.of(gate, scope),
         )
         if result.status == "exited" and result.exit_code == 0:
             return env, [exec_id], None
@@ -2116,6 +2157,8 @@ class GateRunner:
         adapter: TechnologyAdapter,
         front: Stack,
         scope: str,
+        *,
+        tags: ExecTags = GATE_TAGS,
     ) -> GateOutcome | None:
         """Build the web app and start the backend on a new migrated database serving that build
         (``FRONTEND_DIST``: one origin for the screens and the API, as production has behind its
@@ -2127,7 +2170,7 @@ class GateRunner:
         if build is None:
             return GateOutcome(gate, "warn", reason="the web app has no build step")
         built = await self._command(
-            gate, ref, build, scope, cwd=front.root, image=front.adapter.image
+            gate, ref, build, scope, cwd=front.root, image=front.adapter.image, tags=tags
         )
         app.exec_ids += built.exec_ids
         if built.status != "pass":
@@ -2135,18 +2178,16 @@ class GateRunner:
                 blocker["summary"] = f"the web app did not build: {blocker['summary']}"[:300]
             built.reason = built.reason and f"the web app's build: {built.reason}"
             return built
-        app.env, migrated, failed = await self._migrated(ref, adapter, scope, gate)
+        app.env, migrated, failed = await self._migrated(ref, adapter, scope, gate, tags=tags)
         app.exec_ids += migrated
         if failed is not None:
             return failed
         app.email, app.password = e2e.admin()
         app.port = _free_port()
         app.argv = adapter.dev_cmd(app.port)
-        gate_type, gate_scope = _exec_gate(gate, scope)
         app.server_id = await self.sandboxes.record_start(
-            ref, app.argv, origin="gate", timeout_s=TIMEOUTS[gate], gate_type=gate_type,
-            gate_scope=gate_scope,
-        )  # fmt: skip
+            ref, app.argv, timeout_s=TIMEOUTS[gate], **tags.of(gate, scope)
+        )
         app.exec_ids.append(app.server_id)
         example = await asyncio.to_thread(example_env, ref.workdir)
         app.handle = await client.start_service(
@@ -2172,11 +2213,19 @@ class GateRunner:
         if status_code != 200:
             detail = last_error or f"{adapter.health_path} answered {status_code}"
             prefix = "e2e" if gate == "e2e_tests" else "audit"
+            # What the server logged says why it did not start: the debugger needs it.
+            app.output = await client.stop_service(app.handle)
+            app.handle = None
+            down: dict[str, Any] = {
+                "id": f"{prefix}-start", "severity": "error",
+                "summary": f"the backend did not start: {detail}"[:300],
+            }  # fmt: skip
+            logged = [line for line in app.output.strip().splitlines() if line.strip()]
+            if logged:
+                down["excerpt"] = "\n".join(logged[-20:])[-2000:]
             return GateOutcome(
-                gate, "fail", exec_ids=list(app.exec_ids), command=app.argv,
-                blockers=[{"id": f"{prefix}-start", "severity": "error",
-                           "summary": f"the backend did not start: {detail}"[:300]}],
-            )  # fmt: skip
+                gate, "fail", exec_ids=list(app.exec_ids), command=app.argv, blockers=[down]
+            )
         served = await client.probe(app.handle, "/")
         if served != 200:
             # A backend that does not serve the build (a stack without the starter kit's
@@ -2200,6 +2249,8 @@ class GateRunner:
         adapter: TechnologyAdapter,
         front: Stack,
         scope: str,
+        *,
+        tags: ExecTags = GATE_TAGS,
     ) -> AsyncIterator[_WebApp]:
         """The web app served for a browser gate (:meth:`_serve_web_app`) while the block runs;
         ``early`` says why when it is not. Afterwards the server is stopped and its exec ended,
@@ -2210,7 +2261,7 @@ class GateRunner:
         existed = await asyncio.to_thread(dist.exists)
         started = time.perf_counter()
         try:
-            app.early = await self._serve_web_app(app, gate, ref, adapter, front, scope)
+            app.early = await self._serve_web_app(app, gate, ref, adapter, front, scope, tags=tags)
             yield app
         finally:
             client = self.sandboxes.client
@@ -2239,6 +2290,10 @@ class GateRunner:
         done: list[GateOutcome],
         *,
         record: bool = False,
+        tests_dir: str = e2e.TESTS_DIR,
+        timeout_s: int | None = None,
+        tags: ExecTags = GATE_TAGS,
+        watch: E2eWatch | None = None,
     ) -> GateOutcome:
         """The project's end-to-end tests in a browser (:mod:`aifp.gates.e2e`): the web app
         built, the backend started on a new migrated database serving it (:meth:`_web_app`), and
@@ -2248,14 +2303,19 @@ class GateRunner:
         Only tests that ran and failed fail the gate. What keeps them from running (no tests yet,
         no web app, no browser image, a harness that did not finish) is a ``warn`` with its
         reason: the stories were not checked in a browser, and the checkpoint says so, but a
-        delivery never stops on the browser's infrastructure."""
+        delivery never stops on the browser's infrastructure.
+
+        ``e2e.run`` reuses all of it (:meth:`e2e_for_tool`): ``tests_dir`` narrows the run to
+        a selection, ``timeout_s`` bounds the browser, ``tags`` records the commands as the
+        agent's and ``watch`` keeps the results, the failing tests' screenshots and the
+        backend's log for the agent."""
         gate = "e2e_tests"
         if self.sandboxes is None or ref is None:
             return GateOutcome(gate, "warn", reason="no sandbox backend is configured")
         if adapter is None or front is None:
             reason = "end-to-end tests need a backend and a web app"
             return GateOutcome(gate, "warn", reason=reason)
-        if not await asyncio.to_thread(e2e.has_tests, ref.workdir):
+        if not await asyncio.to_thread(e2e.has_tests, ref.workdir, tests_dir):
             return GateOutcome(
                 gate, "warn", reason="the project has no end-to-end tests (e2e/test_*.py)"
             )
@@ -2266,8 +2326,10 @@ class GateRunner:
         client = self.sandboxes.client
         folder = f".aifp-e2e-{uuid7().hex}"
         started = time.perf_counter()
+        served: _WebApp | None = None
         try:
-            async with self._web_app(gate, ref, adapter, front, scope) as app:
+            async with self._web_app(gate, ref, adapter, front, scope, tags=tags) as app:
+                served = app
                 if app.early is not None:
                     return app.early
                 exec_ids = list(app.exec_ids)
@@ -2277,14 +2339,12 @@ class GateRunner:
                 await asyncio.to_thread(target.chmod, 0o777)
                 answer = await client.e2e(
                     ref.workdir, adapter.image, port=app.port, out_dir=folder, record=record,
-                    admin_email=app.email, admin_password=app.password, timeout_s=TIMEOUTS[gate],
+                    tests_dir=tests_dir, admin_email=app.email, admin_password=app.password,
+                    timeout_s=timeout_s or TIMEOUTS[gate],
                 )  # fmt: skip
                 duration = round((time.perf_counter() - started) * 1000)
                 if answer is None:
-                    return GateOutcome(
-                        gate, "warn", exec_ids=exec_ids,
-                        reason="end-to-end tests need the sandbox-runner's browser image",
-                    )  # fmt: skip
+                    return GateOutcome(gate, "warn", exec_ids=exec_ids, reason=NO_BROWSER)
                 if answer.get("timed_out"):
                     return GateOutcome(gate, "warn", exec_ids=exec_ids, duration_ms=duration,
                                        reason="the end-to-end tests took too long")  # fmt: skip
@@ -2303,6 +2363,9 @@ class GateRunner:
                 )  # fmt: skip
                 if status == "not_run":
                     outcome.status, outcome.reason = "warn", "no end-to-end test ran"
+                if watch is not None:
+                    watch.results = results
+                    watch.shots = await self._keep_shots(bound, target, results)
                 if record and self.store is not None and results:
                     await e2e.store_demo(
                         self.store, bound.org, bound.project, bound.run_id, target, results,
@@ -2312,6 +2375,8 @@ class GateRunner:
                     outcome.metrics["demo"] = True
                 return outcome
         finally:
+            if watch is not None and served is not None:
+                watch.server_log = served.output[-E2E_LOG_CHARS:]
             await asyncio.to_thread(shutil.rmtree, ref.workdir / folder, True)
 
     async def _web_audit(
@@ -2404,6 +2469,87 @@ class GateRunner:
                 duration_ms=duration,
             )
             for gate, (status, blockers, metrics, reason) in verdicts.items()
+        }
+
+    async def _keep_shots(
+        self, bound: _Bound, folder: Path, results: list[dict[str, Any]]
+    ) -> dict[str, str]:
+        """The screenshot that ends each failing test (where it stopped), kept in the object
+        store before the run's folder is removed: screenshot name -> object key. Empty without a
+        store."""
+        if self.store is None:
+            return {}
+        kept: dict[str, str] = {}
+        run = uuid7().hex
+        failing = [r for r in results if r.get("status") != "pass"][: e2e.MAX_BLOCKERS]
+        for result in failing:
+            steps = [s for s in result.get("steps") or [] if isinstance(s, dict)]
+            shot = steps[-1].get("shot") if steps else result.get("shot")
+            if not isinstance(shot, str):
+                continue
+            path = folder / shot
+            if path.parent != folder or not await asyncio.to_thread(path.is_file):
+                continue
+            key = project_key(bound.org, bound.project, *E2E_RUN_PARTS, run, shot)
+            await self.store.put_file(key, path, content_type="image/png")
+            kept[shot] = key
+        return kept
+
+    async def e2e_for_tool(
+        self,
+        ref: SandboxRef,
+        *,
+        files: list[str],
+        tests: list[str],
+        timeout_s: int,
+        agent_execution_id: UUID | None,
+    ) -> dict[str, Any]:
+        """``e2e.run`` (:mod:`aifp.tools.e2e_tools`): the work directory's end-to-end tests, all
+        or the chosen ``files`` and ``tests``, exactly as the ``e2e_tests`` gate runs them (the
+        web app built, the backend started on a new migrated database serving it, the runner's
+        browser harness), in the attempt's own sandbox ``ref``, recorded as the agent's commands.
+
+        Returns plain data for the tool layer: ``results`` (the harness's, each ``file`` naming
+        the project's test file) with ``shots`` and ``server_log`` when tests ran; otherwise
+        ``results`` None with the ``reason`` and ``problems`` (blockers) that kept them from
+        running, and ``infrastructure`` when that was the platform's trouble, not the code's.
+        A selection that names a missing file or test is ``{"error": ...}`` with what exists."""
+        workdir = ref.workdir
+        try:
+            selection = await asyncio.to_thread(e2e.select, workdir, files, tests)
+        except e2e.SelectionError as exc:
+            return {"error": "not_found", "message": exc.message, "available": exc.available}
+        adapter = await asyncio.to_thread(detect, workdir)
+        front = await asyncio.to_thread(frontend, workdir)
+        watch = E2eWatch()
+        # Nothing is stored under the run with record=False; the bound names the project.
+        bound = _Bound(ref.organization_id, ref.project_id, ref.run_id or uuid7(), ref.task_id, "")
+        try:
+            outcome = await self._e2e_tests(
+                bound, adapter, front, ref, "task", [],
+                tests_dir=selection.tests_dir, timeout_s=timeout_s,
+                tags=ExecTags("agent_tool", agent_execution_id), watch=watch,
+            )  # fmt: skip
+        finally:
+            if selection.narrowed:
+                await asyncio.to_thread(shutil.rmtree, workdir / selection.tests_dir, True)
+        answer: dict[str, Any] = {
+            "exec_refs": [str(e) for e in outcome.exec_ids],
+            "duration_ms": outcome.duration_ms,
+            "server_log": watch.server_log,
+        }
+        if watch.results:
+            for result in watch.results:
+                result["file"] = selection.source_of(str(result.get("file") or ""))
+            return {**answer, "results": watch.results, "shots": watch.shots}
+        return {
+            **answer,
+            "results": None,
+            "reason": outcome.reason
+            or "; ".join(str(b.get("summary") or "") for b in outcome.blockers)
+            or "no end-to-end test ran",
+            "problems": outcome.blockers,
+            "infrastructure": outcome.status == "error" or outcome.reason == NO_BROWSER,
         }
 
     async def _record_equivalence(

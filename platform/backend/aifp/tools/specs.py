@@ -2,8 +2,9 @@
 
 Implemented now: the workspace tools (``fs.*``, ``git.diff``, ``git.log``), the project-memory
 tools (``context.*``, 14 §3), the code index (``code.search_symbols``, ``code.get_symbol``,
-``code.related``, 14 §7-§8), ``exec.run`` and ``exec.logs`` (offered only on isolated sandboxes,
-:data:`EXEC_TOOLS`) and the control tools (``task.report``, ``task.request_change``,
+``code.related``, 14 §7-§8), ``exec.run``, ``exec.logs`` and ``e2e.run`` (the project's
+end-to-end tests in a browser, :mod:`aifp.tools.e2e_tools`; all three offered only on isolated
+sandboxes, :data:`EXEC_TOOLS`) and the control tools (``task.report``, ``task.request_change``,
 ``human.ask``) that end or redirect an attempt, and ``doc.read_chunk`` over the uploaded
 documents. ``exec.start_service``, ``exec.stop_service``, ``http.request``, ``db.query``,
 ``browser.check`` and ``web.research`` arrive with the container-runner and research slices.
@@ -197,6 +198,28 @@ class ExecLogsIn(_Input):
     )
     offset: int = Field(default=0, ge=0, description="Byte offset into the full output.")
     length: int = Field(default=16_384, ge=1, le=16_384)
+
+
+E2eFile = Annotated[
+    str, Field(pattern=r"^(\./)?(e2e/)?test_[A-Za-z0-9_]{1,100}(\.py)?$", max_length=120)
+]
+E2eTest = Annotated[str, Field(pattern=r"^test_[A-Za-z0-9_]{1,100}$")]
+
+
+class E2eRunIn(_Input):
+    files: list[E2eFile] = Field(
+        default_factory=list,
+        max_length=20,
+        description="Test files to run, e.g. e2e/test_req_0003.py. Empty: every file.",
+    )
+    tests: list[E2eTest] = Field(
+        default_factory=list,
+        max_length=20,
+        description="Only these test functions, e.g. test_place_an_order. Empty: all of them.",
+    )
+    timeout_s: int = Field(
+        default=600, ge=60, le=1200, description="Time the browser has to run the tests."
+    )
 
 
 class RequirementStatus(_Input):
@@ -455,6 +478,21 @@ TOOLS: dict[str, ToolDef] = {
             timeout_s=900,
             max_result_bytes=24 * 1024,
             max_calls=30,
+        ),
+        ToolDef(
+            "e2e.run",
+            "Run the project's end-to-end tests (e2e/test_*.py) in a real browser, as the "
+            "e2e_tests gate does: the web app built from your workspace, served by the backend "
+            "on a new migrated database. All tests, or the files and test functions you name. "
+            "Returns each test's result, the step a failing test stopped at, its error, the "
+            "browser's console errors, a screenshot reference and the end of the backend's log. "
+            "A run takes minutes: name the tests you need.",
+            E2eRunIn,
+            "exec",
+            "sandbox.exec",
+            timeout_s=1800,
+            max_result_bytes=24 * 1024,
+            max_calls=10,
         ),
         ToolDef(
             "exec.logs",

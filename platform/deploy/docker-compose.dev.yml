@@ -134,7 +134,7 @@ services:
       test: ["CMD", "python", "-m", "aifp.main_worker", "healthcheck"]
       interval: 15s
       retries: 6
-    stop_grace_period: 90s
+    stop_grace_period: 180s # the drain (AIFP_WORKER_DRAIN_TIMEOUT_S) and the hand-back
     networks: [control]
 
   sandbox-runner:

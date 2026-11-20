@@ -1,6 +1,6 @@
 """Worker entrypoint (03 §5, 12 §5.1).
 
-    python -m aifp.main_worker              # run the claim loop until SIGTERM/SIGINT
+    python -m aifp.main_worker              # run the claim loop until SIGTERM/SIGINT/SIGBREAK
     python -m aifp.main_worker healthcheck  # exit 0 if the loop heartbeat is fresh (< 30 s)
 
 Registered handlers (05 §4.9): ``run_orchestrate`` (P3, one per active run), ``gate_run``,
@@ -10,9 +10,16 @@ Registered handlers (05 §4.9): ``run_orchestrate`` (P3, one per active run), ``
 ``ingest_document`` (P4) extracts text documents into chunks. The worker also runs
 platform maintenance: reaping expired job leases, keeping ``run_events`` partitions two months
 ahead (05 §6), releasing budget reservations left by crashed model calls (07 §7.4), rolling
-``model_usage`` up into ``token_usage`` (07 §11.1), and expiring approvals nobody decided
-(08 §A9; a suspended run has no orchestrator to do it), and, when enabled, the nightly golden
-build (``golden_build``, :mod:`aifp.orchestrator.golden`).
+``model_usage`` up into ``token_usage`` (07 §11.1), expiring approvals nobody decided
+(08 §A9; a suspended run has no orchestrator to do it), closing the sandboxes a stopped
+worker left open (on start, every minute and on the way out), and, when enabled, the nightly
+golden build (``golden_build``, :mod:`aifp.orchestrator.golden`).
+
+A signal stops it gracefully (:mod:`aifp.jobs.worker`): nothing new is claimed, running jobs get
+``AIFP_WORKER_DRAIN_TIMEOUT_S`` to finish, the rest go back to the queue at once with their
+sandboxes closed. A second signal skips the wait. On Windows, Ctrl+C (SIGINT) and Ctrl+Break
+(SIGBREAK) are caught; a process ended with TerminateProcess (``taskkill /F``) cannot be, and the
+next worker's orphan cleanup and the lease reaper recover its jobs and sandboxes instead.
 """
 
 from __future__ import annotations
@@ -24,6 +31,7 @@ import os
 import signal
 import sys
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -87,8 +95,8 @@ from aifp.orchestrator.service import WAKEUP_CHANNEL
 from aifp.preview import service as preview_service
 from aifp.requirements import structured as structured_requirements
 from aifp.requirements import unify as unify_requirements
-from aifp.sandbox.client import create_sandbox_client
-from aifp.sandbox.service import SandboxService
+from aifp.sandbox.client import SandboxClient, create_sandbox_client
+from aifp.sandbox.service import SandboxService, close_orphans
 from aifp.scorecard import service as scorecard_service
 from aifp.sources import service as source_service
 from aifp.workspace import remote as workspace_remote
@@ -199,6 +207,40 @@ USAGE_ROLLUP = MaintenanceTask(
     run=rollup_token_usage,
     routine=True,
 )
+
+
+def sandbox_orphans_task(client: SandboxClient | None) -> MaintenanceTask:
+    """Close the sandboxes stopped workers left open (P8): at the worker's start (its first
+    maintenance pass), every minute, and once more after a stopping worker handed its jobs
+    back. One worker at a time."""
+
+    async def run(session: AsyncSession) -> int:
+        return await close_orphans(session, client)
+
+    return MaintenanceTask(
+        name="sandbox_orphans", lock_key=0x41494650_0008, interval_s=60.0, run=run, at_stop=True
+    )
+
+
+def signals() -> list[signal.Signals]:
+    """The signals that stop the worker gracefully: SIGINT (Ctrl+C), SIGTERM and, on Windows,
+    SIGBREAK (Ctrl+Break, the console's other stop key)."""
+    found = [signal.SIGINT, signal.SIGTERM]
+    sigbreak = getattr(signal, "SIGBREAK", None)
+    if isinstance(sigbreak, signal.Signals):
+        found.append(sigbreak)
+    return found
+
+
+def install_signal_handlers(loop: asyncio.AbstractEventLoop, stop: Callable[[], None]) -> None:
+    """Call ``stop`` on the event loop for each of :func:`signals` (each time: the second one
+    hands the jobs back without waiting). Windows event loops have no ``add_signal_handler``;
+    there a plain handler hands the call to the loop."""
+    for sig in signals():
+        try:
+            loop.add_signal_handler(sig, stop)
+        except (NotImplementedError, RuntimeError, ValueError):
+            signal.signal(sig, lambda *_: loop.call_soon_threadsafe(stop))
 
 
 def quota_resume_task(settings: Settings) -> MaintenanceTask:
@@ -336,12 +378,14 @@ def build_worker(
             APPROVAL_EXPIRY,
             PREVIEW_EXPIRY,
             quota_resume_task(settings),
+            sandbox_orphans_task(sandbox),
             orchestrator_golden.schedule_task(settings),  # the nightly golden build
         ),
         config=WorkerConfig(
             concurrency=settings.worker_concurrency,
             lease_s=settings.job_lease_s,
             heartbeat_s=settings.heartbeat_s,
+            shutdown_grace_s=settings.worker_drain_timeout_s,
             heartbeat_file=HEARTBEAT_FILE,
             express_types=frozenset(workspace_remote.HANDLERS),
             express_slots=settings.worker_express_slots,
@@ -351,12 +395,7 @@ def build_worker(
 
 async def run(settings: Settings) -> None:
     worker = build_worker(settings, keyring=load_keyring(settings))
-    loop = asyncio.get_running_loop()
-    for sig in (signal.SIGTERM, signal.SIGINT):
-        try:
-            loop.add_signal_handler(sig, worker.stop)
-        except (NotImplementedError, RuntimeError):  # Windows event loops
-            signal.signal(sig, lambda *_: loop.call_soon_threadsafe(worker.stop))
+    install_signal_handlers(asyncio.get_running_loop(), worker.stop)
     services = worker.context.services
     brokers = [b for name in BROKERS if isinstance(b := services.get(name), EventBroker)]
     for broker in brokers:

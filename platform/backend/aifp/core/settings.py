@@ -228,6 +228,10 @@ class Settings(BaseSettings):
     worker_express_slots: int = Field(default=2, ge=0, le=32)
     job_lease_s: int = Field(default=60, ge=5, le=3600)
     heartbeat_s: int = Field(default=15, ge=1, le=600)
+    # A stopping worker (SIGTERM, Ctrl+C, Ctrl+Break) claims nothing more and lets its running
+    # jobs finish for this long; then it hands the rest back to the queue at once (no reaper
+    # wait, no delivery counted) and closes their sandboxes. A second signal skips the wait.
+    worker_drain_timeout_s: int = Field(default=120, ge=0, le=3600)
 
     # --- sealed credentials (09 SC-14/SC-17, 12 §8-9) ---
     # RSA-3072+ KEK. The api reads only the public key (seal); only the worker reads private keys

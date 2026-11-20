@@ -13,16 +13,27 @@ At a release's **final** checkpoint the harness also records: each test is one v
 title card with the story, then the test at a person's pace with each step as a caption), and the
 clips, the step screenshots and the results become the phase's demo (:func:`store_demo`), kept in
 the object store under the run and shown on the Delivery page.
+
+The debugging and testing agents run the same tests themselves with ``e2e.run``
+(:meth:`aifp.gates.runner.GateRunner.e2e_for_tool`): all of them, or the files and test functions
+they name. The harness runs every ``test_*`` function of every ``test_*.py`` file in the folder it
+is given, so a narrower run gets a folder of its own (:func:`select`) with one small module per
+chosen file that loads the real file from ``e2e/`` and re-exports only the chosen functions: the
+tests run from their own files (their imports and ``__file__`` unchanged), and the runner needs no
+new options.
 """
 
 from __future__ import annotations
 
+import ast
 import json
 import secrets
-from pathlib import Path
+from dataclasses import dataclass, field
+from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 from uuid import UUID
 
+from aifp.core.ids import uuid7
 from aifp.core.objectstore import ObjectStore, project_key
 
 TESTS_DIR = "e2e"
@@ -33,11 +44,136 @@ MAX_BLOCKERS = 10
 MAX_RESULTS_BYTES = 4 * 1024 * 1024
 DEMO_PARTS = ("demos",)
 CONTENT_TYPES = {".webm": "video/webm", ".png": "image/png", ".json": "application/json"}
+# A narrower run's folder of re-exporting modules (:func:`select`), removed after the run.
+SELECTION_PREFIX = ".aifp-e2e-only-"
+MAX_LISTED = 50  # names offered back when a file or a test does not exist
 
 
-def has_tests(workdir: Path) -> bool:
-    folder = workdir / TESTS_DIR
+def has_tests(workdir: Path, tests_dir: str = TESTS_DIR) -> bool:
+    folder = workdir / tests_dir
     return folder.is_dir() and any(folder.glob("test_*.py"))
+
+
+class SelectionError(ValueError):
+    """The files or tests asked for are not among the project's end-to-end tests; ``available``
+    lists what there is, so the agent can ask again."""
+
+    def __init__(self, message: str, *, available: list[str]) -> None:
+        super().__init__(message)
+        self.message = message
+        self.available = available[:MAX_LISTED]
+
+
+@dataclass(frozen=True, slots=True)
+class Selection:
+    """What the harness runs: ``tests_dir`` is ``e2e`` itself for every test, or a folder of
+    re-exporting modules; ``sources`` maps each module's file name there to the test file it
+    runs (``e2e/test_req_0003.py``), to name the real file in the results."""
+
+    tests_dir: str = TESTS_DIR
+    sources: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def narrowed(self) -> bool:
+        return self.tests_dir != TESTS_DIR
+
+    def source_of(self, file: str) -> str:
+        """The project's test file for a ``file`` the harness reported."""
+        return self.sources.get(PurePosixPath(file.replace("\\", "/")).name, file)
+
+
+_WRAPPER = '''"""Runs some tests of {source} for the platform's e2e.run."""
+import importlib.util as _util
+import sys as _sys
+
+_spec = _util.spec_from_file_location({module!r}, {source!r})
+_source = _util.module_from_spec(_spec)
+_sys.modules[_spec.name] = _source
+_spec.loader.exec_module(_source)
+__doc__ = _source.__doc__
+STORY = getattr(_source, "STORY", "")
+{exports}
+'''
+_EVERY_TEST = "globals().update({k: v for k, v in vars(_source).items() if k[:5] == 'test_'})"
+
+
+def file_name(value: str) -> str:
+    """``e2e/test_req_0003.py``, ``./e2e/test_req_0003.py``, ``test_req_0003.py`` and
+    ``test_req_0003`` all name ``test_req_0003.py``."""
+    name = PurePosixPath(value.strip().replace("\\", "/")).name
+    return name if name.endswith(".py") else f"{name}.py"
+
+
+def test_names(path: Path) -> list[str] | None:
+    """The ``test_*`` functions a test file defines at its top level, in order; None when the
+    file does not parse (the harness then reports why it does not load)."""
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=path.name)
+    except (SyntaxError, UnicodeDecodeError, OSError):
+        return None
+    return [
+        node.name
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name.startswith("test_")
+    ]
+
+
+def select(workdir: Path, files: list[str], tests: list[str]) -> Selection:
+    """The harness's folder for the chosen ``files`` (all of them when empty) and test
+    functions (every one when empty); writes the re-exporting modules when the run is narrower
+    than every test. Raises :class:`SelectionError` for a file or a test that does not exist."""
+    folder = workdir / TESTS_DIR
+    available = sorted(p.name for p in folder.glob("test_*.py")) if folder.is_dir() else []
+    if not available:
+        raise SelectionError(
+            f"the project has no end-to-end tests ({TESTS_DIR}/test_*.py)", available=[]
+        )
+    if not files and not tests:
+        return Selection()
+    names = list(dict.fromkeys(file_name(f) for f in files)) or available
+    missing = [n for n in names if n not in available]
+    if missing:
+        raise SelectionError(
+            "no such end-to-end test file: " + ", ".join(f"{TESTS_DIR}/{n}" for n in missing),
+            available=[f"{TESTS_DIR}/{n}" for n in available],
+        )
+    wanted = list(dict.fromkeys(tests))
+    chosen: dict[str, list[str] | None] = {}
+    found: set[str] = set()
+    defined: dict[str, list[str]] = {}
+    opaque = False  # a named file that does not parse: its tests cannot be looked up
+    for name in names:
+        functions = test_names(folder / name)
+        if not wanted:
+            chosen[name] = None
+        elif functions is None:
+            if files:  # named explicitly: run it, and the harness says why it does not load
+                chosen[name] = None
+                opaque = True
+        else:
+            defined[name] = functions
+            picked = [f for f in functions if f in wanted]
+            found.update(picked)
+            if picked:
+                chosen[name] = picked
+    unknown = [t for t in wanted if t not in found]
+    if unknown and not opaque:
+        raise SelectionError(
+            "no such end-to-end test: " + ", ".join(unknown),
+            available=[f"{TESTS_DIR}/{n}::{t}" for n, ts in defined.items() for t in ts],
+        )
+    relative = f"{SELECTION_PREFIX}{uuid7().hex}"
+    target = workdir / relative
+    target.mkdir()
+    sources: dict[str, str] = {}
+    for n, (name, only) in enumerate(chosen.items()):
+        source = f"{TESTS_DIR}/{name}"
+        lines = [f"{t} = _source.{t}" for t in only] if only is not None else [_EVERY_TEST]
+        exports = "\n".join(lines)
+        text = _WRAPPER.format(source=source, module=f"aifp_e2e_only_{n:03d}", exports=exports)
+        (target / name).write_text(text, encoding="utf-8")
+        sources[name] = source
+    return Selection(relative, sources)
 
 
 def admin() -> tuple[str, str]:
