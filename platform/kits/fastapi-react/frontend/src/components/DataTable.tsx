@@ -2,6 +2,7 @@ import clsx from 'clsx';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import type { ReactNode } from 'react';
 
+import { IconButton } from './Button';
 import { EmptyState, Skeleton } from './Feedback';
 
 export interface Column<T> {
@@ -20,16 +21,21 @@ interface DataTableProps<T> {
   loading?: boolean;
   empty?: ReactNode;
   onRowClick?: (row: T) => void;
+  /** Names the table for screen readers ("Invoices"). */
+  label?: string;
 }
 
-/** A table with loading skeletons, an empty state and optional clickable rows. */
-export function DataTable<T>({ columns, rows, rowKey, loading, empty, onRowClick }: DataTableProps<T>) {
+/**
+ * A table with loading skeletons, an empty state and optional clickable rows. Put it in a Card
+ * under a Toolbar (search and filters) and above a Pagination. Numbers: `align: 'right'`.
+ */
+export function DataTable<T>({ columns, rows, rowKey, loading, empty, onRowClick, label }: DataTableProps<T>) {
   if (!loading && rows && rows.length === 0) {
     return <>{empty ?? <EmptyState title="Nothing here yet" />}</>;
   }
   return (
     <div className="table-wrap">
-      <table className="table">
+      <table className="table" aria-label={label} aria-busy={loading || undefined}>
         <thead>
           <tr>
             {columns.map((column) => (
@@ -86,15 +92,11 @@ export function Pagination({ page, size, total, onChange }: PaginationProps) {
       <span>
         {from}–{to} of {total}
       </span>
-      <button type="button" className="icon-button" disabled={page <= 1} onClick={() => onChange(page - 1)} aria-label="Previous page">
-        <ChevronLeft size={18} />
-      </button>
+      <IconButton icon={ChevronLeft} label="Previous page" size="sm" disabled={page <= 1} onClick={() => onChange(page - 1)} />
       <span>
         Page {page} of {pages}
       </span>
-      <button type="button" className="icon-button" disabled={page >= pages} onClick={() => onChange(page + 1)} aria-label="Next page">
-        <ChevronRight size={18} />
-      </button>
+      <IconButton icon={ChevronRight} label="Next page" size="sm" disabled={page >= pages} onClick={() => onChange(page + 1)} />
     </nav>
   );
 }

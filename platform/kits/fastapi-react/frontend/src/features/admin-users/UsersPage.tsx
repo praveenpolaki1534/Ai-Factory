@@ -1,10 +1,11 @@
-import { UserPlus, Users } from 'lucide-react';
+import { UserCheck, UserPlus, Users, UserX } from 'lucide-react';
 import { useCallback, useState, type FormEvent } from 'react';
 
 import { ApiError } from '@/api/client';
 import { DEFAULT_ROLE, ROLES, roleLabel } from '@/app/config';
 import { useAuth, type User } from '@/auth/AuthContext';
 import {
+  Alert,
   Avatar,
   Badge,
   Button,
@@ -14,12 +15,17 @@ import {
   EmptyState,
   ErrorState,
   Field,
+  Form,
+  FormGrid,
   Input,
+  Menu,
+  MenuItem,
   Modal,
   PageHeader,
   Pagination,
-  SearchInput,
+  SearchField,
   Select,
+  Toolbar,
   useToast,
   type Column,
 } from '@/components';
@@ -92,6 +98,7 @@ export function UsersPage() {
       width: 180,
       render: (u) => (
         <Select
+          controlSize="sm"
           aria-label={`Role of ${u.full_name}`}
           value={u.role}
           disabled={u.id === me?.id || update.isPending}
@@ -114,17 +121,21 @@ export function UsersPage() {
     {
       key: 'actions',
       header: '',
-      width: 140,
+      width: 64,
       align: 'right',
       render: (u) =>
-        u.id === me?.id ? null : u.is_active ? (
-          <Button size="sm" variant="ghost" onClick={() => setToDeactivate(u)}>
-            Deactivate
-          </Button>
-        ) : (
-          <Button size="sm" variant="ghost" onClick={() => change(u, { is_active: true })}>
-            Reactivate
-          </Button>
+        u.id === me?.id ? null : (
+          <Menu label={`Actions for ${u.full_name}`} size="sm">
+            {u.is_active ? (
+              <MenuItem icon={UserX} danger onSelect={() => setToDeactivate(u)}>
+                Deactivate
+              </MenuItem>
+            ) : (
+              <MenuItem icon={UserCheck} onSelect={() => change(u, { is_active: true })}>
+                Reactivate
+              </MenuItem>
+            )}
+          </Menu>
         ),
     },
   ];
@@ -141,8 +152,8 @@ export function UsersPage() {
         }
       />
       <Card>
-        <div className="toolbar">
-          <SearchInput value={search} onChange={onSearch} placeholder="Search by name or email" />
+        <Toolbar>
+          <SearchField value={search} onChange={onSearch} label="Search users" placeholder="Search by name or email" />
           <Select
             aria-label="Filter by role"
             value={role}
@@ -158,11 +169,12 @@ export function UsersPage() {
               </option>
             ))}
           </Select>
-        </div>
+        </Toolbar>
         {users.isError ? (
           <ErrorState message={(users.error as Error).message} onRetry={() => users.refetch()} />
         ) : (
           <DataTable
+            label="Users"
             columns={columns}
             rows={users.data?.items}
             rowKey={(u) => u.id}
@@ -182,6 +194,7 @@ export function UsersPage() {
       <Modal
         open={adding}
         title="Add a user"
+        description="They can sign in with this email and password straight away."
         onClose={() => setAdding(false)}
         footer={
           <>
@@ -194,37 +207,35 @@ export function UsersPage() {
           </>
         }
       >
-        <form id="add-user" className="form" onSubmit={add}>
-          {formError ? (
-            <p className="form-error" role="alert">
-              {formError}
-            </p>
-          ) : null}
-          <Field label="Full name" required>
-            <Input value={draft.full_name} onChange={(e) => setDraft({ ...draft, full_name: e.target.value })} required />
-          </Field>
-          <Field label="Email" required>
-            <Input type="email" value={draft.email} onChange={(e) => setDraft({ ...draft, email: e.target.value })} required />
-          </Field>
-          <Field label="Password" required hint="At least 8 characters; they can change it later.">
-            <Input
-              type="password"
-              autoComplete="new-password"
-              value={draft.password}
-              onChange={(e) => setDraft({ ...draft, password: e.target.value })}
-              required
-            />
-          </Field>
-          <Field label="Role" required>
-            <Select value={draft.role} onChange={(e) => setDraft({ ...draft, role: e.target.value })}>
-              {ROLES.map((r) => (
-                <option key={r} value={r}>
-                  {roleLabel(r)}
-                </option>
-              ))}
-            </Select>
-          </Field>
-        </form>
+        <Form id="add-user" onSubmit={add}>
+          {formError ? <Alert tone="danger">{formError}</Alert> : null}
+          <FormGrid columns={2}>
+            <Field label="Full name" required>
+              <Input value={draft.full_name} onChange={(e) => setDraft({ ...draft, full_name: e.target.value })} required />
+            </Field>
+            <Field label="Email" required>
+              <Input type="email" value={draft.email} onChange={(e) => setDraft({ ...draft, email: e.target.value })} required />
+            </Field>
+            <Field label="Password" required hint="At least 8 characters; they can change it later.">
+              <Input
+                type="password"
+                autoComplete="new-password"
+                value={draft.password}
+                onChange={(e) => setDraft({ ...draft, password: e.target.value })}
+                required
+              />
+            </Field>
+            <Field label="Role" required>
+              <Select value={draft.role} onChange={(e) => setDraft({ ...draft, role: e.target.value })}>
+                {ROLES.map((r) => (
+                  <option key={r} value={r}>
+                    {roleLabel(r)}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+          </FormGrid>
+        </Form>
       </Modal>
 
       <ConfirmDialog

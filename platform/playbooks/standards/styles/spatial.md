@@ -10,9 +10,9 @@ Layout
   content into a few large panels; the most important panel is nearest (deepest shadow).
 
 Surfaces
-- Cards and stat cards are slightly translucent (about 80 percent surface) with a light 12 px blur,
+- Cards and stat cards are slightly translucent (about 88 percent surface) with a light 12 px blur,
   a 1 px border and a stack of four shadows (contact, near, mid, far) for depth. Menus, modals and
-  toasts float highest with the deepest shadows. Buttons and badges are pills.
+  toasts float highest with the deepest shadows. Buttons and inputs share one radius (the theme's radius plus 4 px).
 - Blur only on panels and cards, never on table rows or list items; no 3D transforms on content.
 
 Typography
@@ -30,3 +30,6 @@ Accessibility guard
 - Text keeps the theme's text colours on mostly opaque panels; interactive elements keep borders
   and visible focus rings; browsers without backdrop-filter get solid panels; reduced motion
   stops the rise.
+- Sizes never change with the style: control heights (32/40/48 px), spacing and form alignment
+  are the kit's; the style only restyles the component tokens (`--card-*`, `--control-*`,
+  `--button-*`, `--overlay-*`) in `style.css`. Build every control from the kit's components.

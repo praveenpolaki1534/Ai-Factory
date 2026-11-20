@@ -83,7 +83,10 @@ agents:
     # v8: the project's chosen UI style governs surfaces (standards/styles/<key>.md in context)
     # v9: data stays out of buttons and links; each feature's SCREENS.md lists the exact names
     # the end-to-end tests use (accessible name = visible text, frontend standard).
-    version: 9
+    # v10: a designer's workflow (requirements, personas, journeys, IA, screen specs in
+    # docs/design/), a design review with an explicit checklist that fixes or requests changes,
+    # and the kit's full design system (FormGrid, controls at shared heights, restraint).
+    version: 10
     name: UI/UX Designer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -106,7 +109,10 @@ agents:
     # v12: names from the task or SCREENS.md verbatim, accessible name = visible text, unique
     # field labels, SCREENS.md written when the project has e2e/; the role card no longer repeats
     # the screen design standard.
-    version: 12
+    # v13: kit components only (no raw controls, the lint and a unit test refuse them), every
+    # form on Form/FormSection/FormGrid/Field, screens from docs/design specs, real interactions
+    # and every state, an avoid list and the design review checklist before reporting.
+    version: 13
     name: Frontend Developer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -137,7 +143,8 @@ agents:
     # v6: shared lists refetch when their screen opens (frontend standard)
     # v7: the project's chosen UI style guide is in context (standards/styles/<key>.md)
     # v8: accessible name = visible text (frontend standard)
-    version: 8
+    # v9: frontend standard: design-system components only, memoisation and long lists
+    version: 9
     name: Integrator
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -153,7 +160,8 @@ agents:
     # v5: production standards (backend and frontend) for the migrated code.
     # v6: shared lists refetch when their screen opens (frontend standard)
     # v7: accessible name = visible text (frontend standard)
-    version: 7
+    # v8: frontend standard: design-system components only, memoisation and long lists
+    version: 8
     name: Migration Engineer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -169,7 +177,8 @@ agents:
     # v6: e2e.run runs the end-to-end tests in a browser, as the gate does, before reporting
     # v7: names copied from the screens' code and SCREENS.md, whole and exact; data-bearing
     # elements found through their region; no regular expressions or partial names.
-    version: 7
+    # v8: names also from the screen spec (docs/design/<module>.md)
+    version: 8
     name: Test Engineer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -186,7 +195,8 @@ agents:
     # v5: e2e.run reproduces a failing end-to-end test and confirms the fix in a browser
     # v6: a locator naming what the screen does not show is the test's fault (exact names); a
     # fix that changes a model adds its migration onto the single head.
-    version: 6
+    # v7: a screen fix keeps the design system (kit components, FormGrid, no raw controls)
+    version: 7
     name: Debugger
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.

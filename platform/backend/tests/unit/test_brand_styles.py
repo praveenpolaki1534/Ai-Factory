@@ -59,18 +59,23 @@ def test_minimalism_is_the_default_and_the_kits_own_look() -> None:
     assert styles.preview_css("minimalism") == ""
 
 
+def _root_tokens(text: str) -> str:
+    """The declarations of the layer's top-level ``:root`` rules (light mode)."""
+    return " ".join(body for prelude, body in _selectors(styles.parse(text)) if prelude == ":root")
+
+
 @pytest.mark.parametrize("style", STYLED, ids=lambda s: s.key)
-def test_every_style_renders_light_and_dark_rules_from_the_themes_tokens(
+def test_every_style_restyles_the_component_tokens_in_light_and_dark(
     style: styles.Style,
 ) -> None:
     text = styles.css(style)
     assert text.startswith(f"/* UI style: {style.name}.")
     rules = _selectors(styles.parse(text))
-    light = [sel for sel, _ in rules if not sel.startswith(":root[data-theme='dark']")]
     dark = [sel for sel, _ in rules if sel.startswith(":root[data-theme='dark']")]
-    assert any(".card" in sel for sel in light)
-    assert any(".btn" in sel for sel in light)
-    assert any(".input" in sel for sel in light)
+    # A style is made of the component tokens (components.css): cards, and controls or buttons.
+    root = _root_tokens(text)
+    assert "--card-" in root
+    assert "--control-" in root or "--button-" in root or "--icon-tile-" in root
     # Brutalism's ink is the text colour itself, so it turns light in dark mode with the theme.
     if style.key != "brutalism":
         assert dark, "a dark variant"
@@ -80,6 +85,31 @@ def test_every_style_renders_light_and_dark_rules_from_the_themes_tokens(
     # Cheap: no SVG filters, no images.
     assert "url(" not in text
     assert "filter: url" not in text
+
+
+# What makes forms line up: the same in every style. A style changes surfaces, never these.
+SIZE_TOKENS = re.compile(
+    r"--(control-h-|control-pad-x|control-font-|button-pad-|space-|text-|field-gap|form-|choice-size|"
+    r"switch-|textarea-min-height|topbar-height|sidebar-width)"
+)
+# Buttons, inputs, selects, fields, forms, choices, tabs, tables, menus and toolbars, with
+# their sizes and parts (.btn-sm, .field-label, .form-grid, .table th...).
+SIZED = re.compile(
+    r"\.(btn|icon-button|input|select|textarea|search|field|form|choice|switch|tab|menu-item|toolbar)"
+)
+SIZE_PROPS = re.compile(
+    r"(?:^|;)\s*(height|min-height|max-height|width|min-width|padding[\w-]*|margin[\w-]*|gap|row-gap|"
+    r"column-gap|font-size|line-height)\s*:"
+)
+
+
+@pytest.mark.parametrize("style", STYLED, ids=lambda s: s.key)
+def test_no_style_changes_control_heights_spacing_or_alignment(style: styles.Style) -> None:
+    for selector, body in _selectors(styles.parse(styles.css(style))):
+        declared = [d.split(":", 1)[0].strip() for d in body.split(";") if ":" in d]
+        assert not [d for d in declared if SIZE_TOKENS.match(d)], (selector, body)
+        if SIZED.search(selector):
+            assert not SIZE_PROPS.search(body), (selector, body)
 
 
 @pytest.mark.parametrize("style", STYLED, ids=lambda s: s.key)
@@ -94,21 +124,32 @@ def test_every_style_keeps_text_colours_focus_rings_and_reduced_motion(
     assert "@media (prefers-reduced-motion: reduce)" in text
     for selector, body in rules:
         for color in re.findall(r"(?:^|;|\s)color:\s*([^;]+)", body):
-            # Text stays in the theme's colours (an inverted table header swaps two of them).
+            # Text stays in the theme's colours.
             assert color.strip().startswith(("var(--color-", "currentColor")), (selector, color)
-        if "blur(" in body:
-            assert selector.split()[-1] in BLURRED, f"blur on {selector}"
+        for declaration in (d for d in body.split(";") if "blur(" in d):
+            # Blur only through the surface tokens, which only panels and cards read.
+            name = declaration.split(":", 1)[0].strip()
+            assert name in BLUR_TOKENS or selector.split()[-1] in BLURRED, f"blur on {selector}"
 
 
-@pytest.mark.parametrize("key", ["glassmorphism", "neumorphism", "liquid-glass"])
-def test_glass_and_soft_styles_keep_visible_borders_on_controls(key: str) -> None:
-    rules = _selectors(styles.parse(styles.css(key)))
-    for control in (".input", ".btn-secondary"):
-        bodies = [body for sel, body in rules if sel == control]
-        assert any("border" in body and "--color-border-strong" in body for body in bodies), control
-    if key != "neumorphism":
-        assert "prefers-reduced-transparency: reduce" in styles.css(key)
-        assert "@supports not ((backdrop-filter" in styles.css(key)
+BLUR_TOKENS = {"--card-blur", "--overlay-blur", "--topbar-blur"}
+
+
+@pytest.mark.parametrize("style", STYLED, ids=lambda s: s.key)
+def test_every_style_keeps_visible_borders_on_controls(style: styles.Style) -> None:
+    # Controls keep a boundary of at least 3:1 (WCAG 1.4.11): a style may only make it stronger.
+    for _, body in _selectors(styles.parse(styles.css(style))):
+        for value in re.findall(r"--control-border:\s*([^;]+)", body):
+            assert "var(--color-text)" in value, value
+        for value in re.findall(r"--control-border-width:\s*([^;]+)", body):
+            assert value.strip() in {"1px", "2px"}, value
+
+
+@pytest.mark.parametrize("key", ["glassmorphism", "liquid-glass"])
+def test_glass_styles_turn_solid_without_blur_or_with_reduced_transparency(key: str) -> None:
+    text = styles.css(key)
+    assert "prefers-reduced-transparency: reduce" in text
+    assert "@supports not ((backdrop-filter" in text
 
 
 def test_bento_brings_the_tile_grid_for_dashboards() -> None:
@@ -140,7 +181,13 @@ def test_the_preview_base_is_the_kits_design_system_scoped() -> None:
     tokens = dict(rules)
     assert "--space-4: 16px" in tokens[".ui-style-tokens"]
     assert "--shadow-sm" in tokens[".ui-style-tokens[data-theme='dark']"]
-    assert "border-radius: var(--radius-lg)" in tokens[".ui-style-preview .card"]
+    # Component tokens are computed inside the preview, from the theme set around it.
+    assert "--card-radius: var(--radius-lg)" in tokens[".ui-style-preview"]
+    assert "border-radius: var(--card-radius)" in tokens[".ui-style-preview .card"]
+    assert any(
+        sel == ".ui-style-preview .input" and "height: var(--control-h-md)" in body
+        for sel, body in rules
+    )
     assert "#root" not in base
     assert "@keyframes shimmer" in base
 
@@ -220,9 +267,11 @@ def test_the_design_brief_names_the_style() -> None:
     assert "UI style: Minimalism." in plain
 
 
-@pytest.mark.parametrize("key", ["glassmorphism", "liquid-glass", "spatial"])
-def test_cards_inside_a_card_do_not_blur(key: str) -> None:
-    rules = _selectors(styles.parse(styles.css(key)))
+def test_cards_inside_a_card_do_not_blur() -> None:
+    # Once in the kit's components, for every style: one blur per panel.
+    rules = _selectors(
+        styles.parse((KIT_FRONTEND / "styles" / "components.css").read_text("utf-8"))
+    )
     nested = [body for sel, body in rules if sel == ".card .card"]
     assert nested
     assert all("backdrop-filter: none" in body for body in nested)

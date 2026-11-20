@@ -3,7 +3,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { api, ApiError } from '@/api/client';
 import { roleLabel } from '@/app/config';
 import { useAuth } from '@/auth/AuthContext';
-import { Badge, Button, Card, CardBody, CardHeader, Field, Input, PageHeader, useToast } from '@/components';
+import { Badge, Button, Card, CardBody, CardHeader, Field, Form, FormActions, FormGrid, Input, PageHeader, useToast } from '@/components';
 
 export function ProfilePage() {
   const { user, refresh } = useAuth();
@@ -51,37 +51,49 @@ export function ProfilePage() {
   return (
     <>
       <PageHeader title="Profile" description="Your account and how you sign in." />
-      <div className="grid grid-2">
+      <div className="stack">
         <Card>
-          <CardHeader title="Your details" actions={<Badge tone="info">{roleLabel(user.role)}</Badge>} />
+          <CardHeader
+            title="Your details"
+            description="Your name is shown to the people you work with."
+            actions={<Badge tone="info">{roleLabel(user.role)}</Badge>}
+          />
           <CardBody>
-            <form className="form" onSubmit={saveName}>
-              <Field label="Email">
-                <Input value={user.email} disabled readOnly />
-              </Field>
-              <Field label="Full name" required>
-                <Input value={name} onChange={(e) => setName(e.target.value)} required />
-              </Field>
-              <Button type="submit" loading={savingName} disabled={!name.trim() || name === user.full_name}>
-                Save
-              </Button>
-            </form>
+            <Form onSubmit={saveName}>
+              <FormGrid columns={2}>
+                <Field label="Email" hint="Ask an administrator to change it.">
+                  <Input value={user.email} disabled readOnly />
+                </Field>
+                <Field label="Full name" required>
+                  <Input autoComplete="name" value={name} onChange={(e) => setName(e.target.value)} required />
+                </Field>
+              </FormGrid>
+              <FormActions>
+                <Button type="submit" loading={savingName} disabled={!name.trim() || name === user.full_name}>
+                  Save details
+                </Button>
+              </FormActions>
+            </Form>
           </CardBody>
         </Card>
         <Card>
-          <CardHeader title="Password" />
+          <CardHeader title="Password" description="Use a password you do not use anywhere else." />
           <CardBody>
-            <form className="form" onSubmit={changePassword}>
-              <Field label="Current password" required error={passwordError}>
-                <Input type="password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} />
-              </Field>
-              <Field label="New password" required hint="At least 8 characters.">
-                <Input type="password" autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} />
-              </Field>
-              <Button type="submit" loading={savingPassword} disabled={!current || next.length < 8}>
-                Change password
-              </Button>
-            </form>
+            <Form onSubmit={changePassword}>
+              <FormGrid columns={2}>
+                <Field label="Current password" required error={passwordError}>
+                  <Input type="password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} />
+                </Field>
+                <Field label="New password" required hint="At least 8 characters.">
+                  <Input type="password" autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} />
+                </Field>
+              </FormGrid>
+              <FormActions>
+                <Button type="submit" loading={savingPassword} disabled={!current || next.length < 8}>
+                  Change password
+                </Button>
+              </FormActions>
+            </Form>
           </CardBody>
         </Card>
       </div>

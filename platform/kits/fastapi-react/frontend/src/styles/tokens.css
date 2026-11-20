@@ -1,11 +1,74 @@
-/* Design tokens: every color, size and shadow of the application comes from here. The theme
-   (fonts, palettes, radii, sidebar and brand gradients) is in theme.css, loaded after this file:
-   change the look there. */
+/* Design tokens: the one source of every size, colour, shadow, layer and duration in the app.
+
+   Three layers, each reading only the one before:
+   1. Primitives (this file): the palette defaults, scales for space, type, radius, shadow,
+      control heights, layers and motion. The theme (theme.css, loaded after this file) replaces
+      the fonts, colours, radii, sidebar colours, gradients and focus colour.
+   2. Semantic and component tokens (the top of components.css): what a card, a control, a
+      button or an overlay is made of (--card-bg, --control-border, --button-radius...), derived
+      from the primitives. The UI style (style.css, loaded last) changes these, never sizes.
+   3. Components (components.css, forms.css, layout.css): read tokens only, never a literal.
+
+   Breakpoints (media queries cannot read variables): sm 640px, md 768px, lg 1024px.
+   Forms collapse to one column below md, the sidebar becomes a drawer below lg, dialogs become
+   full-height sheets below sm. */
 :root {
+  /* Type */
   --font-sans: 'Inter Variable', system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
   --font-heading: var(--font-sans);
   --font-mono: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
-  --color-accent: #0284c7;
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-base: 14px;
+  --text-md: 16px;
+  --text-lg: 18px;
+  --text-xl: 20px;
+  --text-2xl: 24px;
+  --text-3xl: 30px;
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --weight-bold: 700;
+  --leading-tight: 1.25;
+  --leading-snug: 1.4;
+  --leading-normal: 1.5;
+
+  /* Colour defaults (the theme replaces them) */
+  --color-bg: #f6f7fb;
+  --color-surface: #ffffff;
+  --color-surface-2: #f1f3f9;
+  --color-border: #e3e6ef;
+  --color-border-strong: #cfd4e2;
+  --color-text: #1b1f2e;
+  --color-text-muted: #545b6d;
+  --color-text-faint: #6b7183;
+
+  --color-primary: #4f46e5;
+  --color-primary-hover: #4338ca;
+  --color-primary-soft: #eef0ff;
+  --color-on-primary: #ffffff;
+  --color-accent: #0369a1;
+
+  --color-success: #15803d;
+  --color-success-soft: #e8f7ee;
+  --color-warning: #b45309;
+  --color-warning-soft: #fdf3e2;
+  --color-danger: #dc2626;
+  --color-danger-soft: #fdecec;
+  --color-info: #0369a1;
+  --color-info-soft: #e6f4fb;
+  --color-on-danger: #ffffff;
+  --color-backdrop: rgba(10, 12, 20, 0.5);
+  /* Avatars: initials on one of these, picked from the name. White text passes AA on each. */
+  --avatar-1: #4f46e5;
+  --avatar-2: #0e7490;
+  --avatar-3: #15803d;
+  --avatar-4: #b45309;
+  --avatar-5: #be185d;
+  --avatar-6: #6d28d9;
+  --avatar-7: #b91c1c;
+  --color-on-avatar: #ffffff;
+
   --gradient-brand: linear-gradient(135deg, var(--color-primary), var(--color-accent));
   --gradient-hero: linear-gradient(140deg, #4338ca, #6d28d9);
   --color-on-hero: #ffffff;
@@ -18,46 +81,72 @@
   --sidebar-active-bg: var(--color-primary-soft);
   --sidebar-active-text: var(--color-primary);
 
-  --color-bg: #f6f7fb;
-  --color-surface: #ffffff;
-  --color-surface-2: #f1f3f9;
-  --color-border: #e3e6ef;
-  --color-border-strong: #cfd4e2;
-  --color-text: #1b1f2e;
-  --color-text-muted: #5f6678;
-  --color-text-faint: #8a90a2;
-
-  --color-primary: #4f46e5;
-  --color-primary-hover: #4338ca;
-  --color-primary-soft: #eef0ff;
-  --color-on-primary: #ffffff;
-
-  --color-success: #15803d;
-  --color-success-soft: #e8f7ee;
-  --color-warning: #b45309;
-  --color-warning-soft: #fdf3e2;
-  --color-danger: #dc2626;
-  --color-danger-soft: #fdecec;
-  --color-info: #0369a1;
-  --color-info-soft: #e6f4fb;
-
+  /* Radius: three steps from the theme, plus round */
   --radius-sm: 6px;
-  --radius: 10px;
-  --radius-lg: 14px;
+  --radius: 8px;
+  --radius-lg: 12px;
+  --radius-full: 999px;
+
+  /* Elevation */
+  --shadow-xs: 0 1px 1px rgba(16, 24, 40, 0.04);
   --shadow-sm: 0 1px 2px rgba(16, 24, 40, 0.06);
   --shadow: 0 4px 12px rgba(16, 24, 40, 0.08);
+  --shadow-md: var(--shadow);
   --shadow-lg: 0 18px 40px rgba(16, 24, 40, 0.18);
   --focus: 0 0 0 3px rgba(79, 70, 229, 0.35);
 
+  /* Space: a 4 px grid */
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
   --space-4: 16px;
   --space-5: 24px;
   --space-6: 32px;
+  --space-7: 40px;
+  --space-8: 48px;
 
+  /* Controls: inputs, selects, search fields and buttons share these heights */
+  --control-h-sm: 32px;
+  --control-h-md: 40px;
+  --control-h-lg: 48px;
+  --control-pad-x: 12px;
+  --control-font-sm: var(--text-sm);
+  --control-font-md: var(--text-base);
+  --control-font-lg: var(--text-md);
+  --button-pad-sm: 12px;
+  --button-pad-md: 16px;
+  --button-pad-lg: 20px;
+  --choice-size: 18px;
+  --switch-width: 36px;
+  --switch-height: 20px;
+  --textarea-min-height: 96px;
+
+  /* Forms */
+  --field-gap: 6px;
+  --form-col-gap: var(--space-5);
+  --form-row-gap: 20px;
+  --form-section-gap: var(--space-6);
+  --form-max-width: 880px;
+
+  /* Layers */
+  --z-sticky: 20;
+  --z-scrim: 30;
+  --z-drawer: 40;
+  --z-dropdown: 55;
+  --z-modal: 50;
+  --z-toast: 60;
+  --z-tooltip: 70;
+
+  /* Motion */
+  --duration-fast: 120ms;
+  --duration: 180ms;
+  --duration-slow: 240ms;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+
+  /* Layout */
   --sidebar-width: 248px;
-  --topbar-height: 60px;
+  --topbar-height: 64px;
+  --content-max-width: 1280px;
 }
 
 :root[data-theme='dark'] {
@@ -68,7 +157,7 @@
   --color-border-strong: #394058;
   --color-text: #e8eaf2;
   --color-text-muted: #a3a9bb;
-  --color-text-faint: #767d92;
+  --color-text-faint: #8b91a3;
 
   --color-primary: #818cf8;
   --color-primary-hover: #a5b4fc;
@@ -83,7 +172,10 @@
   --color-danger-soft: #3d1c1c;
   --color-info: #38bdf8;
   --color-info-soft: #142f3d;
+  --color-on-danger: #1a0b0b;
+  --color-backdrop: rgba(0, 0, 0, 0.6);
 
+  --shadow-xs: 0 1px 1px rgba(0, 0, 0, 0.3);
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
   --shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
   --shadow-lg: 0 18px 40px rgba(0, 0, 0, 0.5);

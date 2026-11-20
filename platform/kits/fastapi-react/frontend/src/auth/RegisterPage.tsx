@@ -3,7 +3,7 @@ import { Link, Navigate, useNavigate } from 'react-router-dom';
 
 import { ApiError } from '@/api/client';
 import { APP_NAME } from '@/app/config';
-import { Button, Field, Input } from '@/components';
+import { Alert, Button, Field, Form, Input } from '@/components';
 
 import { useAuth } from './AuthContext';
 import { AuthLayout } from './LoginPage';
@@ -38,12 +38,8 @@ export function RegisterPage() {
 
   return (
     <AuthLayout title="Create your account" subtitle={`Join ${APP_NAME}.`}>
-      <form className="form" onSubmit={submit} noValidate>
-        {error ? (
-          <p className="form-error" role="alert">
-            {error}
-          </p>
-        ) : null}
+      <Form onSubmit={submit}>
+        {error ? <Alert tone="danger">{error}</Alert> : null}
         <Field label="Full name" required>
           <Input autoComplete="name" value={fullName} onChange={(e) => setFullName(e.target.value)} required />
         </Field>
@@ -68,11 +64,11 @@ export function RegisterPage() {
           type="submit"
           loading={busy}
           disabled={!fullName || !email || password.length < MIN_PASSWORD}
-          className="btn-block"
+          block
         >
           Create account
         </Button>
-      </form>
+      </Form>
       <p className="auth-switch">
         Already have an account? <Link to="/login">Sign in</Link>
       </p>

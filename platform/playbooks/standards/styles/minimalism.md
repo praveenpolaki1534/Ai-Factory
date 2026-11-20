@@ -27,3 +27,6 @@ Don't
 Accessibility guard
 - Text keeps the theme's text colours; inputs and secondary buttons keep visible borders; the
   focus ring (`--focus`) stays on every interactive element; `prefers-reduced-motion` stops motion.
+- Sizes never change with the style: control heights (32/40/48 px), spacing and form alignment
+  are the kit's; the style only restyles the component tokens (`--card-*`, `--control-*`,
+  `--button-*`, `--overlay-*`) in `style.css`. Build every control from the kit's components.

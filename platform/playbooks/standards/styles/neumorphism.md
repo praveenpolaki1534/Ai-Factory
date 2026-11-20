@@ -27,3 +27,6 @@ Accessibility guard
 - Neumorphism is low-contrast by nature, so every interactive element keeps a visible border
   (`--color-border-strong` on inputs and secondary buttons) and a visible focus ring (outline,
   not shadow); text keeps the theme's text colours; reduced motion stops motion.
+- Sizes never change with the style: control heights (32/40/48 px), spacing and form alignment
+  are the kit's; the style only restyles the component tokens (`--card-*`, `--control-*`,
+  `--button-*`, `--overlay-*`) in `style.css`. Build every control from the kit's components.
