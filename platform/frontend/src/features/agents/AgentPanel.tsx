@@ -1,4 +1,4 @@
-import { ExternalLink, RotateCcw, X } from "lucide-react";
+import { ExternalLink, LocateFixed, RotateCcw, X } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Link } from "react-router";
 
@@ -46,10 +46,13 @@ const PREFIX = "agent-panel";
 export function AgentPanel({
   role,
   onClose,
+  onLocate,
   className,
 }: {
   role: string;
   onClose: () => void;
+  /** Office only: an explicit request to pan the office to this agent. */
+  onLocate?: () => void;
   className?: string;
 }) {
   const view = useAgent(role);
@@ -71,6 +74,17 @@ export function AgentPanel({
             <StatusBadge tone={look.tone} label={view.label} />
           </div>
         </div>
+        {onLocate ? (
+          <button
+            type="button"
+            aria-label="Locate in the office"
+            title="Locate in the office"
+            onClick={onLocate}
+            className="rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+          >
+            <LocateFixed aria-hidden="true" className="size-4" />
+          </button>
+        ) : null}
         <button
           type="button"
           aria-label="Close agent details"

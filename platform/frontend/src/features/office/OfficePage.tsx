@@ -1,5 +1,5 @@
-import { PlayCircle } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { List, PlayCircle } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router";
 
 import type { PlanEdge } from "@/api/contract";
@@ -50,8 +50,11 @@ export function OfficeLayout({
   );
   const selected = useOfficeUi((s) => s.selectedRole);
   const select = useOfficeUi((s) => s.select);
+  const send = useOfficeUi((s) => s.send);
   const desktop = useMediaQuery("(min-width: 768px)");
+  const wide = useMediaQuery("(min-width: 1024px)");
   const [mobileOffice, setMobileOffice] = useState(false);
+  const panelRef = useRef<HTMLDivElement>(null);
 
   // Leaving the office clears the selection so another project does not open on a stale robot.
   useEffect(
@@ -60,6 +63,52 @@ export function OfficeLayout({
     },
     [select],
   );
+
+  // Closing the overview returns focus to the agent it belonged to when focus was in the
+  // overview (or nowhere), so keyboard users continue where they were.
+  const close = useCallback(() => {
+    const role = useOfficeUi.getState().selectedRole;
+    const active = document.activeElement;
+    const focusInside =
+      !active || active === document.body || (panelRef.current?.contains(active) ?? false);
+    select(null);
+    if (role && focusInside) {
+      requestAnimationFrame(() => {
+        document
+          .querySelector<HTMLElement | SVGElement>(`[data-agent-button="${role}"]`)
+          ?.focus({ preventScroll: true });
+      });
+    }
+  }, [select]);
+
+  useEffect(() => {
+    if (!selected) return undefined;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      // A modal dialog on top (start, approve, …) handles its own Escape first.
+      if (document.querySelector('[aria-modal="true"], dialog[open]')) return;
+      close();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [selected, close]);
+
+  const panel = selected ? (
+    <AgentPanel
+      role={selected}
+      className="min-h-0 flex-1"
+      onClose={close}
+      onLocate={() => {
+        send({
+          kind: "locate",
+          role: selected,
+          cover: wide ? undefined : desktop ? "right" : "bottom",
+        });
+      }}
+    />
+  ) : null;
 
   if (!desktop && !mobileOffice) {
     return (
@@ -76,13 +125,13 @@ export function OfficeLayout({
           Show the office map
         </button>
         {selected ? (
-          <AgentPanel
-            role={selected}
-            className="rounded-lg border border-border"
-            onClose={() => {
-              select(null);
-            }}
-          />
+          <div ref={panelRef}>
+            <AgentPanel
+              role={selected}
+              className="rounded-lg border border-border"
+              onClose={close}
+            />
+          </div>
         ) : null}
         <AgentRoster compact />
         <div className="h-[28rem] rounded-lg border border-border bg-card">
@@ -92,6 +141,9 @@ export function OfficeLayout({
     );
   }
 
+  // The overview never changes the canvas size: on wide screens it takes the place of the
+  // activity timeline in a fixed-width column; on tablets it is a drawer over the stage's right
+  // side and on phones a bottom sheet over the office.
   return (
     <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -104,41 +156,50 @@ export function OfficeLayout({
                 </div>
               </div>
             ) : null}
+            {!desktop ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileOffice(false);
+                }}
+                className="absolute bottom-3 left-3 z-10 flex items-center gap-1.5 rounded-full border border-border bg-card/95 px-3 py-1.5 text-xs font-medium shadow-sm"
+              >
+                <List aria-hidden="true" className="size-3.5" /> Back to the compact view
+              </button>
+            ) : null}
+            {panel && !wide ? (
+              <div
+                ref={panelRef}
+                className={cn(
+                  "absolute z-20 flex min-h-0 flex-col overflow-hidden border-border bg-card",
+                  desktop
+                    ? "inset-y-0 right-0 w-[min(400px,calc(100%-3rem))] border-l shadow-xl"
+                    : "inset-x-0 bottom-0 h-[62%] rounded-t-xl border-t shadow-[0_-6px_20px_rgba(15,23,42,0.14)]",
+                )}
+              >
+                {desktop ? null : (
+                  <span
+                    aria-hidden="true"
+                    className="mx-auto mt-1.5 h-1 w-10 shrink-0 rounded-full bg-border"
+                  />
+                )}
+                {panel}
+              </div>
+            ) : null}
           </OfficeStage>
         </ErrorBoundary>
         <div className="shrink-0 overflow-x-auto border-t border-border bg-background">
           <WorkflowStrip edges={edges} />
         </div>
-        {!desktop ? (
-          <button
-            type="button"
-            onClick={() => {
-              setMobileOffice(false);
-            }}
-            className="m-3 rounded-md border border-border bg-card px-3 py-2 text-sm"
-          >
-            Back to the compact view
-          </button>
-        ) : null}
       </div>
-      <div
-        className={cn(
-          "flex min-h-0 flex-col border-t border-border bg-card lg:w-[380px] lg:shrink-0 xl:w-[440px] lg:border-t-0 lg:border-l",
-          "h-[26rem] lg:h-auto",
-        )}
-      >
-        {selected ? (
-          <AgentPanel
-            role={selected}
-            className="min-h-0 flex-1"
-            onClose={() => {
-              select(null);
-            }}
-          />
-        ) : (
-          <ActivityTimeline className="min-h-0 flex-1" />
-        )}
-      </div>
+      {desktop ? (
+        <div
+          ref={wide ? panelRef : undefined}
+          className="flex h-[26rem] min-h-0 flex-col border-t border-border bg-card lg:h-auto lg:w-[380px] lg:shrink-0 lg:border-t-0 lg:border-l xl:w-[440px]"
+        >
+          {wide && panel ? panel : <ActivityTimeline className="min-h-0 flex-1" />}
+        </div>
+      ) : null}
     </div>
   );
 }
