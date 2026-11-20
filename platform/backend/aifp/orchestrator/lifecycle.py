@@ -1,4 +1,11 @@
-"""The purge of deleted projects (05 §11 step 3, E9.8, P9 slice 2).
+"""A deleted project: what stops at once, and its purge (05 §11, E9.8, P9 slices 2 and 3).
+
+When a project is deleted (``on_project_deleted``, in the deleting transaction, 05 §11 step 1):
+its active run is asked to cancel (``cancel_reason = 'project_deleted'``; the orchestrator stops
+its tasks and sandboxes and releases its leases as for any cancel) and its preview is stopped
+(``stop_reason = 'project_deleted'``). ``create_run`` refuses a deleted project, so nothing (a
+readiness round, a resumed run) starts a new one during the restore window. A restored project
+does not resume the cancelled run; a person starts a new one.
 
 A deleted project can be restored for ``RESTORE_WINDOW`` (7 days, 13 §2.5). After that it is
 purged, so nothing of it stays behind:
@@ -29,7 +36,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from aifp.core.logging import get_logger
@@ -38,7 +45,11 @@ from aifp.iam import audit
 from aifp.iam.audit import RequestMeta
 from aifp.jobs.queue import Job, enqueue
 from aifp.jobs.worker import Handler, JobContext, PermanentJobError
-from aifp.projects.service import RESTORE_WINDOW
+from aifp.orchestrator import service as runs
+from aifp.orchestrator.models import ExecutionRun
+from aifp.orchestrator.states import NON_TERMINAL_RUN
+from aifp.preview import service as previews
+from aifp.projects.service import RESTORE_WINDOW, ProjectAccess
 from aifp.sandbox.client import SandboxUnavailableError
 from aifp.sandbox.runner import UnknownSandboxError
 from aifp.sandbox.service import SandboxService
@@ -93,6 +104,28 @@ DO UPDATE SET tier = GREATEST(token_usage.tier, EXCLUDED.tier),
 
 def _window(window: timedelta) -> float:
     return window.total_seconds()
+
+
+async def on_project_deleted(session: AsyncSession, access: ProjectAccess) -> dict[str, Any]:
+    """Stop what the project has going (05 §11 step 1); returns what was stopped."""
+    project = access.project
+    active = (
+        await session.scalars(
+            select(ExecutionRun)
+            .where(
+                ExecutionRun.project_id == project.id,
+                ExecutionRun.status.in_([s.value for s in NON_TERMINAL_RUN]),
+            )
+            .with_for_update()
+        )
+    ).all()
+    for run in active:
+        await runs.request_cancel(session, run, reason="project_deleted")
+    preview = await previews.current(session, project.id)
+    stopped = preview is not None and preview.status in previews.ACTIVE
+    if stopped:
+        await previews.request_stop(session, access, reason="project_deleted")
+    return {"runs_cancelled": [run.run_no for run in active], "preview_stopped": stopped}
 
 
 async def queue_due(session: AsyncSession, *, window: timedelta = RESTORE_WINDOW) -> int:

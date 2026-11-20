@@ -24,6 +24,7 @@ from aifp.iam import service as iam_service
 from aifp.iam.policy import ProjectRole
 from aifp.iam.service import Principal
 from aifp.llm import budget
+from aifp.orchestrator import lifecycle
 from aifp.projects import service
 from aifp.projects.models import Project
 
@@ -277,6 +278,8 @@ async def delete_project(
         project = await service.delete_project(
             db, access=access, user_id=principal.user_id, meta=meta
         )
+        # 05 §11 step 1: its run is cancelled and its preview stopped in the same transaction.
+        await lifecycle.on_project_deleted(db, access)
     deleted_at = project.deleted_at
     assert deleted_at is not None
     return DeletedOut(

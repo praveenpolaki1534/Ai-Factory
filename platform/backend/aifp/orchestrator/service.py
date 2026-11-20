@@ -189,10 +189,14 @@ async def create_run(
     trigger: str = "user",
     idempotency_key: str | None = None,
 ) -> ExecutionRun:
-    """Allocate ``run_no`` under the project row lock; one non-terminal run per project (v1)."""
-    await session.execute(
-        text("SELECT id FROM projects WHERE id = :p FOR UPDATE"), {"p": project_id}
+    """Allocate ``run_no`` under the project row lock; one non-terminal run per project (v1).
+    A deleted project gets no new run (05 §11 step 1), whoever asks."""
+    live = await session.scalar(
+        text("SELECT id FROM projects WHERE id = :p AND deleted_at IS NULL FOR UPDATE"),
+        {"p": project_id},
     )
+    if live is None:
+        raise not_found()
     if idempotency_key is not None:
         existing = await session.scalar(
             select(ExecutionRun).where(
