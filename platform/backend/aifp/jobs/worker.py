@@ -68,6 +68,8 @@ class Phase(StrEnum):
     DRAINING = "draining"
     HANDING_BACK = "handing_back"
     STOPPED = "stopped"
+
+
 LOOP_BACKOFF_CAP_S = 30.0  # the longest wait between tries while the database is away
 
 
