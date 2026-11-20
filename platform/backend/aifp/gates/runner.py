@@ -51,6 +51,12 @@ in its own directory and sandbox image. ``frontend_start`` starts the frontend's
 expects ``GET /`` to answer 200; ``build`` runs its production build and records the size of
 ``dist/``, which is removed again when the gate created it. The other gates belong to the
 backend; in a frontend-only project ``unit_tests`` runs the frontend's suite.
+
+At task scope ``unit_tests`` runs the suites of the stacks the task touched only
+(:func:`touched_stacks`, from the paths it changed and owns): a backend task runs the backend's
+suite, a frontend task the frontend's, and a task that touched both, or whose paths say nothing
+clear, runs both. A backend task was failed by a frontend test nobody had touched. Checkpoints
+and the final scope always run every suite.
 """
 
 from __future__ import annotations
@@ -65,7 +71,7 @@ import socket
 import sqlite3
 import subprocess
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -586,6 +592,29 @@ def _merged(gate: str, parts: list[GateOutcome]) -> GateOutcome:
 _JS_TEST_SUFFIXES = (".test.ts", ".test.tsx", ".test.js", ".test.jsx", ".spec.ts", ".spec.tsx")
 
 
+Area = Literal["backend", "frontend"]
+_GLOB_START = frozenset("*?[{")
+
+
+def touched_stacks(paths: Iterable[str], front: Stack | None) -> frozenset[Area] | None:
+    """The stacks a task touched, from the paths it changed and the globs it owns: a path in
+    the frontend's directory is the frontend's, any other is the backend's (which lives at the
+    root). None when that cannot be told: no paths, a glob that does not start with a
+    directory, or no frontend in a directory of its own."""
+    if front is None or front.root == ".":
+        return None
+    prefix = front.root.rstrip("/") + "/"
+    found: set[Area] = set()
+    for raw in paths:
+        path = raw.strip().replace("\\", "/").removeprefix("./")
+        if not path:
+            continue
+        if path[0] in _GLOB_START:
+            return None
+        found.add("frontend" if path == front.root or path.startswith(prefix) else "backend")
+    return frozenset(found) or None
+
+
 def _has_js_tests(root: Path) -> bool:
     """Whether a frontend has any Vitest test file, outside installed and built files."""
     for directory, dirs, files in os.walk(root):
@@ -702,15 +731,18 @@ class GateRunner:
         checkpoint_name: str | None = None,
         baseline: bool = False,
         advisory: frozenset[str] = frozenset(),
+        touched: Iterable[str] = (),
     ) -> list[GateOutcome]:
         """Run ``gates`` on ``workdir`` and store each result. With ``baseline``, the test suites
         ``regression_tests`` runs are recorded as the untouched code's (15 §14). The gates in
         ``advisory`` report what they find without blocking (the browser audit at a build's
-        checkpoints)."""
+        checkpoints). ``touched`` are the paths a task changed and owns: at task scope its unit
+        tests run for those stacks only (:func:`touched_stacks`)."""
         wanted = [g for g in ORDER if g in gates] + [g for g in gates if g not in ORDER]
         outcomes: list[GateOutcome] = []
         adapter = await asyncio.to_thread(detect, workdir)
         front = await asyncio.to_thread(frontend, workdir)
+        areas = touched_stacks(touched, front) if scope == "task" else None
         # Every gate run gets a new sandbox, and what an earlier one installed is gone with it.
         # A gate that imports or starts the project needs its dependencies first, whether or
         # not the plan listed `install` for this task (a Node `compile` needs node_modules too).
@@ -791,7 +823,9 @@ class GateRunner:
                             baseline=baseline,
                         )
                     else:
-                        outcome = await self._one(gate, adapter, front, ref, outcomes, scope)
+                        outcome = await self._one(
+                            gate, adapter, front, ref, outcomes, scope, areas=areas
+                        )
                 except SandboxUnavailableError as exc:  # infrastructure, not a verdict (08 §B3)
                     outcome = GateOutcome(gate, "error", reason=f"sandbox unavailable: {exc}")
                 outcomes.append(outcome)
@@ -819,6 +853,8 @@ class GateRunner:
         ref: SandboxRef | None,
         done: list[GateOutcome],
         scope: str,
+        *,
+        areas: frozenset[Area] | None = None,
     ) -> GateOutcome:
         if self.sandboxes is None or ref is None:
             reason = (
@@ -882,18 +918,31 @@ class GateRunner:
                 return await self._tests(ref, front.adapter, scope, gate, {}, stack=front)
             return GateOutcome(gate, "not_run", reason="the project has no backend")
         if gate == "unit_tests":
-            parts = [
-                await self._tests(
-                    ref, adapter, scope, "unit_tests", await self._database_env(ref, adapter)
-                )
-            ]
             # A full-stack project's frontend tests are unit tests too; a frontend without test
             # files is not a failure of this gate (vitest exits non-zero when it finds none).
-            if front is not None and await asyncio.to_thread(
+            front_tests = front is not None and await asyncio.to_thread(
                 _has_js_tests, front.path(ref.workdir)
-            ):
+            )
+            # At task scope, the stacks the task touched (``areas``; None: every stack). A
+            # frontend task whose frontend has no tests still runs the backend's, as before.
+            run_front = front_tests and (areas is None or "frontend" in areas)
+            run_back = areas is None or "backend" in areas or not run_front
+            parts = []
+            if run_back:
+                env = await self._database_env(ref, adapter)
+                parts.append(await self._tests(ref, adapter, scope, "unit_tests", env))
+            if run_front and front is not None:
                 parts.append(await self._tests(ref, front.adapter, scope, gate, {}, stack=front))
-            return _merged(gate, parts)
+            outcome = _merged(gate, parts)
+            if areas is not None:
+                ran = [
+                    name for name, yes in (("backend", run_back), ("frontend", run_front)) if yes
+                ]
+                outcome.metrics["stacks"] = ran
+                outcome.metrics["untouched_stacks"] = sorted(
+                    {"backend", "frontend"} - set(areas) - set(ran)
+                )
+            return outcome
         if gate == "api_tests":
             return await self._api_tests(ref, adapter, scope)
         if gate == "integration_tests":
