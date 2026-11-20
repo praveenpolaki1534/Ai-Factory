@@ -63,8 +63,8 @@ export function OfficeLabels({
       const c = zoneCenter(zone);
       registry.anchors.set(zoneKey(zone.id), {
         // Signs sit where no name plate rises over them: rooms at the edge nearest the viewer,
-        // the frontend and backend bays at their back edge, beside their desks.
-        position: [c.x, 0, signZ(zone)],
+        // a few at a corner clear of their neighbours' plates.
+        position: signAt(zone, c.x),
         lift: 0,
       });
     }
@@ -119,9 +119,20 @@ export function OfficeLabels({
   );
 }
 
-function signZ(zone: Zone): number {
-  if (zone.id === "frontend" || zone.id === "backend") return zone.z0 + 1.4;
-  return zone.z1 - (zone.door && zone.z0 >= 0 ? 1.2 : 0.8);
+/** Hand-placed signs (x, z) where the default spot sits under a neighbour's name plate. */
+const SIGN_CORNERS: Partial<Record<Zone["id"], [number, number]>> = {
+  architecture: [-9, -7.2],
+  docs: [7, -8.2],
+  devops: [22, -7.4],
+  frontend: [-15, 2.8],
+  command: [2, 3.8],
+  backend: [14.6, 4.2],
+};
+
+function signAt(zone: Zone, centerX: number): [number, number, number] {
+  const corner = SIGN_CORNERS[zone.id];
+  if (corner) return [corner[0], 0, corner[1]];
+  return [centerX, 0, zone.z1 - (zone.door && zone.z0 >= 0 ? 1.2 : 0.8)];
 }
 
 function Positioned({
