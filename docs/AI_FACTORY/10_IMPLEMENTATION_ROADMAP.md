@@ -1292,6 +1292,24 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
 
     The export tests pass.
   - **Not done:** killing the API mid-request and the sandbox runner; a real Postgres server restart.
+- **Status (2026-11-21), slice 10 of P8, "a request repeated after the api died" (E8.4, the api; 13 §1.7):**
+  - **Done:** the api keeps nothing between requests, so its death leaves a request either uncommitted or committed with the answer lost. A client that repeats it used to get the work done twice: a second export, checkpoint or restore. `Idempotency-Key` (13 §1.7; the `idempotency_keys` table existed but was unused) now works on `POST /exports`, `/versions` and `/versions/{id}/restore`.
+    - The key is claimed and the response stored in the endpoint's own transaction. An uncommitted request leaves nothing, so its repeat is processed as new; a committed one is replayed (`Idempotent-Replayed: true`).
+    - Two requests with one key at once give one job.
+    - The same key for another request is `409 idempotency_conflict`.
+    - Keys are per user and live 24 hours. A worker task removes expired ones.
+    - The project-purge maintenance lock moved from `0008`, which it shared with `sandbox_orphans` and the nightly golden schedule, to `000A`.
+  - **Tests:**
+    - The idempotency test covers:
+      - a request failing before commit and its repeat processed as new;
+      - a repeat after commit replayed with no second job;
+      - two at once, and a key reused for another body or endpoint;
+      - a key too short;
+      - a restore answered rather than refused as already in progress;
+      - an export replayed with its `Location`;
+      - expiry, and another user's same key.
+    - It fails against the previous endpoints. The export, version, purge and organization-deletion tests pass.
+  - **Not done:** the key on `/repository`; killing a real api process (its death is one of the two cases above); the sandbox runner; a real Postgres server restart. `sandbox_orphans` and the golden schedule still share lock `0008`, so one of them occasionally skips a turn when another worker holds it.
 
 ---
 

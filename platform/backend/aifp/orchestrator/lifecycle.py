@@ -78,7 +78,7 @@ log = get_logger(__name__)
 
 PURGE_JOB = "purge_project"
 ORG_PURGE_JOB = "purge_organization"
-LOCK_KEY = 0x41494650_0008  # 'AIFP' + task id (aifp.jobs.worker)
+LOCK_KEY = 0x41494650_000A  # 'AIFP' + task id (aifp.jobs.worker); 0008 is sandbox_orphans
 INTERVAL_S = 3600.0
 BATCH = 10_000
 DUE_PER_RUN = 100

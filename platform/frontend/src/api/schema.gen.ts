@@ -13151,7 +13151,9 @@ export interface operations {
     create_export_api_v1_projects__project_id__exports_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
             path: {
                 project_id: string;
             };
@@ -16078,7 +16080,9 @@ export interface operations {
     create_checkpoint_api_v1_projects__project_id__versions_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
             path: {
                 project_id: string;
             };
@@ -16179,7 +16183,9 @@ export interface operations {
     restore_version_api_v1_projects__project_id__versions__version_id__restore_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
             path: {
                 project_id: string;
                 version_id: string;

@@ -32,15 +32,18 @@ from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Query, Request, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 
 from aifp.api.deps import DbDep, MetaDep, PrincipalDep
+from aifp.api.idempotency import IdempotencyKeyHeader, replayed
 from aifp.api.v1.files import _VERSION, RefOut, _open
 from aifp.context import memory
 from aifp.context.memory import MemoryComparison, ProjectMemory
 from aifp.core.db import tenant_transaction
 from aifp.core.errors import not_found
+from aifp.iam import idempotency
 from aifp.orchestrator import versions
 from aifp.projects.service import load_access
 
@@ -305,10 +308,25 @@ async def get_version(
     status_code=status.HTTP_202_ACCEPTED,
 )
 async def create_checkpoint(
-    project_id: UUID, body: CheckpointIn, db: DbDep, principal: PrincipalDep, meta: MetaDep
-) -> VersionQueuedOut:
+    project_id: UUID,
+    body: CheckpointIn,
+    db: DbDep,
+    principal: PrincipalDep,
+    meta: MetaDep,
+    idempotency_key: IdempotencyKeyHeader = None,
+) -> VersionQueuedOut | JSONResponse:
     async with tenant_transaction(db, user_id=principal.user_id):
         access = await load_access(db, user_id=principal.user_id, project_id=project_id)
+        held = await idempotency.claim(
+            db,
+            user_id=principal.user_id,
+            organization_id=access.project.organization_id,
+            key=idempotency_key,
+            method_path=f"POST /api/v1/projects/{project_id}/versions",
+            body=body.model_dump_json().encode(),
+        )
+        if isinstance(held, idempotency.Stored):
+            return replayed(held)
         await versions.request_checkpoint(
             db,
             access,
@@ -317,7 +335,9 @@ async def create_checkpoint(
             description=body.description,
             meta=meta,
         )
-    return VersionQueuedOut()
+        out = VersionQueuedOut()
+        await idempotency.store(db, held, status=202, body=out.model_dump(mode="json"))
+    return out
 
 
 @router.post(
@@ -326,11 +346,27 @@ async def create_checkpoint(
     status_code=status.HTTP_202_ACCEPTED,
 )
 async def restore_version(
-    project_id: UUID, version_id: UUID, db: DbDep, principal: PrincipalDep, meta: MetaDep
-) -> VersionQueuedOut:
+    project_id: UUID,
+    version_id: UUID,
+    db: DbDep,
+    principal: PrincipalDep,
+    meta: MetaDep,
+    idempotency_key: IdempotencyKeyHeader = None,
+) -> VersionQueuedOut | JSONResponse:
     async with tenant_transaction(db, user_id=principal.user_id):
         access = await load_access(db, user_id=principal.user_id, project_id=project_id)
+        held = await idempotency.claim(
+            db,
+            user_id=principal.user_id,
+            organization_id=access.project.organization_id,
+            key=idempotency_key,
+            method_path=f"POST /api/v1/projects/{project_id}/versions/{version_id}/restore",
+        )
+        if isinstance(held, idempotency.Stored):
+            return replayed(held)
         number = await versions.request_restore(
             db, access, user_id=principal.user_id, version_id=version_id, meta=meta
         )
-    return VersionQueuedOut(restoring_version_no=number)
+        out = VersionQueuedOut(restoring_version_no=number)
+        await idempotency.store(db, held, status=202, body=out.model_dump(mode="json"))
+    return out

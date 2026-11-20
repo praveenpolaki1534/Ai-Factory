@@ -132,6 +132,14 @@ Actions that spend AI budget (starting runs, retrying tasks) require `proj:edito
 - Same key + different body → `409 idempotency_conflict`.
 - A key whose first request is still in flight → `409 conflict` with `Retry-After: 1`.
 
+**Implementation notes (P8 slice 10, E8.4).** These endpoints take the key (`aifp/iam/idempotency.py`): `POST /exports`, `POST /versions` and `POST /versions/{id}/restore`. The run-starting endpoints keep theirs on the run (`execution_runs.idempotency_key`: the same run is returned).
+- The key is claimed, and the response stored, in the endpoint's own transaction. So an api that dies before committing leaves no key, and the repeat is processed as new. One that dies after committing has its answer replayed with `Idempotent-Replayed: true`, and an export's `Location` too.
+- A second request with a key whose first is still in flight waits for it and then gets its answer, rather than `409`.
+- Keys are per user: another person may use the same string. A key the same user used in another organization is `409 idempotency_conflict`. A key outside 8–128 characters is `422`.
+- A failed request stores nothing, so repeating it tries again.
+- Keys live 24 hours. An expired key is new again, and the worker's `idempotency_expiry` task removes them hourly.
+- Not yet on the other listed endpoints (`/repository`, `/preview/start`, which returns the running preview anyway).
+
 ### 1.8 Concurrency control and caching
 
 - Mutable singletons (`project`, `budget`, `routing-policy`, `org settings`) return `ETag`. `PATCH`/`PUT` on them **should** send `If-Match`. A mismatch → `412 precondition_failed`.

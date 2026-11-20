@@ -1753,7 +1753,7 @@ CREATE TABLE idempotency_keys (                -- addition to 03 list
   PRIMARY KEY (user_id, key)
 );
 ```
-Purpose: `Idempotency-Key` support for run-starting POSTs (13 §1.7).
+Purpose: `Idempotency-Key` support for job-creating POSTs (13 §1.7). Used since P8 slice 10 by `POST /exports`, `/versions` and `/versions/{id}/restore`: the row is claimed and its response stored in the endpoint's own transaction, so a request the api did not commit leaves no row. Run-starting POSTs keep the key on `execution_runs` instead. The worker's `idempotency_expiry` task deletes rows past `expires_at` hourly.
 
 ```sql
 CREATE TABLE audit_logs (

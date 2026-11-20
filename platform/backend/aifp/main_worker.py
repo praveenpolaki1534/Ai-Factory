@@ -68,6 +68,7 @@ from aifp.events.broker import EventBroker, asyncpg_dsn
 from aifp.exports import service as export_service
 from aifp.gates import webaudit
 from aifp.gates.runner import GateRunner
+from aifp.iam import idempotency
 from aifp.indexing import jobs as indexing_jobs
 from aifp.jobs.queue import JOB_WAKEUP_CHANNEL, JOB_WAKEUP_KEY
 from aifp.jobs.worker import (
@@ -206,6 +207,14 @@ PROJECT_PURGE = MaintenanceTask(
     lock_key=project_lifecycle.LOCK_KEY,
     interval_s=project_lifecycle.INTERVAL_S,
     run=project_lifecycle.queue_due,
+)
+# 13 §1.7: Idempotency-Key answers are kept 24 hours.
+IDEMPOTENCY_EXPIRY = MaintenanceTask(
+    name="idempotency_expiry",
+    lock_key=idempotency.LOCK_KEY,
+    interval_s=idempotency.EXPIRY_INTERVAL_S,
+    run=idempotency.delete_expired,
+    routine=True,
 )
 PREVIEW_EXPIRY = MaintenanceTask(
     name="preview_expiry",
@@ -391,6 +400,7 @@ def build_worker(
             APPROVAL_EXPIRY,
             PREVIEW_EXPIRY,
             PROJECT_PURGE,
+            IDEMPOTENCY_EXPIRY,
             quota_resume_task(settings),
             sandbox_orphans_task(sandbox),
             orchestrator_golden.schedule_task(settings),  # the nightly golden build

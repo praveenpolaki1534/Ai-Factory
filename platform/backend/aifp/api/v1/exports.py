@@ -27,15 +27,17 @@ from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Query, Request, Response, status
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
 from aifp.api.deps import DbDep, MetaDep, PrincipalDep, SettingsDep
+from aifp.api.idempotency import IdempotencyKeyHeader, replayed
 from aifp.api.v1.schemas import RequestModel
 from aifp.core.db import tenant_transaction
 from aifp.core.errors import ProblemCode, conflict, problem
 from aifp.core.objectstore import ObjectStore, content_disposition
 from aifp.exports import rules, service
+from aifp.iam import idempotency
 from aifp.projects.service import load_access
 
 router = APIRouter(tags=["exports"])
@@ -161,9 +163,22 @@ async def create_export(
     db: DbDep,
     principal: PrincipalDep,
     meta: MetaDep,
-) -> ExportOut:
+    idempotency_key: IdempotencyKeyHeader = None,
+) -> ExportOut | JSONResponse:
     async with tenant_transaction(db, user_id=principal.user_id):
         access = await load_access(db, user_id=principal.user_id, project_id=project_id)
+        # A repeated request (the api died before answering) gets the first one's answer.
+        held = await idempotency.claim(
+            db,
+            user_id=principal.user_id,
+            organization_id=access.project.organization_id,
+            key=idempotency_key,
+            method_path=f"POST /api/v1/projects/{project_id}/exports",
+            body=body.model_dump_json().encode(),
+        )
+        if isinstance(held, idempotency.Stored):
+            location = f"/api/v1/projects/{project_id}/exports/{held.body['id']}"
+            return replayed(held, {"Location": location})
         row, created = await service.create_export(
             db,
             access,
@@ -178,10 +193,12 @@ async def create_export(
                 else None
             ),
         )
-    if not created:
-        response.status_code = status.HTTP_200_OK
+        out = _out(row)
+        code = status.HTTP_202_ACCEPTED if created else status.HTTP_200_OK
+        await idempotency.store(db, held, status=code, body=out.model_dump(mode="json"))
+    response.status_code = code
     response.headers["Location"] = f"/api/v1/projects/{project_id}/exports/{row.id}"
-    return _out(row)
+    return out
 
 
 @router.get("/projects/{project_id}/exports", response_model=ExportListOut)
