@@ -178,9 +178,45 @@ function viewport(width: number) {
   });
 }
 
+function stubRunningOffice() {
+  stubApi({
+    ...common(
+      [RUN_BODY],
+      [
+        "GET /api/v1/projects/{project_id}/runs",
+        "GET /api/v1/projects/{project_id}/tasks",
+        "GET /api/v1/projects/{project_id}/runs/{run_id}/plan",
+        "GET /api/v1/projects/{project_id}/tasks/{task_id}",
+      ],
+    ),
+    [`GET ${BASE}/tasks`]: { status: 200, body: { run_id: RUN, items: [TASK] } },
+    [`GET ${BASE}/runs/${RUN}/plan`]: {
+      status: 200,
+      body: { plan_version: 1, nodes: [TASK], edges: [], checkpoints: [], notes: [] },
+    },
+    [`GET ${BASE}/tasks/t1`]: {
+      status: 200,
+      body: {
+        ...TASK,
+        spec: {},
+        read_paths: [],
+        condition: null,
+        estimate: null,
+        tier_hint: null,
+        infra_retry_count: 0,
+        base_commit: null,
+        merged_commit: null,
+        last_error: null,
+        depends_on: [],
+        attempts: [],
+      },
+    },
+  });
+}
+
 beforeEach(() => {
   window.localStorage.clear();
-  useOfficeUi.setState({ selectedRole: null, department: "all" });
+  useOfficeUi.setState({ selectedRole: null, department: "all", command: null });
   viewport(1440);
 });
 
@@ -190,39 +226,7 @@ afterEach(() => {
 
 describe("virtual office", () => {
   it("places each robot from the run's tasks and opens the agent inspector on click", async () => {
-    stubApi({
-      ...common(
-        [RUN_BODY],
-        [
-          "GET /api/v1/projects/{project_id}/runs",
-          "GET /api/v1/projects/{project_id}/tasks",
-          "GET /api/v1/projects/{project_id}/runs/{run_id}/plan",
-          "GET /api/v1/projects/{project_id}/tasks/{task_id}",
-        ],
-      ),
-      [`GET ${BASE}/tasks`]: { status: 200, body: { run_id: RUN, items: [TASK] } },
-      [`GET ${BASE}/runs/${RUN}/plan`]: {
-        status: 200,
-        body: { plan_version: 1, nodes: [TASK], edges: [], checkpoints: [], notes: [] },
-      },
-      [`GET ${BASE}/tasks/t1`]: {
-        status: 200,
-        body: {
-          ...TASK,
-          spec: {},
-          read_paths: [],
-          condition: null,
-          estimate: null,
-          tier_hint: null,
-          infra_retry_count: 0,
-          base_commit: null,
-          merged_commit: null,
-          last_error: null,
-          depends_on: [],
-          attempts: [],
-        },
-      },
-    });
+    stubRunningOffice();
     renderAt(`/projects/${PROJECT}/office`);
 
     // jsdom has no WebGL, so the office renders its 2D map from the same agent state.
@@ -245,6 +249,70 @@ describe("virtual office", () => {
     expect(within(panel).getByText("Orders API")).toBeInTheDocument();
     fireEvent.click(within(panel).getByRole("tab", { name: "Current task" }));
     expect(await within(panel).findByText("backend/app/orders/**")).toBeInTheDocument();
+  });
+
+  it("toggles the overview on the same agent, closes it on Escape and never moves the camera", async () => {
+    stubRunningOffice();
+    renderAt(`/projects/${PROJECT}/office`);
+    const agent = () => screen.getByRole("button", { name: "Backend Developer: Thinking" });
+    await screen.findByRole("button", { name: "Backend Developer: Thinking" }, { timeout: 15_000 });
+    const details = { name: "Backend Developer details" };
+
+    fireEvent.click(agent());
+    await screen.findByRole("complementary", details);
+    // Selecting highlights the agent; the camera gets no command, so the office stays still.
+    expect(useOfficeUi.getState().command).toBeNull();
+    expect(agent()).toHaveAttribute("aria-pressed", "true");
+
+    // The same agent again closes the overview.
+    fireEvent.click(agent());
+    await waitFor(() => {
+      expect(screen.queryByRole("complementary", details)).toBeNull();
+    });
+    expect(useOfficeUi.getState().command).toBeNull();
+
+    // Escape closes it too and gives focus back to the agent it belonged to.
+    fireEvent.click(agent());
+    const panel = await screen.findByRole("complementary", details);
+    within(panel).getByRole("button", { name: "Close agent details" }).focus();
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("complementary", details)).toBeNull();
+    });
+    await waitFor(() => {
+      expect(document.activeElement).toBe(agent());
+    });
+
+    // Moving the camera to an agent is an explicit request from its overview.
+    fireEvent.click(agent());
+    const again = await screen.findByRole("complementary", details);
+    fireEvent.click(within(again).getByRole("button", { name: "Locate in the office" }));
+    expect(useOfficeUi.getState().command?.value).toEqual({ kind: "locate", role: "backend_dev" });
+    // On wide screens the overview takes the timeline's fixed-width column: the stage keeps its size.
+    expect(screen.queryByRole("region", { name: "Activity timeline" })).toBeNull();
+  });
+
+  it("opens the overview as a drawer over the office on tablets, keeping the timeline", async () => {
+    viewport(900);
+    stubRunningOffice();
+    renderAt(`/projects/${PROJECT}/office`);
+    fireEvent.click(
+      await screen.findByRole(
+        "button",
+        { name: "Backend Developer: Thinking" },
+        { timeout: 15_000 },
+      ),
+    );
+    const panel = await screen.findByRole("complementary", { name: "Backend Developer details" });
+    const stage = screen.getByRole("toolbar", { name: "Office view" }).parentElement;
+    expect(stage?.contains(panel)).toBe(true);
+    expect(screen.getByRole("region", { name: "Activity timeline" })).toBeInTheDocument();
+    fireEvent.click(within(panel).getByRole("button", { name: "Locate in the office" }));
+    expect(useOfficeUi.getState().command?.value).toEqual({
+      kind: "locate",
+      role: "backend_dev",
+      cover: "right",
+    });
   });
 
   it("starts the factory with an idempotency key when there is no run yet", async () => {
@@ -277,7 +345,7 @@ describe("virtual office", () => {
     await screen.findByText("Factory started");
     const start = requests.find((r) => r.method === "POST" && r.path === `${BASE}/execute`);
     expect(start?.headers.get("Idempotency-Key")).toBeTruthy();
-    const body = JSON.parse(start?.body ?? "{}");
+    const body = JSON.parse(start?.body ?? "{}") as { options: Record<string, unknown> };
     expect(body).toMatchObject({ plan_run_id: null, options: { skip_plan_approval: false } });
     // The server's configured number of agents applies unless a person chose one.
     expect(body.options).not.toHaveProperty("max_parallel_tasks");

@@ -22,6 +22,8 @@ export interface ScenePalette {
   robotBody: string;
   robotJoint: string;
   visor: string;
+  /** Selected agent: ring under the robot and the outline of its workstation. */
+  selection: string;
   hemiSky: string;
   hemiGround: string;
   hemiIntensity: number;
@@ -53,6 +55,7 @@ export const DAY: ScenePalette = {
   robotBody: "#F8FAFC",
   robotJoint: "#CBD5E1",
   visor: "#0A1E38",
+  selection: "#2563EB",
   hemiSky: "#FFFFFF",
   hemiGround: "#D9CBB5",
   hemiIntensity: 1.55,
@@ -84,6 +87,7 @@ export const NIGHT: ScenePalette = {
   robotBody: "#E2E8F0",
   robotJoint: "#94A3B8",
   visor: "#020617",
+  selection: "#60A5FA",
   hemiSky: "#9FB7E0",
   hemiGround: "#2A2620",
   hemiIntensity: 0.65,

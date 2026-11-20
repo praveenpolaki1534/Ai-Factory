@@ -59,12 +59,9 @@ export function OfficeStage({ pairs, children, className }: Props) {
   const reducedMotion = usePrefersReducedMotion();
   const theme = useResolvedTheme();
   const select = useOfficeUi((s) => s.select);
-  const selectedRole = useOfficeUi((s) => s.selectedRole);
+  // Clicking an agent opens its overview, clicking it again closes it. The camera stays put.
+  const onSelect = useOfficeUi((s) => s.toggleRole);
   const fullscreen = useFullscreen(container);
-
-  const onSelect = (role: string) => {
-    select(selectedRole === role ? null : role);
-  };
 
   return (
     <div
@@ -194,7 +191,7 @@ function OfficeToolbar({ mode, webgl, onMode, fullscreen }: ToolbarProps) {
   const setDepartment = useOfficeUi((s) => s.setDepartment);
   const toggle = useOfficeUi((s) => s.toggle);
   const send = useOfficeUi((s) => s.send);
-  const showAll = useOfficeUi((s) => s.showAll);
+  const fitView = useOfficeUi((s) => s.fitView);
   const counts = useExecution(
     useShallow((s) => {
       const views = Object.values(s.agents);
@@ -298,7 +295,7 @@ function OfficeToolbar({ mode, webgl, onMode, fullscreen }: ToolbarProps) {
           send({ kind: "rotate", radians: -Math.PI / 8 });
         }}
       />
-      <IconButton label="Show all agents" icon={Scan} onClick={showAll} />
+      <IconButton label="Fit the whole office" icon={Scan} onClick={fitView} />
       <div className="ml-auto flex items-center gap-1">
         <div
           role="radiogroup"

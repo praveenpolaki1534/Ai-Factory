@@ -6,7 +6,13 @@ import type { DepartmentId } from "@/features/execution/roles";
 export type CameraCommand =
   | { kind: "zoom"; factor: number }
   | { kind: "reset" }
-  | { kind: "focus"; role: string }
+  /** Pan (never zoom out) to an agent; only on an explicit "locate" request, never on select. */
+  | {
+      kind: "locate";
+      role: string;
+      /** Which side of the stage the overview covers, so the agent lands in the visible part. */
+      cover?: "right" | "bottom" | undefined;
+    }
   | { kind: "rotate"; radians: number };
 
 export interface OfficeUiState {
@@ -18,13 +24,17 @@ export interface OfficeUiState {
   highlightActive: boolean;
   /** Incremented for each command so the camera rig reacts once. */
   command: { id: number; value: CameraCommand } | null;
+  /** Opens or closes an agent overview. Never moves the camera. */
   select: (role: string | null) => void;
+  /** Clicking the selected agent again closes its overview. */
+  toggleRole: (role: string) => void;
   setDepartment: (department: DepartmentId | "all") => void;
   toggle: (
     key: "showActivityLabels" | "showPaths" | "showWorkstationLabels" | "highlightActive",
   ) => void;
   send: (command: CameraCommand) => void;
-  showAll: () => void;
+  /** Back to the default isometric framing of the whole office (keeps the open overview). */
+  fitView: () => void;
 }
 
 const PREFS_KEY = "aifp.office.prefs";
@@ -75,7 +85,9 @@ export const useOfficeUi = create<OfficeUiState>((set, get) => ({
   command: null,
   select: (role) => {
     set({ selectedRole: role });
-    if (role) get().send({ kind: "focus", role });
+  },
+  toggleRole: (role) => {
+    set((s) => ({ selectedRole: s.selectedRole === role ? null : role }));
   },
   setDepartment: (department) => {
     set({ department });
@@ -94,8 +106,8 @@ export const useOfficeUi = create<OfficeUiState>((set, get) => ({
     commandId += 1;
     set({ command: { id: commandId, value } });
   },
-  showAll: () => {
-    set({ department: "all", selectedRole: null });
+  fitView: () => {
+    set({ department: "all" });
     get().send({ kind: "reset" });
   },
 }));

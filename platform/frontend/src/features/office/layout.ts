@@ -4,7 +4,7 @@
  *   z = -16 ┌────────┬──────────┬────────┬────────┬────────┐
  *           │Planning│Architect.│ Design │  Docs  │ DevOps │   back row (rooms)
  *   z = -6  ├────────┼──────────┴────────┴────────┼────────┤
- *           │Frontend│   Command center + lounge   │Backend │   open plan
+ *           │Frontend│   Command center + lounge   │Backend │   open plan (lounge is decor)
  *   z = 5   ├────────┼──────────┬────────┬────────┼────────┤
  *           │  Data  │ Test lab │ Debug  │ Review │Meeting │   front row (rooms)
  *   z = 16  └────────┴──────────┴────────┴────────┴────────┘
@@ -379,22 +379,22 @@ export const DESKS: readonly Desk[] = [
   // Command center
   { id: "d-orch", role: "orchestrator", department: "command", x: 0, z: -3.6, rot: FACE_BACK },
   // Backend bay
-  { id: "d-be", role: "backend_dev", department: "backend", x: 20.5, z: -3, rot: FACE_RIGHT },
+  { id: "d-be", role: "backend_dev", department: "backend", x: 16.5, z: -3, rot: FACE_RIGHT },
   { id: "d-int", role: "integrator", department: "backend", x: 20.5, z: 0.5, rot: FACE_RIGHT },
-  { id: "d-be-1", role: null, department: "backend", x: 16.5, z: -3, rot: FACE_RIGHT },
+  { id: "d-be-1", role: null, department: "backend", x: 20.5, z: -3, rot: FACE_RIGHT },
   { id: "d-be-2", role: null, department: "backend", x: 16.5, z: 0.5, rot: FACE_RIGHT },
   // Data center (server racks along the left wall)
-  { id: "d-db", role: "database", department: "data", x: -17, z: 9.5, rot: FACE_LEFT },
+  { id: "d-db", role: "database", department: "data", x: -17, z: 8.5, rot: FACE_LEFT },
   { id: "d-mig", role: "migration", department: "data", x: -17, z: 13, rot: FACE_LEFT },
   // Testing lab
-  { id: "d-test", role: "testing", department: "testing", x: -10.5, z: 10.5, rot: FACE_BACK },
-  { id: "d-test-1", role: null, department: "testing", x: -5.5, z: 10.5, rot: FACE_BACK },
+  { id: "d-test", role: "testing", department: "testing", x: -8, z: 9.5, rot: FACE_BACK },
+  { id: "d-test-1", role: null, department: "testing", x: -5, z: 9.5, rot: FACE_BACK },
   // Debug bay
   { id: "d-debug", role: "debugging", department: "debugging", x: -0.5, z: 10.5, rot: FACE_BACK },
   { id: "d-debug-1", role: null, department: "debugging", x: 3.5, z: 10.5, rot: FACE_BACK },
   // Review room
   { id: "d-review", role: "code_review", department: "review", x: 8.5, z: 10.5, rot: FACE_BACK },
-  { id: "d-security", role: "security", department: "review", x: 12.5, z: 10.5, rot: FACE_BACK },
+  { id: "d-security", role: "security", department: "review", x: 12.5, z: 13.5, rot: FACE_BACK },
 ];
 
 function accessFor(department: Zone["id"]): string {
@@ -418,25 +418,6 @@ export function seatOf(desk: Desk): Spot {
 
 export function deskOf(role: string): Desk | undefined {
   return DESKS.find((d) => d.role === role);
-}
-
-const LOUNGE_RADIUS = 2.4;
-
-/** Standby spots in two lounge clusters, eight robots each. */
-function loungeSpot(index: number): Spot {
-  const left = index % 2 === 0;
-  const slot = Math.floor(index / 2) % 8;
-  const center = left ? { x: -7, z: 1.2 } : { x: 7, z: 1.2 };
-  const angle = (slot / 8) * Math.PI * 2 + (left ? 0.2 : -0.2);
-  const x = center.x + Math.cos(angle) * LOUNGE_RADIUS;
-  const z = center.z + Math.sin(angle) * LOUNGE_RADIUS;
-  // Face the cluster centre.
-  return {
-    x,
-    z,
-    rot: Math.atan2(center.x - x, center.z - z),
-    access: left ? "lounge:left" : "lounge:right",
-  };
 }
 
 const MEETING_CENTER = { x: 19.5, z: 11 };
@@ -463,15 +444,15 @@ function roleIndex(role: string): number {
   return ROLES.length + (hash % 8);
 }
 
-/** Unknown roles get the spare desk of the command center. */
-export function spotFor(role: string, placement: "lounge" | "desk" | "meeting"): Spot {
-  if (placement === "meeting") return meetingSpot(roleIndex(role) % 10);
-  if (placement === "desk") {
-    const desk = deskOf(role);
-    if (desk) return seatOf(desk);
-    return { x: 4 + (roleIndex(role) % 4) * 1.2, z: -2.5, rot: FACE_BACK, access: "command:desk" };
-  }
-  return loungeSpot(roleIndex(role));
+/** Where a robot stands: its own workstation, or a chair in the meeting room. */
+export type Station = "desk" | "meeting";
+
+/** Unknown roles get a spare seat by the command center desk. */
+export function spotFor(role: string, station: Station): Spot {
+  if (station === "meeting") return meetingSpot(roleIndex(role) % 10);
+  const desk = deskOf(role);
+  if (desk) return seatOf(desk);
+  return { x: 4 + (roleIndex(role) % 4) * 1.2, z: -2.5, rot: FACE_BACK, access: "command:desk" };
 }
 
 /**
