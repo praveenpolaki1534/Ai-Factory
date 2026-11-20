@@ -1,5 +1,5 @@
 import { useFrame, useThree } from "@react-three/fiber";
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useRef } from "react";
 import { MOUSE, type OrthographicCamera, TOUCH, Vector3 } from "three";
 import { MapControls } from "three/addons/controls/MapControls.js";
 
@@ -62,7 +62,11 @@ export function CameraRig({
   const width = useThree((s) => s.size.width);
   const height = useThree((s) => s.size.height);
   const invalidate = useThree((s) => s.invalidate);
-  const controls = useMemo(() => new MapControls(camera, gl.domElement), [camera, gl]);
+  // Created in an effect, not during render: a controls instance made in render (useMemo) and
+  // discarded by React (StrictMode, concurrent renders) stays attached to the canvas and fights
+  // the real one, which tilted and rotated the view on a plain drag.
+  const controlsRef = useRef<MapControls | null>(null);
+  const lastTarget = useRef(new Vector3());
   const goal = useRef<Goal | null>(null);
   const fit = fitZoom(width, height);
   const fitRef = useRef(fit);
@@ -72,7 +76,9 @@ export function CameraRig({
   }, [width, height]);
 
   useEffect(() => {
-    controls.enableDamping = !reducedMotion;
+    const controls = new MapControls(camera, gl.domElement);
+    const kept = lastTarget.current;
+    controls.target.copy(kept);
     controls.dampingFactor = 0.12;
     controls.screenSpacePanning = false;
     controls.minPolarAngle = ISO_POLAR;
@@ -95,16 +101,26 @@ export function CameraRig({
       invalidate();
     };
     controls.addEventListener("change", onChange);
+    controlsRef.current = controls;
     return () => {
+      kept.copy(controls.target);
       controls.removeEventListener("change", onChange);
       controls.stopListenToKeyEvents();
       controls.dispose();
+      if (controlsRef.current === controls) controlsRef.current = null;
     };
-  }, [controls, gl, invalidate, reducedMotion]);
+  }, [camera, gl, invalidate]);
+
+  useEffect(() => {
+    const controls = controlsRef.current;
+    if (controls) controls.enableDamping = !reducedMotion;
+  }, [reducedMotion, camera, gl]);
 
   // Initial framing, and keep zoom limits relative to the viewport. A resize of the window keeps
   // the same framing; nothing in the page resizes the canvas on select.
   useEffect(() => {
+    const controls = controlsRef.current;
+    if (!controls) return;
     const previous = fitRef.current;
     fitRef.current = fit;
     const limits = zoomLimits(fit);
@@ -121,11 +137,12 @@ export function CameraRig({
     camera.updateProjectionMatrix();
     controls.update();
     invalidate();
-  }, [fit, camera, controls, invalidate]);
+  }, [fit, camera, gl, invalidate]);
 
   const command = useOfficeUi((s) => s.command);
   useEffect(() => {
-    if (!command) return;
+    const controls = controlsRef.current;
+    if (!command || !controls) return;
     const offset = camera.position.clone().sub(controls.target);
     const value = command.value;
     switch (value.kind) {
@@ -166,9 +183,11 @@ export function CameraRig({
         break;
     }
     invalidate();
-  }, [command, camera, controls, registry, invalidate]);
+  }, [command, camera, registry, invalidate]);
 
   useFrame((_, delta) => {
+    const controls = controlsRef.current;
+    if (!controls) return;
     const g = goal.current;
     if (g) {
       const k = reducedMotion ? 1 : 1 - Math.exp(-delta * 6);
