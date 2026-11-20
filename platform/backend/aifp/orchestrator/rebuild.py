@@ -123,11 +123,15 @@ async def _record(
     if status not in {"queued", "running"}:
         value.update(gates=gates or [], reason=reason, checked_at=datetime.now(UTC).isoformat())
     async with ctx.app_sessions() as s, tenant_transaction(s, user_id=None, org_id=org):
-        await s.execute(
-            text("UPDATE export_jobs SET rebuild = CAST(:r AS jsonb) WHERE id = :id"),
+        # A result is recorded once: a delivery that finds one already there changes nothing.
+        recorded = await s.execute(
+            text(
+                "UPDATE export_jobs SET rebuild = CAST(:r AS jsonb) WHERE id = :id "
+                "AND (rebuild IS NULL OR rebuild->>'status' IN ('queued', 'running'))"
+            ),
             {"r": json.dumps(value), "id": export_id},
         )
-        if status != "running":
+        if recorded.rowcount and status != "running":  # type: ignore[attr-defined]
             await emit(
                 s,
                 organization_id=org,
@@ -148,7 +152,8 @@ async def export_rebuild(job: Job, ctx: JobContext) -> None:
         row = (
             await s.execute(
                 text(
-                    "SELECT e.kind, e.status, e.object_key, v.commit_sha, COALESCE(v.run_id, ("
+                    "SELECT e.kind, e.status, e.object_key, e.rebuild->>'status' AS checked, "
+                    "v.commit_sha, COALESCE(v.run_id, ("
                     "SELECT r.id FROM execution_runs r WHERE r.project_id = e.project_id "
                     "ORDER BY r.run_no DESC LIMIT 1)) AS run_id FROM export_jobs e "
                     "JOIN project_versions v ON v.id = e.version_id WHERE e.id = :id"
@@ -158,6 +163,10 @@ async def export_rebuild(job: Job, ctx: JobContext) -> None:
         ).one_or_none()
     if row is None or row.kind != "source_zip" or row.status != "succeeded" or not row.object_key:
         return  # deleted, or not a downloadable source ZIP
+    if row.checked not in {None, "queued", "running"}:
+        # Checked already: a delivery after a lost worker does not run the gates again (E8.4).
+        log.info("export.rebuild_already_checked", export_id=str(export_id), status=row.checked)
+        return
     gates: GateRunner | None = ctx.services.get("gates")
     if gates is None or gates.sandboxes is None:
         await _record(ctx, org, project, export_id, "not_run", reason="No sandbox runner")
