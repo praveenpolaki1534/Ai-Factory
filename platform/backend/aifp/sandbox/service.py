@@ -4,12 +4,20 @@ Every command gets a ``sandbox_execs`` row written at start and updated once at 
 status, exit code, byte counts, duration and a bounded output excerpt. Results that cite a
 command (gate results, self-checks) point at these ids; exit codes are read from here, never from
 model text (08 §B3).
+
+Every record also notes who opened it (``labels``: the job and the worker, from
+:data:`aifp.jobs.worker.CURRENT_JOB`) and the runner's ids of the containers made for it
+(``labels.runner_sandboxes``). A worker that stops without closing its sandboxes (killed, or a
+handler that could not clean up) leaves them open; :func:`close_orphans` (the worker's start and
+maintenance) destroys such sandboxes through the runner and marks them destroyed, but never one a
+live job, a running task or a recent gate still owns.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -23,8 +31,9 @@ from aifp.core.db import tenant_transaction
 from aifp.core.ids import uuid7
 from aifp.core.logging import get_logger, redact_text
 from aifp.events import service as events
+from aifp.jobs.worker import CURRENT_JOB
 from aifp.sandbox.client import ExecResult, SandboxClient, SandboxUnavailableError
-from aifp.sandbox.runner import UnknownSandboxError
+from aifp.sandbox.runner import RunnerSandbox, UnknownSandboxError
 
 SANDBOX_TTL = timedelta(hours=4)
 log = get_logger(__name__)
@@ -69,6 +78,11 @@ class SandboxService:
         self.max_per_org = max_per_org
         self.wait_s = wait_s
         self.poll_s = poll_s
+        # The sandboxes this process has open, by work directory: the runner's ids of the
+        # containers made for a directory are noted on its records (close_orphans needs them).
+        self._open: dict[Path, list[SandboxRef]] = {}
+        if isinstance(client, RunnerSandbox):
+            client.on_create = self._note_runner
 
     async def open(
         self,
@@ -97,9 +111,11 @@ class SandboxService:
                     if waited:
                         log.info("sandbox.quota_slot", organization_id=str(organization_id),
                                  running=running, limit=self.max_per_org)  # fmt: skip
-                    return SandboxRef(
+                    ref = SandboxRef(
                         sandbox_id, organization_id, project_id, run_id, task_id, workdir
                     )
+                    self._open.setdefault(workdir, []).append(ref)
+                    return ref
             if time.monotonic() >= deadline:
                 msg = (
                     f"the organization already has {running} sandboxes running (the limit is "
@@ -150,12 +166,21 @@ class SandboxService:
         workdir: Path,
         now: datetime,
     ) -> None:
+        owner = CURRENT_JOB.get()
+        labels: dict[str, object] = (
+            {"job_id": owner.job_id, "worker": owner.worker_id} if owner is not None else {}
+        )
+        if isinstance(self.client, RunnerSandbox) and (known := self.client.known(workdir)):
+            # Containers the directory already has serve this record too (_note_runner adds
+            # the ones made from now on).
+            labels["runner_sandboxes"] = [str(k) for k in known]
         await session.execute(
             text(
                 "INSERT INTO sandbox_environments (id, organization_id, project_id, run_id, "
                 "task_id, agent_execution_id, kind, image, runner_host, status, "
-                "workspace_path, started_at, expires_at) VALUES (:id, :org, :project, :run, "
-                ":task, :exec, :kind, :image, :host, 'ready', :path, :now, :expires)"
+                "workspace_path, labels, started_at, expires_at) VALUES (:id, :org, :project, "
+                ":run, :task, :exec, :kind, :image, :host, 'ready', :path, "
+                "CAST(:labels AS jsonb), :now, :expires)"
             ),
             {
                 "id": sandbox_id,
@@ -168,12 +193,37 @@ class SandboxService:
                 "image": "local-process" if not self.client.isolated else "aifp/sbx-python312",
                 "host": self.client.host,
                 "path": str(workdir),
+                "labels": json.dumps(labels),
                 "now": now,
                 "expires": now + SANDBOX_TTL,
             },
         )
 
+    async def _note_runner(self, workdir: Path, image: str, runner_id: object) -> None:
+        """The runner made a container for ``workdir``: note its id on the directory's open
+        records, so another worker can destroy it should this one stop without closing it."""
+        for ref in list(self._open.get(workdir, [])):
+            async with (
+                self.sessions() as session,
+                tenant_transaction(session, user_id=None, org_id=ref.organization_id),
+            ):
+                await session.execute(
+                    text(
+                        "UPDATE sandbox_environments SET labels = jsonb_set(labels, "
+                        "'{runner_sandboxes}', COALESCE(labels->'runner_sandboxes', "
+                        "CAST('[]' AS jsonb)) || jsonb_build_array(CAST(:rid AS text))) "
+                        "WHERE id = :id AND NOT COALESCE(labels->'runner_sandboxes', "
+                        "CAST('[]' AS jsonb)) @> jsonb_build_array(CAST(:rid AS text))"
+                    ),
+                    {"id": ref.id, "rid": str(runner_id)},
+                )
+
     async def close(self, ref: SandboxRef) -> None:
+        opened = self._open.get(ref.workdir, [])
+        if ref in opened:
+            opened.remove(ref)
+        if not opened:
+            self._open.pop(ref.workdir, None)
         # An unreachable runner's reaper removes the sandbox; one the runner no longer knows (it
         # restarted, or reaped it) is already gone. Either way the record is closed.
         with contextlib.suppress(SandboxUnavailableError, UnknownSandboxError):
@@ -325,3 +375,120 @@ class SandboxService:
         )
         await self.record_end(ref, exec_id, result)
         return exec_id, result
+
+
+OPEN = ("provisioning", "ready", "running")
+ORPHANS_PER_PASS = 50
+# An open task or gate sandbox nobody will close (08 §C10). One whose record names its job
+# (labels.job_id, labels.worker) is orphaned exactly when that job no longer runs under that
+# worker: handed back, reaped, finished or taken over. One without (opened before the label, or
+# outside a job) when its task is not running, its gate is older than any gate takes, or it
+# expired. A live job's, a running task's and a recent gate's sandbox is never selected.
+_ORPHANS = text(
+    """
+    SELECT id, organization_id, project_id, kind, task_id, labels, reason FROM (
+      SELECT s.id, s.organization_id, s.project_id, s.kind, s.task_id, s.labels, s.created_at,
+        CASE
+          WHEN s.labels->>'job_id' IS NOT NULL THEN
+            CASE WHEN EXISTS (
+              SELECT 1 FROM jobs j WHERE j.id = CAST(s.labels->>'job_id' AS bigint)
+              AND j.status = 'running' AND j.locked_by = s.labels->>'worker'
+            ) THEN NULL ELSE 'job_not_running' END
+          WHEN s.kind = 'task' AND s.task_id IS NOT NULL AND NOT EXISTS (
+            SELECT 1 FROM execution_tasks t WHERE t.id = s.task_id AND t.status = 'running'
+          ) THEN 'task_not_running'
+          WHEN s.kind = 'gate' AND s.created_at < now() - make_interval(secs => :gate_s)
+            THEN 'gate_too_old'
+          WHEN s.expires_at <= now() THEN 'expired'
+        END AS reason
+      FROM sandbox_environments s
+      WHERE s.status IN ('provisioning', 'ready', 'running') AND s.kind IN ('task', 'gate')
+    ) o WHERE reason IS NOT NULL ORDER BY created_at LIMIT :limit
+    """
+)
+# Runner containers that open records outside the batch still name: never destroyed with it.
+_SHARED = text(
+    "SELECT DISTINCT jsonb_array_elements_text(labels->'runner_sandboxes') FROM "
+    "sandbox_environments WHERE status IN ('provisioning', 'ready', 'running') "
+    "AND NOT (id = ANY(:ids)) AND jsonb_typeof(labels->'runner_sandboxes') = 'array'"
+)
+
+
+def _labels(value: object) -> dict[str, object]:
+    if isinstance(value, str):
+        with contextlib.suppress(ValueError):
+            value = json.loads(value)
+    return value if isinstance(value, dict) else {}
+
+
+def _runner_ids(labels: object) -> list[str]:
+    found = _labels(labels).get("runner_sandboxes")
+    return [str(r) for r in found] if isinstance(found, list) else []
+
+
+async def close_orphans(
+    session: AsyncSession, client: SandboxClient | None, *, limit: int = ORPHANS_PER_PASS
+) -> int:
+    """Close the sandboxes stopped workers left open (a ``system_sessions`` maintenance task:
+    it reads every organisation's records). Each orphan's runner containers (and their database
+    sidecars) are destroyed through ``client``, its running commands marked ``lost`` and the
+    record ``destroyed`` with the reason in ``last_error``. An unreachable runner ends the pass;
+    the next one tries again. Returns how many records were closed."""
+    rows = (await session.execute(_ORPHANS, {"gate_s": GATE_SANDBOX_MAX_S, "limit": limit})).all()
+    if not rows:
+        return 0
+    shared = {
+        str(r[0]) for r in (await session.execute(_SHARED, {"ids": [row.id for row in rows]})).all()
+    }
+    closed = 0
+    for row in rows:
+        destroyed: list[str] = []
+        for runner_id in _runner_ids(row.labels):
+            if runner_id in shared:
+                continue  # a live record's too: its owner closes it
+            if isinstance(client, RunnerSandbox):
+                try:
+                    await client.destroy(UUID(runner_id))
+                except SandboxUnavailableError as exc:
+                    log.warning("sandbox.orphans_runner_unavailable", error=str(exc)[:200])
+                    return closed
+                except (RuntimeError, ValueError) as exc:  # refused: the record still closes
+                    log.warning("sandbox.orphan_destroy_refused", runner_sandbox=runner_id,
+                                error=str(exc)[:200])  # fmt: skip
+                    continue
+            destroyed.append(runner_id)
+        await session.execute(
+            text(
+                "UPDATE sandbox_execs SET status = 'lost', ended_at = now() "
+                "WHERE sandbox_id = :id AND status = 'running'"
+            ),
+            {"id": row.id},
+        )
+        done = await session.execute(
+            text(
+                "UPDATE sandbox_environments SET status = 'destroyed', "
+                "stopped_at = COALESCE(stopped_at, now()), destroyed_at = now(), "
+                "last_error = CAST(:error AS jsonb), updated_at = now() "
+                "WHERE id = :id AND status IN ('provisioning', 'ready', 'running')"
+            ),
+            {
+                "id": row.id,
+                "error": json.dumps({"code": "orphan_closed", "reason": row.reason}),
+            },
+        )
+        if not done.rowcount:  # type: ignore[attr-defined]
+            continue  # its owner closed it meanwhile
+        closed += 1
+        labels = _labels(row.labels)
+        log.info(
+            "sandbox.orphan_closed",
+            sandbox_id=str(row.id),
+            organization_id=str(row.organization_id),
+            kind=row.kind,
+            task_id=str(row.task_id) if row.task_id else None,
+            job_id=labels.get("job_id"),
+            worker=labels.get("worker"),
+            reason=row.reason,
+            runner_sandboxes=destroyed,
+        )
+    return closed

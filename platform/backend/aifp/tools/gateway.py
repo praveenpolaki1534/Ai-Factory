@@ -37,7 +37,7 @@ from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from aifp.security.injection_scan import REDACTION_MARK, redact_issued, scan_text
-from aifp.tools import code_tools, context_tools, doc_tools, exec_tools
+from aifp.tools import code_tools, context_tools, doc_tools, e2e_tools, exec_tools
 from aifp.tools.exec_tools import ExecAccess
 from aifp.tools.specs import TOOLS, ToolDef
 from aifp.workspace import files
@@ -58,9 +58,14 @@ MAX_CALLS_PER_ATTEMPT = 200
 CODE_TOOLS = frozenset({"code.search_symbols", "code.get_symbol", "code.related"})
 # Tools whose results carry file or command text: issued credentials are hidden in them.
 REDACTED_READS = (
-    frozenset({"fs.read", "fs.search", "git.diff", "exec.run", "exec.logs"}) | CODE_TOOLS
+    frozenset({"fs.read", "fs.search", "git.diff", "exec.run", "exec.logs", "e2e.run"}) | CODE_TOOLS
 )
-_TEXT_KEYS = frozenset({"content", "diff", "text", "output", "excerpt", "docstring", "signature"})
+_TEXT_KEYS = frozenset(
+    {
+        "content", "diff", "text", "output", "excerpt", "docstring", "signature",
+        "error", "console_errors", "server_log",
+    }
+)  # fmt: skip
 Control = Literal["report", "request_change", "ask"]
 _CONTROL: dict[str, Control] = {
     "task.report": "report",
@@ -458,5 +463,9 @@ class ToolGateway:
             if name == "exec.run":
                 return await exec_tools.run(ctx.sandbox, data)
             return await exec_tools.logs(ctx.sandbox, data)
+        if name == "e2e.run":
+            if ctx.sandbox is None:
+                raise FileOpError("unavailable", "end-to-end tests need an isolated sandbox")
+            return await e2e_tools.run(ctx.sandbox, data)
         msg = f"no backend for {name}"
         raise FileOpError("not_implemented", msg)

@@ -22,6 +22,7 @@ describe("doingLabel", () => {
     );
     expect(doingLabel(call("exec.run", "exec.run npm install"))).toBe("Installing dependencies");
     expect(doingLabel(call("exec.run", "exec.run ls"))).toBe("Running a command");
+    expect(doingLabel(call("e2e.run", "e2e.run"))).toBe("Testing in a browser");
   });
 
   it("covers the other tools and keeps the label short", () => {

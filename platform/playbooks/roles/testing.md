@@ -41,3 +41,8 @@ Three mistakes fail these tests while the screens work:
   `page.goto(app.url(...))`, or `page.reload()` after creating it.
 - The tests share one database and run one after another: give what a test creates its own email
   and title (add a short random suffix), and never count rows another test may have added.
+
+Run what you wrote before reporting: `e2e.run` with `files: ["e2e/test_req_0003.py"]` runs those
+tests in a real browser as the gate will (the web app built, the backend on a new database). A
+failing result names the step, the error, the browser's console errors and the backend's log:
+fix the test when it is wrong; report the screens when they do not do what the criterion says.

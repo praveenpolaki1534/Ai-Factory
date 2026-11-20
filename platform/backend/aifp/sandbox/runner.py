@@ -10,6 +10,9 @@ no capabilities and a read-only root, so agents get ``exec.*`` on it.
   worker writes to; the client sends the directory relative to ``AIFP_WORKSPACE_ROOT``. Where
   the sandbox can install (egress), a Node image's sandbox keeps each Node project's
   ``node_modules`` in its own memory (``dependency_dirs``), not on the workspace mount.
+  Each new sandbox's id goes to :attr:`RunnerSandbox.on_create` (the SandboxService notes it on
+  the directory's records), so that another worker can :meth:`destroy` it if this one stops
+  without releasing it.
 - A command is started, then polled with long waits until it ends; past its timeout plus a
   margin it is killed. Output arrives capped at 1 MiB per stream.
 - Services (the ``backend_start`` gate) start detached; health probes run inside the sandbox.
@@ -39,6 +42,7 @@ from uuid import UUID
 import httpx
 
 from aifp.core.ids import uuid7
+from aifp.core.logging import get_logger
 from aifp.sandbox.client import (
     ExecResult,
     ExecStatus,
@@ -54,6 +58,7 @@ DATABASE_WAIT_S = 180
 SNAPSHOT_WAIT_S = 90  # two read-only statements of at most 30 s each, plus the engine
 KILL_MARGIN_S = 60
 SANDBOX_TTL_S = 2 * 3600
+log = get_logger(__name__)
 
 
 class UnknownSandboxError(RuntimeError):
@@ -92,6 +97,9 @@ class RunnerSandbox:
         )
         self._sandboxes: dict[tuple[Path, str], UUID] = {}
         self._lock = asyncio.Lock()
+        # Called with (work directory, image, runner sandbox id) after each sandbox it creates
+        # (the SandboxService records the id on the directory's open records).
+        self.on_create: Callable[[Path, str, UUID], Awaitable[None]] | None = None
 
     async def aclose(self) -> None:
         await self._http.aclose()
@@ -271,7 +279,29 @@ class RunnerSandbox:
                 body["dependency_dirs"] = dirs
             await self._call("POST", "/v1/sandboxes", body)
             self._sandboxes[(workdir, image)] = sandbox_id
-            return sandbox_id
+        if self.on_create is not None:
+            # The record of the work directory notes the runner's id, so that another worker
+            # can destroy the container if this one stops without closing it. Best effort: a
+            # failed note never fails the command.
+            try:
+                await self.on_create(workdir, image, sandbox_id)
+            except Exception as exc:  # the command must not fail on a note
+                log.warning("sandbox.runner_id_not_recorded", error=type(exc).__name__)
+        return sandbox_id
+
+    def known(self, workdir: Path) -> list[UUID]:
+        """The runner sandboxes this client has open for ``workdir`` (one per image)."""
+        return [v for (path, _), v in self._sandboxes.items() if path == workdir]
+
+    async def destroy(self, sandbox_id: UUID) -> None:
+        """Destroy a runner sandbox by its id, whichever worker created it: an orphan a stopped
+        worker left (:func:`aifp.sandbox.service.close_orphans`). Idempotent; a sandbox the
+        runner no longer knows is gone already (the runner removes its container by name)."""
+        with contextlib.suppress(UnknownSandboxError):
+            await self._call("DELETE", f"/v1/sandboxes/{sandbox_id}")
+        async with self._lock:
+            for key in [k for k, v in self._sandboxes.items() if v == sandbox_id]:
+                del self._sandboxes[key]
 
     # --- SandboxClient --------------------------------------------------------------------------
 

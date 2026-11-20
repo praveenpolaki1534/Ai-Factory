@@ -242,6 +242,12 @@ def _debug_task(
                 lines.append("  " + str(blocker["excerpt"])[-600:].replace("\n", "\n  "))
     if named:
         lines.append("The evidence names: " + ", ".join(named[:20]))
+    if any(o.gate_type == "e2e_tests" for o in failed):
+        # The debugger used to fix a story it could not run; e2e.run runs it as the gate does.
+        lines.append(
+            "Reproduce each failing end-to-end test with e2e.run (its file and test name) before "
+            "changing code, and run it again to confirm the fix."
+        )
     return ExecutionTask(
         id=uuid7(),
         organization_id=run.organization_id,

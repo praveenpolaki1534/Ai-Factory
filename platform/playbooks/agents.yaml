@@ -150,7 +150,8 @@ agents:
     # v4: end-to-end tests of a story (e2e/), the phase's demo; v3: test what production
     # breaks: authorization, paging, sanitizing, limits, failures.
     # v5: end-to-end pitfalls (exact names, reload after API data, unique data)
-    version: 5
+    # v6: e2e.run runs the end-to-end tests in a browser, as the gate does, before reporting
+    version: 6
     name: Test Engineer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -158,13 +159,14 @@ agents:
     tier: t2_balanced
     effort: medium
     escalation: {tier: t3_reasoning, effort: medium}
-    tools: ["@read", "@write", "@exec", "@probe", "@control"]
+    tools: ["@read", "@write", "@exec", e2e.run, "@probe", "@control"]
     write_scope: ["**/test/**", "**/tests/**", "**/__tests__/**", "**/*.test.*", "**/*.spec.*",
                   "**/test_*.py", "**/*_test.py", "**/*_test.go", "e2e/**"]
   debugging:
     # v3: production standards (backend and frontend): a fix must not break them.
     # v4: a failing end-to-end test can be wrong itself
-    version: 4
+    # v5: e2e.run reproduces a failing end-to-end test and confirms the fix in a browser
+    version: 5
     name: Debugger
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -172,7 +174,7 @@ agents:
     tier: t2_balanced
     effort: high
     escalation: {tier: t3_reasoning, effort: high}
-    tools: ["@read", fs.apply_patch, fs.write_new, "@exec", "@probe", "@control"]
+    tools: ["@read", fs.apply_patch, fs.write_new, "@exec", e2e.run, "@probe", "@control"]
   code_review:
     # v2: the production checklist (standards/review.md) with its minimum severities.
     version: 2

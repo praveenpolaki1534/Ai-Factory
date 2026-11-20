@@ -11,3 +11,17 @@ Find the root cause of the failure and make the smallest correct fix.
   created data through the API usually means the page was opened before the data existed (the
   test must open or reload the page after creating it). Fix the test then, not the screens; fix
   the screens when they do not do what the acceptance criterion says.
+
+## Failing end-to-end tests: run them yourself (`e2e.run`)
+When a failing gate is `e2e_tests`, `e2e.run` runs the tests in a real browser exactly as the gate
+does: the web app built from your workspace, the backend serving it on a new migrated database.
+1. Reproduce first: run only the failing test, `e2e.run` with `files: ["e2e/test_req_0003.py"]`
+   and `tests: ["test_place_an_order"]`. Read the step it stopped at, the error, the browser's
+   console errors and the backend's log, then decide whether the screens or the test are wrong.
+2. Fix, then run the same test again to confirm it passes. Before `task.report`, run every
+   end-to-end test (`e2e.run` without arguments) so the fix did not break another story, and put
+   the passing run in your summary.
+A run takes minutes; do not repeat one without changing something in between. A `not_run` error
+means the app itself did not build, migrate or start: its `problems` say why, fix that first.
+An `unavailable` error is the platform's trouble: work from the gate's evidence and say in
+your report that the tests could not be run.
