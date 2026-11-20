@@ -14,8 +14,7 @@ import pytest
 from aifp.core.db import tenant_transaction
 from aifp.jobs.queue import Job
 from aifp.jobs.worker import JobContext, PermanentJobError
-from aifp.orchestrator import service
-from aifp.projects import versions
+from aifp.orchestrator import service, versions
 from aifp.workspace.service import WorkspaceService
 from tests.integration.conftest import Users, owner_sql
 from tests.integration.test_agent_runtime import (  # noqa: F401 - fixtures

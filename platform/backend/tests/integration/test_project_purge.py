@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from aifp.core.objectstore import LocalObjectStore, project_key
 from aifp.jobs.queue import Job
 from aifp.jobs.worker import JobContext
-from aifp.projects import purge
+from aifp.orchestrator import lifecycle as purge
 from tests.integration.conftest import owner_sql
 from tests.integration.test_agent_runtime import (  # noqa: F401 - fixtures
     World,
@@ -104,15 +104,16 @@ async def test_a_deleted_project_is_purged_after_its_window(
         "agent_role, tier, calls, cost_usd) VALUES (gen_random_uuid(), :o, :p, :r, "
         "current_date - 9, :m, 'backend_dev', 't1_light', :calls, :cost)"
     )
-    for project, run, calls, cost in (
+    rows: list[tuple[UUID | None, UUID | None, int, float]] = [
         (None, None, 2, 0.5),  # the organization's own (no project): the purged one joins it
         (w.project, None, 3, 1.25),
         (w.project, w.run_id, 4, 2.0),
-    ):
+    ]
+    for owner_id, run, calls, cost in rows:
         await owner_sql(
             w.owner_url,
             usage,
-            {"o": w.org, "p": project, "r": run, "m": model.id, "calls": calls, "cost": cost},
+            {"o": w.org, "p": owner_id, "r": run, "m": model.id, "calls": calls, "cost": cost},
         )
     assert await count(w, "SELECT count(*) FROM run_events WHERE project_id = :p", {"p": w.project})
 

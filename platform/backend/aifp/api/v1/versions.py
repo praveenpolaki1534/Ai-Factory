@@ -18,7 +18,7 @@
   state.
 
 Both answer ``409 run_already_active`` while a run is active; the worker does the git work
-(:mod:`aifp.projects.versions`) and the result arrives as ``project.checkpoint_created`` (or
+(:mod:`aifp.orchestrator.versions`) and the result arrives as ``project.checkpoint_created`` (or
 ``project.checkpoint_failed``) and in ``GET /versions``.
 """
 
@@ -36,7 +36,7 @@ from aifp.api.deps import DbDep, MetaDep, PrincipalDep
 from aifp.api.v1.files import RefOut, _open
 from aifp.core.db import tenant_transaction
 from aifp.core.errors import not_found
-from aifp.projects import versions
+from aifp.orchestrator import versions
 from aifp.projects.service import load_access
 
 router = APIRouter(tags=["versions"])

@@ -2069,7 +2069,7 @@ The full procedures are in [12](12_DEPLOYMENT_ARCHITECTURE.md). Database-relevan
    5. `token_usage` and `cost_records` aggregates for the organization's billing history keep `project_id`, but the project name is dropped. Audit logs are retained with `target_id` only.
 4. Organization deletion follows the same pattern with a 30-day window. It then purges all projects and anonymises audit logs (`organization_id` set NULL, `details` scrubbed of names).
 
-**Implementation notes (P9 slice 2, `aifp/projects/purge.py`).**
+**Implementation notes (P9 slice 2, `aifp/orchestrator/lifecycle.py`).**
 
 - **Queueing:** a worker maintenance task (`project_purge`, hourly, one worker at a time) queues one `purge_project` job per project deleted more than 7 days ago (`maintenance` queue, deduplicated per project, up to 100 per pass).
 - **The job** (`aifp_system`) checks again that the project is still deleted and past its window, then removes, in this order, so a retry finishes a failure part-way: its objects (`ObjectStore.delete_project`: the whole `objects/{org}/{project}/` prefix, batched deletes on S3), what the sandbox runner still holds for its open sandboxes, its repository and worktrees (`WorkspaceService.delete_project`), its `run_events`, `agent_messages`, `sandbox_execs`, `test_results`, `code_edges`, `embeddings` and `model_usage` in batches of 10 000 (one transaction each), and last the project row under a row lock, whose other children cascade. The last step and the `project.purge` audit entry (actor `system`; the counts of objects, rows and released sandboxes) are one transaction. A project restored before the job runs, or already purged, is skipped.

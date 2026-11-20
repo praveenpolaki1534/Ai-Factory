@@ -77,12 +77,12 @@ from aifp.orchestrator import approvals as orchestrator_approvals
 from aifp.orchestrator import checkpoints as orchestrator_checkpoints
 from aifp.orchestrator import guards as orchestrator_guards
 from aifp.orchestrator import jobs as orchestrator_jobs
+from aifp.orchestrator import lifecycle as project_lifecycle
 from aifp.orchestrator import quota_resume
 from aifp.orchestrator import readiness as orchestrator_readiness
+from aifp.orchestrator import versions as project_versions
 from aifp.orchestrator.service import WAKEUP_CHANNEL
 from aifp.preview import service as preview_service
-from aifp.projects import purge as project_purge
-from aifp.projects import versions as project_versions
 from aifp.requirements import structured as structured_requirements
 from aifp.requirements import unify as unify_requirements
 from aifp.sandbox.client import create_sandbox_client
@@ -116,7 +116,7 @@ HANDLERS: dict[str, Handler] = {
     **scorecard_service.HANDLERS,  # scorecard_assess: a checkpoint's production readiness
     **orchestrator_readiness.HANDLERS,  # readiness_review: score a delivery, fix up to the target
     **project_versions.HANDLERS,  # version_checkpoint, version_restore (13 §2.16)
-    **project_purge.HANDLERS,  # purge_project: a deleted project past its window (05 §11)
+    **project_lifecycle.HANDLERS,  # purge_project: a deleted project past its window (05 §11)
 }
 # Handlers that unseal credentials: registered only when the worker holds a KEK private key, so
 # a worker without one leaves those jobs queued for a worker that has it.
@@ -188,9 +188,9 @@ BROKERS = ("wakeups", "job_wakeups")
 # 05 §11: deleted projects past their 7-day restore window are queued for purging, hourly.
 PROJECT_PURGE = MaintenanceTask(
     name="project_purge",
-    lock_key=project_purge.LOCK_KEY,
-    interval_s=project_purge.INTERVAL_S,
-    run=project_purge.queue_due,
+    lock_key=project_lifecycle.LOCK_KEY,
+    interval_s=project_lifecycle.INTERVAL_S,
+    run=project_lifecycle.queue_due,
 )
 PREVIEW_EXPIRY = MaintenanceTask(
     name="preview_expiry",
