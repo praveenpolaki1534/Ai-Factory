@@ -356,6 +356,48 @@ describe("product scope", () => {
     });
   });
 
+  it("marks a built phase as built with its demo, and offers a stopped one a fresh start", async () => {
+    stubApi({
+      ...routes({
+        [`GET ${BASE}/scope`]: { status: 200, body: APPROVED },
+        [`GET ${BASE}/runs`]: {
+          status: 200,
+          body: {
+            items: [
+              { id: "run-2", run_no: 2, kind: "build", release: 3, status: "failed", summary: {} },
+              {
+                id: "run-1",
+                run_no: 1,
+                kind: "build",
+                release: 1,
+                status: "completed",
+                completed_at: "2026-11-20T00:33:06Z",
+                summary: {},
+              },
+            ],
+          },
+        },
+      }),
+      ...catalogRoute([...OPS, "GET /api/v1/projects/{project_id}/runs"]),
+    });
+    renderPage();
+
+    const built = await screen.findByTestId("phase-1-built");
+    expect(within(built).getByText(/^Built on /)).toBeInTheDocument();
+    expect(
+      within(built).getByRole("link", { name: /The MVP is built \(run #1\)/ }),
+    ).toHaveAttribute("href", `/projects/${PROJECT}/delivery`);
+    // A built phase is not offered a second build from here.
+    expect(
+      screen.queryByRole("button", { name: "Build the MVP (phase 1)" }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText("Build stopped")).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: /Phase 3's build stopped \(run #2\)/ }),
+    ).toHaveAttribute("href", `/projects/${PROJECT}/office`);
+    expect(screen.getByRole("button", { name: "Build again" })).toBeInTheDocument();
+  });
+
   it("asks which complex features to build in the MVP and approves the answer", async () => {
     const requests = stubApi(
       routes({

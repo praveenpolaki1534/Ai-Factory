@@ -5466,6 +5466,11 @@ export interface components {
              * Format: uuid
              */
             project_id: string;
+            /**
+             * Release
+             * @description The scope phase a phase build builds (1 is the MVP); else null
+             */
+            release?: number | null;
             /** Requested By */
             requested_by: string | null;
             /** Run No */
@@ -7365,6 +7370,11 @@ export interface components {
              * Format: uuid
              */
             project_id: string;
+            /**
+             * Release
+             * @description The scope phase a phase build builds (1 is the MVP); else null
+             */
+            release?: number | null;
             /** Requested By */
             requested_by: string | null;
             /** Run No */

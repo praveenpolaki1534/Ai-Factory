@@ -133,6 +133,9 @@ class RunOut(BaseModel):
     kind: str
     status: RunStatusName
     phase: str | None
+    release: int | None = Field(
+        default=None, description="The scope phase a phase build builds (1 is the MVP); else null"
+    )
     failure_reason: str | None
     cancel_reason: str | None
     trigger: str
@@ -480,6 +483,13 @@ def _forecast(run: ExecutionRun, spent: Decimal) -> RunForecastOut | None:
     return RunForecastOut.model_validate(figures) if figures else None
 
 
+def _release(run: ExecutionRun) -> int | None:
+    """The scope phase a phase build builds (``params.release``), so the scope page can say which
+    phases are built, building or stopped."""
+    value = (run.params or {}).get("release") if run.kind == "build" else None
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
 def _run(run: ExecutionRun, budget: RunBudgetOut = _NO_SPEND) -> RunOut:
     return RunOut(
         id=run.id,
@@ -488,6 +498,7 @@ def _run(run: ExecutionRun, budget: RunBudgetOut = _NO_SPEND) -> RunOut:
         kind=run.kind,
         status=run.status,  # type: ignore[arg-type]
         phase=run.phase,
+        release=_release(run),
         failure_reason=run.failure_reason,
         cancel_reason=run.cancel_reason,
         trigger=run.trigger,

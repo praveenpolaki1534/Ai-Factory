@@ -73,6 +73,8 @@ export interface Run {
   kind: string;
   status: RunStatus;
   phase: string | null;
+  /** The scope phase a phase build builds (1 is the MVP); absent or null for other runs. */
+  release?: number | null;
   failure_reason: string | null;
   cancel_reason: string | null;
   trigger: string;

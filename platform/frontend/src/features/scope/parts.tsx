@@ -1,7 +1,12 @@
 import { Loader2, Quote, Rocket } from "lucide-react";
 import { type ReactNode, useEffect, useRef } from "react";
+import { Link } from "react-router";
 
+import type { Run } from "@/api/contract";
+import { projectUrl, useUrlProjectId } from "@/app/shell/current-project";
+import { StatusBadge } from "@/components/status";
 import { Button } from "@/components/ui/button";
+import { isTerminalRun, useRuns } from "@/features/execution/queries";
 import { Popover } from "@/components/ui/popover";
 import type { ScopeItem } from "@/features/scope/queries";
 import {
@@ -120,10 +125,90 @@ export interface BuildProps {
   onBuild: (release: number) => void;
 }
 
-/** Build one release, after a confirmation that says what it costs. */
-export function BuildButton({ group, disabledReason, busy, pending, onBuild }: BuildProps) {
-  const label =
-    group.release === 1 ? "Build the MVP (phase 1)" : `Build phase ${String(group.release)}`;
+/** The latest build of a phase, from the project's runs (the list the run pages share). */
+function usePhaseRun(projectId: string, release: number): Run | null {
+  const runs = useRuns(projectId);
+  const builds = (runs.data?.items ?? []).filter(
+    (run) => run.kind === "build" && run.release === release,
+  );
+  builds.sort((a, b) => b.run_no - a.run_no);
+  return builds[0] ?? null;
+}
+
+const DAY = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short" });
+
+/**
+ * A phase's build: done (with where to see it), going on (with where to watch it), stopped (with
+ * a fresh start), or not started (the button that starts it, after a confirmation that says what
+ * it costs). A built phase offers no second build here: changes go through a new version.
+ */
+export function BuildButton(props: BuildProps) {
+  const projectId = useUrlProjectId() ?? "";
+  const run = usePhaseRun(projectId, props.group.release);
+  if (!run || !projectId) return <StartButton {...props} />;
+  const phase = props.group.release === 1 ? "The MVP" : `Phase ${String(props.group.release)}`;
+  const runLabel = `run #${String(run.run_no)}`;
+  if (run.status === "completed") {
+    const when = run.completed_at ? DAY.format(new Date(run.completed_at)) : null;
+    return (
+      <div
+        className="ml-auto flex flex-wrap items-center justify-end gap-x-3 gap-y-1"
+        data-testid={`phase-${String(props.group.release)}-built`}
+      >
+        <StatusBadge tone="ok" label={when ? `Built on ${when}` : "Built"} />
+        <Link
+          to={projectUrl(projectId, "delivery")}
+          className="text-xs font-medium text-accent hover:underline"
+          aria-label={`${phase} is built (${runLabel}): see its demo and delivery`}
+        >
+          See the demo
+        </Link>
+      </div>
+    );
+  }
+  if (!isTerminalRun(run)) {
+    return (
+      <div className="ml-auto flex flex-wrap items-center justify-end gap-x-3 gap-y-1">
+        <StatusBadge tone="busy" label={run.status === "paused" ? "Paused" : "Building"} />
+        <Link
+          to={projectUrl(projectId, "office")}
+          className="text-xs font-medium text-accent hover:underline"
+          aria-label={`${phase} is being built (${runLabel}): watch it in the Virtual Office`}
+        >
+          Watch it
+        </Link>
+      </div>
+    );
+  }
+  return (
+    <div className="ml-auto flex flex-wrap items-center justify-end gap-x-3 gap-y-1">
+      <StatusBadge tone="fail" label="Build stopped" />
+      <Link
+        to={projectUrl(projectId, "office")}
+        className="text-xs font-medium text-accent hover:underline"
+        aria-label={`${phase}'s build stopped (${runLabel}): see why in the Virtual Office`}
+      >
+        See why
+      </Link>
+      <StartButton {...props} again />
+    </div>
+  );
+}
+
+/** Starts a phase's build, after a confirmation that says what it costs. */
+function StartButton({
+  group,
+  disabledReason,
+  busy,
+  pending,
+  onBuild,
+  again = false,
+}: BuildProps & { again?: boolean }) {
+  const label = again
+    ? "Build again"
+    : group.release === 1
+      ? "Build the MVP (phase 1)"
+      : `Build phase ${String(group.release)}`;
   return (
     <Popover
       label={label}

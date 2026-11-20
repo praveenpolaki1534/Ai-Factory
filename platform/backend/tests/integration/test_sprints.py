@@ -131,6 +131,9 @@ async def test_a_phase_is_planned_in_sprints_a_person_can_change_before_the_buil
     )
     assert build.status_code == 202, build.text
     run_id = UUID(build.json()["id"])
+    # The runs say which phase they build: the scope page marks a phase built, building or stopped.
+    listed = (await user.get(f"/api/v1/projects/{project}/runs")).json()["items"]
+    assert [(r["id"], r["release"]) for r in listed if r["kind"] == "build"] == [(str(run_id), 1)]
     keys = {s["title"]: s["requirement_key"] for sp in reset["sprints"] for s in sp["stories"]}
     sprint_of = {
         s["requirement_key"]: sp["number"] for sp in reset["sprints"] for s in sp["stories"]

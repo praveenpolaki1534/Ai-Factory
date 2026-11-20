@@ -7124,6 +7124,18 @@
             "title": "Project Id",
             "type": "string"
           },
+          "release": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The scope phase a phase build builds (1 is the MVP); else null",
+            "title": "Release"
+          },
           "requested_by": {
             "anyOf": [
               {
@@ -13365,6 +13377,18 @@
             "format": "uuid",
             "title": "Project Id",
             "type": "string"
+          },
+          "release": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The scope phase a phase build builds (1 is the MVP); else null",
+            "title": "Release"
           },
           "requested_by": {
             "anyOf": [
