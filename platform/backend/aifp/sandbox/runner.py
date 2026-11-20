@@ -488,6 +488,38 @@ class RunnerSandbox:
         )
         return answer
 
+    async def audit(
+        self,
+        workdir: Path,
+        image: str | None,
+        *,
+        port: int,
+        out_dir: str,
+        pages: list[str] | None = None,
+        max_pages: int = 10,
+        admin_email: str = "",
+        admin_password: str = "",
+        timeout_s: int = 600,
+    ) -> dict[str, Any] | None:
+        # The companion joins the sandbox whose service it audits: the one of ``image``. That
+        # sandbox runs the service, so it is never forgotten and created again here: a 404 (a
+        # runner without the route, or one that lost the sandbox) reaches the gate, which reports
+        # the audit as not run.
+        body = {
+            "audit_id": str(uuid7()),
+            "port": port,
+            "out_dir": out_dir,
+            "pages": list(pages or []),
+            "max_pages": max_pages,
+            "admin_email": admin_email,
+            "admin_password": admin_password,
+            "timeout_s": timeout_s,
+        }
+        sandbox_id = await self._sandbox(workdir, image)
+        return await self._call(
+            "POST", f"/v1/sandboxes/{sandbox_id}/audit", body, wait_s=timeout_s + 30
+        )
+
     async def release(self, workdir: Path) -> None:
         async with self._lock:
             mine = [key for key in self._sandboxes if key[0] == workdir]

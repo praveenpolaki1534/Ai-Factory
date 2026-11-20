@@ -1,8 +1,10 @@
-"""Project brands: the application's name, tagline, theme and logo (``project_brands``).
+"""Project brands: the application's name, tagline, theme, UI style and logo (``project_brands``).
 
 Everything is optional and has a default, so a build never waits for a decision: the project's
 name, the first sentence of the product's summary, the theme the catalog suggests for the
-product's domain (:func:`aifp.brand.themes.suggest`) and a monogram of the initials. A person
+product's domain (:func:`aifp.brand.themes.suggest`), the minimalist UI style (the kit's own look)
+and a monogram of the initials. The UI style is kept with the person's own colours in the
+``custom`` JSON (``custom.style``): no column of its own. A person
 changes any of it on the Look and feel page; the starter kit applies the result to a new
 application (:func:`look`, :mod:`aifp.brand.look`) and the agents that build screens get it as
 their design brief (:func:`design_brief`).
@@ -26,7 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from aifp.brand import custom as custom_colors
 from aifp.brand import look as looks
-from aifp.brand import themes
+from aifp.brand import styles, themes
 from aifp.brand.svg import UnsafeSvgError, clean, raster_type
 from aifp.core.errors import field_error, not_found
 from aifp.events.service import emit
@@ -85,6 +87,12 @@ class Brand:
         except TypeError:
             return None
         return chosen if not custom_colors.validate(chosen) else None
+
+    @property
+    def style_key(self) -> str | None:
+        """The UI style the person chose, when it is still in the catalog."""
+        raw = self.custom.get("style")
+        return raw if isinstance(raw, str) and raw in styles.BY_KEY else None
 
     @property
     def highlights(self) -> tuple[str, ...]:
@@ -208,9 +216,10 @@ async def update(
     theme_key: str | None = _KEEP,
     colors: custom_colors.Custom | None = _KEEP,
     highlights: list[str] | None = _KEEP,
+    style_key: str | None = _KEEP,
 ) -> Brand:
-    """Set the name, tagline, theme, own colours or sign-in highlights; a field left out stays,
-    None goes back to the default."""
+    """Set the name, tagline, theme, UI style, own colours or sign-in highlights; a field left
+    out stays, None goes back to the default."""
     require(access, ProjectPermission.MANAGE_SOURCES)
     project = access.project
     values: dict[str, Any] = {}
@@ -222,8 +231,10 @@ async def update(
         if theme_key is not None and theme_key not in themes.BY_KEY:
             raise field_error("theme_key", f"The platform has no theme {theme_key!r}")
         values["theme_key"] = theme_key
+    if style_key is not _KEEP and style_key is not None and style_key not in styles.BY_KEY:
+        raise field_error("style_key", f"The platform has no UI style {style_key!r}")
     await _ensure(session, project)
-    if colors is not _KEEP or highlights is not _KEEP:
+    if colors is not _KEEP or highlights is not _KEEP or style_key is not _KEEP:
         current = dict((await get(session, project.id)).custom)
         if colors is not _KEEP:
             if colors is None:
@@ -243,6 +254,11 @@ async def update(
                 current["highlights"] = lines
             else:
                 current.pop("highlights", None)
+        if style_key is not _KEEP:
+            if style_key is None:
+                current.pop("style", None)
+            else:
+                current["style"] = style_key
         values["custom"] = json.dumps(current)
     if values:
         assignments = ", ".join(  # fixed column names
@@ -436,6 +452,8 @@ async def look(
         logo_kind=kind,
         highlights=brand.highlights or about.highlights(),
         customized=brand.colors is not None,
+        style=styles.get(brand.style_key),
+        style_chosen=brand.style_key is not None,
     )
 
 
@@ -463,13 +481,19 @@ def design_brief(look: looks.Look) -> str:
         f"{light.accent} / {dark.accent}, background {light.bg} / {dark.bg}, sidebar "
         f"{light.sidebar_bg} / {dark.sidebar_bg}.",
         f"- Corners: {theme.radius} px radius. Default appearance: {theme.default_mode}.",
+        f"- UI style: {look.style.name}"
+        + (" (a browser approximation)" if look.style.approximate else "")
+        + f". {look.style.summary} It governs the surfaces (cards, panels, buttons, inputs, "
+        "shadows, borders, blur, backgrounds); follow its guide.",
         f"- Logo: frontend/public{look.logo_path} (APP_LOGO in frontend/src/app/config.ts).",
         "Rules: style every screen with the design tokens (the CSS variables of "
         "frontend/src/styles/tokens.css and theme.css) and the components of "
         "frontend/src/components; never hard-code a colour, font or radius in a component. "
         "When the project has frontend/src/styles/theme.css, the theme lives there: a change "
         "of look changes that file. A project without it applies these colours and fonts "
-        "through its own theme or token file, never screen by screen.",
+        "through its own theme or token file, never screen by screen. The UI style's surfaces "
+        "live in frontend/src/styles/style.css (imported after the components): change "
+        "surfaces there or in shared components, with theme tokens only.",
     ]
     return "\n".join(lines)
 

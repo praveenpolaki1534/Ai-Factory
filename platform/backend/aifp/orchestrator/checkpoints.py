@@ -52,6 +52,7 @@ from aifp.core.db import tenant_transaction
 from aifp.core.ids import uuid7
 from aifp.core.logging import get_logger
 from aifp.events import service as events
+from aifp.gates import webaudit
 from aifp.gates.runner import GateOutcome, GateRunner
 from aifp.jobs import queue
 from aifp.jobs.queue import Job
@@ -73,6 +74,11 @@ MAX_DEBUG_CYCLES = 5
 # browser tests (aifp.gates.e2e), which are written by an agent and can be wrong themselves.
 SOFT_GATES = frozenset({"e2e_tests"})
 SOFT_STORY_CYCLES = 2
+# The browser audit (aifp.gates.webaudit): a checkpoint never counts it as missing when it could
+# not run (no web app, no browser), and at a build's checkpoints it never blocks: what it finds is
+# listed for review on the Delivery page. A test run that asks for it (POST /tests/run, which only
+# observes) blocks on the accessibility impacts the worker is configured to block on.
+OPTIONAL_GATES = frozenset(webaudit.GATES)
 DEFAULT_FINAL_GATES = ("compile", "unit_tests", "backend_start")
 
 
@@ -322,12 +328,13 @@ async def gate_run(job: Job, ctx: JobContext) -> None:
         scope="final" if name == "final" else "checkpoint",
         attempt=cycle + 1,
         checkpoint_name=None if name == "final" else name,
+        advisory=frozenset() if observing else OPTIONAL_GATES,
     )
     if any(o.status == "error" for o in outcomes):
         msg = f"checkpoint {name}: a gate hit an infrastructure error"
         raise RuntimeError(msg)  # retried with backoff (08 §B3 rule 4)
     failed = [o for o in outcomes if o.status == "fail"]
-    not_run = [o for o in outcomes if o.status == "not_run"]
+    not_run = [o for o in outcomes if o.status == "not_run" and o.gate_type not in OPTIONAL_GATES]
     if (
         failed
         and not observing

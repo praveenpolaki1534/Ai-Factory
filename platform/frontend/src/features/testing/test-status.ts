@@ -127,12 +127,24 @@ export function latestGates(gates: GateResult[]): GateResult[] {
 
 /**
  * The suites `POST /tests/run` accepts. `unit` runs the unit tests of every stack, the frontend's
- * included; end-to-end suites are not served yet, so they are not offered.
+ * included; end-to-end suites are not served yet, so they are not offered. `accessibility` and
+ * `performance` audit the built web app in a browser (one audit for both); their results are
+ * gates, listed with the others.
  */
 export const SUITES = [
   { id: "unit", label: "Unit", hint: "Unit tests of the backend and the frontend" },
   { id: "api", label: "API", hint: "Tests in tests/api, against the started server" },
   { id: "integration", label: "Integration", hint: "Tests in tests/integration" },
+  {
+    id: "accessibility",
+    label: "Accessibility",
+    hint: "axe-core on the web app's main pages, signed in; critical violations fail",
+  },
+  {
+    id: "performance",
+    label: "Performance",
+    hint: "Load timings, LCP, layout shift and JS/CSS size of the main pages; warnings only",
+  },
 ] as const;
 
 export type SuiteId = (typeof SUITES)[number]["id"];

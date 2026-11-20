@@ -167,6 +167,20 @@ class Settings(BaseSettings):
     # 12: one checkpoint alone opens the backend's, the frontend's and a database sandbox.
     org_max_concurrent_sandboxes: int = Field(default=12, ge=1, le=1000)
     sandbox_quota_wait_s: int = Field(default=600, ge=1, le=86_400)
+    # The axe-core impacts that fail the `accessibility` gate where it may block (a test run that
+    # asks for it; at a build's checkpoints the browser audit only warns). [] = never blocks.
+    gate_accessibility_blocking: list[Literal["critical", "serious", "moderate", "minor"]] = [
+        "critical"
+    ]
+
+    # --- nightly golden build (aifp.orchestrator.golden) ---
+    # A small fixed project built end to end every night from the fastapi-react kit, so a broken
+    # platform or kit is found by the platform, not by a client. Off by default: it spends model
+    # tokens of the organization it runs in. The hour is the worker's local time; the
+    # organization is its slug or id. `python -m aifp.manage golden-build` runs it once.
+    golden_build_enabled: bool = False
+    golden_build_hour: int = Field(default=2, ge=0, le=23)
+    golden_build_organization: str | None = None
 
     # --- Git import (09 SC-29, SC-30; P5) ---
     # Hosts a repository may be cloned from; the egress proxy's git port must allow the same.

@@ -13,6 +13,7 @@
 | ``POST /v1/sandboxes/{id}/exec/{exec_id}/kill`` | Kill the command's process group |
 | ``POST /v1/sandboxes/{id}/browse`` | Screenshots of its service, by a companion browser |
 | ``POST /v1/sandboxes/{id}/e2e`` | Its end-to-end tests against its service, recorded on request |
+| ``POST /v1/sandboxes/{id}/audit`` | Accessibility (axe-core) and performance of its web app |
 | ``POST /v1/sandboxes/{id}/services`` | Start a long-running service |
 | ``GET /v1/sandboxes/{id}/services/{sid}`` | Status and log tail |
 | ``POST /v1/sandboxes/{id}/services/{sid}/probe`` | HTTP probe from inside the sandbox |
@@ -37,6 +38,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from sandbox_runner import __version__
+from sandbox_runner.audit import AuditRequest
 from sandbox_runner.auth import AuthError, Verifier
 from sandbox_runner.e2e import E2ERequest
 from sandbox_runner.engine import DockerCli, Engine, EngineError
@@ -294,6 +296,16 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
         done = await manager.e2e(sandbox_id, body)
         return {
             "run_id": str(body.run_id),
+            "exit_code": done.exit_code,
+            "timed_out": done.exit_code is None,
+            "output_tail": (done.stdout + done.stderr).decode("utf-8", "replace")[-4000:],
+        }
+
+    @app.post("/v1/sandboxes/{sandbox_id}/audit")
+    async def audit(sandbox_id: UUID, body: AuditRequest, _: Signed) -> dict[str, Any]:
+        done = await manager.audit(sandbox_id, body)
+        return {
+            "audit_id": str(body.audit_id),
             "exit_code": done.exit_code,
             "timed_out": done.exit_code is None,
             "output_tail": (done.stdout + done.stderr).decode("utf-8", "replace")[-4000:],

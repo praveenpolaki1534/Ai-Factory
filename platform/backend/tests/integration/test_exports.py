@@ -7,14 +7,21 @@ import hashlib
 import io
 import json
 import zipfile
+from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
+import pytest
+
 from aifp.agents.runtime import Outcome
 from aifp.core.objectstore import LocalObjectStore
+from aifp.exports import delivery
 from aifp.exports.service import EXPORT_JOB, export_build
+from aifp.gates import e2e
 from aifp.jobs.queue import Job
 from aifp.jobs.worker import JobContext
+from aifp.orchestrator import delivery as orchestrator_delivery
+from aifp.orchestrator import readiness
 from aifp.scorecard import service as scorecard_service
 from tests.integration.conftest import OBJECT_ROOT, Users, owner_sql
 from tests.integration.test_agent_runtime import (  # noqa: F401 - fixtures
@@ -49,6 +56,7 @@ async def build(w: World, export_id: str) -> None:
             "workspace": w.executor.workspace,
             "object_store": LocalObjectStore(OBJECT_ROOT),
             "readiness_reports": scorecard_service.report_files,  # as the worker gives it
+            "delivery_sources": orchestrator_delivery.gather,
         },
     )
     await export_build(job, ctx)
@@ -265,3 +273,111 @@ async def test_a_maintainer_overrides_findings_that_are_not_credentials(
     )
     hard = await owner(w).post(exports, json=override)
     assert (hard.status_code, hard.json()["code"]) == (409, "export_blocked_secrets")
+
+
+CLIP = bytes(range(256)) * 8  # 2 048 bytes standing in for a video
+LONG_CLIP = bytes(range(256)) * 40  # 10 240 bytes: over the limit the test sets
+
+
+async def test_the_export_carries_the_delivery_proof(
+    world: World,  # noqa: F811
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``delivery/``: the phase demo of the run that produced the version and its readiness
+    report; a clip past the size limit is skipped and the README says so."""
+    w = world
+    gates_on(w)
+    assert w.executor.gates is not None
+    exports = f"{base(w)}/exports"
+    await plan_with_final(w, task_gates=["compile"])
+    w.provider.turns = turns(201)
+    assert await w.execute("service") is Outcome.REPORTED
+    await w.tick()
+    state = await run_final_gates(w, w.executor.gates)
+    assert state["status"] == "passed"
+    await w.tick()
+
+    store = LocalObjectStore(OBJECT_ROOT)
+    (tmp_path / "001.webm").write_bytes(CLIP)
+    (tmp_path / "001-01.png").write_bytes(b"\x89PNG\r\n\x1a\n\0one")
+    (tmp_path / "002.webm").write_bytes(LONG_CLIP)
+    results = [
+        {
+            "story": "REQ-0001",
+            "test": "test_create_item",
+            "title": "REQ-0001 Create an item",
+            "status": "pass",
+            "steps": [{"text": "AC-0001.1 It is listed", "ok": True, "shot": "001-01.png"}],
+            "video": "001.webm",
+        },
+        {
+            "story": "REQ-0002",
+            "test": "test_list_items",
+            "title": "REQ-0002 List the items",
+            "status": "pass",
+            "steps": [],
+            "video": "002.webm",
+        },
+    ]
+    meta = {"commit": state["commit"], "status": "pass", "recorded_at": "2026-11-20T09:00:00Z"}
+    await e2e.store_demo(store, w.org, w.project, w.run_id, tmp_path, results, meta)
+    review = {
+        "target": 8.5,
+        "max_rounds": 1,
+        "origin": "run",
+        "origin_run_id": str(w.run_id),
+        "status": "exhausted",
+        "reason": "7.9 after 1 fix round; the target is 8.5",
+        "round": 1,
+        "rounds": [
+            {"round": 0, "run_id": str(w.run_id), "run_no": 1, "version_no": 1,
+             "commit": state["commit"], "score": 7.9},
+        ],
+    }  # fmt: skip
+    await readiness._save_state(store, w.org, w.project, review)
+    monkeypatch.setattr(delivery, "MAX_MEDIA_FILE_BYTES", 4096)
+
+    created = await owner(w).post(exports, json={})
+    assert created.status_code == 202, created.text
+    job = created.json()
+    assert job["options"]["include_delivery"] is True  # on by default
+    await build(w, job["id"])
+    done = (await owner(w).get(f"{exports}/{job['id']}")).json()
+    assert done["status"] == "succeeded", done["error"]
+    summary = done["secret_scan"]["delivery"]
+    assert (summary["included"], summary["videos"], summary["screenshots"]) == (True, 1, 1)
+    assert [s["path"] for s in summary["skipped"]] == ["delivery/demos/002-req-0002.webm"]
+    assert summary["demo_run_no"] == 1
+
+    download = await owner(w).get(f"{exports}/{job['id']}/download")
+    with zipfile.ZipFile(io.BytesIO(download.content)) as archive:
+        names = set(archive.namelist())
+        readme = archive.read("delivery/README.md").decode()
+        report = archive.read("delivery/READINESS.md").decode()
+        card = json.loads(archive.read("delivery/readiness/scorecard.json"))
+        loop = json.loads(archive.read("delivery/readiness/review.json"))
+        clip = archive.read("delivery/demos/001-req-0001.webm")
+    assert {
+        "delivery/demos/001-req-0001/step-01.png",
+        "app/main.py",
+        "SECURITY_REPORT.md",
+    } <= names
+    assert "delivery/demos/002-req-0002.webm" not in names
+    assert clip == CLIP
+    assert "built by run #1" in readme
+    assert "- REQ-0001: REQ-0001 Create an item (passed): video `demos/001-req-0001.webm`" in readme
+    assert "`delivery/demos/002-req-0002.webm`: 10 KB, over the 4 KB one file may add" in readme
+    assert f"- **Score: {card['overall']} / 10**" in report
+    assert "Status: **exhausted** (7.9 after 1 fix round; the target is 8.5)" in report
+    assert "| 0 | #1 | 1 | 7.9 |" in report
+    assert any(m in report for m in ("- **PASS**", "- **WARN**", "- **FAIL**"))
+    assert loop["origin_run_id"] == str(w.run_id)
+
+    # Without the folder, as the option asks.
+    lean = await owner(w).post(exports, json={"options": {"include_delivery": False}})
+    assert lean.status_code == 202, lean.text
+    await build(w, lean.json()["id"])
+    lean_zip = await owner(w).get(f"{exports}/{lean.json()['id']}/download")
+    with zipfile.ZipFile(io.BytesIO(lean_zip.content)) as archive:
+        assert not any(n.startswith("delivery/") for n in archive.namelist())

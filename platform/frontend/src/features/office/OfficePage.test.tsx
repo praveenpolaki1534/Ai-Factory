@@ -303,3 +303,96 @@ describe("virtual office", () => {
     ).toBeInTheDocument();
   });
 });
+
+const DEBUG_TASK = {
+  ...TASK,
+  id: "t2",
+  key: "debug-final-1",
+  role: "debugging",
+  task_type: "debug_failure",
+  title: "Fix the failing e2e_tests gate at final",
+  status: "failed",
+  inserted_cause: "debug",
+  is_mandatory: false,
+  owned_paths: ["frontend/src/board/**"],
+};
+
+const FIXING = {
+  run_id: RUN,
+  run_no: 1,
+  status: "running",
+  stage: "fixing",
+  headline: "Final check, fix round 1 of 5: REQ-0016 story failing",
+  detail:
+    "The platform is fixing this by itself: when the fix ends, the check runs again and starts " +
+    "the next round if it still fails.",
+  tasks: { done: 11, running: 0, left: 0, stopped: 1, total: 12 },
+  sprint: 3,
+  sprints: 3,
+  checkpoint: {
+    name: "final",
+    label: "Final check",
+    status: "debugging",
+    round: 1,
+    max_rounds: 5,
+    failing: ["REQ-0016 story failing"],
+  },
+  time_left: { seconds: 1500, samples: 11, is_estimate: true, note: "An estimate." },
+  managed_tasks: ["debug-final-1"],
+};
+
+describe("what the run is doing", () => {
+  it("shows the fix round over the office and never offers to retry the platform's fix", async () => {
+    stubApi({
+      ...common(
+        [RUN_BODY],
+        [
+          "GET /api/v1/projects/{project_id}/runs",
+          "GET /api/v1/projects/{project_id}/tasks",
+          "GET /api/v1/projects/{project_id}/tasks/{task_id}",
+          "GET /api/v1/projects/{project_id}/runs/{run_id}/progress",
+          "POST /api/v1/projects/{project_id}/tasks/{task_id}/retry",
+        ],
+      ),
+      [`GET ${BASE}/tasks`]: { status: 200, body: { run_id: RUN, items: [DEBUG_TASK] } },
+      [`GET ${BASE}/runs/${RUN}/progress`]: { status: 200, body: FIXING },
+      [`GET ${BASE}/tasks/t2`]: {
+        status: 200,
+        body: {
+          ...DEBUG_TASK,
+          spec: {},
+          read_paths: [],
+          condition: null,
+          estimate: null,
+          tier_hint: null,
+          infra_retry_count: 0,
+          base_commit: null,
+          merged_commit: null,
+          last_error: null,
+          depends_on: [],
+          attempts: [],
+        },
+      },
+    });
+    renderAt(`/projects/${PROJECT}/office`);
+
+    const status = await screen.findByRole(
+      "region",
+      { name: "What the run is doing" },
+      { timeout: 15_000 },
+    );
+    expect(status).toHaveTextContent("Final check, fix round 1 of 5: REQ-0016 story failing");
+    expect(status).toHaveTextContent("Tasks: 11 done · 0 running · 0 left · 1 stopped");
+    expect(status).toHaveTextContent("About 25m 00s left (estimate)");
+
+    fireEvent.click(await screen.findByRole("button", { name: /^Debugger:/ }));
+    const panel = await screen.findByRole("complementary", { name: "Debugger details" });
+    fireEvent.click(within(panel).getByRole("tab", { name: "Current task" }));
+    expect(
+      await within(panel).findByText(
+        "The platform manages this fix: the check runs again and starts a new round by itself.",
+      ),
+    ).toBeInTheDocument();
+    expect(within(panel).queryByRole("button", { name: /Retry task/ })).toBeNull();
+  });
+});

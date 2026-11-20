@@ -13,6 +13,7 @@ import { AttemptHistory } from "@/features/agents/AttemptHistory";
 import { RobotAvatar } from "@/features/agents/RobotAvatar";
 import type { AgentView, ExecutionInfo } from "@/features/execution/model";
 import { canControlRuns, useRetryTask, useTaskDetail } from "@/features/execution/queries";
+import { isPlatformManaged, PLATFORM_MANAGED_NOTE } from "@/features/execution/progress";
 import { departmentName, roleInfo, tierLabel } from "@/features/execution/roles";
 import { useAgent, useExecution } from "@/features/execution/store";
 import { STATE_LOOK } from "@/features/office/robot-state";
@@ -249,9 +250,10 @@ function TaskTab({ view }: { view: AgentView }) {
       </EmptyState>
     );
   const tone = taskStatusTone(task.status);
-  const canRetry =
-    (task.status === "failed" || task.status === "blocked") &&
-    canControlRuns(project.data?.my_role);
+  const stopped = task.status === "failed" || task.status === "blocked";
+  // A checkpoint's debugging task is the platform's: its check runs again by itself.
+  const managed = isPlatformManaged(task);
+  const canRetry = stopped && !managed && canControlRuns(project.data?.my_role);
   const d = detail.data;
   return (
     <div className="space-y-4 text-sm">
@@ -263,6 +265,11 @@ function TaskTab({ view }: { view: AgentView }) {
           {task.task_type ? <span>{task.task_type.replace(/_/g, " ")}</span> : null}
         </p>
       </div>
+      {stopped && managed ? (
+        <p role="note" className="rounded-md border border-border bg-muted/40 p-2 text-xs">
+          {PLATFORM_MANAGED_NOTE}
+        </p>
+      ) : null}
       {canRetry ? (
         <Button
           size="sm"

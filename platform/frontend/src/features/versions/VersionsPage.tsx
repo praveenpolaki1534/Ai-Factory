@@ -139,6 +139,7 @@ function ExportSection({
     includeContext: true,
     includeReports: true,
     includeTests: true,
+    includeDelivery: true,
   });
 
   // export.status_changed on the live stream → reload the job list.
@@ -194,6 +195,10 @@ function ExportSection({
                   ["includeContext", "AI Factory context (.ai-factory specs and plans)"],
                   ["includeReports", "Quality and test reports"],
                   ["includeTests", "Test suites"],
+                  [
+                    "includeDelivery",
+                    "Delivery proof (phase demo videos, screenshots and readiness report)",
+                  ],
                 ] as const
               ).map(([key, label]) => (
                 <label key={key} className="flex items-center gap-2">
@@ -467,6 +472,7 @@ function OverrideForm({ projectId, job }: { projectId: string; job: ExportJobDet
             includeContext: true,
             includeReports: true,
             includeTests: true,
+            includeDelivery: true,
             override: { exportId: job.id, justification: reason },
           },
           {

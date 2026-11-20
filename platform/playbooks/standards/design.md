@@ -13,9 +13,13 @@ Every screen
 - One primary action per screen; secondary actions are outline or ghost buttons; destructive and
   rare actions live in a "…" menu (an icon button with an accessible name), never a row of
   buttons.
-- Surfaces: content on cards (soft border, the theme's radius and shadow) on the tinted page
-  background; 16 px inside cards, 24 px between sections; aligned to one grid. Interactive cards
-  lift slightly on hover (150 to 200 ms) and show a pointer.
+- Surfaces: the project's chosen UI style governs them (its guide is in your context as
+  "UI style", its rules in `frontend/src/styles/style.css`): cards, panels, buttons, inputs,
+  shadows, borders, blur and backgrounds follow it on every screen, with the theme's tokens only.
+  Without a chosen style (minimalism): content on cards (soft border, the theme's radius and
+  shadow) on the tinted page background. Either way: 16 px inside cards, 24 px between sections;
+  aligned to one grid. Interactive cards lift slightly on hover (150 to 200 ms) and show a
+  pointer.
 - People are an `Avatar` (initials on a colour from the name) beside their name, everywhere.
 - Status, priority and dates are compact chips with an icon or a coloured dot and their label
   (colour never alone): overdue in the danger colour, due soon in the warning colour.

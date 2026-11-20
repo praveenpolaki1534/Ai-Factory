@@ -467,6 +467,8 @@ Settings are loaded with `pydantic-settings` (backend, sandbox-runner) and a zod
 | `AIFP_WORKER_CONCURRENCY` | `8` | worker | Async job slots per process |
 | `AIFP_WORKER_EXPRESS_SLOTS` | `2` | worker | Extra job slots used only by jobs a person is waiting on (`workspace_read`, the api's file reads, 13 §2.15). Agent, gate and ingestion jobs never take them. `0` makes such jobs share the ordinary slots |
 | `AIFP_JOB_LEASE_S` / `AIFP_HEARTBEAT_S` | `60` / `15` | worker | Lease semantics defined in 08 |
+| `AIFP_GATE_ACCESSIBILITY_BLOCKING` | `["critical"]` | worker | axe-core impacts that fail the `accessibility` gate where it may block (a test run that asks for it); at a build's checkpoints the browser audit only warns. `[]` never blocks (08 §B2) |
+| `AIFP_GOLDEN_BUILD_ENABLED` / `AIFP_GOLDEN_BUILD_HOUR` / `AIFP_GOLDEN_BUILD_ORGANIZATION` | `false` / `2` / empty | worker, `aifp.manage` | The nightly golden build (§11): on or off, the hour it starts in the worker's local time (0-23), and the organization it runs in (slug or id) |
 | `AIFP_SANDBOX_RUNNER_URL` | — | api, worker | e.g. `https://10.0.1.20:8100` |
 | `AIFP_SANDBOX_RUNNER_HMAC_SECRET` / `…_PREVIOUS` | — (secret) | api, worker, sandbox-runner, gateway | SC-18 |
 | `AIFP_SANDBOX_RUNNER_CA_FILE` | empty | api, worker | Internal CA for runner TLS (split topology) |
@@ -613,6 +615,16 @@ No metric label carries org/project IDs (cardinality). Per-tenant analytics come
 | `ReaperStuck` | sandboxes past `expires_at` > 0 for 30 min | ticket |
 | `CertExpirySoon` | any TLS cert < 14 days | ticket |
 | `ApiDown` | ready probe failing on all api replicas for 2 min | page |
+
+**Nightly golden build.** A small fixed project is built end to end every night, so a broken platform or starter kit is found by the platform and never first by a client (`aifp/orchestrator/golden.py`). With `AIFP_GOLDEN_BUILD_ENABLED=true` and `AIFP_GOLDEN_BUILD_ORGANIZATION` set, the worker's maintenance queues the `golden_build` job once the worker's local hour reaches `AIFP_GOLDEN_BUILD_HOUR` (or up to three hours later, for a worker that was down), once a day. The job creates the organization's project "Golden build" the first time (FastAPI, React and PostgreSQL, so it starts from the `fastapi-react` kit; visible to the organization; plan approval off for this project, the readiness loop scoring but not fixing), then starts a `build` run (trigger `system`, `options.skip_plan_approval`) of a fixed three-feature spec: sign-in, a tasks list with create and edit, and a simple board. It spends the organization's model tokens and counts against its budget.
+
+While the run goes on the job checks it at each maintenance pass and records its end in the project's `settings.golden.runs` (the last 30 nights):
+
+- `passed`: with the readiness score of the delivered version (`readiness_score`, the scorecard of its commit), logged as `golden_build.passed` and raised as a `golden.passed` event;
+- `failed`: with the run's status, failure reason and error, logged at error level as `golden_build.failed` (alert on it) and raised as a `golden.failed` event on the project (`run_events`, with the run);
+- `skipped`: the night could not start (a run of the project still going on, no budget), logged as `golden_build.skipped`.
+
+`python -m aifp.manage golden-build [--organization SLUG_OR_ID]` starts one now, whatever the hour and whether or not the schedule is enabled (it needs `AIFP_DATABASE_URL` and `AIFP_DATABASE_SYSTEM_URL`; a running worker builds it), records how earlier golden runs ended, prints the result as JSON and exits 1 when the build could not start.
 
 ## 12. Capacity sizing
 

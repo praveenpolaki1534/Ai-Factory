@@ -76,7 +76,8 @@ agents:
     # v5: production standards (standards/frontend.md).
     # v6: shared lists refetch when their screen opens (frontend standard)
     # v7: polishing a sprint's screens of a kit project (standards/design.md)
-    version: 7
+    # v8: the project's chosen UI style governs surfaces (standards/styles/<key>.md in context)
+    version: 8
     name: UI/UX Designer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -95,7 +96,8 @@ agents:
     # v8: production standards (standards/frontend.md): SafeHtml, no per-item requests, lazy pages.
     # v9: shared lists refetch when their screen opens (frontend standard)
     # v10: the screen design standard (standards/design.md)
-    version: 10
+    # v11: the project's chosen UI style governs surfaces (standards/styles/<key>.md in context)
+    version: 11
     name: Frontend Developer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -122,7 +124,8 @@ agents:
     # v3: frontend routes: no route that only redirects to fill a menu entry.
     # v5: production standards (backend and frontend).
     # v6: shared lists refetch when their screen opens (frontend standard)
-    version: 6
+    # v7: the project's chosen UI style guide is in context (standards/styles/<key>.md)
+    version: 7
     name: Integrator
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.

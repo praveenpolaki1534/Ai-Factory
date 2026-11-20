@@ -11,8 +11,9 @@ Registered handlers (05 §4.9): ``run_orchestrate`` (P3, one per active run), ``
 platform maintenance: reaping expired job leases, keeping ``run_events`` partitions two months
 ahead (05 §6), releasing budget reservations left by crashed model calls (07 §7.4), rolling
 ``model_usage`` up into ``token_usage`` (07 §11.1), expiring approvals nobody decided
-(08 §A9; a suspended run has no orchestrator to do it), and closing the sandboxes a stopped
-worker left open (on start, every minute and on the way out).
+(08 §A9; a suspended run has no orchestrator to do it), closing the sandboxes a stopped
+worker left open (on start, every minute and on the way out), and, when enabled, the nightly
+golden build (``golden_build``, :mod:`aifp.orchestrator.golden`).
 
 A signal stops it gracefully (:mod:`aifp.jobs.worker`): nothing new is claimed, running jobs get
 ``AIFP_WORKER_DRAIN_TIMEOUT_S`` to finish, the rest go back to the queue at once with their
@@ -65,6 +66,7 @@ from aifp.core.sealing import (
 from aifp.core.settings import Settings, get_settings, unknown_env_keys
 from aifp.events.broker import EventBroker, asyncpg_dsn
 from aifp.exports import service as export_service
+from aifp.gates import webaudit
 from aifp.gates.runner import GateRunner
 from aifp.indexing import jobs as indexing_jobs
 from aifp.jobs.queue import JOB_WAKEUP_CHANNEL, JOB_WAKEUP_KEY
@@ -83,6 +85,8 @@ from aifp.llm.health import CircuitBreaker
 from aifp.llm.providers import CredentialProviders
 from aifp.orchestrator import approvals as orchestrator_approvals
 from aifp.orchestrator import checkpoints as orchestrator_checkpoints
+from aifp.orchestrator import delivery as orchestrator_delivery
+from aifp.orchestrator import golden as orchestrator_golden
 from aifp.orchestrator import guards as orchestrator_guards
 from aifp.orchestrator import jobs as orchestrator_jobs
 from aifp.orchestrator import quota_resume
@@ -121,6 +125,7 @@ HANDLERS: dict[str, Handler] = {
     **agent_modernize.HANDLERS,  # change_report: a modernize or feature run's (15 §20)
     **scorecard_service.HANDLERS,  # scorecard_assess: a checkpoint's production readiness
     **orchestrator_readiness.HANDLERS,  # readiness_review: score a delivery, fix up to the target
+    **orchestrator_golden.HANDLERS,  # golden_build: the nightly golden build and its outcome
 }
 # Handlers that unseal credentials: registered only when the worker holds a KEK private key, so
 # a worker without one leaves those jobs queued for a worker that has it.
@@ -291,6 +296,8 @@ def build_worker(
         "workspace": WorkspaceService(settings.workspace_root),
         # An export's readiness report (aifp.exports cannot import the scorecard's layer).
         "readiness_reports": scorecard_service.report_files,
+        # An export's delivery/ folder: the demo and readiness review of its version.
+        "delivery_sources": orchestrator_delivery.gather,
     }
     sandbox = create_sandbox_client(settings.sandbox_backend, settings)
     if sandbox is not None and not sandbox.isolated:
@@ -307,7 +314,12 @@ def build_worker(
     )
     # Gates and agent exec.* share one service; agents get exec.* only when it is isolated.
     services["sandboxes"] = sandboxes
-    services["gates"] = GateRunner(app_sessions, sandboxes, store=object_store)
+    services["gates"] = GateRunner(
+        app_sessions,
+        sandboxes,
+        store=object_store,
+        accessibility_blocking=webaudit.blocking_impacts(settings.gate_accessibility_blocking),
+    )
     if sandboxes is not None:  # previews run in the same sandbox backend as the gates
         services["previews"] = preview_service.PreviewManager(
             sessions=app_sessions,
@@ -367,6 +379,7 @@ def build_worker(
             PREVIEW_EXPIRY,
             quota_resume_task(settings),
             sandbox_orphans_task(sandbox),
+            orchestrator_golden.schedule_task(settings),  # the nightly golden build
         ),
         config=WorkerConfig(
             concurrency=settings.worker_concurrency,

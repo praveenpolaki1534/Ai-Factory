@@ -7,7 +7,8 @@
 #   pre-commit run --all-files
 
 files: ^(platform/|docs/AI_FACTORY/|\.github/workflows/platform-|\.github/pull_request_template\.md$|\.github/CODEOWNERS$|\.pre-commit-config\.yaml$)
-exclude: ^platform/(frontend/src/api/schema\.gen\.ts|backend/openapi\.json|.*/package-lock\.json|.*/uv\.lock)$
+# Vendored third-party files (axe-core, MPL-2.0) are kept byte for byte, licence header included.
+exclude: ^platform/(frontend/src/api/schema\.gen\.ts|backend/openapi\.json|.*/package-lock\.json|.*/uv\.lock|sandbox-runner/sandbox_runner/vendor/.*)$
 
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
