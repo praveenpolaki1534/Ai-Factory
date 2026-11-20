@@ -34,7 +34,9 @@
      landing without the model: a merge already made is found, not repeated (08 §A14);
    - a merge conflict: an ``integrator`` conflict-resolution task gets the attempt's diff and the
      task waits (``change_request``); it completes when the resolution merges (08 §A15.3). A
-     conflict-resolution task that conflicts again is a counted failure;
+     merge that would leave the migrations with two Alembic heads is a conflict too
+     (:mod:`aifp.workspace.alembic`). A conflict-resolution task that conflicts again is a
+     counted failure;
    - a ``partial``/``blocked``/``failed`` report, ``turn_limit``, ``no_report``, ``output_invalid``
      or a refusal: a counted failure with an error fingerprint;
    - ``human.ask``: the task ``waiting`` (``human_input``) and its question, in one transaction
@@ -1194,9 +1196,12 @@ class TaskExecutor:
         conflicts: tuple[str, ...],
         diff: str,
         commit: str,
+        *,
+        reason: str | None = None,
     ) -> None:
         """A conflicting merge: an integrator resolves it; the task completes when that merges
-        (08 §A15.3). The attempt branch is kept for the resolution's reference."""
+        (08 §A15.3). The attempt branch is kept for the resolution's reference. ``reason`` is
+        set when no text conflicted but the merge broke the migrations' revision graph."""
         async with (
             self.sessions() as session,
             tenant_transaction(session, user_id=None, org_id=org),
@@ -1215,6 +1220,7 @@ class TaskExecutor:
                 diff=diff,
                 attempt_commit=commit,
                 report=result.report or {},
+                reason=reason,
             )
             try:
                 await service.record_outcome(
@@ -1435,12 +1441,16 @@ class TaskExecutor:
                 if ctx.inserted_cause == "conflict_resolution":
                     # A resolution that conflicts again retries on the newer run-branch head.
                     result.outcome, result.error_class = Outcome.FAILED, "tool_error"
-                    result.error_message = "merge conflict in " + ", ".join(merge.conflicts)
+                    result.error_message = (
+                        merge.reason or "merge conflict in " + ", ".join(merge.conflicts)
+                    )[:1000]
                     await self._failed(org, ctx, result)
                     return
                 diff = await self.workspace.diff(org, ctx.project_id, worktree.base_commit, commit)
                 await self._artifacts(org, ctx, result.report or {}, diff)
-                await self._conflict(org, ctx, result, merge.conflicts, diff, commit)
+                await self._conflict(
+                    org, ctx, result, merge.conflicts, diff, commit, reason=merge.reason
+                )
                 return
             merged = merge.commit
             diff = await self.workspace.diff(org, ctx.project_id, worktree.base_commit, commit)

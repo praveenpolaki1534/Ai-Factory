@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID
 
+from aifp.workspace import alembic
 from aifp.workspace.paths import check_relative
 from aifp.workspace.projection import COMMIT_MESSAGE, PROJECTION_DIR
 
@@ -60,6 +61,8 @@ class MergeResult:
     commit: str | None  # run-branch head after the merge
     fast_forward: bool = False
     conflicts: tuple[str, ...] = ()
+    # Why it did not merge when no text conflicted: a migration graph the merge broke.
+    reason: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -454,7 +457,10 @@ class WorkspaceService:
         """Merge an attempt branch into the run branch (08 §A15.2 step 6, §A15.3).
 
         Fast-forward when possible, otherwise ``--no-ff -X patience``. A textual conflict is
-        aborted and reported; the run branch is left unchanged.
+        aborted and reported; the run branch is left unchanged. So is a merge that leaves an
+        Alembic project with more heads, or more duplicate revision ids, than before
+        (:mod:`aifp.workspace.alembic`): it is undone and reported as a conflict in those
+        migration files, with the ``reason``, so it is resolved like one.
         """
         key = (UUID(str(org_id)), UUID(str(project_id)))
         lock = self._merge_locks.setdefault(key, asyncio.Lock())
@@ -462,10 +468,16 @@ class WorkspaceService:
             await self.ensure_run_branch(org_id, project_id, run_no)
             run_tree = self.run_worktree(org_id, project_id, run_no)
             await self._settle_run_tree(run_tree)
+            before = await self.rev_parse(run_tree, "HEAD")
+            assert before is not None
+            graphs = await asyncio.to_thread(alembic.environments, run_tree)
             code, _, _ = await self.git(
                 run_tree, "merge", "--ff-only", "--quiet", branch, check=False
             )
             if code == 0:
+                broken = await self._migrations_broken(run_tree, before, graphs)
+                if broken is not None:
+                    return broken
                 return MergeResult(True, await self.rev_parse(run_tree, "HEAD"), fast_forward=True)
             code, _, _ = await self.git(
                 run_tree,
@@ -481,6 +493,9 @@ class WorkspaceService:
                 check=False,
             )
             if code == 0:
+                broken = await self._migrations_broken(run_tree, before, graphs)
+                if broken is not None:
+                    return broken
                 return MergeResult(True, await self.rev_parse(run_tree, "HEAD"))
             _, out, _ = await self.git(
                 run_tree, "diff", "--name-only", "--diff-filter=U", check=False
@@ -488,6 +503,20 @@ class WorkspaceService:
             await self.git(run_tree, "merge", "--abort", check=False)
             conflicts = tuple(line for line in out.splitlines() if line)
             return MergeResult(False, await self.rev_parse(run_tree, "HEAD"), conflicts=conflicts)
+
+    async def _migrations_broken(
+        self, run_tree: Path, before: str, graphs: list[alembic.Graph]
+    ) -> MergeResult | None:
+        """Undo the merge just made when it broke an Alembic revision graph (two heads after
+        two tasks each added a migration on the same parent); None when it broke nothing."""
+        after = await asyncio.to_thread(alembic.environments, run_tree)
+        problems = alembic.problems(graphs, after)
+        if not problems:
+            return None
+        await self.git(run_tree, "reset", "--hard", "--quiet", before)
+        return MergeResult(
+            False, before, conflicts=tuple(alembic.paths(after)), reason="; ".join(problems)
+        )
 
     async def _settle_run_tree(self, run_tree: Path) -> None:
         """Undo what a worker that died mid-merge left in the run worktree (08 §A14).
