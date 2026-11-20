@@ -3,7 +3,7 @@ import { useShallow } from "zustand/react/shallow";
 
 import { roleInfo } from "@/features/execution/roles";
 import { useAgent, useExecution } from "@/features/execution/store";
-import { DESKS, ZONES, zoneCenter } from "@/features/office/layout";
+import { DESKS, type Zone, ZONES, zoneCenter } from "@/features/office/layout";
 import { useOfficeUi } from "@/features/office/office-ui";
 import {
   STATE_LOOK,
@@ -44,7 +44,16 @@ export function OfficeLabels({
     const element = layer.current;
     if (!element) return undefined;
     registry.layers.set("labels", element);
+    // A wheel over a name plate zooms the office like a wheel over the floor would.
+    const onWheel = (event: WheelEvent) => {
+      const canvas = element.parentElement?.querySelector("canvas");
+      if (!canvas) return;
+      event.preventDefault();
+      canvas.dispatchEvent(new WheelEvent("wheel", event));
+    };
+    element.addEventListener("wheel", onWheel, { passive: false });
     return () => {
+      element.removeEventListener("wheel", onWheel);
       registry.layers.delete("labels");
     };
   }, [registry]);
@@ -53,8 +62,9 @@ export function OfficeLabels({
     for (const zone of ZONES) {
       const c = zoneCenter(zone);
       registry.anchors.set(zoneKey(zone.id), {
-        // Signs sit at the room edge nearest the viewer, below the agents' name plates.
-        position: [c.x, 0, zone.z1 - (zone.door && zone.z0 >= 0 ? 1.2 : 0.8)],
+        // Signs sit where no name plate rises over them: rooms at the edge nearest the viewer,
+        // the frontend and backend bays at their back edge, beside their desks.
+        position: [c.x, 0, signZ(zone)],
         lift: 0,
       });
     }
@@ -107,6 +117,11 @@ export function OfficeLabels({
       ))}
     </div>
   );
+}
+
+function signZ(zone: Zone): number {
+  if (zone.id === "frontend" || zone.id === "backend") return zone.z0 + 1.4;
+  return zone.z1 - (zone.door && zone.z0 >= 0 ? 1.2 : 0.8);
 }
 
 function Positioned({
