@@ -9,8 +9,12 @@ Find the root cause of the failure and make the smallest correct fix.
   anything. `strict mode violation ... resolved to N elements` means the test's locator is too
   loose (give it `exact=True` or a narrower region); an element "not found" right after the test
   created data through the API usually means the page was opened before the data existed (the
-  test must open or reload the page after creating it). Fix the test then, not the screens; fix
-  the screens when they do not do what the acceptance criterion says.
+  test must open or reload the page after creating it). A locator whose name the screen does not
+  show (a name taken from the criterion, a regular expression matching two fields) is the
+  test's fault: use the screen's exact name from its code or `SCREENS.md`, with `exact=True`.
+  Fix the test then, not the screens; fix the screens when they do not do what the acceptance
+  criterion says, or when an element has no name of its own (two fields with one label, data
+  inside a button's name).
 
 ## Failing end-to-end tests: run them yourself (`e2e.run`)
 When a failing gate is `e2e_tests`, `e2e.run` runs the tests in a real browser exactly as the gate

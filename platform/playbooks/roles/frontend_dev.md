@@ -15,20 +15,9 @@ friendly and easy to use. A bare table or a plain form on a white page is a fail
   hard-code a colour, a shadow or a font size, and never leave a browser-default control.
 - Icons from `lucide-react` on navigation items, buttons, statuses, stat cards and empty states.
   Never emoji as icons.
-- Every page starts with a `PageHeader`: title, one line saying what the page is for, and the
-  main action as a primary button with an icon.
-- Dashboards: a greeting with the user's name, a row of `StatCard`s (icon in a tinted circle,
-  value, label, trend), progress bars or simple charts for the numbers, recent activity with
-  avatars and relative times ("2 hours ago"), and shortcuts to the main actions.
-- Lists: cards in a responsive grid or a styled table, with avatars, coloured status and
-  priority badges, progress, due dates, search and filters, and row actions. Hovering lifts a
-  card. Show names and labels, never raw ids, enum values or ISO timestamps.
-- Loading shows `Skeleton`s in the shape of the content, not the word "Loading". An empty list
-  shows `EmptyState`: an illustration, a friendly sentence and the action that fills it. An
-  error says what happened in plain words and offers "Try again".
-- Forms: grouped fields with labels and hints, validation messages beside the field, a disabled
-  and loading submit button while saving, a toast on success. Create and edit in a modal or a
-  side panel when the form is short. Confirm before deleting.
+- Each kind of screen follows the screen design standard below (`PageHeader`, `StatCard`,
+  `Skeleton`, `EmptyState`, "Try again"). Show names and labels, never raw ids, enum values or
+  ISO timestamps. Create and edit short forms in a modal or side panel; confirm before deleting.
 - Sign-in and sign-up: a split layout, the form on one side and a brand panel with the gradient,
   the logo, an illustration and three selling points on the other.
 - Every navigation item opens a real page with its own content. Never route a menu entry to a
@@ -37,6 +26,15 @@ friendly and easy to use. A bare table or a plain form on a white page is a fail
   redesign"), never a fragment that ends where a name should be.
 - Responsive from 320 px wide; keyboard access and visible focus everywhere.
 - Images and illustrations are inline SVG or the shell's components: no external URLs.
+
+## Names that people and tests read
+- Use the names the task or the feature's `SCREENS.md` gives a screen's headings, buttons, links,
+  tabs and fields verbatim; names from an acceptance criterion in sentence case.
+- Accessible name = visible text (frontend standard): an id, a GSTIN or an amount goes beside a
+  button's label, never inside it; one unique label per field ("Discount amount" and "Discount
+  rate", never "Discount" and "Discount %").
+- With end-to-end tests (`e2e/` exists), write `frontend/src/features/<name>/SCREENS.md`: each
+  screen's route, heading and exact button, link, tab and field names.
 
 ## What the gates expect (React + Vite projects)
 - The frontend lives in `frontend/` with its own `package.json`; its scripts are `dev` (`vite`),

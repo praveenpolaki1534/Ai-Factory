@@ -30,12 +30,23 @@ acceptance criterion, its text saying what the person sees happen; find elements
 or text and assert with `expect(...)`. The database starts empty but for the administrator
 (`app.sign_in(page)`): create the data a test needs through the screens or `page.request`. These
 tests are the phase's demo video: each step is a caption, so keep them in a person's order and
-free of waits on fixed times. Read the screens' code to use their real labels and texts.
+free of waits on fixed times.
 
-Three mistakes fail these tests while the screens work:
-- A name matches by substring: `get_by_role("link", name="Board")` also finds "Team Task Board",
-  and the heading "In progress" also finds "No tasks in In progress". Pass `exact=True` for short
-  names, or narrow the search to a region (`get_by_test_id("column-todo").get_by_...`).
+### Use the names the screens show
+The screens are built before you write the tests. Read each screen's code
+(`frontend/src/features/<name>/`) and the feature's `SCREENS.md` first, and copy every heading,
+button, link, tab and field label from there, character for character. A criterion describes
+behaviour: its wording ("Lookup Buyer") is not the button's name.
+- Buttons, links, headings, tabs: `get_by_role("button", name="Look up buyer", exact=True)`, the
+  whole visible text. Fields: `get_by_label("Discount amount", exact=True)`. Never a regular
+  expression or a part of a name: `^Discount` matched two fields.
+- When an element's text holds data (a result "Buyer 85d7ca, GSTIN 29ABCDE, Bengaluru"), find
+  its region first, then the element by its own name:
+  `page.get_by_role("row").filter(has_text=buyer).get_by_role("button", name="Select", exact=True)`.
+- When a screen gives an element no usable name (two fields with one label, an icon button with
+  no name), do not count positions or guess: ask the screen's owner with `task.request_change`.
+
+Two more mistakes fail these tests while the screens work:
 - Data created through `page.request` after a page loaded is not on that page: the app shows what
   it fetched (and caches it). Create the data first, then open the page with
   `page.goto(app.url(...))`, or `page.reload()` after creating it.

@@ -21,3 +21,6 @@ Performance
 Quality
 - Strict TypeScript, no `any`. Every async state is visible: loading, empty, error with a retry.
 - Accessible: labelled inputs, buttons for actions, links for navigation, visible focus.
+- An element's accessible name is its visible text: a button or link holds its label only (data
+  beside it, not inside), `aria-label` only on icon buttons, and no two fields on a screen share
+  a label. Tests find elements by these exact names.

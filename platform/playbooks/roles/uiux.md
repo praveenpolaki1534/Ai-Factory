@@ -62,5 +62,12 @@ following the screen design standard above:
   typed component in `frontend/src/components/`, exported from its `index.ts`, styled with the
   theme's tokens. No hard-coded colours or fonts.
 - Change how screens look, not what they do: keep every label, accessible name, link and button
-  text, route and `data-testid` as it is, because the tests find the screens by them. Run the
-  frontend's build and unit tests before you report.
+  text, route and `data-testid` as it is, because the tests find the screens by them. Keep data
+  out of buttons and links: a detail you add (an id, a place, an amount) goes beside the label,
+  never inside the element, so its name stays its label.
+- Write or update each feature's `SCREENS.md` (`frontend/src/features/<name>/SCREENS.md`), the
+  names the end-to-end tests are written from after you: for each screen its route, its heading
+  and the exact names of its buttons, links, tabs and fields, copied from the code, one line
+  each (`- button: Look up buyer`). Two fields with one label, or a button whose name is not its
+  text, get the problem named in your summary.
+- Run the frontend's build and unit tests before you report.

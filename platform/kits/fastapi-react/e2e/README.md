@@ -43,10 +43,17 @@ def test_place_an_order(page, app, step):
   on another test.
 - A test checks behaviour a person sees; unit and API tests (`tests/`) check the rest.
 
+Use the names the screens show. The screens exist before their tests: read each screen's code
+and its feature's `frontend/src/features/<name>/SCREENS.md` (each screen's route, heading and
+the exact names of its buttons, links, tabs and fields), and copy the names from there. An
+acceptance criterion describes behaviour; its wording is not a button's name.
+
 Three mistakes fail these tests while the screens work:
-- A name matches by substring: `get_by_role("link", name="Board")` also finds "Team Task Board",
-  and the heading "In progress" also finds "No tasks in In progress". Pass `exact=True` for short
-  names, or narrow the search to a region (`get_by_test_id("column-todo").get_by_...`).
+- A name guessed or matched by substring: `get_by_role("link", name="Board")` also finds "Team
+  Task Board", and `get_by_label(re.compile("^Discount"))` finds "Discount" and "Discount %".
+  Pass the whole visible name with `exact=True`; when an element's text holds data, narrow the
+  search to its region first (`get_by_test_id("column-todo").get_by_...`,
+  `get_by_role("row").filter(has_text=...)`).
 - Data created through `page.request` after a page loaded is not on that page: the app shows what
   it fetched (and caches it). Create the data first, then open the page with
   `page.goto(app.url(...))`, or `page.reload()` after creating it.
