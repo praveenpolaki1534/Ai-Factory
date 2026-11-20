@@ -269,7 +269,9 @@ def test_the_design_brief_names_the_style() -> None:
 
 def test_cards_inside_a_card_do_not_blur() -> None:
     # Once in the kit's components, for every style: one blur per panel.
-    rules = _selectors(styles.parse((KIT_FRONTEND / "styles" / "components.css").read_text("utf-8")))
+    rules = _selectors(
+        styles.parse((KIT_FRONTEND / "styles" / "components.css").read_text("utf-8"))
+    )
     nested = [body for sel, body in rules if sel == ".card .card"]
     assert nested
     assert all("backdrop-filter: none" in body for body in nested)

@@ -203,8 +203,16 @@ _LAYERS: dict[str, str] = {
     "glassmorphism": """
 :root {
   --page-bg:
-    radial-gradient(at 8% 4%, color-mix(in srgb, var(--color-primary) 22%, transparent) 0, transparent 42%),
-    radial-gradient(at 92% 10%, color-mix(in srgb, var(--color-accent) 18%, transparent) 0, transparent 46%),
+    radial-gradient(
+      at 8% 4%,
+      color-mix(in srgb, var(--color-primary) 22%, transparent) 0,
+      transparent 42%
+    ),
+    radial-gradient(
+      at 92% 10%,
+      color-mix(in srgb, var(--color-accent) 18%, transparent) 0,
+      transparent 46%
+    ),
     var(--color-bg);
   --card-bg: color-mix(in srgb, var(--color-surface) 74%, transparent);
   --card-border: color-mix(in srgb, var(--color-border-strong) 70%, transparent);
@@ -227,8 +235,16 @@ _LAYERS: dict[str, str] = {
 }
 :root[data-theme='dark'] {
   --page-bg:
-    radial-gradient(at 8% 4%, color-mix(in srgb, var(--color-primary) 16%, transparent) 0, transparent 42%),
-    radial-gradient(at 92% 10%, color-mix(in srgb, var(--color-accent) 12%, transparent) 0, transparent 46%),
+    radial-gradient(
+      at 8% 4%,
+      color-mix(in srgb, var(--color-primary) 16%, transparent) 0,
+      transparent 42%
+    ),
+    radial-gradient(
+      at 92% 10%,
+      color-mix(in srgb, var(--color-accent) 12%, transparent) 0,
+      transparent 46%
+    ),
     var(--color-bg);
   --card-bg: color-mix(in srgb, var(--color-surface) 64%, transparent);
   --card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 8px 32px rgba(0, 0, 0, 0.35);
@@ -292,9 +308,13 @@ _LAYERS: dict[str, str] = {
 }
 :root[data-theme='dark'] {
   --card-shadow: 8px 8px 18px rgba(0, 0, 0, 0.55), -6px -6px 16px rgba(255, 255, 255, 0.035);
-  --control-shadow: inset 3px 3px 6px rgba(0, 0, 0, 0.5), inset -2px -2px 5px rgba(255, 255, 255, 0.04);
+  --control-shadow:
+    inset 3px 3px 6px rgba(0, 0, 0, 0.5),
+    inset -2px -2px 5px rgba(255, 255, 255, 0.04);
   --button-shadow: 4px 4px 10px rgba(0, 0, 0, 0.55), -3px -3px 8px rgba(255, 255, 255, 0.04);
-  --button-shadow-active: inset 3px 3px 7px rgba(0, 0, 0, 0.6), inset -2px -2px 6px rgba(255, 255, 255, 0.04);
+  --button-shadow-active:
+    inset 3px 3px 7px rgba(0, 0, 0, 0.6),
+    inset -2px -2px 6px rgba(255, 255, 255, 0.04);
   --overlay-shadow: 12px 12px 28px rgba(0, 0, 0, 0.6), -8px -8px 20px rgba(255, 255, 255, 0.03);
   --menu-shadow: 6px 6px 16px rgba(0, 0, 0, 0.6), -4px -4px 12px rgba(255, 255, 255, 0.03);
 }
@@ -306,12 +326,14 @@ _LAYERS: dict[str, str] = {
     inset -2px -2px 5px rgba(255, 255, 255, 0.8);
 }
 .nav-link-active {
-  box-shadow: inset 2px 2px 5px rgba(0, 0, 0, 0.12), inset -2px -2px 5px rgba(255, 255, 255, 0.1);
+  box-shadow: inset 2px 2px 5px rgba(0, 0, 0, 0.12),
+  inset -2px -2px 5px rgba(255, 255, 255, 0.1);
 }
 :root[data-theme='dark'] .stat-icon,
 :root[data-theme='dark'] .empty-icon,
 :root[data-theme='dark'] .badge {
-  box-shadow: inset 3px 3px 6px rgba(0, 0, 0, 0.5), inset -2px -2px 5px rgba(255, 255, 255, 0.04);
+  box-shadow: inset 3px 3px 6px rgba(0, 0, 0, 0.5),
+  inset -2px -2px 5px rgba(255, 255, 255, 0.04);
 }
 """,
     "claymorphism": """
@@ -334,7 +356,9 @@ _LAYERS: dict[str, str] = {
   --button-shadow-active: inset 0 2px 4px rgba(0, 0, 0, 0.16);
   --button-lift: 1px;
   --overlay-radius: calc(var(--radius-lg) + 12px);
-  --overlay-shadow: 0 24px 48px -18px rgba(15, 23, 42, 0.4), inset 4px 4px 10px rgba(255, 255, 255, 0.6);
+  --overlay-shadow:
+    0 24px 48px -18px rgba(15, 23, 42, 0.4),
+    inset 4px 4px 10px rgba(255, 255, 255, 0.6);
   --icon-tile-radius: calc(var(--radius) + 8px);
   --table-head-bg: color-mix(in srgb, var(--color-primary-soft) 60%, var(--color-surface));
   --nav-radius: var(--radius-full);
@@ -347,15 +371,21 @@ _LAYERS: dict[str, str] = {
     inset -4px -4px 10px rgba(0, 0, 0, 0.25),
     inset 4px 4px 10px rgba(255, 255, 255, 0.05);
   --control-shadow: inset 2px 3px 6px rgba(0, 0, 0, 0.35);
-  --button-shadow: 0 6px 14px -8px rgba(0, 0, 0, 0.6), inset 0 -3px 0 rgba(0, 0, 0, 0.2), inset 0 2px 0 rgba(255, 255, 255, 0.2);
-  --overlay-shadow: 0 24px 48px -18px rgba(0, 0, 0, 0.7), inset 4px 4px 10px rgba(255, 255, 255, 0.04);
+  --button-shadow:
+    0 6px 14px -8px rgba(0, 0, 0, 0.6),
+    inset 0 -3px 0 rgba(0, 0, 0, 0.2),
+    inset 0 2px 0 rgba(255, 255, 255, 0.2);
+  --overlay-shadow:
+    0 24px 48px -18px rgba(0, 0, 0, 0.7),
+    inset 4px 4px 10px rgba(255, 255, 255, 0.04);
 }
 .topbar {
   box-shadow: 0 8px 20px -16px rgba(15, 23, 42, 0.35);
 }
 .stat-icon,
 .empty-icon {
-  box-shadow: inset -3px -3px 6px rgba(0, 0, 0, 0.08), inset 3px 3px 6px rgba(255, 255, 255, 0.6);
+  box-shadow: inset -3px -3px 6px rgba(0, 0, 0, 0.08),
+  inset 3px 3px 6px rgba(255, 255, 255, 0.6);
 }
 """,
     "brutalism": """
@@ -430,16 +460,27 @@ _LAYERS: dict[str, str] = {
     repeating-linear-gradient(0deg, rgba(0, 0, 0, 0.012) 0 1px, transparent 1px 3px),
     var(--color-bg);
   --divider: var(--color-border-strong);
-  --card-bg: linear-gradient(180deg, var(--color-surface), color-mix(in srgb, var(--color-surface) 97%, var(--color-text)));
+  --card-bg:
+    linear-gradient(
+      180deg,
+      var(--color-surface),
+      color-mix(in srgb, var(--color-surface) 97%, var(--color-text))
+    );
   --card-border: var(--color-border-strong);
-  --card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8), 0 1px 2px rgba(0, 0, 0, 0.12), 0 4px 10px rgba(0, 0, 0, 0.06);
+  --card-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.8),
+    0 1px 2px rgba(0, 0, 0, 0.12),
+    0 4px 10px rgba(0, 0, 0, 0.06);
   --control-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.12);
   --button-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3), 0 1px 2px rgba(0, 0, 0, 0.2);
   --button-shadow-active: inset 0 2px 4px rgba(0, 0, 0, 0.25);
-  --button-primary-bg: linear-gradient(180deg, var(--color-primary), var(--color-primary-hover));
-  --button-primary-bg-hover: linear-gradient(180deg, var(--color-primary-hover), var(--color-primary-hover));
+  --button-primary-bg:
+    linear-gradient(180deg, var(--color-primary), var(--color-primary-hover));
+  --button-primary-bg-hover:
+    linear-gradient(180deg, var(--color-primary-hover), var(--color-primary-hover));
   --button-secondary-bg: linear-gradient(180deg, var(--color-surface), var(--color-surface-2));
-  --button-secondary-bg-hover: linear-gradient(180deg, var(--color-surface-2), var(--color-surface-2));
+  --button-secondary-bg-hover:
+    linear-gradient(180deg, var(--color-surface-2), var(--color-surface-2));
   --table-head-bg: linear-gradient(180deg, var(--color-surface), var(--color-surface-2));
   --topbar-bg: linear-gradient(180deg, var(--color-surface), var(--color-surface-2));
   --topbar-border: var(--color-border-strong);
@@ -450,7 +491,10 @@ _LAYERS: dict[str, str] = {
   --page-bg:
     repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.012) 0 1px, transparent 1px 3px),
     var(--color-bg);
-  --card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 1px 2px rgba(0, 0, 0, 0.5), 0 4px 10px rgba(0, 0, 0, 0.35);
+  --card-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 1px 2px rgba(0, 0, 0, 0.5),
+    0 4px 10px rgba(0, 0, 0, 0.35);
   --control-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.5);
   --button-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 1px 2px rgba(0, 0, 0, 0.5);
   --overlay-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 18px 40px rgba(0, 0, 0, 0.6);
@@ -485,7 +529,10 @@ _LAYERS: dict[str, str] = {
     "maximalism": """
 :root {
   --page-bg:
-    radial-gradient(color-mix(in srgb, var(--color-primary) 12%, transparent) 1.5px, transparent 1.6px) 0 0 / 22px 22px,
+    radial-gradient(
+      color-mix(in srgb, var(--color-primary) 12%, transparent) 1.5px,
+      transparent 1.6px
+    ) 0 0 / 22px 22px,
     color-mix(in srgb, var(--color-primary) 6%, var(--color-bg));
   --heading-weight: 800;
   --heading-tracking: -0.02em;
@@ -502,7 +549,9 @@ _LAYERS: dict[str, str] = {
   --button-secondary-border: var(--color-primary);
   --overlay-border: var(--color-primary);
   --overlay-border-width: 2px;
-  --overlay-shadow: 8px 8px 0 color-mix(in srgb, var(--color-accent) 40%, transparent), 0 24px 60px rgba(15, 23, 42, 0.25);
+  --overlay-shadow:
+    8px 8px 0 color-mix(in srgb, var(--color-accent) 40%, transparent),
+    0 24px 60px rgba(15, 23, 42, 0.25);
   --menu-shadow: 4px 4px 0 color-mix(in srgb, var(--color-accent) 40%, transparent);
   --table-head-bg: var(--color-primary-soft);
   --table-head-text: var(--color-primary);
@@ -510,10 +559,15 @@ _LAYERS: dict[str, str] = {
 }
 :root[data-theme='dark'] {
   --page-bg:
-    radial-gradient(color-mix(in srgb, var(--color-primary) 10%, transparent) 1.5px, transparent 1.6px) 0 0 / 22px 22px,
+    radial-gradient(
+      color-mix(in srgb, var(--color-primary) 10%, transparent) 1.5px,
+      transparent 1.6px
+    ) 0 0 / 22px 22px,
     color-mix(in srgb, var(--color-primary) 5%, var(--color-bg));
   --card-shadow: 6px 6px 0 color-mix(in srgb, var(--color-accent) 30%, transparent);
-  --overlay-shadow: 8px 8px 0 color-mix(in srgb, var(--color-accent) 30%, transparent), 0 24px 60px rgba(0, 0, 0, 0.6);
+  --overlay-shadow:
+    8px 8px 0 color-mix(in srgb, var(--color-accent) 30%, transparent),
+    0 24px 60px rgba(0, 0, 0, 0.6);
 }
 .page-header h1 {
   text-decoration: underline;
@@ -552,9 +606,21 @@ _LAYERS: dict[str, str] = {
     "liquid-glass": """
 :root {
   --page-bg:
-    radial-gradient(at 0% 0%, color-mix(in srgb, var(--color-primary) 26%, transparent) 0, transparent 45%),
-    radial-gradient(at 100% 0%, color-mix(in srgb, var(--color-accent) 22%, transparent) 0, transparent 45%),
-    radial-gradient(at 100% 100%, color-mix(in srgb, var(--color-primary) 16%, transparent) 0, transparent 50%),
+    radial-gradient(
+      at 0% 0%,
+      color-mix(in srgb, var(--color-primary) 26%, transparent) 0,
+      transparent 45%
+    ),
+    radial-gradient(
+      at 100% 0%,
+      color-mix(in srgb, var(--color-accent) 22%, transparent) 0,
+      transparent 45%
+    ),
+    radial-gradient(
+      at 100% 100%,
+      color-mix(in srgb, var(--color-primary) 16%, transparent) 0,
+      transparent 50%
+    ),
     var(--color-bg);
   --card-bg: linear-gradient(
     135deg,
@@ -569,13 +635,16 @@ _LAYERS: dict[str, str] = {
     0 12px 32px rgba(15, 23, 42, 0.12);
   --card-blur: blur(22px) saturate(180%);
   --overlay-bg: color-mix(in srgb, var(--color-surface) 88%, transparent);
-  --overlay-border: color-mix(in srgb, var(--color-border-strong) 55%, rgba(255, 255, 255, 0.5));
+  --overlay-border:
+    color-mix(in srgb, var(--color-border-strong) 55%, rgba(255, 255, 255, 0.5));
   --overlay-radius: calc(var(--radius-lg) + 10px);
   --overlay-blur: blur(22px) saturate(180%);
   --control-radius: calc(var(--radius) + 10px);
   --choice-radius: calc(var(--radius-sm) + 2px);
   --control-bg: color-mix(in srgb, var(--color-surface) 82%, transparent);
-  --button-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4), 0 6px 16px -8px color-mix(in srgb, var(--color-primary) 55%, transparent);
+  --button-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.4),
+    0 6px 16px -8px color-mix(in srgb, var(--color-primary) 55%, transparent);
   --button-secondary-bg: color-mix(in srgb, var(--color-surface) 66%, transparent);
   --topbar-bg: color-mix(in srgb, var(--color-surface) 66%, transparent);
   --topbar-border: color-mix(in srgb, var(--color-border-strong) 50%, rgba(255, 255, 255, 0.5));
@@ -588,8 +657,16 @@ _LAYERS: dict[str, str] = {
 }
 :root[data-theme='dark'] {
   --page-bg:
-    radial-gradient(at 0% 0%, color-mix(in srgb, var(--color-primary) 18%, transparent) 0, transparent 45%),
-    radial-gradient(at 100% 0%, color-mix(in srgb, var(--color-accent) 14%, transparent) 0, transparent 45%),
+    radial-gradient(
+      at 0% 0%,
+      color-mix(in srgb, var(--color-primary) 18%, transparent) 0,
+      transparent 45%
+    ),
+    radial-gradient(
+      at 100% 0%,
+      color-mix(in srgb, var(--color-accent) 14%, transparent) 0,
+      transparent 45%
+    ),
     var(--color-bg);
   --card-bg: linear-gradient(
     135deg,
@@ -597,9 +674,14 @@ _LAYERS: dict[str, str] = {
     color-mix(in srgb, var(--color-surface) 60%, transparent)
   );
   --card-border: color-mix(in srgb, var(--color-border-strong) 70%, rgba(255, 255, 255, 0.12));
-  --card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), inset 0 0 20px rgba(255, 255, 255, 0.03), 0 12px 32px rgba(0, 0, 0, 0.45);
-  --overlay-border: color-mix(in srgb, var(--color-border-strong) 70%, rgba(255, 255, 255, 0.12));
-  --topbar-border: color-mix(in srgb, var(--color-border-strong) 70%, rgba(255, 255, 255, 0.12));
+  --card-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    inset 0 0 20px rgba(255, 255, 255, 0.03),
+    0 12px 32px rgba(0, 0, 0, 0.45);
+  --overlay-border:
+    color-mix(in srgb, var(--color-border-strong) 70%, rgba(255, 255, 255, 0.12));
+  --topbar-border:
+    color-mix(in srgb, var(--color-border-strong) 70%, rgba(255, 255, 255, 0.12));
   --button-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25), 0 6px 16px -8px rgba(0, 0, 0, 0.6);
 }
 @media (min-width: 1024px) {
@@ -634,7 +716,11 @@ _LAYERS: dict[str, str] = {
     "spatial": """
 :root {
   --page-bg:
-    radial-gradient(ellipse 80% 60% at 50% -10%, color-mix(in srgb, var(--color-primary) 16%, transparent), transparent 70%),
+    radial-gradient(
+      ellipse 80% 60% at 50% -10%,
+      color-mix(in srgb, var(--color-primary) 16%, transparent),
+      transparent 70%
+    ),
     var(--color-bg);
   --card-bg: color-mix(in srgb, var(--color-surface) 88%, transparent);
   --card-border: color-mix(in srgb, var(--color-border-strong) 60%, transparent);
@@ -665,7 +751,10 @@ _LAYERS: dict[str, str] = {
     0 4px 8px rgba(0, 0, 0, 0.25),
     0 16px 32px -8px rgba(0, 0, 0, 0.4),
     0 40px 64px -24px rgba(0, 0, 0, 0.5);
-  --overlay-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 24px 48px -12px rgba(0, 0, 0, 0.6), 0 64px 96px -32px rgba(0, 0, 0, 0.7);
+  --overlay-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 24px 48px -12px rgba(0, 0, 0, 0.6),
+    0 64px 96px -32px rgba(0, 0, 0, 0.7);
   --button-shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 6px 14px -8px rgba(0, 0, 0, 0.6);
 }
 @media (min-width: 1024px) {
