@@ -17,7 +17,10 @@
 2. **Record the execution:** an ``agent_executions`` row pinned to the role's definition version,
    playbook sha256 and manifest version; ``current_agent_execution_id`` on the task.
 3. **Prepare the worktree** at the run-branch head; ``base_commit`` and ``worktree_ref`` go on the
-   task. File leases are renewed every 20 s while the attempt runs (08 §A7.2).
+   task. A retry whose previous committed attempt failed (its gates failed or could not run)
+   gets that attempt's commit merged in on top, and the agent is told its earlier work is there
+   (:meth:`TaskExecutor._carry_over`). File leases are renewed every 20 s while the attempt runs
+   (08 §A7.2).
 4. **Run** the :class:`~aifp.agents.runtime.AgentRuntime`.
 5. **Apply the outcome** (08 §A8, §A15.2):
 
@@ -270,6 +273,25 @@ class TaskExecutor:
             executions = await session.scalar(
                 text("SELECT count(*) FROM agent_executions WHERE task_id = :t"), {"t": task_id}
             )
+            # The latest committed attempt of this task, if it failed: a retry carries it over.
+            committed = (
+                await session.execute(
+                    text(
+                        "SELECT attempt_no, attempt_commit, status FROM agent_executions "
+                        "WHERE task_id = :t AND attempt_commit IS NOT NULL "
+                        "ORDER BY execution_no DESC LIMIT 1"
+                    ),
+                    {"t": task_id},
+                )
+            ).first()
+            snapshot["carry"] = (
+                (int(committed[0]), str(committed[1]))
+                if committed is not None
+                and committed[2] == "failed"
+                and task.owned_paths
+                and not isinstance(task.spec.get("kit"), dict)
+                else None
+            )
             leases = await session.execute(
                 select(FileLease.task_id, ExecutionTask.role, FileLease.path_glob)
                 .join(ExecutionTask, ExecutionTask.id == FileLease.task_id)
@@ -396,6 +418,11 @@ class TaskExecutor:
             task_key=snapshot["task_key"],
             attempt=attempt_no,
         )
+        carried = (
+            await self._carry_over(org, worktree, snapshot)
+            if resumed is None and continuation is None and snapshot["carry"] is not None
+            else None
+        )
         async with (
             self.sessions() as session,
             tenant_transaction(session, user_id=None, org_id=org),
@@ -432,6 +459,7 @@ class TaskExecutor:
             last_error=snapshot["last_error"],
             other_leases=other_leases,
             continuation=continuation,
+            carried=carried,
             inserted_cause=snapshot["inserted_cause"],
             task_time_left_s=snapshot["time_left_s"],
             run_kind=snapshot["run_kind"],
@@ -489,6 +517,42 @@ class TaskExecutor:
         await self._finish_execution(org, execution_id, result, attempt_commit)
         await self.workspace.remove_worktree(org, project_id, worktree.path)
         return result.outcome
+
+    async def _carry_over(
+        self, org: UUID, worktree: Worktree, snapshot: dict[str, Any]
+    ) -> dict[str, Any]:
+        """A retry starts from the previous attempt's work: the commit of the task's latest
+        committed attempt, when that attempt failed (its gates failed, or could not run), is
+        merged onto the fresh worktree at the run-branch head (``WorkspaceService.carry_over``).
+        A debugger that started again from the run branch redid, or lost, the fixes of the
+        attempt before. What was carried, or that it could not be, is told to the agent."""
+        attempt, commit = snapshot["carry"]
+        files = await self.workspace.carry_over(
+            worktree, commit, role=snapshot["role"], attempt=attempt
+        )
+        diff = ""
+        head = await self.workspace.rev_parse(worktree.path, "HEAD") if files else None
+        if head is not None:
+            diff = await self.workspace.diff(
+                org, snapshot["project_id"], worktree.base_commit, head
+            )
+            if len(diff) > DIGEST_DIFF_CHARS:
+                diff = diff[:DIGEST_DIFF_CHARS] + "\n[truncated: read the files or use git.diff]"
+        log.info(
+            "executor.carried_over",
+            task=snapshot["task_key"],
+            attempt=attempt,
+            commit=commit,
+            carried=files is not None,
+            files=len(files or []),
+        )
+        return {
+            "attempt": attempt,
+            "commit": commit,
+            "carried": files is not None,
+            "files_changed": files or [],
+            "diff": diff,
+        }
 
     async def _kit_attempt(self, ctx: AttemptContext, store: ExecutionStore) -> AttemptResult:
         """A ``starter-kit`` task (plan rule V14): the platform's starter kit, filled in with the

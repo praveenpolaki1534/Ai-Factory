@@ -171,6 +171,8 @@ class AttemptContext:
     last_error: dict[str, Any] | None = None
     other_leases: tuple[LeaseHolder, ...] = ()
     continuation: dict[str, Any] | None = None  # digest of an interrupted attempt (14 §12.2)
+    # The failed previous attempt's work, carried into this retry's worktree (or why not).
+    carried: dict[str, Any] | None = None
     inserted_cause: str = "plan"  # plan, debug, change_request, conflict_resolution, ...
     task_time_left_s: float | None = None  # the task's total across attempts (08 §A9)
     run_kind: str = "build"  # a migration keeps the source's behaviour: no self-check
@@ -266,6 +268,28 @@ def continuation_text(digest: dict[str, Any]) -> str:
         lines += ["Its last tool calls:", *(f"- {c}" for c in calls)]
     if digest.get("diff"):
         lines += ["Diff so far against your base commit:", "```diff", digest["diff"], "```"]
+    return "\n".join(lines)
+
+
+def carried_text(digest: dict[str, Any]) -> str:
+    """What a retry starts from: the previous attempt's changes, already in the worktree."""
+    attempt, commit = digest.get("attempt"), str(digest.get("commit") or "")[:12]
+    if not digest.get("carried"):
+        return (
+            f"Attempt {attempt} of this task made changes (commit {commit}) but did not pass; "
+            "they conflict with what was merged into the run branch since, so they could not be "
+            "carried over: your worktree starts at the run-branch head. The previous failure "
+            "says what went wrong."
+        )
+    lines = [
+        f"Attempt {attempt} of this task did not pass, and its changes (commit {commit}) are "
+        "already in your worktree, merged onto the run branch's latest code. Do not redo or "
+        "undo them: read them, find what still fails (the previous failure below says what the "
+        "checks found) and fix that. git.diff shows them against your base commit.",
+        "Files it changed: " + (", ".join(digest.get("files_changed") or []) or "none"),
+    ]
+    if digest.get("diff"):
+        lines += ["Its diff against your base commit:", "```diff", digest["diff"], "```"]
     return "\n".join(lines)
 
 
@@ -404,6 +428,18 @@ class AgentRuntime:
         items += await self._code_items(ctx)
         items += [memory_item(s, priority=0.7) for s in summaries]  # what is already built (§12)
         items += [memory_item(i, priority=0.8) for i in issues if writers.is_open(i.content)]
+        if ctx.carried is not None:
+            # Required: a retry that does not know its earlier work is there redoes it.
+            items.append(
+                ContextItem.of(
+                    "L6",
+                    "previous_attempt_work",
+                    carried_text(ctx.carried),
+                    source_ref=f"commit/{ctx.carried.get('commit', '')}",
+                    priority=1.0,
+                    required=True,
+                )
+            )
         if ctx.last_error:
             digest = canonical_json({"previous_attempt_failure": ctx.last_error})
             items.append(ContextItem.of("L6", "failure_digest", digest, priority=0.9))

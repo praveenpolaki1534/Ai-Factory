@@ -288,6 +288,42 @@ class WorkspaceService:
         await self.git(repo, "worktree", "add", "--quiet", "-B", branch, str(path), base)
         return Worktree(path=path, branch=branch, base_commit=base)
 
+    async def carry_over(
+        self, worktree: Worktree, commit: str, *, role: str, attempt: int
+    ) -> list[str] | None:
+        """Bring an earlier attempt's commit into a fresh attempt worktree, so a retry continues
+        from that work instead of redoing it; the paths it changes against the base, or None.
+
+        The commit is merged into the attempt branch (a fast-forward when the run branch has not
+        moved since that attempt started). ``base_commit`` stays the run-branch head the worktree
+        was made at, so the attempt's diff, its gates and its merge cover the earlier work and
+        the new work together. None when the commit is gone or conflicts with what the run
+        branch gained since: the merge is aborted and the worktree stays at the run-branch head.
+        """
+        if await self.rev_parse(worktree.path, commit) is None:
+            return None
+        code, _, _ = await self.git(
+            worktree.path,
+            "merge",
+            "--quiet",
+            "--no-edit",
+            "-X",
+            "patience",
+            "-m",
+            f"Carry over attempt {attempt}",
+            commit,
+            author=role,
+            check=False,
+        )
+        if code != 0:
+            await self.git(worktree.path, "merge", "--abort", check=False)
+            await self.git(worktree.path, "reset", "--hard", "--quiet", worktree.base_commit)
+            return None
+        _, names, _ = await self.git(
+            worktree.path, "diff", "--name-only", "--no-renames", worktree.base_commit, "HEAD"
+        )
+        return sorted(line for line in names.splitlines() if line)
+
     async def resume_worktree(
         self,
         org_id: UUID,
