@@ -2,6 +2,8 @@ import clsx from 'clsx';
 import { CheckCircle2, Info, TriangleAlert, X } from 'lucide-react';
 import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from 'react';
 
+import { IconButton } from './Button';
+
 type Kind = 'success' | 'error' | 'info';
 interface Item {
   id: number;
@@ -51,9 +53,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             <div key={item.id} className={clsx('toast', `toast-${item.kind}`)} role={item.kind === 'error' ? 'alert' : 'status'}>
               <Icon size={18} aria-hidden />
               <span>{item.message}</span>
-              <button type="button" className="icon-button" onClick={() => dismiss(item.id)} aria-label="Dismiss">
-                <X size={16} />
-              </button>
+              <IconButton icon={X} label="Dismiss" size="sm" onClick={() => dismiss(item.id)} />
             </div>
           );
         })}

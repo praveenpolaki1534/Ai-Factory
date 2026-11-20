@@ -4,7 +4,7 @@ import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 
 import { ApiError } from '@/api/client';
 import { APP_HIGHLIGHTS, APP_LOGO, APP_NAME, APP_TAGLINE } from '@/app/config';
-import { Button, Field, Input } from '@/components';
+import { Alert, Button, Field, Form, Input } from '@/components';
 
 import { useAuth } from './AuthContext';
 
@@ -42,8 +42,15 @@ export function AuthLayout({ title, subtitle, children }: { title: string; subti
       <BrandPanel />
       <main className="auth-main">
         <div className="auth-card">
-          <h1>{title}</h1>
-          <p className="auth-subtitle">{subtitle}</p>
+          <div className="auth-head">
+            {/* On a phone the brand panel is hidden: the logo and name sit above the title. */}
+            <div className="auth-mobile-brand" aria-hidden>
+              <img className="brand-logo" src={APP_LOGO} alt="" />
+              <span>{APP_NAME}</span>
+            </div>
+            <h1>{title}</h1>
+            <p className="auth-subtitle">{subtitle}</p>
+          </div>
           {children}
         </div>
       </main>
@@ -79,12 +86,8 @@ export function LoginPage() {
 
   return (
     <AuthLayout title="Sign in" subtitle={`Welcome back to ${APP_NAME}.`}>
-      <form className="form" onSubmit={submit} noValidate>
-        {error ? (
-          <p className="form-error" role="alert">
-            {error}
-          </p>
-        ) : null}
+      <Form onSubmit={submit}>
+        {error ? <Alert tone="danger">{error}</Alert> : null}
         <Field label="Email" required>
           <Input type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
         </Field>
@@ -97,10 +100,10 @@ export function LoginPage() {
             required
           />
         </Field>
-        <Button type="submit" loading={busy} disabled={!email || !password} className="btn-block">
+        <Button type="submit" loading={busy} disabled={!email || !password} block>
           Sign in
         </Button>
-      </form>
+      </Form>
       <p className="auth-switch">
         New here? <Link to="/sign-up">Create an account</Link>
       </p>

@@ -1,0 +1,411 @@
+/* Forms: one field anatomy (label above the control, then a hint or an error), one control
+   height per size, and a grid that keeps two- and three-column forms aligned row by row. */
+
+.form {
+  display: grid;
+  gap: var(--form-row-gap);
+}
+
+/* A field: label, control, message. */
+.field {
+  display: grid;
+  align-content: start;
+  min-width: 0;
+}
+.field-label {
+  display: block;
+  margin-bottom: var(--field-gap);
+  color: var(--color-text);
+  font-size: var(--text-base);
+  font-weight: var(--weight-medium);
+  line-height: var(--leading-snug);
+}
+.field-required {
+  margin-left: 2px;
+  color: var(--color-danger);
+}
+.field-optional {
+  margin-left: var(--space-1);
+  color: var(--color-text-muted);
+  font-weight: var(--weight-regular);
+}
+.field-message {
+  margin-top: var(--field-gap);
+  font-size: var(--text-sm);
+  line-height: var(--leading-snug);
+}
+.field-hint {
+  color: var(--color-text-muted);
+}
+.field-error {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1);
+  color: var(--color-danger);
+  font-weight: var(--weight-medium);
+}
+.field-error svg {
+  flex: none;
+  margin-top: 1px;
+}
+
+/* The controls */
+.input {
+  display: block;
+  width: 100%;
+  height: var(--control-h-md);
+  padding: 0 var(--control-pad-x);
+  color: var(--color-text);
+  font-size: var(--control-font-md);
+  line-height: var(--leading-snug);
+  background: var(--control-bg);
+  border: var(--control-border-width) solid var(--control-border);
+  border-radius: var(--control-radius);
+  box-shadow: var(--control-shadow);
+  transition:
+    border-color var(--duration-fast) var(--ease),
+    box-shadow var(--duration-fast) var(--ease),
+    background var(--duration-fast) var(--ease);
+}
+.input::placeholder {
+  color: var(--control-placeholder);
+  opacity: 1;
+}
+.input:hover:not(:disabled):not(:focus) {
+  border-color: var(--control-border-hover);
+}
+.input:focus {
+  outline: none;
+  border-color: var(--color-primary);
+  box-shadow: var(--control-shadow), var(--focus-ring);
+}
+.input:disabled {
+  background: var(--control-bg-disabled);
+  color: var(--color-text-muted);
+  cursor: not-allowed;
+}
+.input:read-only:not(select):not(:disabled) {
+  background: var(--control-bg-disabled);
+}
+.input[aria-invalid='true'],
+.field-invalid .input {
+  border-color: var(--color-danger);
+}
+.input[aria-invalid='true']:focus {
+  box-shadow: var(--control-shadow), 0 0 0 3px color-mix(in srgb, var(--color-danger) 30%, transparent);
+}
+.input-sm {
+  height: var(--control-h-sm);
+  font-size: var(--control-font-sm);
+}
+.input-lg {
+  height: var(--control-h-lg);
+  font-size: var(--control-font-lg);
+}
+.textarea {
+  height: auto;
+  min-height: var(--textarea-min-height);
+  padding: 9px var(--control-pad-x);
+  line-height: var(--leading-normal);
+  resize: vertical;
+}
+
+/* Select: the native element (keyboard and screen readers for free) with the kit's chevron. */
+.select-wrap {
+  position: relative;
+  display: block;
+  width: 100%;
+  min-width: 0;
+}
+.select {
+  appearance: none;
+  padding-right: var(--space-7);
+  cursor: pointer;
+  text-overflow: ellipsis;
+}
+.select-icon {
+  position: absolute;
+  top: 50%;
+  right: var(--space-3);
+  transform: translateY(-50%);
+  color: var(--color-text-muted);
+  pointer-events: none;
+}
+
+/* Search field: an input with a leading icon, the same height as the controls beside it. */
+.search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.search > svg {
+  position: absolute;
+  left: var(--space-3);
+  color: var(--color-text-muted);
+  pointer-events: none;
+}
+.search .input {
+  padding-left: 36px;
+}
+
+/* Checkbox, radio and switch: a real input on top of a drawn box, label to the right. */
+.choice {
+  position: relative;
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-height: 20px;
+  color: var(--color-text);
+  cursor: pointer;
+}
+.choice-input {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: var(--choice-size);
+  height: var(--choice-size);
+  margin: 1px 0 0;
+  opacity: 0;
+  cursor: inherit;
+}
+.choice-box {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: var(--choice-size);
+  height: var(--choice-size);
+  margin-top: 1px;
+  border: var(--control-border-width) solid var(--control-border);
+  border-radius: var(--choice-radius);
+  background: var(--control-bg);
+  color: transparent;
+  box-shadow: var(--control-shadow);
+  transition:
+    background var(--duration-fast) var(--ease),
+    border-color var(--duration-fast) var(--ease);
+}
+.choice-radio .choice-box {
+  border-radius: 50%;
+}
+.choice-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: transparent;
+}
+.choice:hover .choice-input:not(:disabled) + .choice-box {
+  border-color: var(--control-border-hover);
+}
+.choice-input:checked + .choice-box,
+.choice-input:indeterminate + .choice-box {
+  background: var(--color-primary);
+  border-color: var(--color-primary);
+  color: var(--color-on-primary);
+}
+.choice-input:checked + .choice-box .choice-dot {
+  background: var(--color-on-primary);
+}
+.choice-input:focus-visible + .choice-box,
+.choice-input:focus-visible + .switch-track {
+  box-shadow: var(--focus-ring);
+}
+.choice-input:disabled + .choice-box,
+.choice-input:disabled + .switch-track {
+  opacity: 0.5;
+}
+.choice:has(.choice-input:disabled) {
+  cursor: not-allowed;
+}
+.choice-text {
+  display: grid;
+  gap: 2px;
+  line-height: 20px;
+}
+.choice-description {
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+  line-height: var(--leading-snug);
+}
+.switch-track {
+  position: relative;
+  flex: none;
+  width: var(--switch-width);
+  height: var(--switch-height);
+  border-radius: var(--radius-full);
+  background: var(--control-border);
+  transition: background var(--duration) var(--ease);
+}
+.switch-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: calc(var(--switch-height) - 4px);
+  height: calc(var(--switch-height) - 4px);
+  border-radius: 50%;
+  background: var(--color-surface);
+  box-shadow: var(--shadow-sm);
+  transition: transform var(--duration) var(--ease);
+}
+.switch .choice-input {
+  width: var(--switch-width);
+  height: var(--switch-height);
+  margin: 0;
+}
+.choice-input:checked + .switch-track {
+  background: var(--color-primary);
+}
+.choice-input:checked + .switch-track .switch-thumb {
+  transform: translateX(calc(var(--switch-width) - var(--switch-height)));
+}
+
+/* A group of checkboxes or radios under one label. */
+.choice-group {
+  display: grid;
+  gap: var(--space-3);
+}
+.choice-group-inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3) var(--space-5);
+  min-height: var(--control-h-md);
+}
+
+/* FormGrid: 1, 2 or 3 columns on one grid. Each field spans four row tracks (label, control,
+   message, spacing) shared with its neighbours, so labels, controls and hints line up across
+   the row even when one label wraps or one field shows an error. One column below md. */
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(var(--form-cols, 2), minmax(0, 1fr));
+  column-gap: var(--form-col-gap);
+  align-items: start;
+  /* The last row's spacing track is not space before what follows. */
+  margin-bottom: calc(-1 * var(--form-row-gap));
+}
+.form-grid-1 {
+  --form-cols: 1;
+}
+.form-grid-2 {
+  --form-cols: 2;
+}
+.form-grid-3 {
+  --form-cols: 3;
+}
+.form-grid > .field {
+  grid-row: span 4;
+  grid-template-rows: subgrid;
+}
+.form-grid > .field > .field-label {
+  grid-row: 1;
+  align-self: end;
+}
+.form-grid > .field > .field-message {
+  grid-row: 3;
+}
+.form-grid > .field::after {
+  content: '';
+  grid-row: 4;
+  height: var(--form-row-gap);
+}
+.form-grid > :not(.field) {
+  grid-column: 1 / -1;
+  margin-bottom: var(--form-row-gap);
+}
+.form-grid > .field-span-2 {
+  grid-column: span 2;
+}
+.form-grid > .field-span-full {
+  grid-column: 1 / -1;
+}
+@supports not (grid-template-rows: subgrid) {
+  .form-grid {
+    row-gap: var(--form-row-gap);
+    margin-bottom: 0;
+  }
+  .form-grid > .field {
+    grid-row: auto;
+    grid-template-rows: none;
+  }
+  .form-grid > .field::after {
+    display: none;
+  }
+}
+@media (max-width: 767px) {
+  .form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .form-grid > .field-span-2 {
+    grid-column: 1 / -1;
+  }
+}
+
+/* FormSection: a titled group of fields; sections in a row are divided by a rule. */
+.form-section {
+  display: grid;
+  gap: var(--space-5);
+}
+.form-section + .form-section {
+  padding-top: var(--form-section-gap);
+  border-top: 1px solid var(--divider);
+}
+.form-section-head {
+  display: grid;
+  gap: var(--space-1);
+}
+.form-section-title {
+  font-size: var(--text-md);
+}
+.form-section-description {
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+  max-width: 640px;
+}
+/* The aside layout: the title beside the fields on wide screens. */
+@media (min-width: 1024px) {
+  .form-section-aside {
+    grid-template-columns: minmax(200px, 1fr) minmax(0, 2fr);
+    gap: var(--space-6);
+  }
+}
+
+/* FormActions: the button row; the primary action last (on the right), cancel before it. */
+.form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-3);
+  padding-top: var(--space-5);
+  border-top: 1px solid var(--divider);
+}
+.form-actions-start {
+  justify-content: flex-start;
+}
+.form-actions-between {
+  justify-content: space-between;
+}
+.form-actions-plain {
+  padding-top: 0;
+  border-top: 0;
+}
+.form-actions-sticky {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  padding-bottom: var(--space-4);
+  background: var(--card-bg);
+}
+@media (max-width: 639px) {
+  .form-actions {
+    flex-direction: column-reverse;
+    align-items: stretch;
+  }
+  .form-actions > .btn {
+    width: 100%;
+  }
+  /* A phone zooms into inputs under 16 px: keep the text at 16 px there. */
+  .input {
+    font-size: var(--text-md);
+  }
+}

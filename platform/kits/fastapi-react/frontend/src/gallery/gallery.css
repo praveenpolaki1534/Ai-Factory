@@ -1,0 +1,22 @@
+/* The gallery's own arrangement of samples; every look comes from the design system. */
+.gallery-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+.gallery-row + .gallery-row {
+  margin-top: var(--space-4);
+}
+.gallery-row .input {
+  flex: 1 1 160px;
+  width: auto;
+}
+.gallery-stack {
+  display: grid;
+  gap: var(--space-4);
+  justify-items: start;
+}
+.gallery-stack > .alert {
+  justify-self: stretch;
+}

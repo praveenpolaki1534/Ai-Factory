@@ -12,6 +12,7 @@ import './styles/tokens.css';
 import './styles/theme.css';
 import './styles/base.css';
 import './styles/components.css';
+import './styles/forms.css';
 import './styles/layout.css';
 // The UI style's surfaces (Look and feel page), after the components and layout it restyles.
 import './styles/style.css';

@@ -1491,14 +1491,19 @@ def preview_css(style: Style | str, scope: str = PREVIEW_SCOPE) -> str:
 
 @cache
 def preview_base_css(scope: str = PREVIEW_SCOPE, tokens_scope: str = TOKENS_SCOPE) -> str:
-    """The kit's own design system, scoped for previews: its tokens on ``tokens_scope`` (an
-    element around the preview, so the theme's tokens set between the two win over them) and its
-    base and component styles on ``scope``. Style layers then apply on top, as in the kit."""
+    """The kit's own design system, scoped for previews: its primitive tokens on ``tokens_scope``
+    (an element around the preview, so the theme's tokens set between the two win over them) and
+    its base, component and form styles on ``scope``. The component tokens at the top of
+    ``components.css`` (``--card-bg: var(--color-surface)``...) land on ``scope`` too, so they
+    are computed from the theme's colours, not the defaults. Style layers then apply on top, as
+    in the kit."""
     styles = kits.KITS_ROOT / kits.FASTAPI_REACT / "frontend" / "src" / "styles"
     tokens = parse((styles / "tokens.css").read_text(encoding="utf-8"))
     rest = parse(
-        (styles / "base.css").read_text(encoding="utf-8")
-        + (styles / "components.css").read_text(encoding="utf-8")
+        "".join(
+            (styles / name).read_text(encoding="utf-8")
+            for name in ("base.css", "components.css", "forms.css")
+        )
     )
     return "\n".join(_render(tokens, tokens_scope) + _render(rest, scope))
 

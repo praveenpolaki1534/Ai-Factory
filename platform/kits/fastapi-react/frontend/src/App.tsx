@@ -1,11 +1,11 @@
 import { FileQuestion } from 'lucide-react';
-import { Link, Route, Routes } from 'react-router-dom';
+import { Route, Routes } from 'react-router-dom';
 
 import { features } from '@/app/features';
 import { LoginPage } from '@/auth/LoginPage';
 import { RegisterPage } from '@/auth/RegisterPage';
 import { RequireAuth } from '@/auth/RequireAuth';
-import { EmptyState } from '@/components';
+import { EmptyState, LinkButton } from '@/components';
 import { AppShell } from '@/layout/AppShell';
 
 function NotFound() {
@@ -14,7 +14,7 @@ function NotFound() {
       icon={FileQuestion}
       title="Page not found"
       description="The page you opened does not exist."
-      action={<Link to="/">Go to the dashboard</Link>}
+      action={<LinkButton to="/">Go to the dashboard</LinkButton>}
     />
   );
 }

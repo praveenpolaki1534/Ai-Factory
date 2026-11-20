@@ -140,7 +140,13 @@ def test_the_preview_base_is_the_kits_design_system_scoped() -> None:
     tokens = dict(rules)
     assert "--space-4: 16px" in tokens[".ui-style-tokens"]
     assert "--shadow-sm" in tokens[".ui-style-tokens[data-theme='dark']"]
-    assert "border-radius: var(--radius-lg)" in tokens[".ui-style-preview .card"]
+    # Component tokens are computed inside the preview, from the theme set around it.
+    assert "--card-radius: var(--radius-lg)" in tokens[".ui-style-preview"]
+    assert "border-radius: var(--card-radius)" in tokens[".ui-style-preview .card"]
+    assert any(
+        sel == ".ui-style-preview .input" and "height: var(--control-h-md)" in body
+        for sel, body in rules
+    )
     assert "#root" not in base
     assert "@keyframes shimmer" in base
 
