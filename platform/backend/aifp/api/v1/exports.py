@@ -69,6 +69,22 @@ class ExportIn(RequestModel):
     )
 
 
+class RebuildGateOut(BaseModel):
+    gate_type: str
+    status: Literal["pass", "warn", "fail", "not_run", "error"]
+    reason: str | None = None
+
+
+class RebuildOut(BaseModel):
+    """The export-rebuild check of a source ZIP (FR-DEL-02): did a clean sandbox build and start
+    the project from the ZIP alone. Null for other kinds and before the export succeeds."""
+
+    status: Literal["queued", "running", "passed", "failed", "not_run"]
+    gates: list[RebuildGateOut] = Field(default_factory=list)
+    reason: str | None = None
+    checked_at: datetime | None = None
+
+
 class ExportOut(BaseModel):
     id: UUID
     kind: ExportKind
@@ -86,6 +102,7 @@ class ExportOut(BaseModel):
     requested_by: UUID | None
     created_at: datetime
     completed_at: datetime | None
+    rebuild: RebuildOut | None = None
 
 
 class ExportListOut(BaseModel):
@@ -117,6 +134,7 @@ def _out(row: service.ExportRow) -> ExportOut:
         requested_by=row.requested_by,
         created_at=row.created_at,
         completed_at=row.completed_at,
+        rebuild=RebuildOut.model_validate(row.rebuild) if row.rebuild else None,
     )
 
 

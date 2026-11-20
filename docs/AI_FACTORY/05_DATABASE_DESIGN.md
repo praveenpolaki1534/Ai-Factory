@@ -1671,7 +1671,8 @@ CREATE TABLE export_jobs (
   download_expires_at timestamptz NULL,              -- signed URL validity (24 h)
   requested_by        uuid NULL REFERENCES users(id) ON DELETE SET NULL,
   created_at          timestamptz NOT NULL DEFAULT now(),
-  completed_at        timestamptz NULL
+  completed_at        timestamptz NULL,
+  rebuild             jsonb NULL                     -- export-rebuild check of a source_zip (migration 0030, P9): {status queued|running|passed|failed|not_run, gates[{gate_type, status, reason}], reason, checked_at}
 );
 CREATE INDEX ix_export_jobs__project ON export_jobs (project_id, created_at DESC);
 ```

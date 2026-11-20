@@ -48,6 +48,9 @@ from aifp.workspace.service import WorkspaceError, WorkspaceService
 log = structlog.get_logger(__name__)
 
 EXPORT_JOB = "export_build"
+# The export-rebuild check of a source ZIP (FR-DEL-02): a job of the orchestrator's layer
+# (aifp.orchestrator.rebuild), which may run gates; queued here by its name.
+REBUILD_JOB = "export_rebuild"
 DOWNLOAD_TTL = timedelta(hours=24)
 MAX_TOTAL_BYTES = 512 * 1024 * 1024
 # P9 slice 5: the documentation and the test reports of a checkpoint, as separate downloads.
@@ -57,7 +60,7 @@ OPTION_KEYS = frozenset(f.name for f in fields(rules.Options))
 _COLUMNS = (
     "e.id, e.kind, e.status, e.version_id, v.version_no, v.commit_sha, e.options, e.object_key, "
     "e.size_bytes, e.sha256, e.secret_scan, e.error, e.download_expires_at, e.requested_by, "
-    "e.created_at, e.completed_at"
+    "e.created_at, e.completed_at, e.rebuild"
 )
 _FROM = "FROM export_jobs e JOIN project_versions v ON v.id = e.version_id "
 
@@ -80,6 +83,7 @@ class ExportRow:
     requested_by: UUID | None
     created_at: datetime
     completed_at: datetime | None
+    rebuild: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,6 +112,7 @@ def _row(row: Any) -> ExportRow:
         requested_by=row.requested_by,
         created_at=row.created_at,
         completed_at=row.completed_at,
+        rebuild=row.rebuild,
     )
 
 
@@ -461,6 +466,21 @@ async def _finish(
         await _changed(
             session, org_id, project_id, export.id, export.kind, "running", status, size_bytes
         )
+        if status == "succeeded" and export.kind == "source_zip":
+            await session.execute(
+                text("UPDATE export_jobs SET rebuild = CAST(:r AS jsonb) WHERE id = :id"),
+                {"r": json.dumps({"status": "queued"}), "id": export.id},
+            )
+            await enqueue(
+                session,
+                job_type=REBUILD_JOB,
+                payload={"export_id": str(export.id), "project_id": str(project_id)},
+                organization_id=org_id,
+                queue="gates",
+                dedupe_key=str(export.id),
+                priority=40,
+                max_attempts=2,
+            )
 
 
 async def export_build(job: Job, ctx: JobContext) -> None:

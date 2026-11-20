@@ -5276,6 +5276,16 @@
             "title": "Options",
             "type": "object"
           },
+          "rebuild": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RebuildOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "requested_by": {
             "anyOf": [
               {
@@ -12380,6 +12390,93 @@
           "checks"
         ],
         "title": "ReadinessResponse",
+        "type": "object"
+      },
+      "RebuildGateOut": {
+        "properties": {
+          "gate_type": {
+            "title": "Gate Type",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "status": {
+            "enum": [
+              "pass",
+              "warn",
+              "fail",
+              "not_run",
+              "error"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "gate_type",
+          "status"
+        ],
+        "title": "RebuildGateOut",
+        "type": "object"
+      },
+      "RebuildOut": {
+        "description": "The export-rebuild check of a source ZIP (FR-DEL-02): did a clean sandbox build and start\nthe project from the ZIP alone. Null for other kinds and before the export succeeds.",
+        "properties": {
+          "checked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checked At"
+          },
+          "gates": {
+            "items": {
+              "$ref": "#/components/schemas/RebuildGateOut"
+            },
+            "title": "Gates",
+            "type": "array"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "status": {
+            "enum": [
+              "queued",
+              "running",
+              "passed",
+              "failed",
+              "not_run"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "RebuildOut",
         "type": "object"
       },
       "RefOut": {

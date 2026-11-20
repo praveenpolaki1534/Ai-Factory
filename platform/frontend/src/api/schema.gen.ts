@@ -4820,6 +4820,7 @@ export interface components {
             options: {
                 [key: string]: unknown;
             };
+            rebuild?: components["schemas"]["RebuildOut"] | null;
             /** Requested By */
             requested_by: string | null;
             /** Secret Scan */
@@ -6985,6 +6986,36 @@ export interface components {
              * @enum {string}
              */
             status: "ready" | "not_ready";
+        };
+        /** RebuildGateOut */
+        RebuildGateOut: {
+            /** Gate Type */
+            gate_type: string;
+            /** Reason */
+            reason?: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "pass" | "warn" | "fail" | "not_run" | "error";
+        };
+        /**
+         * RebuildOut
+         * @description The export-rebuild check of a source ZIP (FR-DEL-02): did a clean sandbox build and start
+         *     the project from the ZIP alone. Null for other kinds and before the export succeeds.
+         */
+        RebuildOut: {
+            /** Checked At */
+            checked_at?: string | null;
+            /** Gates */
+            gates?: components["schemas"]["RebuildGateOut"][];
+            /** Reason */
+            reason?: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "queued" | "running" | "passed" | "failed" | "not_run";
         };
         /** RefOut */
         RefOut: {
