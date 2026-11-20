@@ -38,16 +38,23 @@ export function OfficeLabels({
   );
   const away = useMemo(() => new Set(awayKey.split(",").filter(Boolean)), [awayKey]);
   const selected = useOfficeUi((s) => s.selectedRole);
+  const layer = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const element = layer.current;
+    if (!element) return undefined;
+    registry.layers.set("labels", element);
+    return () => {
+      registry.layers.delete("labels");
+    };
+  }, [registry]);
 
   useEffect(() => {
     for (const zone of ZONES) {
       const c = zoneCenter(zone);
       registry.anchors.set(zoneKey(zone.id), {
-        position: [
-          c.x,
-          0,
-          zone.door ? (zone.z0 < 0 ? zone.z0 + 1.2 : zone.z1 - 1.2) : zone.z0 + 1.4,
-        ],
+        // Signs sit at the room edge nearest the viewer, below the agents' name plates.
+        position: [c.x, 0, zone.z1 - (zone.door && zone.z0 >= 0 ? 1.2 : 0.8)],
         lift: 0,
       });
     }
@@ -63,22 +70,23 @@ export function OfficeLabels({
 
   return (
     <div
-      className="pointer-events-none absolute inset-0 overflow-hidden"
+      ref={layer}
+      data-density="full"
+      // Own stacking context: label depth order never rises above drawers and notices.
+      className="group/labels pointer-events-none absolute inset-0 isolate overflow-hidden"
       aria-label="Agents in the office"
     >
       {ZONES.map((zone) => (
-        <Positioned key={zone.id} id={zoneKey(zone.id)} registry={registry}>
+        <Positioned key={zone.id} id={zoneKey(zone.id)} registry={registry} layer="room">
           <span
             aria-hidden="true"
-            className="block -translate-x-1/2 rounded-sm bg-white/85 px-1.5 py-px text-[10px] font-semibold tracking-wider whitespace-nowrap text-slate-600 uppercase shadow-sm dark:bg-slate-900/80 dark:text-slate-300"
+            className="block -translate-x-1/2 rounded-sm bg-white/85 px-1.5 py-px text-[10px] font-semibold tracking-wider whitespace-nowrap text-slate-600 uppercase shadow-sm group-data-[density=compact]/labels:px-1 group-data-[density=compact]/labels:text-[8px] dark:bg-slate-900/80 dark:text-slate-300"
           >
             {zone.name}
           </span>
         </Positioned>
       ))}
-      {DESKS.filter(
-        (d) => d.role && (showWorkstations || away.has(d.role) || d.role === selected),
-      ).map((desk) => (
+      {DESKS.filter((d) => d.role && (showWorkstations || away.has(d.role))).map((desk) => (
         <Positioned key={desk.id} id={deskKey(desk.id)} registry={registry}>
           <span
             aria-hidden="true"
@@ -104,10 +112,14 @@ export function OfficeLabels({
 function Positioned({
   id,
   registry,
+  layer = "agent",
+  top = false,
   children,
 }: {
   id: string;
   registry: OfficeRegistry;
+  layer?: "room" | "agent";
+  top?: boolean;
   children: React.ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -122,6 +134,8 @@ function Positioned({
   return (
     <div
       ref={ref}
+      data-layer={layer}
+      data-top={top}
       className="absolute top-0 left-0 will-change-transform"
       style={{ visibility: "hidden" }}
     >
@@ -129,6 +143,12 @@ function Positioned({
     </div>
   );
 }
+
+const HIDE_BELOW_DETAIL =
+  "group-data-[density=full]/labels:hidden group-data-[density=medium]/labels:hidden group-data-[density=compact]/labels:hidden";
+const HIDE_BELOW_FULL =
+  "group-data-[density=medium]/labels:hidden group-data-[density=compact]/labels:hidden";
+const HIDE_COMPACT = "group-data-[density=compact]/labels:hidden";
 
 const RobotLabel = memo(function RobotLabel({
   role,
@@ -149,22 +169,28 @@ const RobotLabel = memo(function RobotLabel({
   const badge = STATUS_BADGE_LOOK[STATUS_BADGE[view.robot]];
   const Icon = look.icon;
   const dimmed = department !== "all" && info.department !== department;
-  // The current activity ("Editing cart.py") shows for working agents and the selected one; the
-  // name plate and status badge always show.
+  // How much of the plate shows follows the zoom (see labelDensity); the selected agent shows all.
+  // The current activity ("Editing cart.py") shows for the selected agent, and for working agents
+  // once zoomed in far enough that it does not cover a neighbour.
   const detail = (selected || (showActivity && look.active)) && view.label !== badge.label;
+  const belowDetail = selected ? "" : HIDE_BELOW_DETAIL;
+  const belowFull = selected ? "" : HIDE_BELOW_FULL;
+  const compact = selected ? "" : HIDE_COMPACT;
   return (
-    <Positioned id={robotKey(role)} registry={registry}>
+    <Positioned id={robotKey(role)} registry={registry} top={selected}>
       <div
         className={cn(
           "flex -translate-x-1/2 -translate-y-full flex-col items-center gap-0.5 transition-opacity",
           dimmed && "opacity-25",
-          selected && "z-10",
         )}
       >
         {detail ? (
           <span
             aria-hidden="true"
-            className="max-w-[13rem] truncate rounded-sm bg-white/95 px-1.5 text-[10px] leading-4 text-slate-600 shadow-sm dark:bg-slate-900/90 dark:text-slate-300"
+            className={cn(
+              "max-w-[13rem] truncate rounded-sm bg-white/95 px-1.5 text-[10px] leading-4 text-slate-600 shadow-sm dark:bg-slate-900/90 dark:text-slate-300",
+              belowDetail,
+            )}
           >
             {view.label}
           </span>
@@ -177,26 +203,28 @@ const RobotLabel = memo(function RobotLabel({
           }}
           aria-label={`${info.name}: ${view.label}${view.activity ? `. ${view.activity}` : ""}`}
           aria-pressed={selected}
+          title={`${info.name}: ${view.label}`}
           className={cn(
             "pointer-events-auto flex items-center gap-1 rounded-md border bg-white py-0.5 pr-0.5 pl-1 text-[11px] leading-4 whitespace-nowrap text-slate-800 shadow-sm outline-none focus-visible:ring-2 focus-visible:ring-accent dark:bg-slate-900 dark:text-slate-100",
             selected
               ? "border-accent ring-2 ring-accent/30"
-              : "border-slate-200 dark:border-slate-700",
+              : "border-slate-200 group-data-[density=compact]/labels:rounded-full group-data-[density=compact]/labels:p-0.5 dark:border-slate-700",
           )}
         >
           <span
             aria-hidden="true"
             className="flex size-3.5 shrink-0 items-center justify-center rounded-full"
-            style={{ backgroundColor: look.color }}
+            style={{ backgroundColor: badge.dot }}
           >
             <Icon className="size-2 text-white" />
           </span>
-          <span className="font-medium">{info.name}</span>
+          <span className={cn("font-medium", compact)}>{info.name}</span>
           <span
             aria-hidden="true"
             className={cn(
               "rounded-sm border px-1 text-[9px] leading-3.5 font-semibold tracking-wide uppercase",
               badge.className,
+              belowFull,
             )}
           >
             {badge.label}
@@ -204,7 +232,10 @@ const RobotLabel = memo(function RobotLabel({
           {view.progress !== null && view.totals.total > 1 ? (
             <span
               aria-hidden="true"
-              className="tabular pr-0.5 text-[10px] text-slate-500 dark:text-slate-400"
+              className={cn(
+                "tabular pr-0.5 text-[10px] text-slate-500 dark:text-slate-400",
+                belowFull,
+              )}
             >
               {view.totals.completed}/{view.totals.total}
             </span>

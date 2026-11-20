@@ -379,22 +379,22 @@ export const DESKS: readonly Desk[] = [
   // Command center
   { id: "d-orch", role: "orchestrator", department: "command", x: 0, z: -3.6, rot: FACE_BACK },
   // Backend bay
-  { id: "d-be", role: "backend_dev", department: "backend", x: 20.5, z: -3, rot: FACE_RIGHT },
+  { id: "d-be", role: "backend_dev", department: "backend", x: 16.5, z: -3, rot: FACE_RIGHT },
   { id: "d-int", role: "integrator", department: "backend", x: 20.5, z: 0.5, rot: FACE_RIGHT },
-  { id: "d-be-1", role: null, department: "backend", x: 16.5, z: -3, rot: FACE_RIGHT },
+  { id: "d-be-1", role: null, department: "backend", x: 20.5, z: -3, rot: FACE_RIGHT },
   { id: "d-be-2", role: null, department: "backend", x: 16.5, z: 0.5, rot: FACE_RIGHT },
   // Data center (server racks along the left wall)
-  { id: "d-db", role: "database", department: "data", x: -17, z: 9.5, rot: FACE_LEFT },
+  { id: "d-db", role: "database", department: "data", x: -17, z: 8.5, rot: FACE_LEFT },
   { id: "d-mig", role: "migration", department: "data", x: -17, z: 13, rot: FACE_LEFT },
   // Testing lab
-  { id: "d-test", role: "testing", department: "testing", x: -10.5, z: 10.5, rot: FACE_BACK },
-  { id: "d-test-1", role: null, department: "testing", x: -5.5, z: 10.5, rot: FACE_BACK },
+  { id: "d-test", role: "testing", department: "testing", x: -8, z: 9.5, rot: FACE_BACK },
+  { id: "d-test-1", role: null, department: "testing", x: -5, z: 9.5, rot: FACE_BACK },
   // Debug bay
   { id: "d-debug", role: "debugging", department: "debugging", x: -0.5, z: 10.5, rot: FACE_BACK },
   { id: "d-debug-1", role: null, department: "debugging", x: 3.5, z: 10.5, rot: FACE_BACK },
   // Review room
   { id: "d-review", role: "code_review", department: "review", x: 8.5, z: 10.5, rot: FACE_BACK },
-  { id: "d-security", role: "security", department: "review", x: 12.5, z: 10.5, rot: FACE_BACK },
+  { id: "d-security", role: "security", department: "review", x: 12.5, z: 13.5, rot: FACE_BACK },
 ];
 
 function accessFor(department: Zone["id"]): string {

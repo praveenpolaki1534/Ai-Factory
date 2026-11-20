@@ -17,12 +17,28 @@ export interface Anchor {
 export interface OfficeRegistry {
   anchors: Map<string, Anchor>;
   labels: Map<string, HTMLElement>;
-  /** Current world position of each robot, for camera focus and paths. */
+  /** Current world position of each robot, for the locate request and paths. */
   robots: Map<string, Object3D>;
+  /** The DOM label layer; the projector sets its label density from the zoom. */
+  layers: Map<"labels", HTMLElement>;
+}
+
+export type LabelDensity = "detail" | "full" | "medium" | "compact";
+
+/**
+ * How much each agent label shows at a zoom (pixels per world unit): zoomed in, the current
+ * activity too; at the default desktop framing the name and status badge; tighter, the name alone;
+ * only the status icon when the whole office is tiny (phones).
+ */
+export function labelDensity(zoom: number): LabelDensity {
+  if (zoom >= 21) return "detail";
+  if (zoom >= 14.5) return "full";
+  if (zoom >= 9.5) return "medium";
+  return "compact";
 }
 
 export function createRegistry(): OfficeRegistry {
-  return { anchors: new Map(), labels: new Map(), robots: new Map() };
+  return { anchors: new Map(), labels: new Map(), robots: new Map(), layers: new Map() };
 }
 
 export function robotKey(role: string): string {
