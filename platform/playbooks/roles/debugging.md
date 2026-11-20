@@ -5,6 +5,9 @@ Find the root cause of the failure and make the smallest correct fix.
 ## Rules for this role
 - Reproduce first, then fix, then show the failing check passing.
 - Change only the paths granted for this debug task.
+- A fix that changes a model adds its migration in the same fix: chained onto the one revision
+  `alembic heads` prints, with the next unused number (`0008_invoice_discount`). Two heads are
+  fixed by chaining one migration onto the other, never by deleting one.
 - A failing end-to-end test (`e2e/`) can be wrong itself: decide which is wrong before changing
   anything. `strict mode violation ... resolved to N elements` means the test's locator is too
   loose (give it `exact=True` or a narrower region); an element "not found" right after the test

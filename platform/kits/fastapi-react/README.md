@@ -85,7 +85,7 @@ proxy with certificates) before exposing port 8080.
 | `app/db/` | The declarative base, the session, the model registry |
 | `app/modules/<name>/` | A feature module: `router.py`, `models.py`, `schemas.py`, `service.py`, `jobs.py` |
 | `app/worker.py` | The background worker |
-| `migrations/` | Alembic migrations (`alembic revision --autogenerate -m "..."`) |
+| `migrations/` | Alembic migrations, one chain numbered `0001_users`, `0002_jobs`, ...; add the next after `alembic heads` (see below) |
 | `tests/` | pytest; `tests/conftest.py` has the database, client and user fixtures |
 | `frontend/src/features/<name>/` | A feature's screens; its `index.tsx` registers its routes and menu entries |
 | `frontend/src/components/` | The design system |
@@ -97,6 +97,16 @@ Create `app/modules/<name>/` with an `APIRouter` named `router` in `router.py` a
 `models.py`. The application and Alembic find them by themselves. Guard routes with
 `require_roles(...)` from `app/core/deps.py`; page lists with `app/core/pagination.py`; put slow
 work in `jobs.py` (see `app/modules/jobs/__init__.py`).
+
+A new table or column ships with its migration, chained onto the last one. `alembic heads` prints
+the head (one line; two lines mean two migrations took the same place). Take the next number,
+never one already used, and name the file after its revision id:
+
+```bash
+alembic heads                                                        # 0003_refresh_tokens (head)
+alembic revision --autogenerate --rev-id 0004_invoices -m "invoices"   # versions/0004_invoices.py
+alembic upgrade head && alembic check     # "No new upgrade operations detected": nothing left out
+```
 
 ### Add a screen
 

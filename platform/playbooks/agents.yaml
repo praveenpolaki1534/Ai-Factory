@@ -62,7 +62,9 @@ agents:
     write_scope: ["docs/architecture/**", "docs/adr/**"]
   database:
     # v3: production standards (standards/backend.md): indexes, paging and aggregation in SQL.
-    version: 3
+    # v4: every model change has its migration; one chain (alembic heads), the next unused number,
+    # files named after the revision id, alembic check at the end.
+    version: 4
     name: Database Engineer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -117,7 +119,9 @@ agents:
     # v3: the starter kit's conventions (modules found by themselves, deps, test fixtures).
     # v4: production standards (standards/backend.md): authorization in queries, SafeHtml, rate
     # limits, paging in SQL, no N+1, jobs for slow work, storage, logging.
-    version: 4
+    # v5: a model change ships with its migration (or, when a migration task owns
+    # migrations/versions/**, is named for it); alembic heads, the next unused number, alembic check.
+    version: 5
     name: Backend Developer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -180,7 +184,8 @@ agents:
     # v3: production standards (backend and frontend): a fix must not break them.
     # v4: a failing end-to-end test can be wrong itself
     # v5: e2e.run reproduces a failing end-to-end test and confirms the fix in a browser
-    # v6: a locator naming what the screen does not show is the test's fault (exact names)
+    # v6: a locator naming what the screen does not show is the test's fault (exact names); a
+    # fix that changes a model adds its migration onto the single head.
     version: 6
     name: Debugger
     kind: writer
