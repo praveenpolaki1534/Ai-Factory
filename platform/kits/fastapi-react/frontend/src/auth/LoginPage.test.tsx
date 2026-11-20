@@ -23,6 +23,13 @@ describe('signing in', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Wrong email or password');
   });
 
+  it('links to the sign-up page at /sign-up', async () => {
+    mockApi({ 'POST /auth/refresh': json({ detail: 'The session has expired; sign in again' }, 401) });
+    renderApp(<App />, { route: '/login' });
+    await userEvent.click(await screen.findByRole('link', { name: 'Create an account' }));
+    expect(await screen.findByRole('heading', { name: 'Create your account' })).toBeInTheDocument();
+  });
+
   it('sends a signed-out person to the sign-in page', async () => {
     mockApi({ 'POST /auth/refresh': json({ detail: 'The session has expired; sign in again' }, 401) });
     renderApp(<App />, { route: '/admin/users' });

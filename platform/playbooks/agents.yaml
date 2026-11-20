@@ -19,7 +19,9 @@ groups:
 
 agents:
   orchestrator:
-    version: 1
+    # v2: short chains (disjoint files per task, dependencies only on code a task needs, about
+    # 10 a sprint at most) and one migration task per sprint.
+    version: 2
     name: Orchestrator
     kind: planner
     tier: t3_reasoning
@@ -60,7 +62,9 @@ agents:
     write_scope: ["docs/architecture/**", "docs/adr/**"]
   database:
     # v3: production standards (standards/backend.md): indexes, paging and aggregation in SQL.
-    version: 3
+    # v4: every model change has its migration; one chain (alembic heads), the next unused number,
+    # files named after the revision id, alembic check at the end.
+    version: 4
     name: Database Engineer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -77,7 +81,9 @@ agents:
     # v6: shared lists refetch when their screen opens (frontend standard)
     # v7: polishing a sprint's screens of a kit project (standards/design.md)
     # v8: the project's chosen UI style governs surfaces (standards/styles/<key>.md in context)
-    version: 8
+    # v9: data stays out of buttons and links; each feature's SCREENS.md lists the exact names
+    # the end-to-end tests use (accessible name = visible text, frontend standard).
+    version: 9
     name: UI/UX Designer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -97,7 +103,10 @@ agents:
     # v9: shared lists refetch when their screen opens (frontend standard)
     # v10: the screen design standard (standards/design.md)
     # v11: the project's chosen UI style governs surfaces (standards/styles/<key>.md in context)
-    version: 11
+    # v12: names from the task or SCREENS.md verbatim, accessible name = visible text, unique
+    # field labels, SCREENS.md written when the project has e2e/; the role card no longer repeats
+    # the screen design standard.
+    version: 12
     name: Frontend Developer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -110,7 +119,9 @@ agents:
     # v3: the starter kit's conventions (modules found by themselves, deps, test fixtures).
     # v4: production standards (standards/backend.md): authorization in queries, SafeHtml, rate
     # limits, paging in SQL, no N+1, jobs for slow work, storage, logging.
-    version: 4
+    # v5: a model change ships with its migration (or, when a migration task owns
+    # migrations/versions/**, is named for it); alembic heads, the next unused number, alembic check.
+    version: 5
     name: Backend Developer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -125,7 +136,8 @@ agents:
     # v5: production standards (backend and frontend).
     # v6: shared lists refetch when their screen opens (frontend standard)
     # v7: the project's chosen UI style guide is in context (standards/styles/<key>.md)
-    version: 7
+    # v8: accessible name = visible text (frontend standard)
+    version: 8
     name: Integrator
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -140,7 +152,8 @@ agents:
     # v4: the golden cases the equivalence gate replays; sign-in before loading; error bodies.
     # v5: production standards (backend and frontend) for the migrated code.
     # v6: shared lists refetch when their screen opens (frontend standard)
-    version: 6
+    # v7: accessible name = visible text (frontend standard)
+    version: 7
     name: Migration Engineer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -154,7 +167,9 @@ agents:
     # breaks: authorization, paging, sanitizing, limits, failures.
     # v5: end-to-end pitfalls (exact names, reload after API data, unique data)
     # v6: e2e.run runs the end-to-end tests in a browser, as the gate does, before reporting
-    version: 6
+    # v7: names copied from the screens' code and SCREENS.md, whole and exact; data-bearing
+    # elements found through their region; no regular expressions or partial names.
+    version: 7
     name: Test Engineer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -169,7 +184,9 @@ agents:
     # v3: production standards (backend and frontend): a fix must not break them.
     # v4: a failing end-to-end test can be wrong itself
     # v5: e2e.run reproduces a failing end-to-end test and confirms the fix in a browser
-    version: 5
+    # v6: a locator naming what the screen does not show is the test's fault (exact names); a
+    # fix that changes a model adds its migration onto the single head.
+    version: 6
     name: Debugger
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.

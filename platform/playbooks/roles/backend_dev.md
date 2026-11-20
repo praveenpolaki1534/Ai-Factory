@@ -26,3 +26,18 @@ kit. Build on it instead of exploring it:
 - Tests go in `tests/<module>/` and use the fixtures of `tests/conftest.py`: `client`, `db`,
   `make_user(role=...)` and `auth_headers(user)`, on an in-memory database per test.
 - Do not change the kit's foundation (`app/core/`, `app/db/`, `app/main.py`) for one feature.
+
+## Models and migrations
+A model change never ships without its migration.
+- When your task owns `migrations/versions/**`, write the migration in the same task as the
+  model change. When it does not (the plan has a migration task for the sprint), create no
+  migration: that task writes it from the models. Name every table and column you added or
+  changed in your `summary`. Never change a model of another task's package.
+- Before adding a migration, read the head: `alembic heads` prints one revision. Chain onto it
+  (`down_revision` is that revision) and take the next number: never reuse a number or a
+  revision id, even one another task's migration took. After yours, `alembic heads` prints yours
+  alone.
+- Kit projects: `alembic revision --autogenerate --rev-id 0007_invoice_lines -m "invoice lines"`
+  writes `migrations/versions/0007_invoice_lines.py` with revision `0007_invoice_lines`; read
+  what it generated. `alembic upgrade head` then `alembic check` says "No new upgrade operations
+  detected" when every model change has its migration.

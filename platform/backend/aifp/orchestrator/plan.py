@@ -104,6 +104,9 @@ TASK_ROLES: dict[str, tuple[str, ...]] = {
 }
 WEIGHTS = {"s": 1, "m": 2, "l": 4}
 MAX_TASKS = 200
+# V15: a plan whose longest chain of dependent tasks is longer gets a note (the planner aims at
+# about 10 a sprint; the analysis stages and V9 reviews add a few).
+LONG_CHAIN = 12
 # V9: implementation tasks the planner sized medium or large get a code review (08 §B2); a
 # migrated module is implementation work too (15 §4 stage 11).
 REVIEWED_TASK_TYPES = frozenset(
@@ -237,6 +240,43 @@ def critical_paths(tasks: tuple[PlannedTask, ...], edges: list[Edge]) -> dict[st
     for key in reversed(order):
         path[key] = weight[key] + max((path[child] for child in dependents[key]), default=0)
     return path
+
+
+def longest_chain(tasks: tuple[PlannedTask, ...], edges: list[Edge]) -> list[str]:
+    """The longest run of tasks each waiting for the one before, by task count (V15)."""
+    keys = [t.key for t in tasks]
+    order = topological_order(keys, edges)
+    assert order is not None  # validated before
+    parents: dict[str, list[str]] = {key: [] for key in keys}
+    for edge in edges:
+        parents[edge.task].append(edge.depends_on)
+    length: dict[str, int] = {}
+    previous: dict[str, str | None] = {}
+    for key in order:
+        best = max(parents[key], key=length.__getitem__, default=None)
+        length[key] = 1 + (length[best] if best is not None else 0)
+        previous[key] = best
+    if not order:
+        return []
+    node: str | None = max(order, key=length.__getitem__)
+    chain: list[str] = []
+    while node is not None:
+        chain.append(node)
+        node = previous[node]
+    return chain[::-1]
+
+
+def _long_chain_note(tasks: tuple[PlannedTask, ...], edges: list[Edge]) -> str | None:
+    """V15, a note and never a rejection: a long chain of dependent tasks keeps the build
+    nearly serial (one 160-task plan chained 25 tasks and ran two agents at a time)."""
+    chain = longest_chain(tasks, edges)
+    if len(chain) <= LONG_CHAIN:
+        return None
+    shown = chain if len(chain) <= 8 else [*chain[:4], "...", *chain[-3:]]
+    return (
+        f"V15 the longest chain of dependent tasks is {len(chain)} tasks "
+        f"({' -> '.join(shown)}): the build cannot finish faster than that chain runs"
+    )
 
 
 def _with_reviews(graph: TaskGraph, notes: list[str]) -> TaskGraph:
@@ -778,6 +818,9 @@ def validate(
             raise PlanRejectedError(impact)
 
     edges += _serialize_overlaps(graph.tasks, edges, notes)
+    chain = _long_chain_note(graph.tasks, edges)
+    if chain:
+        notes.append(chain)
     checkpoints = list(graph.checkpoints)
     has_dependents = {e.depends_on for e in edges}
     leaves = [k for k in keys if k not in has_dependents]

@@ -102,8 +102,9 @@ def test_the_tool_is_an_exec_tool_of_the_debugger_and_the_test_engineer() -> Non
     definitions = load_definitions()
     for role in ("debugging", "testing"):
         assert "e2e.run" in definitions[role].tools, role
-    assert definitions["debugging"].version == 5
-    assert definitions["testing"].version == 6
+    # e2e.run arrived with debugging v5 and testing v6; later versions keep it.
+    assert definitions["debugging"].version >= 5
+    assert definitions["testing"].version >= 6
     assert "e2e.run" not in definitions["backend_dev"].tools
 
 

@@ -22,12 +22,14 @@ function NotFound() {
 /**
  * The routes: sign-in pages, then every feature's screens inside the signed-in layout. Features
  * register themselves (src/app/features.ts): adding a screen never means editing this file.
+ * The kit's own pages are /login and /sign-up; every other path, /register included, is free for
+ * the application's screens (these routes match first).
  */
 export default function App() {
   return (
     <Routes>
       <Route path="/login" element={<LoginPage />} />
-      <Route path="/register" element={<RegisterPage />} />
+      <Route path="/sign-up" element={<RegisterPage />} />
       <Route
         element={
           <RequireAuth>

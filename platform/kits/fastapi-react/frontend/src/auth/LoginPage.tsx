@@ -102,7 +102,7 @@ export function LoginPage() {
         </Button>
       </form>
       <p className="auth-switch">
-        New here? <Link to="/register">Create an account</Link>
+        New here? <Link to="/sign-up">Create an account</Link>
       </p>
     </AuthLayout>
   );

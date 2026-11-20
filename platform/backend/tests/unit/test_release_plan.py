@@ -4,6 +4,7 @@ agent reads its features in full, acceptance criteria included."""
 
 from __future__ import annotations
 
+from itertools import pairwise
 from typing import Any
 
 import pytest
@@ -146,3 +147,29 @@ def test_the_planner_brief_of_a_release_plans_story_by_story() -> None:
     assert "3 to 20 tasks" in plain
     assert "story by story" not in plain
     assert "one test task per two or three screens" in plain
+
+
+def test_the_planner_brief_asks_for_short_chains_and_one_migration_owner() -> None:
+    text = brief(PROJECT, {"release": 1}, [], release_features=[COURSES, GRADES])
+    assert "Fan out, never chain a module" in text
+    assert "`app/modules/<module>_<part>/**`" in text
+    assert "the longest chain about 10 tasks" in text
+    assert "It alone owns `migrations/versions/**`" in text
+    assert "Tasks of one module follow each other" not in text
+
+
+def chained(count: int) -> dict[str, Any]:
+    tasks = [task(f"t{n:02d}", ["REQ-0001"]) for n in range(count)]
+    for before, after in pairwise(tasks):
+        after["depends_on"] = [before["key"]]
+    return graph(*tasks)
+
+
+def test_v15_notes_a_long_chain_of_dependent_tasks_without_rejecting_the_plan() -> None:
+    plan = validate(chained(14))
+    [note] = [n for n in plan.notes if n.startswith("V15")]
+    assert "is 14 tasks (t00 -> t01 -> t02 -> t03 -> ... -> t11 -> t12 -> t13)" in note
+
+    assert not [n for n in validate(chained(12)).notes if n.startswith("V15")]
+    wide = graph(*(task(f"w{n:02d}", ["REQ-0001"]) for n in range(30)))
+    assert not [n for n in validate(wide).notes if n.startswith("V15")]
