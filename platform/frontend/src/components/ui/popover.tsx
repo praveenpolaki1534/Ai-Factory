@@ -60,20 +60,31 @@ export function Popover({
         },
       })}
       {open ? (
-        <div
-          id={id}
-          role="dialog"
-          aria-label={label}
-          className={cn(
-            "absolute top-full z-50 mt-2 w-80 max-w-[calc(100vw-2rem)] rounded-lg border border-border bg-card text-card-foreground shadow-lg",
-            align === "end" ? "right-0" : "left-0",
-            className,
-          )}
-        >
-          {children(() => {
-            setOpen(false);
-          })}
-        </div>
+        <>
+          {/* Phones: the panel is a bottom sheet over a dimmed page; tapping the page closes it. */}
+          <div
+            aria-hidden="true"
+            className="fixed inset-0 z-50 bg-black/30 sm:hidden"
+            onClick={() => {
+              setOpen(false);
+            }}
+          />
+          <div
+            id={id}
+            role="dialog"
+            aria-label={label}
+            className={cn(
+              "absolute top-full z-50 mt-2 w-80 max-w-[calc(100vw-2rem)] rounded-lg border border-border bg-card text-card-foreground shadow-lg",
+              align === "end" ? "right-0" : "left-0",
+              className,
+              "max-sm:fixed max-sm:inset-x-0 max-sm:top-auto max-sm:bottom-0 max-sm:mt-0 max-sm:max-h-[85dvh] max-sm:w-auto max-sm:max-w-none max-sm:overflow-y-auto max-sm:rounded-b-none max-sm:rounded-t-xl max-sm:pb-[env(safe-area-inset-bottom)]",
+            )}
+          >
+            {children(() => {
+              setOpen(false);
+            })}
+          </div>
+        </>
       ) : null}
     </div>
   );
