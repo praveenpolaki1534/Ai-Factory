@@ -7,6 +7,8 @@
   ``tests/api`` is the API suite and ``tests/integration`` the integration suite; the unit
   suite is everything else under ``tests``;
 - dev server: ``uvicorn app.main:app`` on 127.0.0.1; the start probe is ``GET /health``;
+- background worker: ``python -m app.worker`` when ``app/worker.py`` exists (the starter kit's
+  job runner), started beside the server for the browser gates (``base.worker_cmd``);
 - migrations: Alembic, when ``alembic.ini`` exists; its ``env.py`` reads ``DATABASE_URL``;
 - database: ``DATABASE_URL`` as ``postgresql+psycopg://`` (SQLAlchemy with psycopg 3, which
   the sandbox image carries).
@@ -79,6 +81,11 @@ class FastAPIAdapter:
 
     def service_env(self, port: int, mode: Literal["dev", "prod"]) -> dict[str, str]:
         return {}  # the port and host are command-line arguments
+
+    def worker_cmd(self, root: Path) -> list[str] | None:
+        if not (root / "app" / "worker.py").is_file():
+            return None
+        return ["python", "-m", "app.worker"]
 
     def audit_cmd(self, root: Path) -> tuple[str, list[str]] | None:
         if not (root / "requirements.txt").is_file():

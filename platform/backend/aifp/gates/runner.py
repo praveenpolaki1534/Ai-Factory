@@ -63,6 +63,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import json
 import os
 import re
@@ -89,6 +90,7 @@ from aifp.adapters.base import (
     read_report,
     report_files,
     uses_database_service,
+    worker_cmd,
 )
 from aifp.adapters.config_env import example_env
 from aifp.core.db import tenant_transaction
@@ -312,6 +314,9 @@ class ExecTags:
 GATE_TAGS = ExecTags()
 NO_BROWSER = "end-to-end tests need the sandbox-runner's browser image"
 E2E_LOG_CHARS = 6000  # the end of the backend's log an e2e.run keeps
+# A background worker that cannot import its code or reach its database ends at once: how long
+# the browser gates wait before they look whether it still runs.
+WORKER_SETTLE_S = 2.0
 E2E_RUN_PARTS = ("e2e-runs",)  # object keys of the screenshots an e2e.run keeps
 
 
@@ -343,6 +348,14 @@ class _WebApp:
     env: dict[str, str] = field(default_factory=dict)
     server_id: UUID | None = None
     output: str = ""
+    # The application's background worker beside the backend, when the stack has one
+    # (adapters.base.worker_cmd): its service, its exec record, its output once stopped, and why
+    # it is not running when it did not start.
+    worker: ServiceHandle | None = None
+    worker_id: UUID | None = None
+    worker_output: str = ""
+    worker_exit: int | None = None  # its exit code when it ended by itself
+    worker_problem: str | None = None
 
 
 # `regression_tests`: the checkpoint name the untouched code's results are stored under (15 §14).
@@ -687,6 +700,18 @@ def _write_requests(folder: Path, cases: list[dict[str, Any]], base: str, relati
         (folder / f"{index:04d}.cfg").write_text(config, encoding="utf-8")
         if body is not None:
             (folder / f"{index:04d}.json").write_bytes(body)
+
+
+def _worker_noted(app: _WebApp, outcome: GateOutcome) -> GateOutcome:
+    """A browser gate's outcome with the background worker's state: whether it ran beside the
+    backend and, when it did not, why, in the reason (stories built on its jobs cannot pass
+    without it, and whoever debugs them needs to know)."""
+    if app.worker_id is None:
+        return outcome  # the stack has no worker
+    outcome.metrics["worker"] = "failed" if app.worker_problem else "started"
+    if app.worker_problem:
+        outcome.reason = "; ".join(r for r in (outcome.reason, app.worker_problem) if r)
+    return outcome
 
 
 def _tail_blocker(gate: str, output: str) -> dict[str, Any]:
@@ -2242,6 +2267,17 @@ class GateRunner:
         )
         app.exec_ids.append(app.server_id)
         example = await asyncio.to_thread(example_env, ref.workdir)
+        # Application settings travel with the example file's (the runner passes the platform's
+        # own env keys only): one origin, the API serving the build (the starter kit's
+        # FRONTEND_DIST), the administrator the browser signs in as, and no sign-in rate limit
+        # in the way of a story per test.
+        config = {
+            **example,
+            "FRONTEND_DIST": app.dist.relative_to(ref.workdir).as_posix(),
+            "ADMIN_EMAIL": app.email,
+            "ADMIN_PASSWORD": app.password,
+            "AUTH_RATE_LIMIT": e2e.RATE_LIMIT,
+        }
         app.handle = await client.start_service(
             ref.workdir,
             "backend",
@@ -2249,17 +2285,7 @@ class GateRunner:
             port=app.port,
             env={**app.env, **adapter.service_env(app.port, "dev")} or None,
             image=adapter.image,
-            # Application settings travel with the example file's (the runner passes the
-            # platform's own env keys only): one origin, the API serving the build (the
-            # starter kit's FRONTEND_DIST), the administrator the browser signs in as, and no
-            # sign-in rate limit in the way of a story per test.
-            config_env={
-                **example,
-                "FRONTEND_DIST": app.dist.relative_to(ref.workdir).as_posix(),
-                "ADMIN_EMAIL": app.email,
-                "ADMIN_PASSWORD": app.password,
-                "AUTH_RATE_LIMIT": e2e.RATE_LIMIT,
-            },
+            config_env=config,
         )
         status_code, last_error = await self._healthy(app.handle, adapter)
         if status_code != 200:
@@ -2291,7 +2317,57 @@ class GateRunner:
                 reason=f"the backend does not serve the built web app (FRONTEND_DIST): "
                        f"GET / answered {served}" + (f"; its log: {tail}" if tail else ""),
             )  # fmt: skip
+        await self._start_worker(app, gate, ref, adapter, scope, config, tags=tags)
         return None
+
+    async def _start_worker(
+        self,
+        app: _WebApp,
+        gate: str,
+        ref: SandboxRef,
+        adapter: TechnologyAdapter,
+        scope: str,
+        config: dict[str, str],
+        *,
+        tags: ExecTags = GATE_TAGS,
+    ) -> None:
+        """The application's background worker beside the served backend, when the stack has
+        one (:func:`~aifp.adapters.base.worker_cmd`): a second service in the same sandbox with
+        the backend's environment, database and settings, so that what a request queues (a bulk
+        import) is done while the browser waits for it. Without it a story built on a job could
+        never pass. A worker that does not start, or ends at once, leaves the gate running
+        without it; ``app.worker_problem`` says why."""
+        assert self.sandboxes is not None
+        argv = await asyncio.to_thread(worker_cmd, adapter, ref.workdir)
+        if argv is None:
+            return
+        client = self.sandboxes.client
+        app.worker_id = await self.sandboxes.record_start(
+            ref, argv, timeout_s=TIMEOUTS[gate], **tags.of(gate, scope)
+        )
+        app.exec_ids.append(app.worker_id)
+        try:
+            app.worker = await client.start_service(
+                ref.workdir,
+                "worker",
+                argv,
+                port=_free_port(),  # the runner asks every service for one; a worker serves none
+                env={**app.env, **adapter.service_env(app.port, "dev")} or None,
+                image=adapter.image,
+                config_env=config,
+            )
+        except (SandboxUnavailableError, RuntimeError, OSError) as exc:
+            app.worker_problem = f"the background worker did not start: {exc}"[:300]
+            return
+        await asyncio.sleep(WORKER_SETTLE_S)
+        exited = await client.service_exit(app.worker)
+        if exited is not None:
+            app.worker_output = await client.stop_service(app.worker)
+            app.worker, app.worker_exit = None, exited
+            tail = " ".join(app.worker_output.strip().splitlines()[-4:])[-300:]
+            app.worker_problem = f"the background worker exited with code {exited}" + (
+                f"; its log: {tail}" if tail else ""
+            )
 
     @contextlib.asynccontextmanager
     async def _web_app(
@@ -2317,6 +2393,18 @@ class GateRunner:
             yield app
         finally:
             client = self.sandboxes.client
+            if app.worker is not None:
+                app.worker_output = await client.stop_service(app.worker)
+            if app.worker_id is not None:
+                await self.sandboxes.record_end(
+                    ref,
+                    app.worker_id,
+                    ExecResult(
+                        status="killed" if app.worker_exit is None else "exited",
+                        exit_code=app.worker_exit, stdout="", stderr=app.worker_output[-8000:],
+                        duration_ms=round((time.perf_counter() - started) * 1000),
+                    ),
+                )  # fmt: skip
             if app.handle is not None:
                 app.output = await client.stop_service(app.handle)
             if app.server_id is not None:
@@ -2384,6 +2472,7 @@ class GateRunner:
                 served = app
                 if app.early is not None:
                     return app.early
+                noted = functools.partial(_worker_noted, app)
                 exec_ids = list(app.exec_ids)
                 target = ref.workdir / folder
                 await asyncio.to_thread(target.mkdir, 0o777, True, True)
@@ -2396,7 +2485,7 @@ class GateRunner:
                 )  # fmt: skip
                 duration = round((time.perf_counter() - started) * 1000)
                 if answer is None:
-                    return GateOutcome(gate, "warn", exec_ids=exec_ids, reason=NO_BROWSER)
+                    return noted(GateOutcome(gate, "warn", exec_ids=exec_ids, reason=NO_BROWSER))
                 results = await asyncio.to_thread(e2e.read_results, target)
                 if answer.get("timed_out"):
                     # The harness saves after every test: the finished tests still make the demo.
@@ -2412,14 +2501,14 @@ class GateRunner:
                              "recorded_at": datetime.now(UTC).isoformat()},
                         )  # fmt: skip
                         timed.metrics["demo"] = True
-                    return timed
+                    return noted(timed)
                 if results is None:
                     tail = str(answer.get("output_tail") or "").strip()[-400:]
-                    return GateOutcome(
+                    return noted(GateOutcome(
                         gate, "warn", exec_ids=exec_ids, duration_ms=duration,
                         reason="the browser harness did not finish: "
                                f"{tail or answer.get('exit_code')}",
-                    )  # fmt: skip
+                    ))  # fmt: skip
                 status, blockers, metrics = e2e.judge(results)
                 outcome = GateOutcome(
                     gate, status, exec_ids=exec_ids, command=["e2e", *app.argv],
@@ -2437,10 +2526,13 @@ class GateRunner:
                          "recorded_at": datetime.now(UTC).isoformat()},
                     )  # fmt: skip
                     outcome.metrics["demo"] = True
-                return outcome
+                return noted(outcome)
         finally:
             if watch is not None and served is not None:
-                watch.server_log = served.output[-E2E_LOG_CHARS:]
+                log_text = served.output
+                if served.worker_output.strip():
+                    log_text += "\n--- the background worker ---\n" + served.worker_output
+                watch.server_log = log_text[-E2E_LOG_CHARS:]
             await asyncio.to_thread(shutil.rmtree, ref.workdir / folder, True)
 
     async def _web_audit(
