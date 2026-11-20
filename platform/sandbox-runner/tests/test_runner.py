@@ -20,7 +20,13 @@ from sandbox_runner.auth import AuthError, Verifier, sign
 from sandbox_runner.engine import Completed, Container, EngineError
 from sandbox_runner.manager import SandboxManager
 from sandbox_runner.settings import Environment, SandboxRuntime, Settings
-from sandbox_runner.spec import CreateSandbox, ExecRequest, container_args, filter_env
+from sandbox_runner.spec import (
+    CreateSandbox,
+    ExecRequest,
+    cache_volume,
+    container_args,
+    filter_env,
+)
 
 KEY = "k" * 40
 ORG, PROJECT = uuid4(), uuid4()
@@ -63,6 +69,10 @@ class FakeEngine:
         self.net_ops: list[tuple[str, str]] = []
         self.removed_networks: list[str] = []
         self.once: list[tuple[list[str], float]] = []
+        self.volumes: dict[str, dict[str, str]] = {}
+        # Cache volumes handed to the sandbox user (their one-off `chown`), apart from `once`.
+        self.cache_inits: list[list[str]] = []
+        self.cache_init_exit = 0
 
     async def run(self, args: list[str]) -> None:
         name = args[args.index("--name") + 1]
@@ -71,6 +81,9 @@ class FakeEngine:
         self.created[name] = args
 
     async def run_once(self, args: list[str], timeout_s: float) -> Completed:
+        if "aifp.kind=cache-init" in args:
+            self.cache_inits.append(args)
+            return Completed(self.cache_init_exit, b"", b"chown: denied", 0, 13, False)
         self.once.append((args, timeout_s))
         return Completed(0, b"done" + bytes([10]), b"", 5, 0, False)
 
@@ -83,6 +96,9 @@ class FakeEngine:
 
     async def ensure_network(self, name: str) -> None:
         self.networks.append(name)
+
+    async def ensure_volume(self, name: str, labels: dict[str, str]) -> None:
+        self.volumes.setdefault(name, labels)
 
     async def remove_network(self, name: str) -> None:
         self.removed_networks.append(name)
@@ -262,6 +278,98 @@ def test_dependency_directories_live_in_the_sandbox_memory() -> None:
     for bad in (["src"], ["../node_modules"], ["/node_modules"], ["a/b/.env"]):
         with pytest.raises(ValidationError):
             CreateSandbox.model_validate(spec(dependency_dirs=bad))
+
+
+def test_dependency_caches_are_per_organisation() -> None:
+    """Package downloads are kept between sandboxes in one volume per organisation, mounted
+    with the package tools pointed at it; never another organisation's, never for a sandbox
+    that does not install."""
+    request = CreateSandbox.model_validate(spec(image="node22"))
+    volume = cache_volume(request, settings())
+    assert volume == f"aifp-cache-{ORG.hex}"
+    other = CreateSandbox.model_validate(spec(org_id=str(uuid4())))
+    assert cache_volume(other, settings()) not in {None, volume}
+    for kind in ("task", "preview"):
+        assert cache_volume(CreateSandbox.model_validate(spec(kind=kind)), settings()) == volume
+    assert cache_volume(CreateSandbox.model_validate(spec(kind="import")), settings()) is None
+    assert cache_volume(CreateSandbox.model_validate(spec(mount_mode="ro")), settings()) is None
+    assert cache_volume(request, settings(dependency_cache_prefix="")) is None
+    with pytest.raises(ValidationError):
+        settings(dependency_cache_prefix="../x")
+
+    args = container_args(request, settings(), expires_at=1, cache=volume)
+    mounts = [args[i + 1] for i, a in enumerate(args) if a == "--mount"]
+    assert mounts[1] == f"type=volume,src={volume},dst=/cache"
+    envs = [args[i + 1] for i, a in enumerate(args) if a == "--env"]
+    for env in (
+        "PIP_CACHE_DIR=/cache/pip",
+        "npm_config_cache=/cache/npm",
+        "COMPOSER_CACHE_DIR=/cache/composer",
+    ):
+        assert env in envs
+    # The hardening is unchanged.
+    for flag in ("--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges:true"):
+        assert flag in args
+    assert args[args.index("--user") + 1] == "10001:10001"
+    plain = container_args(request, settings(), expires_at=1)
+    assert sum(a == "--mount" for a in plain) == 1
+    assert not any(a.startswith("PIP_CACHE_DIR=") for a in plain)
+    # A command cannot point the tools elsewhere: their settings are not exec env.
+    allowed, dropped = filter_env(
+        {"PIP_CACHE_DIR": "/tmp/x", "npm_config_cache": "/tmp/y", "NPM_CONFIG_CACHE": "/tmp/z"},
+        settings(),
+    )
+    assert allowed == {}
+    assert dropped == ["NPM_CONFIG_CACHE", "PIP_CACHE_DIR", "npm_config_cache"]
+
+
+async def test_a_cache_volume_is_made_the_sandbox_users_once() -> None:
+    engine = FakeEngine()
+    manager = SandboxManager(engine, settings())
+    first = CreateSandbox.model_validate(spec())
+    await manager.create(first)
+    volume = f"aifp-cache-{ORG.hex}"
+    assert engine.volumes == {volume: {"aifp.org": str(ORG), "aifp.cache": "dependencies"}}
+    [init] = engine.cache_inits
+    # A one-off `chown` of the volume's root and nothing else: no network, only CHOWN.
+    assert init[:3] == ["run", "--rm", "--name"]
+    assert init[init.index("--user") + 1] == "0:0"
+    for flag in (
+        "--read-only",
+        "--cap-drop=ALL",
+        "--cap-add=CHOWN",
+        "--network=none",
+        "--security-opt=no-new-privileges:true",
+    ):
+        assert flag in init
+    assert init[init.index("--mount") + 1] == f"type=volume,src={volume},dst=/cache"
+    assert init[init.index("--entrypoint") + 1] == "chown"
+    assert init[-3:] == ["aifp/sbx-python312:latest", "10001:10001", "/cache"]
+    assert f"type=volume,src={volume},dst=/cache" in engine.created[f"aifp-sbx-{first.sandbox_id}"]
+    # The organisation's next sandbox mounts it at once.
+    await manager.create(CreateSandbox.model_validate(spec(image="node22")))
+    assert len(engine.cache_inits) == 1
+    # Another organisation gets its own.
+    await manager.create(CreateSandbox.model_validate(spec(org_id=str(uuid4()))))
+    assert len(engine.volumes) == len(engine.cache_inits) == 2
+
+
+async def test_a_sandbox_starts_without_a_cache_that_could_not_be_prepared() -> None:
+    engine = FakeEngine()
+    engine.cache_init_exit = 1
+    manager = SandboxManager(engine, settings())
+    request = CreateSandbox.model_validate(spec())
+    sandbox, _ = await manager.create(request)
+    assert sandbox.status == "ready"
+    args = engine.created[f"aifp-sbx-{request.sandbox_id}"]
+    assert sum(a == "--mount" for a in args) == 1  # the workspace only
+    assert not any(a.startswith("PIP_CACHE_DIR=") for a in args)
+    # Tried again for the next sandbox, which gets it once it works.
+    engine.cache_init_exit = 0
+    again = CreateSandbox.model_validate(spec())
+    await manager.create(again)
+    assert len(engine.cache_inits) == 2
+    assert sum(a == "--mount" for a in engine.created[f"aifp-sbx-{again.sandbox_id}"]) == 2
 
 
 def test_paths_and_env_are_validated() -> None:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from enum import StrEnum
 from pathlib import Path
 
@@ -88,6 +89,11 @@ class Settings(BaseSettings):
     sandbox_max_execs: int = 4  # concurrent execs per sandbox (08 §C6)
     # The size cap of each dependency directory a sandbox keeps in memory (`dependency_dirs`).
     dependency_tmpfs_mb: int = 2048
+    # Package download caches (pip, npm, Composer) kept between sandboxes in one Docker volume
+    # per organisation, named this prefix plus the organisation's id; empty turns them off.
+    # Installs still resolve and download through the egress proxy; what an earlier install of
+    # the same organisation downloaded is read from the cache instead of fetched again.
+    dependency_cache_prefix: str = "aifp-cache-"
     sandbox_apparmor: str | None = None  # e.g. "docker-default" on Ubuntu hosts with runc
     # Egress (08 §C8, 09 SC-32): the internal network the allowlisting proxy listens on, and the
     # proxy URLs sandboxes get for one exec. Without a network, execs cannot ask for egress.
@@ -122,6 +128,10 @@ class Settings(BaseSettings):
             raise ValueError(msg)
         if self.workspace_root is not None and self.workspace_volume is not None:
             msg = "set AIFP_WORKSPACE_ROOT or AIFP_WORKSPACE_VOLUME, not both"
+            raise ValueError(msg)
+        prefix = self.dependency_cache_prefix
+        if prefix and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}", prefix):
+            msg = "AIFP_DEPENDENCY_CACHE_PREFIX must start a Docker volume name"
             raise ValueError(msg)
         return self
 

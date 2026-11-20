@@ -291,8 +291,82 @@ def _mount(spec: CreateSandbox, settings: Settings) -> str:
     return f"type=bind,src={source},dst=/workspace{readonly}"
 
 
-def container_args(spec: CreateSandbox, settings: Settings, *, expires_at: int) -> list[str]:
-    """The ``docker run`` arguments for a sandbox (after ``docker``), per 09 SC-28."""
+# Package download caches (``dependency_cache_prefix``). The volume is mounted here, and each
+# package tool is told to keep its downloads in its own directory of it. The variables are the
+# container's, so every command sees them; an exec cannot override them (``PIP_`` and the npm
+# settings are not in the exec allowlist, :func:`filter_env`).
+CACHE_DIR = "/cache"
+CACHE_ENV = {
+    "PIP_CACHE_DIR": f"{CACHE_DIR}/pip",
+    "npm_config_cache": f"{CACHE_DIR}/npm",
+    "COMPOSER_CACHE_DIR": f"{CACHE_DIR}/composer",
+}
+# The kinds of sandbox that install a project's dependencies. An import sandbox only clones.
+CACHE_KINDS = frozenset({"task", "gate", "preview"})
+
+
+def cache_volume(spec: CreateSandbox, settings: Settings) -> str | None:
+    """The organisation's dependency cache volume for this sandbox; None when it gets none.
+
+    One volume per organisation, never shared with another (multi-tenancy, 09 SC-28): what a
+    sandbox writes there is read by the installs of the same organisation's later sandboxes,
+    and no one else's. A read-only sandbox does not install and gets none."""
+    if not settings.dependency_cache_prefix or spec.mount_mode == "ro":
+        return None
+    if spec.kind not in CACHE_KINDS:
+        return None
+    return f"{settings.dependency_cache_prefix}{spec.org_id.hex}"
+
+
+def cache_init_args(
+    spec: CreateSandbox, settings: Settings, volume: str, *, name: str, expires_at: int
+) -> list[str]:
+    """``docker run`` arguments that hand a cache volume's root to the sandbox user.
+
+    Docker creates a new volume's root directory owned by root, where the sandbox user (never
+    root) cannot write. This one-off container runs ``chown`` on that directory and nothing
+    else: the sandbox's own trusted image, the ``CHOWN`` capability alone, no network, a
+    read-only root, removed when it ends. No project code runs in it."""
+    image = settings.sandbox_images.get(spec.image)
+    if image is None:
+        raise ValueError(f"unknown image {spec.image!r}")
+    args = ["run", "--rm", "--name", name]
+    if settings.sandbox_runtime is SandboxRuntime.RUNSC:
+        args.append("--runtime=runsc")
+    return [
+        *args,
+        "--user",
+        "0:0",
+        "--read-only",
+        "--mount",
+        f"type=volume,src={volume},dst={CACHE_DIR}",
+        "--cap-drop=ALL",
+        "--cap-add=CHOWN",
+        "--security-opt=no-new-privileges:true",
+        "--network=none",
+        "--pids-limit=16",
+        "--memory=64m",
+        "--label",
+        f"aifp.org={spec.org_id}",
+        "--label",
+        f"aifp.sandbox={spec.sandbox_id}",
+        "--label",
+        "aifp.kind=cache-init",
+        "--label",
+        f"aifp.expires_at={expires_at}",
+        "--entrypoint",
+        "chown",
+        image,
+        SANDBOX_USER,
+        CACHE_DIR,
+    ]
+
+
+def container_args(
+    spec: CreateSandbox, settings: Settings, *, expires_at: int, cache: str | None = None
+) -> list[str]:
+    """The ``docker run`` arguments for a sandbox (after ``docker``), per 09 SC-28. ``cache``
+    is the organisation's dependency cache volume (:func:`cache_volume`), when it is ready."""
     image = settings.sandbox_images.get(spec.image)
     if image is None:
         raise ValueError(f"unknown image {spec.image!r}")
@@ -321,6 +395,10 @@ def container_args(spec: CreateSandbox, settings: Settings, *, expires_at: int) 
                 f"/workspace/{directory}:rw,exec,nosuid,nodev,uid={uid},gid={gid},mode=0755,"
                 f"size={settings.dependency_tmpfs_mb}m",
             ]
+    if cache is not None:
+        args += ["--mount", f"type=volume,src={cache},dst={CACHE_DIR}"]
+        for key, value in CACHE_ENV.items():
+            args += ["--env", f"{key}={value}"]
     args += [
         "--env",
         "HOME=/tmp/home",

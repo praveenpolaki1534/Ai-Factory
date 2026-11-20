@@ -20,6 +20,10 @@ treats them as lost and opens new ones, and the reaper removes the old container
   network of its own (alias ``db``), moves the sandbox onto that network, and waits until the
   server answers. Each request then creates one empty database and returns its URL. The data
   lives in memory and goes with the sandbox.
+- **Dependency caches**: a sandbox that installs mounts its organisation's package download cache
+  (:func:`~sandbox_runner.spec.cache_volume`). The first sandbox of an organisation since the
+  runner started creates the volume and hands its root to the sandbox user; when that fails the
+  sandbox starts without a cache, never not at all.
 - **The reaper** destroys sandboxes past their ``expires_at`` and containers labelled ``aifp.*``
   that this runner does not know and whose label says they expired.
 """
@@ -50,6 +54,8 @@ from sandbox_runner.spec import (
     ServiceRequest,
     SnapshotRequest,
     browse_args,
+    cache_init_args,
+    cache_volume,
     container_args,
     container_name,
     database_args,
@@ -65,6 +71,7 @@ STATE_DIR = "/tmp/.aifp"  # noqa: S108 - inside the sandbox's tmpfs
 KILL_GRACE_S = 10
 SANDBOX_NETWORK_PREFIX = "aifp-s-"  # spec.sandbox_network
 IDLE_EVICT_S = 20 * 60  # at capacity, a sandbox unused this long gives way to a new one
+CACHE_INIT_S = 60  # handing a new cache volume to the sandbox user (one chown)
 ExecStatus = Literal["running", "exited", "timed_out", "killed", "lost"]
 # Runs the command as a session and group leader under `timeout`, recording its pid.
 _EXEC = (
@@ -165,6 +172,8 @@ class SandboxManager:
         self.settings = settings
         self.sandboxes: dict[UUID, Sandbox] = {}
         self._lock = asyncio.Lock()
+        self._caches: set[str] = set()  # cache volumes this process made ready
+        self._cache_lock = asyncio.Lock()
 
     # --- sandboxes ------------------------------------------------------------------------------
 
@@ -183,9 +192,14 @@ class SandboxManager:
             now = time.time()
             ttl = min(spec.ttl_s, self.settings.sandbox_max_ttl_s)
             sandbox = Sandbox(spec, now, now + ttl)
-            args = container_args(spec, self.settings, expires_at=int(sandbox.expires_at))
+            # An unknown image or a runner without a workspace is refused before it counts.
+            container_args(spec, self.settings, expires_at=int(sandbox.expires_at))
             self.sandboxes[spec.sandbox_id] = sandbox
         try:
+            cache = await self._cache(spec)
+            args = container_args(
+                spec, self.settings, expires_at=int(sandbox.expires_at), cache=cache
+            )
             if spec.network == "project":
                 await self.engine.ensure_network(network_name(spec.project_id))
             try:
@@ -201,7 +215,9 @@ class SandboxManager:
                     await self.engine.remove(sandbox.name)
                 plain = spec.model_copy(update={"dependency_dirs": []})
                 await self.engine.run(
-                    container_args(plain, self.settings, expires_at=int(sandbox.expires_at))
+                    container_args(
+                        plain, self.settings, expires_at=int(sandbox.expires_at), cache=cache
+                    )
                 )
         except EngineError:
             sandbox.status = "failed"
@@ -210,6 +226,37 @@ class SandboxManager:
             raise
         sandbox.status = "ready"
         return sandbox, True
+
+    async def _cache(self, spec: CreateSandbox) -> str | None:
+        """The organisation's dependency cache volume, ready for the sandbox user; None when
+        the sandbox gets none or the volume could not be made ready (the sandbox then starts
+        without it: a cache only saves time)."""
+        volume = cache_volume(spec, self.settings)
+        if volume is None or volume in self._caches:
+            return volume
+        async with self._cache_lock:
+            if volume in self._caches:
+                return volume
+            labels = {"aifp.org": str(spec.org_id), "aifp.cache": "dependencies"}
+            args = cache_init_args(
+                spec,
+                self.settings,
+                volume,
+                name=f"aifp-cache-init-{spec.sandbox_id}",
+                expires_at=int(time.time()) + CACHE_INIT_S * 2,
+            )
+            try:
+                await self.engine.ensure_volume(volume, labels)
+                done = await self.engine.run_once(args, timeout_s=CACHE_INIT_S)
+            except EngineError as exc:
+                log.warning("cache %s: not prepared (%s)", volume, exc.detail or exc)
+                return None
+            if done.exit_code != 0:
+                reason = done.stderr.decode("utf-8", "replace")[-300:]
+                log.warning("cache %s: not prepared (%s)", volume, reason)
+                return None
+            self._caches.add(volume)
+        return volume
 
     def _live(self) -> int:
         return sum(1 for s in self.sandboxes.values() if s.status in {"provisioning", "ready"})
