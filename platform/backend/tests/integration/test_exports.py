@@ -76,7 +76,7 @@ async def test_a_checkpoint_is_exported_as_a_scanned_zip(
 
     viewer = await member(w, users, "viewer@exports.test", "viewer")
     assert (await viewer.post(exports, json={})).status_code == 403
-    assert (await owner(w).post(exports, json={"kind": "docs_zip"})).status_code == 422
+    assert (await owner(w).post(exports, json={"kind": "git_push"})).status_code == 422
     unknown = await owner(w).post(exports, json={"version_id": str(uuid4())})
     assert unknown.status_code == 422
 

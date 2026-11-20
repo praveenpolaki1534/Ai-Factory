@@ -1114,6 +1114,10 @@ Implementation notes (P4 slice 21):
 - **Status** reads `expired` once `download_expires_at` has passed; the download then answers `410 gone`.
 - **Download** answers `302` to a signed URL when the object store can sign, else the bytes, as an attachment with `nosniff`; each download writes an `export.download` audit row.
 
+Implementation notes (P9 slice 5): `kind` is `source_zip`, `docs_zip` or `test_reports` (others answer `422`); every kind is of a checkpoint and goes through the same secret scan, override and download as `source_zip`. The file is named `<slug>-v<n>.zip`, `<slug>-v<n>-docs.zip` or `<slug>-v<n>-test-reports.zip`.
+- **`docs_zip`** holds the checkpoint's documentation (`rules.is_doc`): READMEs, changelogs, licences and contributing guides; Markdown, reStructuredText and AsciiDoc files anywhere; everything in a `docs`/`doc`/`documentation` directory; API contracts (`openapi.*`, `swagger.*`); and the `.ai-factory/` context the path rules allow. The path rules still apply (no `.env`, keys, build output or logs). `SECURITY_REPORT.md` is added, and with `include_reports` the readiness report.
+- **`test_reports`** is generated from the records of the checkpoint's commit: `TEST_REPORT.md` and `test-report.json` (the gates with status and blockers; the test runs with framework, command, status, exit code, counts, coverage, duration and failed tests) and `output/<n>-<suite>.txt` (each run's stored console output, else its excerpt, at most 256 KB). Test output can print a credential, so these files are scanned like source files: a finding blocks the download as for `source_zip`.
+
 ### 2.24 Reports [P6/P9]
 
 | Method | Path | Role | Description |

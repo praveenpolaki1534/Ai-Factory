@@ -109,6 +109,29 @@ class Plan:
         return any(f.hard for f in self.findings)
 
 
+_DOC_DIRS = frozenset({"docs", "doc", "documentation"})
+_DOC_SUFFIXES = (".md", ".mdx", ".rst", ".adoc")
+_DOC_NAMES = ("readme*", "changelog*", "license*", "licence*", "contributing*", "notice*")
+_CONTRACT_NAMES = (
+    "openapi.json", "openapi.yaml", "openapi.yml", "swagger.json", "swagger.yaml",
+    "*.openapi.json", "*.openapi.yaml", "*.openapi.yml",
+)  # fmt: skip
+
+
+def is_doc(path: str) -> bool:
+    """Whether ``path`` is documentation (``docs_zip``, FR-DEL-03): a README, changelog or
+    licence, a Markdown/reStructuredText/AsciiDoc file, anything in a ``docs`` directory, an
+    API contract, or the ``.ai-factory/`` context (which the path rules then decide on)."""
+    parts = PurePosixPath(path).parts
+    lower = parts[-1].lower() if parts else ""
+    return (
+        (bool(parts) and parts[0] == ".ai-factory")
+        or any(d.lower() in _DOC_DIRS for d in parts[:-1])
+        or lower.endswith(_DOC_SUFFIXES)
+        or any(fnmatch.fnmatchcase(lower, pattern) for pattern in (*_DOC_NAMES, *_CONTRACT_NAMES))
+    )
+
+
 def is_test(path: str) -> bool:
     parts = PurePosixPath(path).parts
     lower = parts[-1].lower() if parts else ""

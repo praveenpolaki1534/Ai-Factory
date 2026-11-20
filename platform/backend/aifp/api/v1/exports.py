@@ -1,8 +1,9 @@
 """Exports (13 §2.23, 09 SC-44).
 
-- ``POST /exports`` (``project:export``): queue a ``source_zip`` of a checkpoint
-  (``version_id``; the project's current checkpoint when null) → ``202``. An identical export
-  that is still queued or running is returned instead of a second one (``200``).
+- ``POST /exports`` (``project:export``): queue a ``source_zip``, ``docs_zip`` or
+  ``test_reports`` of a checkpoint (``version_id``; the project's current checkpoint when
+  null) → ``202``. An identical export that is still queued or running is returned instead of a
+  second one (``200``).
   With ``override`` (``project:override_export_finding``, audited) a maintainer overrides the
   findings of an export the secret scan blocked, with a justification: the new export is of the
   same checkpoint and options, and holds the reviewed files while their content is unchanged.
@@ -202,7 +203,8 @@ async def download_export(
         if _expired(row):
             raise problem(ProblemCode.GONE, 410, "The download link expired; export again")
         await service.record_download(db, access, row, principal.user_id, meta)
-        filename = f"{access.project.slug}-v{row.version_no}.zip"
+        suffix = {"docs_zip": "-docs", "test_reports": "-test-reports"}.get(row.kind, "")
+        filename = f"{access.project.slug}-v{row.version_no}{suffix}.zip"
     store: ObjectStore = request.app.state.object_store
     url = await store.presigned_download_url(
         row.object_key,
