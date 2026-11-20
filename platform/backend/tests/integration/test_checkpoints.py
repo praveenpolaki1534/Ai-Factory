@@ -383,3 +383,50 @@ async def test_stories_still_failing_after_their_cycles_are_warnings_not_a_stuck
     )
     continued = await run_checkpoint(w, StoriesFail(), "final")  # type: ignore[arg-type]
     assert continued["status"] != "passed"
+
+
+class AllPass:
+    """A gate runner whose every gate passes."""
+
+    async def run(self, **kwargs: Any) -> list[GateOutcome]:
+        return [GateOutcome(gate, "pass") for gate in kwargs["gates"]]
+
+
+async def test_a_failed_sprint_checkpoint_is_superseded_when_the_final_one_passes(
+    world: World,  # noqa: F811
+) -> None:
+    """A real build ended with all its checkpoints passed but sprint-1's, still red in the run
+    summary though the final checkpoint, which decides the run, passed on code including it."""
+    w = world
+    graph = {
+        "schema_version": 1,
+        "tasks": [task("service", owned_paths=["app/**", "tests/**"], gates=[])],
+        "checkpoints": [
+            {"name": "sprint-1", "after": ["service"], "gates": ["unit_tests"]},
+            {"name": "final", "after": ["service"], "gates": FINAL_GATES},
+        ],
+    }
+    async with w.sessions() as s, tenant_transaction(s, user_id=None, org_id=w.org):
+        run = await service.get_run(s, w.project, w.run_id, lock=True)
+        await service.insert_plan(s, run, validate(graph))
+    await w.tick()
+    w.provider.turns = turns(201)
+    assert await w.execute("service") is Outcome.REPORTED
+    await w.tick()
+    sprint = await run_checkpoint(w, GateRunner(w.sessions, None), "sprint-1")  # cannot run
+    assert sprint["status"] == "failed"
+    await w.tick()
+    final = await run_checkpoint(w, AllPass(), "final")  # type: ignore[arg-type]
+    assert final["status"] == "passed"
+    run = await run_row(w)
+    assert run.summary["checkpoints"]["sprint-1"]["status"] == "superseded"
+    assert run.summary["checkpoints"]["sprint-1"]["by"] == "final"
+    assert run.summary["checkpoints"]["sprint-1"]["reason"].startswith("mandatory gates not run")
+    [row] = await owner_sql(
+        w.owner_url,
+        "SELECT content FROM project_memory WHERE kind = 'known_issue' AND is_current "
+        "AND scope_key = 'checkpoint:sprint-1'",
+    )
+    assert json.loads(row[0])["status"] == "resolved"
+    await w.tick()
+    assert (await run_row(w)).status == "completed"  # decided by the final checkpoint, as before

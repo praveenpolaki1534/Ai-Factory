@@ -12,6 +12,7 @@ import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
+from aifp.orchestrator.checkpoints import supersede
 from aifp.orchestrator.fingerprint import error_fingerprint, normalize
 from aifp.orchestrator.globs import intersects
 from aifp.orchestrator.plan import PlanRejectedError, validate
@@ -545,3 +546,32 @@ def test_a_run_past_its_wall_clock_keeps_validating_once_every_planned_task_is_o
     beyond = NOW + timedelta(hours=CHECKPOINT_WALL_CLOCK_FACTOR, seconds=1)
     assert over_wall_clock(run, checking, beyond)  # a checkpoint that never settles
     assert over_wall_clock(SimpleNamespace(**{**vars(run), "plan_version": 0}), [], late)
+
+
+def test_a_passing_checkpoint_supersedes_the_failed_ones_before_it() -> None:
+    names = ["sprint-1", "sprint-2", "sprint-3", "final"]
+    run: Any = SimpleNamespace(
+        plan={"checkpoints": [{"name": n, "after": [], "gates": ["compile"]} for n in names]}
+    )
+
+    def states() -> dict[str, dict[str, Any]]:
+        return {
+            "sprint-1": {"status": "failed", "reason": "stagnation"},
+            "sprint-2": {"status": "passed"},
+            "sprint-3": {"status": "failed"},
+            "final": {"status": "running"},
+        }
+
+    after_two = states()
+    assert supersede(run, after_two, "sprint-2") == ["sprint-1"]
+    assert after_two["sprint-1"] == {
+        "status": "superseded",
+        "reason": "stagnation",
+        "by": "sprint-2",
+    }
+    assert after_two["sprint-3"]["status"] == "failed"  # a later one stays
+    at_final = states()
+    assert supersede(run, at_final, "final") == ["sprint-1", "sprint-3"]
+    # Without a final checkpoint, any failed one decides the run: nothing is superseded.
+    alone: Any = SimpleNamespace(plan={"checkpoints": run.plan["checkpoints"][:3]})
+    assert supersede(alone, states(), "sprint-2") == []

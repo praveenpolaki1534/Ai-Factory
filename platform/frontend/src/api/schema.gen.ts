@@ -8442,7 +8442,7 @@ export interface components {
         SprintOut: {
             /**
              * Checkpoint
-             * @description The state of the checkpoint that validates the sprint (the run's final checkpoint for the last one): pending, running, debugging, passed or failed
+             * @description The state of the checkpoint that validates the sprint (the run's final checkpoint for the last one): pending, running, debugging, passed, failed, or superseded (it failed, then a later checkpoint passed on code that includes the sprint's)
              */
             checkpoint?: string | null;
             /**

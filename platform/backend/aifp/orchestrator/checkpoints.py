@@ -4,7 +4,14 @@ A plan checkpoint ``{name, after, gates}`` with gates is validated on the run-br
 every task in ``after`` is done; ``final`` once every task is done. State lives in
 ``execution_runs.summary["checkpoints"][name]``:
 
-``pending → running → passed`` · ``running → debugging → pending`` (next cycle) · ``→ failed``.
+``pending → running → passed`` · ``running → debugging → pending`` (next cycle) · ``→ failed`` ·
+``failed → superseded``.
+
+A sprint's checkpoint that failed (its debugging cycles ran out) does not stop the build; when a
+later checkpoint, or the final one, passes on the run branch that includes its code, the failed
+one becomes ``superseded`` with ``by`` naming that checkpoint, and its known issue is resolved
+(:func:`supersede`): the run's summary no longer shows an old failure the build has since
+fixed. Only in a plan with a ``final`` checkpoint, which alone decides such a run.
 
 - **The tick** (:func:`advance`) enqueues a ``gate_run`` job for a due checkpoint, turns a finished
   debugging task back into ``pending`` (or ``failed`` when the debugging task did not complete),
@@ -84,6 +91,29 @@ DEFAULT_FINAL_GATES = ("compile", "unit_tests", "backend_start")
 
 def gated_checkpoints(run: ExecutionRun) -> list[dict[str, Any]]:
     return [c for c in (run.plan or {}).get("checkpoints", []) if c.get("gates")]
+
+
+def supersede(run: ExecutionRun, states: dict[str, dict[str, Any]], passed: str) -> list[str]:
+    """Mark the ``failed`` checkpoints before ``passed`` (in the plan's order; every other one
+    when ``passed`` is ``final``) as ``superseded`` by it; returns their names. Nothing in a plan
+    without a final checkpoint, where any failed checkpoint decides the run."""
+    order = [c["name"] for c in gated_checkpoints(run)]
+    if "final" not in order:
+        return []
+    earlier = (
+        [n for n in order if n != "final"]
+        if passed == "final"
+        else order[: order.index(passed)]
+        if passed in order
+        else []
+    )
+    marked = []
+    for name in earlier:
+        state = states.get(name)
+        if name != "final" and state is not None and state.get("status") == "failed":
+            state.update(status="superseded", by=passed)
+            marked.append(name)
+    return marked
 
 
 def _states(run: ExecutionRun) -> dict[str, dict[str, Any]]:
@@ -413,6 +443,13 @@ async def gate_run(job: Job, ctx: JobContext) -> None:
                 gate_summary=summary,
             )
             state.update(status="passed", version_id=str(version))
+            # An earlier checkpoint that failed is fixed in this commit, which passed.
+            for name_before in supersede(run, states, name):
+                await writers.resolve_issue(
+                    session,
+                    writers.IssueScope(run.organization_id, run.project_id, name_before, run_no),
+                    commit=head,
+                )
             if final:
                 run.checkpoint_end_id = version
                 await session.execute(
