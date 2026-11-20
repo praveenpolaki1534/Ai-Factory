@@ -13,9 +13,10 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from sqlalchemy import DateTime, ForeignKey, Integer, LargeBinary, Text, select, update
@@ -274,3 +275,59 @@ async def restore(
         await session.flush()
         counts["restored"] += 1
     return counts
+
+
+@dataclass(frozen=True, slots=True)
+class MemoryChange:
+    """One entry that differs between two memory states (``before`` or ``after`` is None when
+    the entry did not exist on that side)."""
+
+    kind: str
+    scope_key: str
+    status: Literal["added", "removed", "changed"]
+    before: ProjectMemory | None
+    after: ProjectMemory | None
+
+
+@dataclass(frozen=True, slots=True)
+class MemoryComparison:
+    changes: list[MemoryChange]
+    unchanged: int
+
+
+async def compare(
+    session: AsyncSession, project_id: UUID, before: dict[str, str], after: dict[str, str]
+) -> MemoryComparison:
+    """What changed in the memory between two snapshots (``"<kind>:<scope_key>" → id``, as
+    :func:`snapshot` and checkpoints keep them), by content: a restore writes a new version with
+    the old text, and that is no change. Entries in key order."""
+    ids = {UUID(str(v)) for v in (*before.values(), *after.values())}
+    rows = {
+        row.id: row
+        for row in await session.scalars(
+            select(ProjectMemory).where(
+                ProjectMemory.project_id == project_id, ProjectMemory.id.in_(ids)
+            )
+        )
+    }
+
+    def entry(snapshot_map: dict[str, str], key: str) -> ProjectMemory | None:
+        ref = snapshot_map.get(key)
+        return rows.get(UUID(str(ref))) if ref is not None else None
+
+    changes: list[MemoryChange] = []
+    unchanged = 0
+    for key in sorted(set(before) | set(after)):
+        old, new = entry(before, key), entry(after, key)
+        if old is None and new is None:
+            continue
+        kind, _, scope = key.partition(":")
+        if old is None:
+            changes.append(MemoryChange(kind, scope, "added", None, new))
+        elif new is None:
+            changes.append(MemoryChange(kind, scope, "removed", old, None))
+        elif old.content_sha256 != new.content_sha256:
+            changes.append(MemoryChange(kind, scope, "changed", old, new))
+        else:
+            unchanged += 1
+    return MemoryComparison(changes, unchanged)

@@ -7477,6 +7477,126 @@
         "title": "MemberOut",
         "type": "object"
       },
+      "MemoryChangeOut": {
+        "properties": {
+          "after": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MemoryEntryOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "before": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MemoryEntryOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "scope_key": {
+            "title": "Scope Key",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "added",
+              "removed",
+              "changed"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "scope_key",
+          "status",
+          "before",
+          "after"
+        ],
+        "title": "MemoryChangeOut",
+        "type": "object"
+      },
+      "MemoryCompareOut": {
+        "properties": {
+          "added": {
+            "title": "Added",
+            "type": "integer"
+          },
+          "changed": {
+            "title": "Changed",
+            "type": "integer"
+          },
+          "changes": {
+            "items": {
+              "$ref": "#/components/schemas/MemoryChangeOut"
+            },
+            "title": "Changes",
+            "type": "array"
+          },
+          "removed": {
+            "title": "Removed",
+            "type": "integer"
+          },
+          "truncated": {
+            "title": "Truncated",
+            "type": "boolean"
+          },
+          "unchanged": {
+            "title": "Unchanged",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "added",
+          "removed",
+          "changed",
+          "unchanged",
+          "changes",
+          "truncated"
+        ],
+        "title": "MemoryCompareOut",
+        "type": "object"
+      },
+      "MemoryEntryOut": {
+        "properties": {
+          "content": {
+            "title": "Content",
+            "type": "string"
+          },
+          "content_truncated": {
+            "title": "Content Truncated",
+            "type": "boolean"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "version",
+          "content",
+          "content_truncated"
+        ],
+        "title": "MemoryEntryOut",
+        "type": "object"
+      },
       "MigrateIn": {
         "additionalProperties": false,
         "properties": {
@@ -18171,6 +18291,16 @@
           "from": {
             "$ref": "#/components/schemas/RefOut"
           },
+          "memory": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MemoryCompareOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "stats": {
             "$ref": "#/components/schemas/CompareStats"
           },
@@ -18187,7 +18317,8 @@
           "to",
           "stats",
           "files",
-          "truncated"
+          "truncated",
+          "memory"
         ],
         "title": "VersionCompareOut",
         "type": "object"

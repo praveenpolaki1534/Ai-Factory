@@ -227,6 +227,31 @@ async def test_a_checkpoint_and_a_restore_keep_the_history(
     compared = await viewer.get(f"{versions_url}/compare", params={"from": "v1", "to": "head"})
     assert compared.status_code == 200, compared.text
     assert compared.json()["files"] == []
+    # The memory is version 1's again: the decision is a new version with the same text, which
+    # is no change (14 §11).
+    assert compared.json()["memory"] == {
+        "added": 0, "removed": 0, "changed": 0, "unchanged": 2, "changes": [], "truncated": False
+    }  # fmt: skip
+    # Between version 1 and the manual checkpoint the decision changed and a convention came.
+    later = await viewer.get(f"{versions_url}/compare", params={"from": v1, "to": "v2"})
+    assert later.status_code == 200, later.text
+    remembered = later.json()["memory"]
+    assert (remembered["added"], remembered["changed"], remembered["unchanged"]) == (1, 1, 1)
+    convention, decision = remembered["changes"]
+    assert (convention["kind"], convention["scope_key"], convention["status"]) == (
+        "convention", "naming", "added"
+    )  # fmt: skip
+    assert convention["before"] is None
+    assert convention["after"]["content"] == "snake_case"
+    assert (decision["kind"], decision["status"]) == ("decision", "changed")
+    assert (decision["before"]["version"], decision["before"]["content"]) == (1, "Use SQLite.")
+    assert (decision["after"]["version"], decision["after"]["content"]) == (2, "Use PostgreSQL.")
+    from_nothing = await viewer.get(f"{versions_url}/compare", params={"from": "empty", "to": "v2"})
+    assert from_nothing.json()["memory"]["added"] == 3
+    # A bare commit has no memory of its own: unknown, not empty.
+    unknown = await viewer.get(f"{versions_url}/compare", params={"from": first, "to": "v2"})
+    assert unknown.status_code == 200, unknown.text
+    assert unknown.json()["memory"] is None
     kinds = [e["kind"] for e in await events_of(w, "project.checkpoint_created")]
     assert kinds == ["manual", "pre_restore", "manual"]
 

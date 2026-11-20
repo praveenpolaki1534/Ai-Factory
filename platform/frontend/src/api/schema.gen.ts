@@ -5631,6 +5631,49 @@ export interface components {
             role: components["schemas"]["OrgRole"];
             user: components["schemas"]["UserRef"];
         };
+        /** MemoryChangeOut */
+        MemoryChangeOut: {
+            after: components["schemas"]["MemoryEntryOut"] | null;
+            before: components["schemas"]["MemoryEntryOut"] | null;
+            /** Kind */
+            kind: string;
+            /** Scope Key */
+            scope_key: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "added" | "removed" | "changed";
+        };
+        /** MemoryCompareOut */
+        MemoryCompareOut: {
+            /** Added */
+            added: number;
+            /** Changed */
+            changed: number;
+            /** Changes */
+            changes: components["schemas"]["MemoryChangeOut"][];
+            /** Removed */
+            removed: number;
+            /** Truncated */
+            truncated: boolean;
+            /** Unchanged */
+            unchanged: number;
+        };
+        /** MemoryEntryOut */
+        MemoryEntryOut: {
+            /** Content */
+            content: string;
+            /** Content Truncated */
+            content_truncated: boolean;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Version */
+            version: number;
+        };
         /** MigrateIn */
         MigrateIn: {
             /**
@@ -9054,6 +9097,7 @@ export interface components {
             /** Files */
             files: components["schemas"]["CompareFileOut"][];
             from: components["schemas"]["RefOut"];
+            memory: components["schemas"]["MemoryCompareOut"] | null;
             stats: components["schemas"]["CompareStats"];
             to: components["schemas"]["RefOut"];
             /** Truncated */

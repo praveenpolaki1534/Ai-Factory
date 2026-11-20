@@ -1320,6 +1320,10 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
 
     A unit test covers the anonymising rule.
   - **Not done:** the screens (the danger-zone button and the admin list); notifying members by email.
+- **Status (2026-11-20), slice 10 of P9, "memory in version compare" (E9.4, 14 §11):**
+  - **Done:** `GET /versions/compare` now also says how the project memory differs: counts of added, removed, changed and unchanged entries, and each change with both sides' version and text (cut at 4,000 characters, at most 200 changes). Entries are compared by content, so an entry a restore wrote again with the same text is not a change. The memory is known for checkpoints (`v<n>`), `head` (now) and `empty`; for other refs it is null. `openapi.json` and the frontend schema regenerated.
+  - **Tests:** the restore test checks that version 1 against the restored head has the same memory (2 unchanged); that version 1 against the manual checkpoint shows the decision changed (version 1 "Use SQLite." to version 2 "Use PostgreSQL.") and the convention added; that from `empty` all three entries are added; and that a bare commit's memory is null. The version views test still passes.
+  - **Not done:** the compare screen.
 
 ---
 
