@@ -75,7 +75,7 @@ export function MarkdownPreview({
 }) {
   return (
     <div
-      role="document"
+      role="region"
       aria-label={`Preview of ${path}`}
       className={cn(
         "min-h-0 min-w-0 flex-1 overflow-y-auto bg-background text-foreground",

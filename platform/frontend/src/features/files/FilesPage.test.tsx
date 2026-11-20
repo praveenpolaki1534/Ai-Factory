@@ -110,7 +110,7 @@ describe("Markdown files in the code editor", () => {
 
   it("previews Markdown by default and switches to the source", async () => {
     renderFiles(OVERVIEW);
-    const preview = await screen.findByRole("document", {
+    const preview = await screen.findByRole("region", {
       name: "Preview of docs/architecture/overview.md",
     });
     expect(preview).toHaveTextContent("Overview");
@@ -122,7 +122,7 @@ describe("Markdown files in the code editor", () => {
     expect(await screen.findByTestId("code-editor")).toHaveTextContent(
       "source of docs/architecture/overview.md",
     );
-    expect(screen.queryByRole("document")).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: /^Preview of/ })).not.toBeInTheDocument();
     // The choice is remembered for the next Markdown file.
     expect(window.localStorage.getItem("aifp.files.markdown-view")).toBe("source");
   });
@@ -138,7 +138,7 @@ describe("Markdown files in the code editor", () => {
     renderFiles(OVERVIEW);
     fireEvent.click(await screen.findByRole("link", { name: "requirements" }));
     expect(
-      await screen.findByRole("document", { name: "Preview of docs/requirements.md" }),
+      await screen.findByRole("region", { name: "Preview of docs/requirements.md" }),
     ).toHaveTextContent("Sign in");
     expect(screen.getByRole("tab", { name: /requirements\.md/ })).toHaveAttribute(
       "aria-selected",
@@ -162,6 +162,6 @@ describe("Markdown files in the code editor", () => {
     renderFiles(`${OVERVIEW}&compare=baseline`);
     expect(await screen.findByRole("button", { name: /Close diff/ })).toBeInTheDocument();
     expect(screen.queryByRole("group", { name: "Markdown view" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("document")).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: /^Preview of/ })).not.toBeInTheDocument();
   });
 });
