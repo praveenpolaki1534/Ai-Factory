@@ -19,7 +19,8 @@
 **Merge conflicts.** When an attempt's merge into the run branch conflicts, :func:`open_conflict`
 inserts a ``conflict_resolution`` task for the ``integrator`` with the attempt's diff and the
 conflicting paths, owning the task's paths plus those paths and running the task's gates. The
-task waits (``change_request``).
+task waits (``change_request``). A merge that would leave the migrations with two Alembic heads
+(two tasks each added one on the same parent) is undone and resolved the same way.
 
 **Resolution** (:func:`advance`, every tick): when all of a waiting task's follow-ups completed,
 a change request gives the task a new attempt that is not counted (``max_attempts`` + 1); a
@@ -247,17 +248,36 @@ async def open_conflict(
     diff: str,
     attempt_commit: str,
     report: Mapping[str, Any],
+    reason: str | None = None,
 ) -> ExecutionTask:
+    """The resolution task of a conflicting merge. ``reason`` is set when no text conflicted
+    but the merge broke the migrations' revision graph (:mod:`aifp.workspace.alembic`): the
+    resolution then re-parents the task's migration onto the run branch's latest one."""
     history = list((task.spec or {}).get("change_requests") or [])
     tasks = await _run_tasks(session, run)
-    goal = "\n".join(
-        [
+    if reason:
+        problem = [
+            f"Task '{task.task_key}' ({task.title}, role {task.role}) finished, but merging it "
+            f"would break the database migrations: {reason}. The files involved:",
+            *(f"- {p}" for p in conflicts),
+            "",
+            "Apply the task's changes on top of the current files, with its migration revising "
+            "the run branch's latest migration (its `down_revision`) under a revision id and "
+            "file name no other migration uses, so there is one head again. Keep both "
+            "migrations' changes, and run nothing destructive.",
+        ]
+    else:
+        problem = [
             f"Task '{task.task_key}' ({task.title}, role {task.role}) finished, but its changes "
             "conflict with what the run branch merged since it started, in:",
             *(f"- {p}" for p in conflicts),
             "",
             "Apply the task's intent on top of the current files: keep both sides' behaviour, "
             "resolve the conflicting parts, and run nothing destructive.",
+        ]
+    goal = "\n".join(
+        [
+            *problem,
             f"The task's summary: {' '.join(str(report.get('summary', '')).split())[:1000]}",
             f"Its changes against its base (attempt commit {attempt_commit[:12]}):",
             "```diff",
@@ -278,7 +298,8 @@ async def open_conflict(
         spec={
             "goal": goal[:8000],
             "seq": _seq(tasks),
-            "conflict": {"task": task.task_key, "paths": list(conflicts)},
+            "conflict": {"task": task.task_key, "paths": list(conflicts)}
+            | ({"reason": reason} if reason else {}),
         },
         requirement_keys=list(task.requirement_keys),
         owned_paths=sorted({*task.owned_paths, *conflicts}),

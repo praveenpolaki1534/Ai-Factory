@@ -4,6 +4,7 @@ and the scheduler, including property-based invariants over random task graphs (
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
 
@@ -11,6 +12,7 @@ import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
+from aifp.orchestrator.checkpoints import supersede
 from aifp.orchestrator.fingerprint import error_fingerprint, normalize
 from aifp.orchestrator.globs import intersects
 from aifp.orchestrator.plan import PlanRejectedError, validate
@@ -33,6 +35,7 @@ from aifp.orchestrator.states import (
     check_run_transition,
     check_task_transition,
 )
+from aifp.orchestrator.tick import CHECKPOINT_WALL_CLOCK_FACTOR, over_wall_clock
 
 T = TaskStatus
 NOW = datetime(2026, 11, 5, 12, 0, tzinfo=UTC)
@@ -521,3 +524,54 @@ def test_a_feature_plan_puts_an_impact_analysis_before_every_change() -> None:
     ]
     # A build plan has no such rule.
     assert len(validate(graph(task("orders"))).tasks) == 1
+
+
+def test_a_run_past_its_wall_clock_keeps_validating_once_every_planned_task_is_over() -> None:
+    """A real build was cancelled for its wall clock after all of its 160 tasks were done, while
+    only its checkpoints were being validated and fixed; a person had to continue it."""
+    run: Any = SimpleNamespace(started_at=NOW, wall_clock_limit_s=3600, plan_version=1)
+
+    def tasks(*pairs: tuple[str, str]) -> Any:
+        return [SimpleNamespace(inserted_cause=c, status=s) for c, s in pairs]
+
+    late = NOW + timedelta(hours=1, minutes=1)
+    building = tasks(("plan", "completed"), ("plan", "running"))
+    assert not over_wall_clock(run, building, NOW + timedelta(minutes=59))
+    assert over_wall_clock(run, building, late)
+    # A change request or a conflict resolution is still the build.
+    assert over_wall_clock(run, tasks(("plan", "completed"), ("change_request", "ready")), late)
+    checking = tasks(("plan", "completed"), ("plan", "failed"), ("debug", "running"))
+    assert not over_wall_clock(run, checking, late)
+    assert not over_wall_clock(run, tasks(("plan", "completed")), late)  # a gate job runs
+    beyond = NOW + timedelta(hours=CHECKPOINT_WALL_CLOCK_FACTOR, seconds=1)
+    assert over_wall_clock(run, checking, beyond)  # a checkpoint that never settles
+    assert over_wall_clock(SimpleNamespace(**{**vars(run), "plan_version": 0}), [], late)
+
+
+def test_a_passing_checkpoint_supersedes_the_failed_ones_before_it() -> None:
+    names = ["sprint-1", "sprint-2", "sprint-3", "final"]
+    run: Any = SimpleNamespace(
+        plan={"checkpoints": [{"name": n, "after": [], "gates": ["compile"]} for n in names]}
+    )
+
+    def states() -> dict[str, dict[str, Any]]:
+        return {
+            "sprint-1": {"status": "failed", "reason": "stagnation"},
+            "sprint-2": {"status": "passed"},
+            "sprint-3": {"status": "failed"},
+            "final": {"status": "running"},
+        }
+
+    after_two = states()
+    assert supersede(run, after_two, "sprint-2") == ["sprint-1"]
+    assert after_two["sprint-1"] == {
+        "status": "superseded",
+        "reason": "stagnation",
+        "by": "sprint-2",
+    }
+    assert after_two["sprint-3"]["status"] == "failed"  # a later one stays
+    at_final = states()
+    assert supersede(run, at_final, "final") == ["sprint-1", "sprint-3"]
+    # Without a final checkpoint, any failed one decides the run: nothing is superseded.
+    alone: Any = SimpleNamespace(plan={"checkpoints": run.plan["checkpoints"][:3]})
+    assert supersede(alone, states(), "sprint-2") == []

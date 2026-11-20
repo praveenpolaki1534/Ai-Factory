@@ -257,7 +257,10 @@ export function useStartRun(projectId: string) {
             document_ids: options.documentIds ?? null,
             options: {
               skip_plan_approval: options.skipPlanApproval ?? false,
-              max_parallel_tasks: options.maxParallelTasks ?? 4,
+              // Unless a person chose, the server's AIFP_RUN_MAX_PARALLEL_TASKS applies.
+              ...(options.maxParallelTasks === undefined
+                ? {}
+                : { max_parallel_tasks: options.maxParallelTasks }),
               ...(options.release === undefined ? {} : { release: options.release }),
             },
             budget_usd: options.budgetUsd ?? null,

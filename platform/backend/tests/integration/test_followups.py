@@ -232,3 +232,50 @@ async def test_a_merge_conflict_is_resolved_by_an_integrator(world: World) -> No
         {"k": f"task:{items.id}"},
     )
     assert "### items: items" in summary[0][0]
+
+
+def alembic_migration(revision: str, down: str) -> str:
+    return f"revision = {revision!r}\ndown_revision = {down!r}\n"
+
+
+async def test_two_migrations_on_the_same_parent_are_resolved_like_a_conflict(
+    world: World,  # noqa: F811
+) -> None:
+    """Two parallel tasks each added migration 0007 on 0006: the run branch had two Alembic
+    heads and a sprint's checkpoint failed twice on it. The second merge is undone instead, and
+    an integrator re-parents its migration."""
+    w = world
+    await plan(
+        w,
+        task("tags", owned_paths=["migrations/versions/0007_tags.py"], gates=[]),
+        task("notes", owned_paths=["migrations/versions/0007_notes.py"], gates=[]),
+    )
+    await w.executor.workspace.ensure_run_branch(w.org, w.project, 1)
+    run_tree = w.executor.workspace.run_worktree(w.org, w.project, 1)
+    (run_tree / "migrations" / "versions").mkdir(parents=True)
+    (run_tree / "alembic.ini").write_text("[alembic]\nscript_location = migrations\n")
+    (run_tree / "migrations" / "versions" / "0006_orders.py").write_text(
+        "revision = '0006'\ndown_revision = None\n"
+    )
+    await w.executor.workspace.git(run_tree, "add", "--all")
+    await w.executor.workspace.git(run_tree, "commit", "--quiet", "-m", "The schema so far")
+
+    for key in ("tags", "notes"):
+        path = f"migrations/versions/0007_{key}.py"
+        w.provider.turns = [
+            [("fs.write_new", {"path": path, "content": alembic_migration(f"0007_{key}", "0006")})],
+            [report(key, [path])],
+        ]
+        assert await w.execute(key) is Outcome.REPORTED
+    assert (await w.task("tags")).status == "completed"
+    notes = await w.task("notes")
+    assert (notes.status, notes.wait_reason) == ("waiting", "change_request")
+    resolution = await w.task("resolve-notes-a1")
+    goal = resolution.spec["goal"]
+    assert "would break the database migrations" in goal
+    assert "2 Alembic heads (0007_notes, 0007_tags)" in goal
+    assert resolution.spec["conflict"]["paths"] == [
+        "migrations/versions/0007_notes.py",
+        "migrations/versions/0007_tags.py",
+    ]
+    assert not (run_tree / "migrations" / "versions" / "0007_notes.py").exists()

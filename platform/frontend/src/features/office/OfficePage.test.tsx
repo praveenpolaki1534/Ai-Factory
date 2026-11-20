@@ -277,10 +277,10 @@ describe("virtual office", () => {
     await screen.findByText("Factory started");
     const start = requests.find((r) => r.method === "POST" && r.path === `${BASE}/execute`);
     expect(start?.headers.get("Idempotency-Key")).toBeTruthy();
-    expect(JSON.parse(start?.body ?? "{}")).toMatchObject({
-      plan_run_id: null,
-      options: { max_parallel_tasks: 4 },
-    });
+    const body = JSON.parse(start?.body ?? "{}");
+    expect(body).toMatchObject({ plan_run_id: null, options: { skip_plan_approval: false } });
+    // The server's configured number of agents applies unless a person chose one.
+    expect(body.options).not.toHaveProperty("max_parallel_tasks");
   });
 
   it("names the missing endpoint instead of animating anything when runs are not served", async () => {

@@ -8,28 +8,29 @@ After the planner's graph is validated, each task gets the sprint it belongs to,
 - a task with neither (requirements analysis, architecture and database design, the starter kit
   and the dependencies) is the **foundation**, sprint 0.
 
-The sprints are then built one after the other: every task of sprint ``n + 1`` that does not wait
-for another task of its sprint gets an ``order`` edge on each task of sprint ``n`` that no other
-task of sprint ``n`` waits for (satisfied when that task ends in any state, so a failure does not
-hold the next sprint; its own hard dependencies still do). Each sprint but the last ends at a
-checkpoint, ``sprint-<n>``, with the gates of :data:`SPRINT_GATES`: the sprint's code is compiled,
-tested and started, and its stories walked through in a browser, before the release goes on (a
-tag and an integration version when it passes), and its failures are debugged while they are
-still small. The last sprint ends at the run's ``final`` checkpoint.
+A sprint is a grouping, not a barrier: a task of sprint ``n + 1`` waits only for its own
+dependencies and the plan's ``order`` edges between tasks whose owned paths overlap
+(:func:`aifp.orchestrator.plan.validate`), so the agents keep working while sprint ``n`` ends
+(a full barrier left half of them idle: every first task of a sprint waited for every last task,
+reviews included, of the one before; file leases still keep two tasks off the same files). Each
+sprint but the last ends at a checkpoint, ``sprint-<n>``, with the gates of
+:data:`SPRINT_GATES`, due once that sprint's own tasks are done: the sprint's code is compiled,
+tested and started, and its stories walked through in a browser (a tag and an integration
+version when it passes), and its failures are debugged while they are still small. The last
+sprint ends at the run's ``final`` checkpoint.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from itertools import pairwise
 from typing import Any
 from uuid import UUID
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from aifp.orchestrator.plan import Checkpoint, Edge, ValidatedPlan
+from aifp.orchestrator.plan import Checkpoint, ValidatedPlan
 
 FOUNDATION = 0
 # A sprint's stories are checked in a browser too (aifp.gates.e2e): a sprint without end-to-end
@@ -66,32 +67,14 @@ def task_sprints(plan: ValidatedPlan, sprint_of_key: Mapping[str, int]) -> dict[
 
 
 def with_sprints(plan: ValidatedPlan, sprint_of_key: Mapping[str, int]) -> ValidatedPlan:
-    """The plan with each task's sprint, the sprints in order, and a checkpoint after each sprint
-    but the last. A release of one sprint only gets its tasks' sprints."""
+    """The plan with each task's sprint and a checkpoint after each sprint but the last; no edges
+    are added between sprints. A release of one sprint only gets its tasks' sprints."""
     if not sprint_of_key:
         return plan
     sprint = task_sprints(plan, sprint_of_key)
     tasks = tuple(t.model_copy(update={"sprint": sprint[t.key]}) for t in plan.tasks)
     numbers = sorted(set(sprint.values()))
     members = {n: [t.key for t in plan.tasks if sprint[t.key] == n] for n in numbers}
-    waits: dict[str, set[str]] = {t.key: set(t.depends_on) for t in plan.tasks}
-    for edge in plan.edges:
-        waits.setdefault(edge.task, set()).add(edge.depends_on)
-
-    edges = list(plan.edges)
-    linked = {(e.task, e.depends_on) for e in edges}
-    for before, after in pairwise(numbers):
-        # The tasks of the earlier sprint nothing else in it waits for: when they are over, so
-        # is the sprint. The later sprint starts with the tasks that wait for none of its own.
-        ends = [k for k in members[before] if not any(k in waits[o] for o in members[before])]
-        inside_after = set(members[after])
-        starts = [k for k in members[after] if not waits[k] & inside_after]
-        for start in starts:
-            for end in ends:
-                if (start, end) not in linked:
-                    edges.append(Edge(task=start, depends_on=end, kind="order"))
-                    linked.add((start, end))
-
     checkpoints = list(plan.checkpoints)
     built = [n for n in numbers if n != FOUNDATION]
     for n in built[:-1]:
@@ -111,12 +94,12 @@ def with_sprints(plan: ValidatedPlan, sprint_of_key: Mapping[str, int]) -> Valid
     notes = list(plan.notes)
     if built:
         notes.append(
-            f"Sprints: {len(built)} sprint(s) of the release's features, built in order"
-            + (" after the foundation" if FOUNDATION in members else "")
+            f"Sprints: {len(built)} sprint(s) of the release's features, each checked at its own "
+            "checkpoint; a sprint does not wait for the one before"
         )
     return ValidatedPlan(
         tasks=tasks,
-        edges=tuple(edges),
+        edges=plan.edges,
         checkpoints=tuple(checkpoints),
         critical_path=plan.critical_path,
         notes=tuple(notes),

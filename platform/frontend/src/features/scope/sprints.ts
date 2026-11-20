@@ -104,6 +104,8 @@ export function taskLabel(status: string): string {
 export function sprintState(sprint: Sprint, building: boolean): { tone: Tone; label: string } {
   if (sprint.checkpoint === "passed") return { tone: "ok", label: "Done, validated" };
   if (sprint.checkpoint === "failed") return { tone: "fail", label: "Validation failed" };
+  // It failed, then a later checkpoint passed on code that includes this sprint's.
+  if (sprint.checkpoint === "superseded") return { tone: "ok", label: "Validated later" };
   if (sprint.checkpoint === "running") return { tone: "busy", label: "Validating" };
   if (sprint.checkpoint === "debugging") return { tone: "warn", label: "Fixing what failed" };
   if (sprint.total > 0 && sprint.done === sprint.total) return { tone: "ok", label: "Tasks done" };

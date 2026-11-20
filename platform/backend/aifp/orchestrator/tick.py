@@ -4,7 +4,8 @@
 2. ``queued → running`` on the first tick.
 3. Cancellation (08 §A10): pending/ready/retrying/waiting tasks are cancelled at once; running
    attempts get a 30 s grace to acknowledge, then are force-cancelled and their leases released.
-   The run ends ``cancelled``, or ``failed``/``wall_clock_exceeded`` when the wall clock caused it.
+   The run ends ``cancelled``, or ``failed``/``wall_clock_exceeded`` when the wall clock caused it
+   (:func:`over_wall_clock`).
 4. Pause (08 §A11): no dispatch. ``soft`` waits for running attempts; ``now`` returns running
    tasks to ``ready`` (the attempt is not counted). The run becomes ``paused`` when nothing runs.
 5. Otherwise build a :class:`~aifp.orchestrator.scheduler.Snapshot` under the project's lease lock
@@ -80,6 +81,7 @@ from aifp.orchestrator.service import (
 from aifp.orchestrator.states import (
     SUSPENDED_RUN,
     TERMINAL_RUN,
+    TERMINAL_TASK,
     RunStatus,
     TaskStatus,
 )
@@ -88,6 +90,9 @@ R, T = RunStatus, TaskStatus
 CANCEL_GRACE = timedelta(seconds=30)
 LEASE_TTL = timedelta(seconds=60)
 WALL_CLOCK_REASON = "wall_clock_exceeded"
+# Once every planned task is over, the checkpoints' gates and debugging cycles may run this many
+# times the wall clock in all (see over_wall_clock).
+CHECKPOINT_WALL_CLOCK_FACTOR = 2
 
 
 @dataclass(frozen=True, slots=True)
@@ -353,6 +358,27 @@ async def _capacity(session: AsyncSession, run: ExecutionRun, limits: Limits) ->
     )
 
 
+def over_wall_clock(run: ExecutionRun, tasks: list[ExecutionTask], now: datetime) -> bool:
+    """Whether the run has used its wall clock (``execution_runs.wall_clock_limit_s``, counted
+    from ``started_at``, which a resume or a continuation moves).
+
+    The wall clock bounds the build: the planned tasks and what they insert (change requests,
+    conflict resolutions, re-planned tasks). Once every one of them is over, only the checkpoints
+    are left, their gates and the ``debug``-inserted tasks that fix them, and these are bounded
+    by their own rules (:data:`aifp.orchestrator.checkpoints.MAX_DEBUG_CYCLES` and stagnation):
+    the run is not cancelled then, so a build whose code is done is never thrown away while its
+    last checkpoint is being validated (a real build was, after all of its 160 tasks, and needed
+    a person to continue it). :data:`CHECKPOINT_WALL_CLOCK_FACTOR` times the wall clock still
+    ends any run, should a checkpoint never settle."""
+    elapsed = now - (run.started_at or now)
+    limit = timedelta(seconds=run.wall_clock_limit_s)
+    if elapsed <= limit:
+        return False
+    if elapsed > limit * CHECKPOINT_WALL_CLOCK_FACTOR or run.plan_version == 0 or not tasks:
+        return True
+    return any(t.inserted_cause != "debug" and t.status not in TERMINAL_TASK for t in tasks)
+
+
 async def tick(
     session: AsyncSession,
     run_id: UUID,
@@ -381,10 +407,7 @@ async def tick(
             return TickResult(run.status, active=False)
         return TickResult(run.status, active=False)
 
-    started = run.started_at or now
-    if run.cancel_requested_at is None and now - started > timedelta(
-        seconds=run.wall_clock_limit_s
-    ):
+    if run.cancel_requested_at is None and over_wall_clock(run, tasks, now):
         run.cancel_requested_at = now
         run.cancel_reason = WALL_CLOCK_REASON
         await emit_run(session, run, "run.cancel_requested", reason=WALL_CLOCK_REASON)
