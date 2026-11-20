@@ -16138,11 +16138,13 @@
                 "api",
                 "integration",
                 "frontend",
-                "e2e"
+                "e2e",
+                "accessibility",
+                "performance"
               ],
               "type": "string"
             },
-            "maxItems": 5,
+            "maxItems": 7,
             "minItems": 1,
             "title": "Suites",
             "type": "array"

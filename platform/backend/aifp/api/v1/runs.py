@@ -308,7 +308,7 @@ _SCOPE_PATH = re.compile(r"[A-Za-z0-9_.*?/{},\[\] -]+")
 IdempotencyKey = Annotated[str | None, Header(alias="Idempotency-Key", max_length=200)]
 
 
-TestSuite = Literal["unit", "api", "integration", "frontend", "e2e"]
+TestSuite = Literal["unit", "api", "integration", "frontend", "e2e", "accessibility", "performance"]
 # suite -> the gate that runs it (08 §B2). `unit` runs every stack's unit tests.
 SUITE_GATES: dict[str, str] = {
     "unit": "unit_tests",
@@ -316,6 +316,9 @@ SUITE_GATES: dict[str, str] = {
     "integration": "integration_tests",
     # The stories in a browser; the run records them as a demo (aifp.gates.e2e).
     "e2e": "e2e_tests",
+    # The built web app audited in a browser (aifp.gates.webaudit): one audit serves both.
+    "accessibility": "accessibility",
+    "performance": "performance",
 }
 SUITES_NOT_BUILT: dict[str, str] = {
     "frontend": "The frontend's unit tests run with the unit suite; there is no separate one",
@@ -323,7 +326,7 @@ SUITES_NOT_BUILT: dict[str, str] = {
 
 
 class TestRunIn(RequestModel):
-    suites: list[TestSuite] = Field(min_length=1, max_length=5)
+    suites: list[TestSuite] = Field(min_length=1, max_length=7)
     ref: Literal["head"] = "head"
 
 

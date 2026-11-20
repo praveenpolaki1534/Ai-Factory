@@ -169,6 +169,26 @@ class SandboxClient(Protocol):
         None when the backend cannot."""
         ...
 
+    async def audit(
+        self,
+        workdir: Path,
+        image: str | None,
+        *,
+        port: int,
+        out_dir: str,
+        pages: list[str] | None = None,
+        max_pages: int = 10,
+        admin_email: str = "",
+        admin_password: str = "",
+        timeout_s: int = 600,
+    ) -> dict[str, Any] | None:
+        """Accessibility (axe-core) and performance of the web app the service of this work
+        directory's sandbox of ``image`` serves on ``port``, measured by the runner's browser
+        companion after signing in as the administrator: ``pages``, or the links of the app's
+        navigation (at most ``max_pages``). ``results.json`` lands in ``out_dir``. Returns
+        ``{exit_code, timed_out, output_tail}``, or None when the backend cannot."""
+        ...
+
     async def release(self, workdir: Path) -> None:
         """Free what the backend holds for this work directory (its container)."""
         ...
@@ -373,6 +393,21 @@ class LocalProcessSandbox:
         timeout_s: int = 900,
     ) -> dict[str, Any] | None:
         return None  # end-to-end tests need the runner's browser image
+
+    async def audit(
+        self,
+        workdir: Path,
+        image: str | None,
+        *,
+        port: int,
+        out_dir: str,
+        pages: list[str] | None = None,
+        max_pages: int = 10,
+        admin_email: str = "",
+        admin_password: str = "",
+        timeout_s: int = 600,
+    ) -> dict[str, Any] | None:
+        return None  # the audit needs the runner's browser image
 
     async def release(self, workdir: Path) -> None:
         return None
