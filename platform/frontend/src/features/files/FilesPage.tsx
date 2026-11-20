@@ -12,6 +12,13 @@ import { useRuns } from "@/features/execution/queries";
 import { type AgentMark, markLabel, useAgentMarks } from "@/features/files/agent-marks";
 import { DiffFileView } from "@/features/files/DiffView";
 import { FileTree, MarkDot } from "@/features/files/FileTree";
+import { MarkdownPreview, MarkdownViewToggle } from "@/features/files/MarkdownPreview";
+import {
+  isMarkdownPath,
+  type MarkdownView,
+  readMarkdownView,
+  storeMarkdownView,
+} from "@/features/files/markdown-view";
 import { baseName, languageFor } from "@/features/files/paths";
 import {
   type DiffRequest,
@@ -27,6 +34,7 @@ import {
 import { type Served, useServed } from "@/features/files/served";
 import { useVersions } from "@/features/versions/queries";
 import { formatRelative, shortId } from "@/lib/format";
+import { useMediaQuery } from "@/lib/media";
 import { cn } from "@/lib/utils";
 
 const CodeEditor = lazy(() => import("@/features/files/CodeEditor"));
@@ -215,7 +223,7 @@ export function FilesPage() {
         <div className="flex h-9 shrink-0 items-stretch border-b border-ide-border bg-ide-panel">
           <button
             type="button"
-            className="flex items-center px-2 text-ide-muted hover:text-ide-foreground md:hidden"
+            className="flex min-w-10 items-center justify-center px-2 text-ide-muted hover:text-ide-foreground md:hidden"
             aria-label="Back to files"
             onClick={() => {
               setMobilePane("side");
@@ -258,7 +266,7 @@ export function FilesPage() {
                   <button
                     type="button"
                     aria-label={`Close ${file.path}`}
-                    className="mr-1 rounded p-0.5 opacity-70 hover:bg-ide-raised hover:opacity-100"
+                    className="mr-1 rounded p-0.5 opacity-70 hover:bg-ide-raised hover:opacity-100 max-sm:p-2 pointer-coarse:p-2"
                     onClick={() => {
                       closeFile(file.path);
                     }}
@@ -285,6 +293,9 @@ export function FilesPage() {
             }}
             onCloseCompare={() => {
               setCompare(null);
+            }}
+            onOpenFile={(path) => {
+              openFile(path);
             }}
             mark={marks.file(activeFile.path)}
           />
@@ -323,6 +334,10 @@ function IdeSurface({ children }: { children: ReactNode }) {
 
 const ideSelect =
   "h-8 w-full rounded-md border border-ide-border bg-ide-bg px-2 text-[13px] text-ide-foreground outline-none focus-visible:ring-1 focus-visible:ring-ide-accent";
+
+/** Compact IDE header buttons; 40px tall on phones and touch screens. */
+const ideButton =
+  "inline-flex h-7 items-center gap-1.5 rounded-md border border-ide-border px-2 hover:bg-ide-raised max-sm:h-10 max-sm:px-3 pointer-coarse:h-10";
 
 /** head, baseline, checkpoints and run branches (13 §2.15 ref grammar). */
 function RefSelect({
@@ -407,6 +422,8 @@ interface FileViewProps {
   compare: DiffRequest | null;
   onCompare: (from: string) => void;
   onCloseCompare: () => void;
+  /** Open another workspace file (relative links in a Markdown preview). */
+  onOpenFile: (path: string) => void;
   mark: AgentMark | null;
 }
 
@@ -419,12 +436,67 @@ function FileView({
   compare,
   onCompare,
   onCloseCompare,
+  onOpenFile,
   mark,
 }: FileViewProps) {
   const content = useFileContent(projectId, gitRef, file.path, contentServed);
   const runs = useRuns(projectId);
   const versions = useVersions(projectId);
   const [compareFrom, setCompareFrom] = useState(gitRef === "baseline" ? "head" : "baseline");
+  const markdown = isMarkdownPath(file.path);
+  const wide = useMediaQuery("(min-width: 1280px)");
+  const [preferred, setPreferred] = useState<MarkdownView>(readMarkdownView);
+  // A search hit or a link to a line shows the source, where the line can be highlighted.
+  const [lineShown, setLineShown] = useState(file.line);
+  const [sourceForLine, setSourceForLine] = useState(file.line !== null);
+  if (lineShown !== file.line) {
+    setLineShown(file.line);
+    if (file.line !== null) setSourceForLine(true);
+  }
+  const view: MarkdownView = !markdown
+    ? "source"
+    : sourceForLine
+      ? "source"
+      : preferred === "split" && !wide
+        ? "preview"
+        : preferred;
+  const chooseView = (next: MarkdownView) => {
+    setPreferred(next);
+    setSourceForLine(false);
+    storeMarkdownView(next);
+  };
+  const showText = (text: string) => {
+    const editor = (
+      <Suspense fallback={<p className="p-4 text-sm text-ide-muted">Loading the code viewer…</p>}>
+        <CodeEditor
+          modelKey={`${gitRef}:${file.path}`}
+          path={file.path}
+          content={text}
+          language={languageFor(file.path, content.data?.language)}
+          line={file.line}
+        />
+      </Suspense>
+    );
+    const preview = (
+      <MarkdownPreview
+        projectId={projectId}
+        gitRef={gitRef}
+        path={file.path}
+        content={text}
+        onOpenFile={onOpenFile}
+      />
+    );
+    if (view === "preview") return preview;
+    if (view === "split") {
+      return (
+        <div className="flex min-h-0 flex-1">
+          <div className="min-h-0 min-w-0 flex-1 border-r border-ide-border">{editor}</div>
+          {preview}
+        </div>
+      );
+    }
+    return <div className="min-h-0 flex-1">{editor}</div>;
+  };
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -433,13 +505,12 @@ function FileView({
           {file.path}
         </span>
         {mark ? <AgentNote mark={mark} /> : null}
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+          {markdown && !compare && contentServed !== "missing" ? (
+            <MarkdownViewToggle value={view} onChange={chooseView} allowSplit={wide} />
+          ) : null}
           {compare ? (
-            <button
-              type="button"
-              onClick={onCloseCompare}
-              className="inline-flex h-7 items-center gap-1.5 rounded-md border border-ide-border px-2 hover:bg-ide-raised"
-            >
+            <button type="button" onClick={onCloseCompare} className={ideButton}>
               <X aria-hidden="true" className="size-3.5" /> Close diff
             </button>
           ) : diffServed === "missing" ? (
@@ -459,7 +530,7 @@ function FileView({
               </label>
               <select
                 id="compare-from"
-                className={cn(ideSelect, "h-7 w-36")}
+                className={cn(ideSelect, "h-7 w-36 max-sm:h-10 pointer-coarse:h-10")}
                 value={compareFrom}
                 onChange={(e) => {
                   setCompareFrom(e.target.value);
@@ -473,20 +544,13 @@ function FileView({
                   withEmpty
                 />
               </select>
-              <button
-                type="submit"
-                className="inline-flex h-7 items-center gap-1.5 rounded-md border border-ide-border px-2 hover:bg-ide-raised"
-              >
+              <button type="submit" className={ideButton}>
                 <GitCompare aria-hidden="true" className="size-3.5" /> Compare
               </button>
             </form>
           )}
           {contentServed !== "missing" ? (
-            <a
-              href={rawFileUrl(projectId, file.path, gitRef)}
-              download
-              className="inline-flex h-7 items-center gap-1.5 rounded-md border border-ide-border px-2 hover:bg-ide-raised"
-            >
+            <a href={rawFileUrl(projectId, file.path, gitRef)} download className={ideButton}>
               <Download aria-hidden="true" className="size-3.5" />
               <span className="sr-only sm:not-sr-only">Download</span>
             </a>
@@ -545,19 +609,7 @@ function FileView({
           </a>
         </Centered>
       ) : (
-        <div className="min-h-0 flex-1">
-          <Suspense
-            fallback={<p className="p-4 text-sm text-ide-muted">Loading the code viewer…</p>}
-          >
-            <CodeEditor
-              modelKey={`${gitRef}:${file.path}`}
-              path={file.path}
-              content={content.data.content}
-              language={languageFor(file.path, content.data.language)}
-              line={file.line}
-            />
-          </Suspense>
-        </div>
+        showText(content.data.content)
       )}
     </div>
   );
