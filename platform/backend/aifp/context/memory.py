@@ -193,3 +193,84 @@ async def put(
     session.add(entry)
     await session.flush()
     return entry
+
+
+async def restore(
+    session: AsyncSession, project_id: UUID, snapshot_map: dict[str, str]
+) -> dict[str, int]:
+    """Bring the project's memory back to a checkpoint's ``snapshot`` (14 §11, FR-MEM-05).
+
+    History is appended to, never rewritten, as for the files: an entry whose current version is
+    not the snapshot's gets a **new** version with the snapshot's content (and owner and source
+    references); an entry that did not exist at the checkpoint stops being current; one that
+    matches is left alone. Returns how many entries were restored, retired and unchanged."""
+    wanted: dict[tuple[str, str], UUID] = {}
+    for name, ref in snapshot_map.items():
+        kind, _, scope = name.partition(":")
+        wanted[(kind, scope)] = UUID(str(ref))
+    current = {
+        (row.kind, row.scope_key): row
+        for row in await session.scalars(
+            select(ProjectMemory)
+            .where(ProjectMemory.project_id == project_id, ProjectMemory.is_current)
+            .with_for_update()
+        )
+    }
+    counts = {"restored": 0, "retired": 0, "unchanged": 0}
+    for pair, row in current.items():
+        if pair not in wanted:
+            await session.execute(
+                update(ProjectMemory).where(ProjectMemory.id == row.id).values(is_current=False)
+            )
+            counts["retired"] += 1
+    sources = {
+        row.id: row
+        for row in await session.scalars(
+            select(ProjectMemory).where(
+                ProjectMemory.project_id == project_id,
+                ProjectMemory.id.in_(list(wanted.values())),
+            )
+        )
+    }
+    for (kind, scope), wanted_id in sorted(wanted.items()):
+        now = current.get((kind, scope))
+        if now is not None and now.id == wanted_id:
+            counts["unchanged"] += 1
+            continue
+        source = sources.get(wanted_id)
+        if source is None:  # the snapshot names an entry this project does not have
+            continue
+        if now is not None:
+            await session.execute(
+                update(ProjectMemory).where(ProjectMemory.id == now.id).values(is_current=False)
+            )
+        last = await session.scalar(
+            select(ProjectMemory.version)
+            .where(
+                ProjectMemory.project_id == project_id,
+                ProjectMemory.kind == kind,
+                ProjectMemory.scope_key == scope,
+            )
+            .order_by(ProjectMemory.version.desc())
+            .limit(1)
+        )
+        session.add(
+            ProjectMemory(
+                id=uuid7(),
+                organization_id=source.organization_id,
+                project_id=project_id,
+                kind=kind,
+                scope_key=scope,
+                owner_role=source.owner_role,
+                content=source.content,
+                content_tokens=source.content_tokens,
+                content_sha256=source.content_sha256,
+                source_refs=list(source.source_refs or []),
+                version=int(last or 0) + 1,
+                is_current=True,
+                supersedes_id=now.id if now is not None else None,
+            )
+        )
+        await session.flush()
+        counts["restored"] += 1
+    return counts

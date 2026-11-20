@@ -6,11 +6,14 @@ before the worker gets to the job makes it fail with the reason. Real PostgreSQL
 
 from __future__ import annotations
 
+import json
 from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
 
+from aifp.context import memory
+from aifp.context.memory import MemoryKind
 from aifp.core.db import tenant_transaction
 from aifp.jobs.queue import Job
 from aifp.jobs.worker import JobContext, PermanentJobError
@@ -87,15 +90,43 @@ async def test_a_checkpoint_and_a_restore_keep_the_history(
     # Version 1: what a first run delivered, with the gates it passed. Then a later run's work.
     first = await commit(ws, w, {"app/main.py": "print('v1')\n"}, "First delivery")
     await ws.tag(w.org, w.project, "aif/cp/1/final", first, "Run 1 final")
+    # The memory in effect at version 1: a decision and a known issue.
+    async with w.sessions() as s, tenant_transaction(s, user_id=None, org_id=w.org):
+        for kind, scope, content in (
+            (MemoryKind.DECISION, "storage", "Use SQLite."),
+            (MemoryKind.KNOWN_ISSUE, "slow-list", "The list is slow."),
+        ):
+            await memory.put(s, organization_id=w.org, project_id=w.project, kind=kind,
+                             scope_key=scope, content=content)  # fmt: skip
+        at_v1 = await memory.snapshot(s, w.project)
     v1 = str(uuid4())
     await owner_sql(
         w.owner_url,
         "INSERT INTO project_versions (id, organization_id, project_id, version_no, kind, "
-        "git_ref, commit_sha, run_id, label, gate_summary) VALUES (:id, :o, :p, 1, 'run_final', "
-        "'aif/cp/1/final', :sha, :r, 'Run 1', CAST(:g AS jsonb))",
+        "git_ref, commit_sha, run_id, label, gate_summary, memory_snapshot) VALUES (:id, :o, :p, "
+        "1, 'run_final', 'aif/cp/1/final', :sha, :r, 'Run 1', CAST(:g AS jsonb), "
+        "CAST(:m AS jsonb))",
         {"id": v1, "o": w.org, "p": w.project, "sha": first, "r": w.run_id,
-         "g": '{"compile": "pass"}'},
+         "g": '{"compile": "pass"}', "m": json.dumps(at_v1)},
     )  # fmt: skip
+    # A later run changes the decision and adds a convention.
+    async with w.sessions() as s, tenant_transaction(s, user_id=None, org_id=w.org):
+        await memory.put(
+            s,
+            organization_id=w.org,
+            project_id=w.project,
+            kind=MemoryKind.DECISION,
+            scope_key="storage",
+            content="Use PostgreSQL.",
+        )
+        await memory.put(
+            s,
+            organization_id=w.org,
+            project_id=w.project,
+            kind=MemoryKind.CONVENTION,
+            scope_key="naming",
+            content="snake_case",
+        )
     await owner_sql(
         w.owner_url, "UPDATE projects SET current_version_id = :v WHERE id = :p",
         {"v": v1, "p": w.project},
@@ -164,6 +195,19 @@ async def test_a_checkpoint_and_a_restore_keep_the_history(
     assert restored["gate_summary"] == {"compile": "pass"}  # the same files passed them
     assert restored["stats"]["restored_from"] == {"version_id": v1, "version_no": 1}
     assert restored["stats"]["pre_restore_version_id"] == before["id"]
+
+    # The memory came back too (FR-MEM-05): version 1's decision as a new version, the
+    # convention added later retired, the known issue untouched. Nothing is rewritten.
+    assert restored["stats"]["memory"] == {"restored": 1, "retired": 1, "unchanged": 1}
+    async with w.sessions() as s, tenant_transaction(s, user_id=None, org_id=w.org):
+        decisions = await memory.history(s, w.project, MemoryKind.DECISION, "storage")
+        current = await memory.snapshot(s, w.project)
+    assert [(d.version, d.content, d.is_current) for d in decisions] == [
+        (3, "Use SQLite.", True), (2, "Use PostgreSQL.", False), (1, "Use SQLite.", False)
+    ]  # fmt: skip
+    assert set(current) == {"decision:storage", "known_issue:slow-list"}
+    assert current["known_issue:slow-list"] == at_v1["known_issue:slow-list"]
+    assert current["decision:storage"] == str(decisions[0].id)
 
     # The new commit sits on top of the old history, with version 1's files, by the person.
     repo = ws.repo_dir(w.org, w.project)

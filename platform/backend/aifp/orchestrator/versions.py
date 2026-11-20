@@ -17,8 +17,11 @@ between), checks again for an active run, and then:
   version, then commits on ``main`` a new commit whose tree is the chosen version's, authored by
   the person, and records it as a ``manual`` version labelled ``restored from v<n>`` that becomes
   the project's current version (what exports and the scorecard take). Its parent is the version
-  restored, whose gate summary it keeps: the files are the same. History is never rewritten and
-  ``aif/baseline`` is never touched; the code index is queued for the new ``main``.
+  restored, whose gate summary it keeps: the files are the same. The project's memory comes back
+  with the files (14 §11, FR-MEM-05, :func:`aifp.context.memory.restore`): new versions of the
+  version's snapshot entries, later entries retired; ``stats.memory`` counts them. History is
+  never rewritten and ``aif/baseline`` is never touched; the code index is queued for the new
+  ``main``.
 
 Each recorded version emits ``project.checkpoint_created``. A job the worker cannot carry out
 (a run started in between, a git failure) emits ``project.checkpoint_failed`` with the reason and
@@ -304,7 +307,8 @@ async def _restore(job: Job, ctx: JobContext, org: UUID, project: UUID, user: UU
         target = (
             await s.execute(
                 text(
-                    "SELECT id, version_no, commit_sha, gate_summary FROM project_versions "
+                    "SELECT id, version_no, commit_sha, gate_summary, memory_snapshot "
+                    "FROM project_versions "
                     "WHERE project_id = :p AND id = :id"
                 ),
                 {"p": project, "id": UUID(str(job.payload["version_id"]))},
@@ -334,6 +338,9 @@ async def _restore(job: Job, ctx: JobContext, org: UUID, project: UUID, user: UU
             message=f"Restore v{target.version_no}",
             person=str(person or "a project maintainer"),
         )
+        # The memory comes back with the files (14 §11, FR-MEM-05): new versions of the
+        # snapshot's entries, before the restored version records its own snapshot.
+        remembered = await memory.restore(s, project, dict(target.memory_snapshot or {}))
         number = before + 1
         tag = MANUAL_TAG.format(number)
         label = f"restored from v{target.version_no}"
@@ -343,7 +350,7 @@ async def _restore(job: Job, ctx: JobContext, org: UUID, project: UUID, user: UU
             label=label, description=None, parent=target.id, user=user,
             stats={"restored_from": {"version_id": str(target.id),
                                      "version_no": target.version_no},
-                   "pre_restore_version_id": str(pre_id)},
+                   "pre_restore_version_id": str(pre_id), "memory": remembered},
             gate_summary=dict(target.gate_summary or {}),
         )  # fmt: skip
         await s.execute(
