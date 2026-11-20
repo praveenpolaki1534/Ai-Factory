@@ -72,14 +72,14 @@ def can_extract(media_type: str) -> bool:
 
 def _pdf(data: bytes) -> dict[str, Any]:
     from pypdf import PdfReader
-    from pypdf.errors import PdfReadError
+    from pypdf.errors import PyPdfError
 
     try:
         reader = PdfReader(io.BytesIO(data), strict=False)
         if reader.is_encrypted and not reader.decrypt(""):
             return {"error": {"code": "encrypted", "detail": "the PDF is password-protected"}}
         total = len(reader.pages)
-    except (PdfReadError, ValueError, KeyError, OSError) as exc:
+    except (PyPdfError, ValueError, KeyError, OSError) as exc:  # LimitReachedError too
         return {
             "error": {"code": "corrupt", "detail": f"the PDF cannot be read: {type(exc).__name__}"}
         }
@@ -244,16 +244,29 @@ def _limit(result: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def parse(kind: str, data: bytes) -> dict[str, Any]:
+    """What the child answers for ``data`` of ``kind``: chunks within the limits, or an error."""
+    try:
+        return _limit(_PARSERS[kind](data))
+    except MemoryError:
+        return {"error": {"code": "too_large", "detail": "the document needs too much memory"}}
+    except Exception as exc:
+        # A damaged document can make a parser raise anything (fuzzing found pypdf's
+        # LimitReachedError, P8 slice 11): it is unreadable, said as such, not a crashed child.
+        return {
+            "error": {
+                "code": "corrupt",
+                "detail": f"the {kind.upper()} cannot be read: {type(exc).__name__}",
+            }
+        }
+
+
 def main(argv: list[str]) -> int:
     """The child process: bytes on stdin, JSON on stdout."""
-    parser = _PARSERS.get(argv[1] if len(argv) > 1 else "")
-    if parser is None:
+    kind = argv[1] if len(argv) > 1 else ""
+    if kind not in _PARSERS:
         return 2
-    data = sys.stdin.buffer.read()
-    try:
-        result = _limit(parser(data))
-    except MemoryError:
-        result = {"error": {"code": "too_large", "detail": "the document needs too much memory"}}
+    result = parse(kind, sys.stdin.buffer.read())
     sys.stdout.buffer.write(json.dumps(result).encode("utf-8"))
     return 0
 

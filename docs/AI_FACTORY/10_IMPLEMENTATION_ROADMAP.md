@@ -1310,6 +1310,18 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
       - expiry, and another user's same key.
     - It fails against the previous endpoints. The export, version, purge and organization-deletion tests pass.
   - **Not done:** the key on `/repository`; killing a real api process (its death is one of the two cases above); the sandbox runner; a real Postgres server restart. `sandbox_orphans` and the golden schedule still share lock `0008`, so one of them occasionally skips a turn when another worker holds it.
+- **Status (2026-11-21), slice 11 of P8, "upload fuzzing" (11 §11, 09 SC-26):**
+  - **Done:** property-based fuzzing of every document parser with `hypothesis` (`tests/unit/test_fuzz_documents.py`):
+    - text extraction of arbitrary and format-shaped text, OpenAPI of any shape, and self-referencing YAML;
+    - PDF, DOCX and XLSX: damaged valid documents and arbitrary bytes, through the child's parse step, plus a sample through the isolated child process;
+    - upload sniffing of arbitrary bytes and names.
+
+    It found three faults, each fixed and pinned as a plain test:
+    - **A hang.** YAML aliases nine to a level ("billion laughs") made rendering an OpenAPI document exponential: level 5 took 0.5 s and level 8 did not finish. Parsed JSON/YAML over 200 000 nodes, aliases followed, or with a cycle, is now kept as text. Now 0.2 s at any depth.
+    - **CSV chunks over the 4 000-character limit,** from a long row or a long header repeated with a long row.
+    - **A damaged PDF whose `LimitReachedError` escaped the parser,** so the child died and the user saw "ended unexpectedly". The parser now catches pypdf's base error, and the child reports any parser exception as `corrupt`.
+  - **Tests:** the default profile (120 examples each) runs in the unit suite, about a minute; `AIFP_FUZZ_PROFILE=nightly` (4 000 each) passes too. The existing extraction and sniffing tests pass. The pinned tests fail against the previous code, the YAML one by hanging.
+  - **Not done:** `atheris` coverage-guided fuzzing; a nightly CI job that sets the profile (CI is the platform session's); the parser sandbox image (SC-26 [P8]).
 
 ---
 

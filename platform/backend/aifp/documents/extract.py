@@ -36,6 +36,7 @@ MAX_CHARS = 4000
 MAX_CHUNKS = 5000
 CSV_ROWS = 50
 STRUCTURED_MAX_BYTES = 2 * 1024 * 1024  # JSON/YAML larger than this is not parsed, only split
+MAX_NODES = 200_000  # a parsed JSON/YAML document larger than this, aliases followed, is text
 TEXT_MEDIA = frozenset({"application/json", "application/yaml", "application/x-yaml"})
 _HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 _FENCE = re.compile(r"^\s*(```+|~~~+)\s*([\w+-]*)")
@@ -235,26 +236,32 @@ def csv_table(text: str) -> list[Chunk]:
         return " | ".join(cell.strip() for cell in row)
 
     if not body:
-        return [Chunk("table", render(header), (), {"rows": [0, 0], "columns": len(header)})]
+        return [
+            Chunk("table", render(header)[:MAX_CHARS], (), {"rows": [0, 0], "columns": len(header)})
+        ]
+    # The header repeats in every chunk, so a very long one is cut; a row gets the room it leaves,
+    # and no chunk passes MAX_CHARS (found by fuzzing, P8 slice 11).
+    head = render(header)[: MAX_CHARS // 4]
+    room = MAX_CHARS - len(head) - 1
     chunks: list[Chunk] = []
     group: list[str] = []
     first = 1
     size = 0
     for index, row in enumerate(body, start=1):
-        line = render(row)[:MAX_CHARS]
-        if group and (len(group) >= CSV_ROWS or size + len(line) > MAX_CHARS - len(render(header))):
-            chunks.append(_csv_chunk(render(header), group, first, len(header)))
+        line = render(row)[:room]
+        if group and (len(group) >= CSV_ROWS or size + len(line) > room):
+            chunks.append(_csv_chunk(head, group, first, len(header)))
             group, size, first = [], 0, index
         group.append(line)
         size += len(line) + 1
-    chunks.append(_csv_chunk(render(header), group, first, len(header)))
+    chunks.append(_csv_chunk(head, group, first, len(header)))
     return chunks
 
 
 def _csv_chunk(header: str, rows: list[str], first: int, columns: int) -> Chunk:
     return Chunk(
         "table",
-        "\n".join([header[:MAX_CHARS], *rows]),
+        "\n".join([header, *rows]),
         (),
         {"rows": [first, first + len(rows) - 1], "columns": columns},
     )
@@ -304,6 +311,28 @@ def openapi(spec: dict[str, Any]) -> list[Chunk]:
     return chunks
 
 
+def _expands_beyond(value: Any, limit: int) -> bool:
+    """Whether ``value`` has more than ``limit`` nodes once every reference is followed.
+
+    YAML aliases load as shared objects, so a few hundred bytes can stand for billions of nodes
+    that rendering the operations would expand (found by fuzzing, P8 slice 11); a node that
+    contains itself never ends. Both are counted here without expanding anything, and the
+    document is then treated as text."""
+    pending: list[Any] = [value]
+    seen = 0
+    while pending:
+        node = pending.pop()
+        seen += 1
+        if seen > limit:
+            return True
+        if isinstance(node, dict):
+            pending.extend(node.keys())
+            pending.extend(node.values())
+        elif isinstance(node, list | tuple | set):
+            pending.extend(node)
+    return False
+
+
 def structured(text: str, *, is_json: bool) -> list[Chunk]:
     """JSON or YAML: OpenAPI by structure, otherwise the text as ``code``."""
     language = "json" if is_json else "yaml"
@@ -312,6 +341,8 @@ def structured(text: str, *, is_json: bool) -> list[Chunk]:
             data = json.loads(text) if is_json else yaml.safe_load(text)
         except (ValueError, yaml.YAMLError, RecursionError):
             data = None
+        if data is not None and _expands_beyond(data, MAX_NODES):
+            data = None  # YAML aliases that expand without end ("billion laughs"), or a cycle
         if isinstance(data, dict) and ("openapi" in data or "swagger" in data):
             found = openapi(data)
             if found:
