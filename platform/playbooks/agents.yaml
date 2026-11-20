@@ -19,7 +19,9 @@ groups:
 
 agents:
   orchestrator:
-    version: 1
+    # v2: short chains (disjoint files per task, dependencies only on code a task needs, about
+    # 10 a sprint at most) and one migration task per sprint.
+    version: 2
     name: Orchestrator
     kind: planner
     tier: t3_reasoning

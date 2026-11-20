@@ -153,7 +153,8 @@ for. Put the backend in `app/` and its pytest tests in `tests/`. {foundation}
 
 Deliverables the request or the documents ask for are part of the plan, each as its own task:
 - database migrations: Alembic (`alembic.ini`, `migrations/`), role `database`, task_type
-  `implement_db_migration`, gate `db_migration`;
+  `implement_db_migration`, gate `db_migration`. That task owns `migrations/versions/**` and
+  writes the migrations of every model the plan adds or changes; no other task creates one;
 - container setup: `Dockerfile`, `docker-compose.yml` with the database service, `.env.example`,
   role `devops`, task_type `generate_devops`;
 - documentation: `README.md` with setup, configuration and API usage, role `documentation`,
@@ -179,7 +180,13 @@ Rules:
   overlapping paths; the platform serialises them otherwise. Agents can never write
   `.ai-factory/`, `.git/`, `.env` files or keys, so no task owns them. Some roles write only
   where their scope allows, and a task never owns a file its role may not write: {scopes}.
-- `depends_on` lists task keys that must finish first. No cycles.
+- `depends_on` lists task keys that must finish first. No cycles. Add a dependency only when a
+  task needs code another task writes (it uses its models, calls its endpoints, tests its
+  screens); being in the same module or coming later in a story is no reason. Every task
+  without one starts at once.
+- The build takes as long as its longest chain of dependent tasks, while tasks off the chain
+  wait for nothing. Keep chains short and wide: the longest chain about 10 tasks (per sprint
+  when the release has sprints), many tasks side by side.
 - `gates` come from: {gates}. Implementation tasks normally list `compile`; test tasks `unit_tests`.
   `api_tests` runs only the tests in `tests/api/` (against the started backend, its address in
   `APP_BASE_URL`) and `integration_tests` only those in `tests/integration/`: list either gate
@@ -295,24 +302,37 @@ RELEASE_SIZE = """\
   rejected otherwise (V3). The agents read each feature's story and acceptance criteria
   themselves, so keep each task's `spec` to two or three sentences: what the task adds (the
   endpoints, the screens) and how it fits the module.
-- A module's backend tasks own `app/modules/<module>/**` and `tests/<module>/**`; its frontend
-  tasks own `frontend/src/features/<module>/**`. Tasks of one module follow each other
-  (`depends_on`); modules run in parallel. A task that uses another module's data or API
-  depends on the task that builds it, and a frontend task on the backend tasks it calls.
+- Split each module so its tasks own disjoint files and run side by side: tasks whose owned
+  paths overlap run one after the other even without `depends_on`. Each backend task owns a
+  package of its own, `app/modules/<module>_<part>/**` (`router.py`, `models.py`, `schemas.py`,
+  `service.py`; found by itself like every module) with `tests/<module>_<part>/**`; each
+  frontend task owns its own folder `frontend/src/features/<module>-<part>/**`. A small module
+  is one package, `app/modules/<module>/**`.
+- Fan out, never chain a module: the tables the other parts build on (the document a line
+  belongs to) go in the module's first backend task, and every other part of the module
+  depends on that one task only: lines, totals, export and report are four tasks side by side
+  after the document task, not a chain of five. A task that uses another package's tables or
+  service depends on the task that builds them; a frontend task depends on the backend tasks
+  whose endpoints it calls, nothing else.
 - The scaffold's `app/main.py` includes the `router` of every `app/modules/<name>/router.py`
-  under `/api/v1` by itself (auto-discovery), so no feature task edits it; each module keeps
-  its models in `app/modules/<module>/models.py` on the shared declarative base, and {migration}
-- Every implementation task writes the tests of its own features (pytest in
-  `tests/<module>/`, Vitest next to the screens) and lists the gate `unit_tests`; plan no
+  under `/api/v1` by itself (auto-discovery), so no feature task edits it; each package keeps
+  its models in its own `models.py` on the shared declarative base, and {migration}
+- Every implementation task writes the tests of its own features (pytest in its
+  `tests/<package>/`, Vitest next to the screens) and lists the gate `unit_tests`; plan no
   separate test tasks for them. Size the plan to the release: about one task per feature,
   up to 150 tasks."""
 
 
 RELEASE_MIGRATION = """one
-  `implement_db_migration` task after the backend tasks writes the release's migration."""
+  `implement_db_migration` task (role `database`) after the backend tasks writes the release's
+  migration for every model they add or change. It alone owns `migrations/versions/**`: no
+  backend task creates a migration (two tasks writing migrations side by side both take the
+  next number and leave two heads)."""
 SPRINT_MIGRATION = """one
-  `implement_db_migration` task per sprint, after that sprint's backend tasks and the previous
-  sprint's migration task, writes the sprint's migration."""
+  `implement_db_migration` task (role `database`) per sprint, after that sprint's backend tasks
+  and the previous sprint's migration task, writes the sprint's migration for every model they
+  add or change. It alone owns `migrations/versions/**`: no backend task creates a migration
+  (two tasks writing migrations side by side both take the next number and leave two heads)."""
 SPRINT_RULES = """
 - The release is built in sprints: its features are listed below by sprint. Plan each sprint's
   features in tasks of their own (a task builds the features of one sprint only) and never make
@@ -326,13 +346,18 @@ E2E_RULES = """
 - The application has end-to-end tests in `e2e/` (read `e2e/README.md`): {when}, one task (role
   `testing`, task_type `generate_tests`) writes the end-to-end test of each of {whose} stories,
   one file per story (`e2e/test_<key>.py`). Its `requirements` are those stories' keys; it owns
-  `e2e/**`, depends on the screen design task below and lists no gates: the checkpoint runs the
-  tests in a browser, and at the release's end they are recorded as its demo.
+  `e2e/**`, depends on the screen design task below and on {whose} migration task (the tests
+  run on the migrated database) and lists no gates: the checkpoint runs the tests in a browser,
+  and at the release's end they are recorded as its demo. Its spec says to read the screens'
+  code and each feature's `SCREENS.md` first and find elements by the exact names written
+  there, never by names guessed from the acceptance criteria.
 - {when_design}, one task (role `uiux`, task_type `design_ui`) polishes {whose} screens to the
   screen design standard (page headers and toolbars, cards, avatars, chips, menus, states). It
   depends on the frontend tasks of those screens, owns `frontend/src/features/**`,
-  `frontend/src/components/**` and `frontend/src/styles/**`, keeps every label and test id, and
-  lists the gates `build` and `unit_tests`."""
+  `frontend/src/components/**` and `frontend/src/styles/**`, keeps every label and test id,
+  writes or updates each feature's `SCREENS.md` (every screen's route and exact headings,
+  button, link, tab and field names) for the end-to-end tests, and lists the gates `build` and
+  `unit_tests`."""
 
 
 def release_size(sprints: int, *, e2e: bool = False) -> str:
