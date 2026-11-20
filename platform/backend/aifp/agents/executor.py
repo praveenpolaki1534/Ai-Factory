@@ -1328,6 +1328,19 @@ class TaskExecutor:
         gaps: list[dict[str, Any]] = []  # api_contract blockers: follow-ups once landed
         if self.gates is not None and ctx.gates:
             # The task's own gates run on the attempt commit before the merge (08 §A15.2 step 5).
+            # Its unit tests run for the stacks it touched: the paths it owns and changed.
+            touched = set(ctx.owned_paths)
+            if commit is not None and commit != worktree.base_commit:
+                _, out, _ = await self.workspace.git(
+                    worktree.path,
+                    "diff",
+                    "--name-only",
+                    "--no-renames",
+                    worktree.base_commit,
+                    commit,
+                    check=False,
+                )
+                touched.update(line for line in out.splitlines() if line)
             outcomes = await self.gates.run(
                 organization_id=org,
                 project_id=ctx.project_id,
@@ -1337,6 +1350,7 @@ class TaskExecutor:
                 workdir=worktree.path,
                 commit_sha=commit or worktree.base_commit,
                 attempt=ctx.attempt_no,
+                touched=sorted(touched),
             )
             if any(o.status == "error" for o in outcomes):
                 result.outcome, result.error_class = Outcome.INFRA, "sandbox_unavailable"

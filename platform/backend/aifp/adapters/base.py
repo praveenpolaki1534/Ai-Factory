@@ -118,6 +118,19 @@ class TechnologyAdapter(Protocol):
         ...
 
 
+def worker_cmd(adapter: TechnologyAdapter, root: Path) -> list[str] | None:
+    """How the stack in ``root`` runs the application's background worker (what does the jobs a
+    request queues: a bulk import, an email), when it has one the adapter can detect; None
+    otherwise. An adapter opts in with a ``worker_cmd(root)`` method of its own. The browser
+    gates start the worker beside the backend, with the same environment and database, so that
+    a story built on a background job can pass end to end."""
+    command = getattr(adapter, "worker_cmd", None)
+    if not callable(command):
+        return None
+    argv: list[str] | None = command(root)
+    return argv
+
+
 def uses_database_service(adapter: TechnologyAdapter) -> bool:
     """Whether the stack can use the sandbox's PostgreSQL. A stack that cannot (an adapter with
     ``database_service = False``) gets a SQLite file for its migrations instead, and no sidecar

@@ -2,7 +2,7 @@
 
 - detect: a ``package.json`` whose dependencies include both ``react`` and ``vite``;
 - install: ``npm ci`` with a lockfile, else ``npm install`` (only in an isolated sandbox
-  with the egress proxy, profile ``npm``);
+  with the egress proxy, profile ``npm``), through the dependency cache (``node.npm_install``);
 - compile: ``tsc --noEmit``; build: ``npm run build``;
 - tests: ``vitest run`` with a JUnit report;
 - dev server: ``npm run dev`` on 127.0.0.1 with a strict port; the start probe is ``GET /``.
@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Literal
 
 from aifp.adapters.base import Migration, SuiteKind, TestCommand
+from aifp.adapters.node import npm_install
 
 MAX_MANIFEST_BYTES = 1024 * 1024
 
@@ -49,13 +50,7 @@ class ReactViteAdapter:
         return {"react", "vite"} <= names
 
     def install_cmd(self, root: Path) -> list[str] | None:
-        # A lockfile makes the install reproducible; without one npm resolves the ranges.
-        if (root / "package-lock.json").is_file():
-            return ["npm", "ci", "--no-audit", "--no-fund"]
-        # The install must not leave a lockfile behind: the next install would be `npm ci`
-        # against a file no task wrote, and npm 10 refuses its own lockfile when two packages
-        # disagree on an optional peer (jsdom and pdfjs-dist on canvas).
-        return ["npm", "install", "--no-package-lock", "--no-audit", "--no-fund"]
+        return npm_install(root)  # through the organisation's dependency cache
 
     def compile_cmd(self) -> list[str]:
         return ["npx", "--no-install", "tsc", "--noEmit", "-p", "."]

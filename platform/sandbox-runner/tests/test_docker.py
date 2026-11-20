@@ -12,6 +12,7 @@ import asyncio
 import json
 import shutil
 import subprocess
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -60,6 +61,17 @@ def docker() -> str:
     if not _docker_ready():
         pytest.skip(f"needs a Docker engine and the {IMAGE} image")
     return shutil.which("docker") or "docker"
+
+
+@pytest.fixture(autouse=True)
+def _remove_cache_volumes(docker: str) -> Iterator[None]:
+    """The dependency cache volumes a test's organisations got (each test has its own)."""
+    listed = [docker, "volume", "ls", "--quiet", "--filter", "label=aifp.cache"]
+    before = set(subprocess.run(listed, capture_output=True, check=True).stdout.decode().split())
+    yield
+    after = set(subprocess.run(listed, capture_output=True, check=True).stdout.decode().split())
+    for volume in sorted(after - before):
+        subprocess.run([docker, "volume", "rm", volume], capture_output=True, check=False)
 
 
 def _inspect(binary: str, name: str) -> dict[str, Any]:
@@ -123,6 +135,15 @@ async def test_container_is_hardened_and_runs_commands(docker: str, tmp_path: Pa
             0,
         )
         assert (workspace / "made").exists()
+        # The organisation's dependency cache is the sandbox user's, and the package tools
+        # are pointed at it.
+        status, code, output = await run(
+            "sh",
+            "-c",
+            'mkdir -p "$PIP_CACHE_DIR" && touch "$PIP_CACHE_DIR/x" && echo "$npm_config_cache"',
+        )
+        assert (status, code, output.strip()) == ("exited", 0, "/cache/npm")
+        assert any(m.get("Name") == f"aifp-cache-{spec.org_id.hex}" for m in info["Mounts"])
         # No network: nothing resolves, nothing connects.
         status, code, _ = await run("curl", "-s", "--max-time", "3", "https://pypi.org")
         assert status == "exited"
@@ -364,14 +385,12 @@ SEED = (
     "    c.execute('create table users (id serial primary key, email text, born date)')\n"
     "    c.execute(\"insert into users (email, born) values ('b@x.test', '2001-02-03'), \"\n"
     "              \"('a@x.test', null), ('c@x.test', null)\")\n"
-    "    c.execute('create table \"odd \"\"name\" (label text, n numeric(8,2))')\n"
-    "    c.execute(\"insert into \\\"odd \\\"\\\"name\\\" values ('z', 1.50), ('y', 2)\")\n"
+    '    c.execute(\'create table "odd ""name" (label text, n numeric(8,2))\')\n'
+    '    c.execute("insert into \\"odd \\"\\"name\\" values (\'z\', 1.50), (\'y\', 2)")\n'
 )
 
 
-async def test_a_database_is_read_back_without_being_changed(
-    docker: str, tmp_path: Path
-) -> None:
+async def test_a_database_is_read_back_without_being_changed(docker: str, tmp_path: Path) -> None:
     """15 §5.6/§5.8: the seeded rows of a sandbox database, read through the sidecar's own
     psql: ordered by primary key (or by the whole row), bounded per table, read-only."""
     if subprocess.run([docker, "image", "inspect", DB_IMAGE], capture_output=True).returncode:  # noqa: ASYNC221

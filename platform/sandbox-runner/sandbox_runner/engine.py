@@ -60,6 +60,10 @@ class Engine(Protocol):
 
     async def list_networks(self) -> list[str]: ...
 
+    async def ensure_volume(self, name: str, labels: dict[str, str]) -> None:
+        """A named volume, created with ``labels`` when it does not exist yet."""
+        ...
+
     async def network_connect(self, network: str, name: str) -> None: ...
 
     async def network_disconnect(self, network: str, name: str) -> None: ...
@@ -235,6 +239,13 @@ class DockerCli:
                 name,
             ]
         )
+
+    async def ensure_volume(self, name: str, labels: dict[str, str]) -> None:
+        # Idempotent: creating a volume that exists returns it unchanged, labels and all.
+        args = ["volume", "create"]
+        for key, value in labels.items():
+            args += ["--label", f"{key}={value}"]
+        await self._control([*args, name])
 
     async def list_networks(self) -> list[str]:
         """The networks this runner's kind creates (label ``aifp.network``), by name."""

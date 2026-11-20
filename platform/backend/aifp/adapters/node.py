@@ -14,6 +14,45 @@ from typing import Literal
 from aifp.adapters.base import Migration, SuiteKind, TestCommand
 
 MAX_MANIFEST_BYTES = 1024 * 1024
+# The npm install through the organisation's dependency cache. The sandbox runner mounts that
+# cache and points npm's download cache into it (``npm_config_cache``); beside it, ``node-trees/``
+# keeps the ``node_modules`` an install produced, as a tar file named by the machine, the Node
+# version, the command and the files the install reads: ``package.json``, the lockfile,
+# ``.npmrc`` and the Prisma schema (Prisma's client is generated into ``node_modules`` when it
+# installs). Unpacking that file into an empty ``node_modules`` takes seconds where npm took more
+# than a minute with every package downloaded already (72 of 75 s on a starter kit's frontend):
+# writing the tree, not the network, is what an install spends its time on. A changed manifest
+# or lockfile is another name, so npm installs it and its tree is kept; without a lockfile the
+# tree kept is the one npm resolved first for that manifest, as a lockfile would pin it. A tree
+# that does not unpack is removed and npm installs. A restored tree runs no install scripts of
+# the project itself (``prepare``). Without the cache (no ``npm_config_cache``, or a folder that
+# cannot be made) it is the plain command. The eight trees used last are kept. Run as
+# ``sh -c NPM_INSTALL npm-install <npm argv>``.
+NPM_INSTALL = """
+t=${npm_config_cache:-}
+if [ -z "$t" ] || ! mkdir -p "${t%/*}/node-trees" 2>/dev/null; then exec "$@"; fi
+t=${t%/*}/node-trees
+k=$({ uname -m; node --version; echo "$*"
+  cat package.json package-lock.json .npmrc prisma/schema.prisma 2>/dev/null; } |
+  sha256sum | cut -c1-40)
+mkdir -p node_modules
+if [ -f "$t/$k.tar" ] && [ -z "$(ls -A node_modules)" ]; then
+  if tar -xf "$t/$k.tar" -C node_modules 2>/dev/null; then
+    touch "$t/$k.tar"
+    echo "node_modules restored from the dependency cache ($k)"
+    exit 0
+  fi
+  find node_modules -mindepth 1 -delete
+fi
+"$@" || exit
+if [ ! -f "$t/$k.tar" ]; then
+  f=$(mktemp "$t/.$k.XXXXXX") &&
+    { tar -cf "$f" -C node_modules . && mv -f "$f" "$t/$k.tar" || rm -f "$f"; }
+fi
+ls -1t "$t"/*.tar 2>/dev/null | tail -n +9 | xargs -r rm -f
+find "$t" -name '.*' -type f -mmin +120 -delete 2>/dev/null
+exit 0
+"""
 SUITE_DIRS: dict[str, str] = {"api": "tests/api", "integration": "tests/integration"}
 KNEXFILES = ("knexfile.js", "knexfile.cjs", "knexfile.mjs", "knexfile.ts")
 
@@ -59,6 +98,24 @@ def dependencies(root: Path) -> set[str]:
     return names
 
 
+def npm_install(root: Path) -> list[str]:
+    """The dependency install of the Node project in ``root`` (:data:`NPM_INSTALL`)."""
+    # A lockfile makes the install reproducible; without one npm resolves the ranges. With a
+    # lockfile every package is named with its checksum, so `--prefer-offline` takes a cached
+    # download as it is.
+    if (root / "package-lock.json").is_file():
+        argv = ["npm", "ci", "--prefer-offline", "--no-audit", "--no-fund"]
+    else:
+        # The install must not leave a lockfile behind: the next install would be `npm ci`
+        # against a file no task wrote, and npm 10 refuses its own lockfile when two packages
+        # disagree on an optional peer (jsdom and pdfjs-dist on canvas). No `--prefer-offline`
+        # here: npm would resolve the ranges from cached package lists that may predate the
+        # version a range now asks for, and fail instead of asking the registry again. The
+        # lists are revalidated (mostly unchanged answers); the packages come from the cache.
+        argv = ["npm", "install", "--no-package-lock", "--no-audit", "--no-fund"]
+    return ["sh", "-c", NPM_INSTALL, "npm-install", *argv]
+
+
 def vitest(report_path: Path, *extra: str) -> list[str]:
     return [
         "npx", "--no-install", "vitest", "run",
@@ -75,13 +132,7 @@ class NodeAdapter:
     build_dir = "dist"
 
     def install_cmd(self, root: Path) -> list[str] | None:
-        # A lockfile makes the install reproducible; without one npm resolves the ranges.
-        if (root / "package-lock.json").is_file():
-            return ["npm", "ci", "--no-audit", "--no-fund"]
-        # The install must not leave a lockfile behind: the next install would be `npm ci`
-        # against a file no task wrote, and npm 10 refuses its own lockfile when two packages
-        # disagree on an optional peer (jsdom and pdfjs-dist on canvas).
-        return ["npm", "install", "--no-package-lock", "--no-audit", "--no-fund"]
+        return npm_install(root)
 
     def compile_cmd(self) -> list[str]:
         return ["npx", "--no-install", "tsc", "--noEmit", "-p", "."]
