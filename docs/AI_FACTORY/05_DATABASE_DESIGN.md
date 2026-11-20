@@ -1380,7 +1380,7 @@ CREATE INDEX ix_cost_records__budget ON cost_records (budget_id, created_at);
 CREATE INDEX ix_cost_records__open_reservations ON cost_records (expires_at) WHERE kind = 'reservation';
 CREATE UNIQUE INDEX ux_cost_records__one_close ON cost_records (reservation_id) WHERE kind IN ('settlement','release');
 ```
-Purpose: auditable money movement. `UPDATE` and `DELETE` are revoked from `aifp_app`. Each reservation is closed exactly once, by a settlement or a release (unique index). The reaper (every minute) releases expired, unclosed reservations, and marks the related `model_usage` row `settlement_missing` for reconciliation.
+Purpose: auditable money movement. `UPDATE` and `DELETE` are revoked from `aifp_app`. Each reservation is closed exactly once, by a settlement or a release (unique index). The reaper (every minute) closes expired, unclosed reservations. One whose call recorded `model_usage` rows is settled with their cost and tokens (since P8 slice 8). Otherwise it is released and the related rows are marked `settlement_missing`.
 
 Ledger tables, implemented in `0007`:
 - **Grants** (beyond the default DML): `aifp_app` may only INSERT and SELECT `cost_records`; may not DELETE `model_usage` or `budgets`; and only reads `token_usage`, which the system rollup job (`aifp_system`) writes.
@@ -1927,7 +1927,7 @@ SELECT id, budget_id, amount_usd, tokens FROM expired;
 ```
 The reservation is `est_input_uncached × p_in + est_cache_read × p_cache_read + est_cache_write × p_cache_write + max_tokens × p_out` (07 §7.3), so it is conservative and parallel agents cannot jointly overspend. Hot-row contention on the organization budget is acceptable at v1 concurrency (≤ ~50 concurrent calls). The P10 mitigation is to pre-allocate run budgets from the project in chunks.
 
-*Implemented* in `aifp/llm/budget.py` (P2 slice 3) as written above. Model usage rows of a call carry `metadata.reservation_id`; the reaper uses it to mark them `settlement_missing`. It walks `parent_budget_id` from the reservation's budget to find the chain, and `ensure_chain` keeps a project's parent pointing at the current month's organization row.
+*Implemented* in `aifp/llm/budget.py` (P2 slice 3) as written above. Model usage rows of a call carry `metadata.reservation_id`. Since P8 slice 8 the reaper uses it to find what the call recorded. With rows, it settles the reservation with their cost and tokens (cache reads at a tenth, as the gateway counts them) and emits the budget events crossed; without, it releases the reservation and marks any rows `settlement_missing`. It walks `parent_budget_id` from the reservation's budget to find the chain, and `ensure_chain` keeps a project's parent pointing at the current month's organization row.
 
 ### 5.5 Requirement coverage
 

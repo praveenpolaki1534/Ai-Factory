@@ -1268,8 +1268,19 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
   - **Not done (rest of E8.4):**
     - killing the api mid-request and the sandbox runner (needs the runner);
     - restarting the Postgres server itself (the test closes and cuts the test database instead, as the server is shared);
-    - the ledger under kills (no double-charged usage), which needs scripted model calls in the worker process;
+    - the ledger under kills (no double-charged usage): done in-process in slice 8, below;
     - the same kill points for the other job types (exports, gates, purges).
+- **Status (2026-11-20), slice 8 of P8, "model spend under a lost worker" (E8.4, the ledger):**
+  - **Done:** a model call whose worker died after the usage was recorded but before settling used to have its reservation released at expiry. Its usage was marked `settlement_missing` for a reconciliation that did not exist, so real spend never reached the budgets.
+    - Now the reaper settles such a reservation with exactly the call's recorded cost and tokens (cache reads at a tenth, as the gateway counts them), marks the rows settled and emits the budget warnings that crossing causes. The settlement's note says the reaper made it.
+    - A reservation whose call recorded nothing is still released.
+    - A reservation closes once (unique index), so a stalled call settling after the reaper is refused, not counted twice.
+  - **Tests:**
+    - A real gateway call is stopped between recording and settling. After expiry the reaper charges both budgets $0.0008 and 2,000 tokens, the reservation is back to 0, and the usage row is settled. The project gets its 80% warning.
+    - A second reaper pass does nothing, and the stalled call's late settlement is refused with the spend unchanged.
+    - The test fails against the previous reaper (spend stays $0).
+    - The existing reaper test now expects a settlement when an attempt was recorded and a release when none was. The other budget tests pass.
+  - **Not done:** a call lost in the moment between the provider answering and its usage row being written is still unrecorded. Kills inside the worker process with scripted model calls are not done (in-process here).
 
 ---
 
