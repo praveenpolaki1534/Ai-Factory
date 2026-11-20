@@ -386,6 +386,7 @@ Implementation notes (P1 slice 6):
 | Method | Path | Role | Description |
 |---|---|---|---|
 | GET | `/orgs/{org_id}/dashboard` | org:viewer | KPIs for the main dashboard |
+| GET | `/orgs/{org_id}/gate-stats` | org:viewer | Gate pass rates (P8 slice 6, E8.5): `?window=7d\|30d\|90d` (30d), `project_id?`. Over the projects the caller can see (as the dashboard), or one of them (`404` when it is not visible): `{window, projects, ran, pass_rate, first_try_pass_rate, gates: [{gate_type, ran, passed, warned, failed, errored, not_run, pass_rate, first_try_ran, first_try_pass_rate}], daily: [{day, ran, passed, pass_rate}], false_passes}`. `ran` counts `pass`, `warn`, `fail` and `error` (`not_run` apart); a pass rate is (pass + warn) / ran, null with nothing behind it; first try means attempt 1 (a task's first attempt, a checkpoint before any debugging cycle; 11 §11). `false_passes` is SM-07 from the false-pass audit over the same projects and window |
 | GET | `/orgs/{org_id}/activity` | org:viewer | Recent activity across visible projects (paginated subset of `run_events`) |
 | GET | `/orgs/{org_id}/events` | org:viewer | SSE: org-level summary events (§3.4) [P4] |
 

@@ -471,6 +471,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/orgs/{org_id}/gate-stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Gate Stats
+         * @description Gate pass rates over the projects the caller can see (E8.5), or one of them: per gate
+         *     type, first time and in all, by day, and the false-pass count (SM-07).
+         */
+        get: operations["get_gate_stats_api_v1_orgs__org_id__gate_stats_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/orgs/{org_id}/invitations": {
         parameters: {
             query?: never;
@@ -5075,6 +5096,20 @@ export interface components {
             /** Target */
             target?: string | null;
         };
+        /** GateDayOut */
+        GateDayOut: {
+            /**
+             * Day
+             * Format: date
+             */
+            day: string;
+            /** Pass Rate */
+            pass_rate: number | null;
+            /** Passed */
+            passed: number;
+            /** Ran */
+            ran: number;
+        };
         /** GateDetailOut */
         GateDetailOut: {
             /** Attempt */
@@ -5184,6 +5219,63 @@ export interface components {
             task_id: string | null;
             /** Test Run Id */
             test_run_id: string | null;
+        };
+        /** GateStatOut */
+        GateStatOut: {
+            /** Errored */
+            errored: number;
+            /** Failed */
+            failed: number;
+            /**
+             * First Try Pass Rate
+             * @description The same at attempt 1: a task's first attempt, a checkpoint before any debugging cycle
+             */
+            first_try_pass_rate: number | null;
+            /** First Try Ran */
+            first_try_ran: number;
+            /** Gate Type */
+            gate_type: string;
+            /** Not Run */
+            not_run: number;
+            /**
+             * Pass Rate
+             * @description (passed + warned) / ran; null when none ran
+             */
+            pass_rate: number | null;
+            /** Passed */
+            passed: number;
+            /**
+             * Ran
+             * @description Results that passed, warned, failed or errored (not_run apart)
+             */
+            ran: number;
+            /** Warned */
+            warned: number;
+        };
+        /** GateStatsOut */
+        GateStatsOut: {
+            /** Daily */
+            daily: components["schemas"]["GateDayOut"][];
+            /**
+             * False Passes
+             * @description SM-07: recorded passes the false-pass audit finds without their evidence
+             */
+            false_passes: number;
+            /** First Try Pass Rate */
+            first_try_pass_rate: number | null;
+            /** Gates */
+            gates: components["schemas"]["GateStatOut"][];
+            /** Pass Rate */
+            pass_rate: number | null;
+            /** Projects */
+            projects: number;
+            /** Ran */
+            ran: number;
+            /**
+             * Window
+             * @enum {string}
+             */
+            window: "7d" | "30d" | "90d";
         };
         /** GitAuthIn */
         GitAuthIn: {
@@ -9843,6 +9935,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OrgDashboardOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_gate_stats_api_v1_orgs__org_id__gate_stats_get: {
+        parameters: {
+            query?: {
+                window?: "7d" | "30d" | "90d";
+                project_id?: string | null;
+            };
+            header?: never;
+            path: {
+                org_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GateStatsOut"];
                 };
             };
             /** @description Validation Error */

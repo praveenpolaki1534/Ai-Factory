@@ -106,19 +106,17 @@ def summarize(event_type: str, payload: dict[str, Any]) -> str:
     return _words(event_type.replace(".", " ")).capitalize()
 
 
-async def org_dashboard(
-    session: AsyncSession, *, user_id: UUID, org_id: UUID, window: str = "30d"
-) -> Dashboard:
+async def visible_projects(
+    session: AsyncSession, *, user_id: UUID, org_id: UUID
+) -> tuple[OrgRole, list[dict[str, Any]]]:
+    """The caller's organization role and the projects they can see, most active first: every
+    project for owners and admins, otherwise the organization-visible ones and their own."""
     _, role = await require_org(session, user_id, org_id, OrgPermission.VIEW)
-    costs = org_can(role, OrgPermission.VIEW_COSTS)
+    seeing = role
     if scope_for(session, user_id) is not None:
         # Project visibility derives from the uncapped membership (13 §1.3).
-        role = await membership_role(session, user_id, org_id) or role
-    sees_all = role in {OrgRole.OWNER, OrgRole.ADMIN}
-    now = datetime.now(UTC)
-    since = now - timedelta(days=WINDOWS[window])
-    month = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-
+        seeing = await membership_role(session, user_id, org_id) or role
+    sees_all = seeing in {OrgRole.OWNER, OrgRole.ADMIN}
     visible = [
         dict(r._mapping)
         for r in await session.execute(
@@ -132,6 +130,17 @@ async def org_dashboard(
             {"o": org_id, "u": user_id, "all": sees_all},
         )
     ]
+    return role, visible
+
+
+async def org_dashboard(
+    session: AsyncSession, *, user_id: UUID, org_id: UUID, window: str = "30d"
+) -> Dashboard:
+    role, visible = await visible_projects(session, user_id=user_id, org_id=org_id)
+    costs = org_can(role, OrgPermission.VIEW_COSTS)
+    now = datetime.now(UTC)
+    since = now - timedelta(days=WINDOWS[window])
+    month = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     ids = [p["id"] for p in visible]
     statuses = [p["status"] for p in visible]
     projects = {
