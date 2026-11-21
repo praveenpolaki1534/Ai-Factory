@@ -248,6 +248,9 @@ function PlanDetails({ details }: { details: Record<string, unknown> }) {
       {str(details.run_kind) === "modernize" && isRecord(details.modernize) ? (
         <ModernizeDetails info={details.modernize} />
       ) : null}
+      {str(details.run_kind) === "feature" && isRecord(details.feature) ? (
+        <FeatureDetails info={details.feature} />
+      ) : null}
       {isRecord(details.impact) ? <ImpactDetails impact={details.impact} /> : null}
       {str(details.run_kind) === "migrate" ? (
         <MigrationEquivalence info={isRecord(details.equivalence) ? details.equivalence : {}} />
@@ -333,7 +336,38 @@ function MigrationEquivalence({ info }: { info: Record<string, unknown> }) {
 function ModernizeDetails({ info }: { info: Record<string, unknown> }) {
   const labels = new Map<string, string>(MODERNIZE_OPERATIONS.map((op) => [op.value, op.label]));
   const goals = strings(info.operations).map((op) => labels.get(op) ?? humanize(op));
-  const baseline = isRecord(info.baseline) ? info.baseline : null;
+  return (
+    <div className="space-y-1 rounded-md border border-border p-2 text-xs">
+      <p>
+        <span className="font-medium">Goals:</span> {goals.join(", ")}.
+      </p>
+      <BaselineSummary baseline={isRecord(info.baseline) ? info.baseline : null} />
+    </div>
+  );
+}
+
+/** A feature held to the untouched code (an extend project's): what must still hold, and the
+ * baseline it is measured against. */
+function FeatureDetails({ info }: { info: Record<string, unknown> }) {
+  const constraints = strings(info.constraints);
+  return (
+    <div className="space-y-1 rounded-md border border-border p-2 text-xs">
+      {constraints.length > 0 ? (
+        <div>
+          <p className="font-medium">Must still hold:</p>
+          <ul className="list-disc pl-5">
+            {constraints.map((c) => (
+              <li key={c}>{c}</li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      <BaselineSummary baseline={isRecord(info.baseline) ? info.baseline : null} />
+    </div>
+  );
+}
+
+function BaselineSummary({ baseline }: { baseline: Record<string, unknown> | null }) {
   const gates = baseline && isRecord(baseline.gates) ? baseline.gates : {};
   const named = (status: string[]) =>
     Object.entries(gates)
@@ -346,28 +380,22 @@ function ModernizeDetails({ info }: { info: Record<string, unknown> }) {
   const passed = tests ? Number(tests.passed ?? 0) : 0;
   const known = tests ? strings(tests.known).length : 0;
   const commit = baseline ? (str(baseline.commit_sha) ?? "").slice(0, 7) : "";
+  if (!baseline) return null;
   return (
-    <div className="space-y-1 rounded-md border border-border p-2 text-xs">
+    <>
       <p>
-        <span className="font-medium">Goals:</span> {goals.join(", ")}.
+        Measured on the untouched code{commit ? ` (commit ${commit})` : ""}:{" "}
+        {passes.length > 0 ? `it passes ${joined(passes)}` : "no gate passed"}
+        {fails.length > 0 ? `; it fails ${joined(fails)}` : ""}.{" "}
+        {total === 0
+          ? "It has no tests, so the regression check can only show that new tests pass."
+          : `${String(total)} test${total === 1 ? "" : "s"}, ${String(passed)} passing${known > 0 ? `; ${String(known)} already failing (known failures)` : ""}.`}
       </p>
-      {baseline ? (
-        <>
-          <p>
-            Measured on the untouched code{commit ? ` (commit ${commit})` : ""}:{" "}
-            {passes.length > 0 ? `it passes ${joined(passes)}` : "no gate passed"}
-            {fails.length > 0 ? `; it fails ${joined(fails)}` : ""}.{" "}
-            {total === 0
-              ? "It has no tests, so the regression check can only show that new tests pass."
-              : `${String(total)} test${total === 1 ? "" : "s"}, ${String(passed)} passing${known > 0 ? `; ${String(known)} already failing (known failures)` : ""}.`}
-          </p>
-          <p className="text-muted-foreground">
-            The changed code must pass what the untouched code passed, and every test that passed
-            must still pass.
-          </p>
-        </>
-      ) : null}
-    </div>
+      <p className="text-muted-foreground">
+        The changed code must pass what the untouched code passed, and every test that passed must
+        still pass.
+      </p>
+    </>
   );
 }
 

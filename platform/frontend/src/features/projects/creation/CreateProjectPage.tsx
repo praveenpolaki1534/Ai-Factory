@@ -5,6 +5,7 @@ import {
   FileText,
   Loader2,
   PackagePlus,
+  Puzzle,
   Trash2,
   Unplug,
   Wrench,
@@ -25,6 +26,7 @@ import {
   importGitRepository,
   proposeScope,
   startExecute,
+  startFeature,
   startModernize,
   startSourceAnalysis,
   uploadRepositoryZip,
@@ -54,7 +56,7 @@ import { useSession } from "@/features/session/org-context";
 import { canCreateProjects } from "@/features/session/queries";
 import { cn } from "@/lib/utils";
 
-type Mode = "build" | "modernize" | "migrate";
+type Mode = "build" | "modernize" | "migrate" | "extend";
 /**
  * How a new application starts: its product scope and phases first (reviewed and approved on the
  * Scope page, where approval starts phase 1), the factory straight from the description, or
@@ -99,9 +101,18 @@ const MODES: { id: Mode; title: string; text: string; inputs: string; icon: type
       inputs: "Source and target stack, databases, requirements",
       icon: ArrowRightLeft,
     },
+    {
+      id: "extend",
+      title: "Extend existing application",
+      text: "Import your application and describe a new feature. It is built in your code, components and look, without disturbing what works.",
+      inputs: "Git repository or ZIP, the feature to add",
+      icon: Puzzle,
+    },
   ];
 
 const PROMPT_MAX = 50_000;
+const FEATURE_MAX = 20_000;
+const MAX_CONSTRAINTS = 20;
 const MAX_FILES = 20;
 
 type StepStatus = "running" | "done" | "failed" | "waiting" | "skipped";
@@ -139,6 +150,7 @@ export function CreateProjectPage() {
     repository: "POST /api/v1/projects/{project_id}/repository",
     upload: "POST /api/v1/projects/{project_id}/repository/upload",
     modernize: "POST /api/v1/projects/{project_id}/modernize",
+    feature: "POST /api/v1/projects/{project_id}/features",
     migrate: "POST /api/v1/projects/{project_id}/migrate",
     analyze: "POST /api/v1/projects/{project_id}/analyze",
     scope: "POST /api/v1/projects/{project_id}/scope/propose",
@@ -167,6 +179,9 @@ export function CreateProjectPage() {
     new Set(["code_refactoring", "improve_testing"]),
   );
   const [notes, setNotes] = useState("");
+  // Extend
+  const [feature, setFeature] = useState("");
+  const [keep, setKeep] = useState("");
   // Migrate
   const [source, setSource] = useState<StackChoice>(MIGRATION_PRESETS[0]?.source ?? DEFAULT_STACK);
   const [target, setTarget] = useState<StackChoice>(MIGRATION_PRESETS[0]?.target ?? DEFAULT_STACK);
@@ -209,6 +224,20 @@ export function CreateProjectPage() {
   if (sourceProblem) problems.push(sourceProblem);
   if (mode === "modernize" && operations.size === 0)
     problems.push("Pick at least one modernization goal");
+  // What must still hold after the change: one line each (13 §2.17 `constraints`).
+  const constraints = keep
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (mode === "extend") {
+    if (!feature.trim()) problems.push("Describe the feature to add");
+    if (feature.length > FEATURE_MAX)
+      problems.push(`Keep the feature under ${String(FEATURE_MAX)} characters`);
+    if (constraints.length > MAX_CONSTRAINTS)
+      problems.push(`List at most ${String(MAX_CONSTRAINTS)} things that must not change`);
+    if (constraints.some((c) => c.length > 500))
+      problems.push("Keep each thing that must not change under 500 characters");
+  }
   if (budget && !(Number(budget) > 0))
     problems.push("Enter a budget above zero, or leave it empty");
   const running = steps?.some((s) => s.status === "running") ?? false;
@@ -256,7 +285,9 @@ export function CreateProjectPage() {
             : "Start the factory"
           : mode === "modernize"
             ? "Start the modernization run"
-            : "Choose the migrated UI and start the migration",
+            : mode === "extend"
+              ? "Measure the application and plan the feature"
+              : "Choose the migrated UI and start the migration",
       status: "skipped",
       detail: mode === "build" && start === "later" ? "You chose to start it later" : null,
     });
@@ -348,8 +379,9 @@ export function CreateProjectPage() {
                   ? `${String(finished.file_count)} files imported`
                   : "Imported",
             });
-            if (mode === "modernize" && served.modernize !== "missing") {
-              // The run measures the source as its first step.
+            if ((mode === "modernize" && served.modernize !== "missing") || mode === "extend") {
+              // The run measures the source as its first step. (A project has one active run at a
+              // time, so an extend project's analysis is the feature run's, not a run of its own.)
             } else if (served.analyze === "missing") {
               update("analyze", {
                 status: "waiting",
@@ -371,8 +403,13 @@ export function CreateProjectPage() {
           } else if (finished.status === "importing") {
             update("import", {
               status: "done",
-              detail: "Still importing: analyse it from Source Analysis when it is done",
+              detail:
+                mode === "extend"
+                  ? "Still importing: add the feature from the office when it is done"
+                  : "Still importing: analyse it from Source Analysis when it is done",
             });
+            // A feature needs the imported code to add to.
+            if (mode === "extend") ok = false;
           } else {
             update("import", {
               status: "failed",
@@ -389,7 +426,13 @@ export function CreateProjectPage() {
     }
 
     const startServed =
-      mode === "build" ? served.execute : mode === "modernize" ? served.modernize : served.migrate;
+      mode === "build"
+        ? served.execute
+        : mode === "modernize"
+          ? served.modernize
+          : mode === "extend"
+            ? served.feature
+            : served.migrate;
     if (mode === "build" && start === "later") {
       // Explicitly deferred; the office has a Start Factory button.
     } else if (mode === "build" && start === "scope") {
@@ -421,7 +464,9 @@ export function CreateProjectPage() {
         detail:
           mode === "build"
             ? "Starting runs arrives with the planner (POST …/execute). Start it from the office later."
-            : "Modernization runs arrive in P6 (POST …/modernize).",
+            : mode === "extend"
+              ? "Feature runs are not served by this API (POST …/features)."
+              : "Modernization runs arrive in P6 (POST …/modernize).",
       });
       ok = false;
     } else if (ok || mode === "build") {
@@ -430,19 +475,24 @@ export function CreateProjectPage() {
         const run =
           mode === "build"
             ? await startExecute(created.id, description ?? "", documentIds)
-            : await startModernize(
-                created.id,
-                // In the order the list shows them.
-                MODERNIZE_OPERATIONS.map((op) => op.value).filter((op) => operations.has(op)),
-                [],
-                notes,
-              );
+            : mode === "extend"
+              ? await startFeature(created.id, feature, documentIds, constraints)
+              : await startModernize(
+                  created.id,
+                  // In the order the list shows them.
+                  MODERNIZE_OPERATIONS.map((op) => op.value).filter((op) => operations.has(op)),
+                  [],
+                  notes,
+                );
+        const approval = autonomy === "supervised" ? "; the plan waits for your approval" : "";
         update("start", {
           status: "done",
           detail:
             mode === "modernize"
-              ? `Run #${String(run.run_no)} builds, starts and tests the untouched code, then plans the changes${autonomy === "supervised" ? "; the plan waits for your approval" : ""}`
-              : `Run #${String(run.run_no)} queued`,
+              ? `Run #${String(run.run_no)} builds, starts and tests the untouched code, then plans the changes${approval}`
+              : mode === "extend"
+                ? `Run #${String(run.run_no)} builds, starts and tests your application as it is, studies the code the feature touches, then plans it${approval}`
+                : `Run #${String(run.run_no)} queued`,
         });
       } catch (error) {
         update("start", { status: "failed", detail: problemText(error) });
@@ -487,7 +537,7 @@ export function CreateProjectPage() {
 
       <fieldset>
         <legend className="sr-only">What are you starting from?</legend>
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
           {MODES.map(({ id, title, text, inputs, icon: Icon }) => (
             <label
               key={id}
@@ -641,6 +691,51 @@ export function CreateProjectPage() {
                     ))}
                   </ul>
                 </Section>
+              ) : mode === "extend" ? (
+                <Section title="What should the application gain?">
+                  <p className="text-sm text-muted-foreground">
+                    The run first builds, starts and tests your application as it is. The agents
+                    then study the modules, screens, components and APIs the feature touches and
+                    plan it inside your architecture, reusing your components and keeping your look.
+                    Your existing tests must still pass. This works for Laravel, ASP.NET Core (a web
+                    project at the repository&apos;s root), FastAPI, Express, NestJS, Next.js and
+                    React (Vite) code.
+                  </p>
+                  <Field
+                    label="Describe the feature"
+                    hint={`Markdown. ${String(feature.length)} / ${String(FEATURE_MAX)} characters.`}
+                  >
+                    {(props) => (
+                      <Textarea
+                        {...props}
+                        rows={7}
+                        value={feature}
+                        placeholder="Add an employee performance module: reviews, manager feedback, ratings and a report per department."
+                        onChange={(e) => {
+                          setFeature(e.target.value);
+                        }}
+                      />
+                    )}
+                  </Field>
+                  <Documents files={files} setFiles={setFiles} />
+                  <Field
+                    label="What must not change (optional)"
+                    hint="One per line: endpoints, screens or behaviour the change must leave as they are."
+                  >
+                    {(props) => (
+                      <Textarea
+                        {...props}
+                        rows={3}
+                        className="min-h-20"
+                        value={keep}
+                        placeholder="The public /api/employees contract"
+                        onChange={(e) => {
+                          setKeep(e.target.value);
+                        }}
+                      />
+                    )}
+                  </Field>
+                </Section>
               ) : (
                 <Section title="Migration">
                   <div className="flex flex-wrap gap-2" role="group" aria-label="Common migrations">
@@ -670,30 +765,34 @@ export function CreateProjectPage() {
                   </div>
                 </Section>
               )}
-              <Section
-                title={
-                  mode === "modernize" ? "Notes for the team (optional)" : "Migration requirements"
-                }
-              >
-                <Field
-                  label={
+              {mode === "extend" ? null : (
+                <Section
+                  title={
                     mode === "modernize"
-                      ? "Anything the agents should know"
-                      : "Behaviour to preserve, endpoints that must not change, data rules"
+                      ? "Notes for the team (optional)"
+                      : "Migration requirements"
                   }
                 >
-                  {(props) => (
-                    <Textarea
-                      {...props}
-                      rows={5}
-                      value={notes}
-                      onChange={(e) => {
-                        setNotes(e.target.value);
-                      }}
-                    />
-                  )}
-                </Field>
-              </Section>
+                  <Field
+                    label={
+                      mode === "modernize"
+                        ? "Anything the agents should know"
+                        : "Behaviour to preserve, endpoints that must not change, data rules"
+                    }
+                  >
+                    {(props) => (
+                      <Textarea
+                        {...props}
+                        rows={5}
+                        value={notes}
+                        onChange={(e) => {
+                          setNotes(e.target.value);
+                        }}
+                      />
+                    )}
+                  </Field>
+                </Section>
+              )}
             </>
           )}
         </div>
@@ -780,7 +879,11 @@ export function CreateProjectPage() {
                 ? describeStack(stack)
                 : mode === "migrate"
                   ? `${describeStack(source)} to ${describeStack(target)}`
-                  : `${String(operations.size)} goal${operations.size === 1 ? "" : "s"} selected`}
+                  : mode === "extend"
+                    ? feature.trim()
+                      ? `One feature, built into your application${constraints.length > 0 ? `; ${String(constraints.length)} thing${constraints.length === 1 ? "" : "s"} must not change` : ""}`
+                      : "Describe the feature to add"
+                    : `${String(operations.size)} goal${operations.size === 1 ? "" : "s"} selected`}
             </p>
             {mode === "build" ? (
               <fieldset className="space-y-2">
@@ -827,11 +930,13 @@ export function CreateProjectPage() {
               className="w-full bg-accent text-accent-foreground hover:bg-accent/90"
               disabled={create.isPending}
             >
-              {mode !== "build" || startsNothing
-                ? "Create project"
-                : start === "scope"
-                  ? "Create and propose the scope"
-                  : "Create and start the factory"}
+              {mode === "extend"
+                ? "Create and plan the feature"
+                : mode !== "build" || startsNothing
+                  ? "Create project"
+                  : start === "scope"
+                    ? "Create and propose the scope"
+                    : "Create and start the factory"}
             </Button>
           </Section>
         </aside>

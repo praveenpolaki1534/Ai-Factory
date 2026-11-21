@@ -281,6 +281,60 @@ const MODERNIZE_OPS = [
   "GET /api/v1/projects/{project_id}/sources",
 ];
 
+describe("extend", () => {
+  const EXTEND_OPS = [...MODERNIZE_OPS, "POST /api/v1/projects/{project_id}/features"];
+  const extendProject = (sources: { id: string; status: string }[]) => ({
+    [`GET ${BASE}`]: {
+      status: 200,
+      body: { id: PROJECT, name: "HRMS", status: "created", mode: "extend" },
+    },
+    [`GET ${BASE}/sources`]: { status: 200, body: { items: sources } },
+  });
+
+  it("adds features to the imported application, and offers nothing that would rebuild it", async () => {
+    const requests = renderControls(
+      [],
+      EXTEND_OPS,
+      "created",
+      [],
+      extendProject([{ id: "s1", status: "imported" }]),
+    );
+    const dialog = await openDialog();
+    const feature = await within(dialog).findByRole("radio", { name: /Add a feature/ });
+    await waitFor(() => {
+      expect(feature).toBeChecked();
+    });
+    expect(within(dialog).getByText(/with your components and look/)).toBeInTheDocument();
+    for (const name of [/Build end to end/, /Plan only/, /Modernize/]) {
+      expect(within(dialog).queryByRole("radio", { name })).not.toBeInTheDocument();
+    }
+    fireEvent.change(within(dialog).getByLabelText("What should be added?"), {
+      target: { value: "Add leave balances to the employee profile." },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: /Add the feature/ }));
+    await waitFor(() => {
+      expect(requests.some((r) => r.path === `${BASE}/features`)).toBe(true);
+    });
+    // No baseline flag: the server records one for every extend project's feature.
+    expect(JSON.parse(requests.find((r) => r.path === `${BASE}/features`)?.body ?? "{}")).toEqual({
+      description: "Add leave balances to the employee profile.",
+      document_ids: null,
+      constraints: [],
+      regression: { suites: ["unit"] },
+    });
+  });
+
+  it("waits for the import before a feature can be added", async () => {
+    renderControls([], EXTEND_OPS, "created", [], extendProject([]));
+    const dialog = await openDialog();
+    expect(await within(dialog).findByRole("radio", { name: /Analyze only/ })).toBeChecked();
+    expect(within(dialog).queryByRole("radio", { name: /Add a feature/ })).not.toBeInTheDocument();
+    expect(
+      within(dialog).queryByRole("radio", { name: /Build end to end/ }),
+    ).not.toBeInTheDocument();
+  });
+});
+
 describe("modernize", () => {
   it("improves imported code with the goals the person picks", async () => {
     const requests = renderControls([], MODERNIZE_OPS, "created", [], {

@@ -1,0 +1,194 @@
+# 17 · Extend Existing Application (Mode D)
+
+> **Status:** E1 built on `platform/extend-app`; E2–E5 planned · **Owner:** platform · **Last updated:** 2026-11-21
+> **Applies to:** `platform/` · Requirements prefix `FR-EXT-nn`
+
+AI Factory's fourth capability. The user imports an application they already run (an HRMS, LMS, CRM, ERP, …) from a Git repository or a ZIP. The platform understands it, then builds new features **inside** it: in its architecture, with its components, in its look, without disturbing what already works. It never builds a separate application beside it and never rewrites what works.
+
+The other three modes are Build (Mode A, [02](02_PRODUCT_REQUIREMENTS.md) FR-BLD), Modernize (Mode B, FR-MOD) and Migrate (Mode C, FR-MIG, [15](15_MIGRATION_ENGINE.md)).
+
+---
+
+## 1. What already exists, and what is missing
+
+Most of the machinery Extend needs is already in the platform: it was built for Modernize and for feature runs on generated projects. The table maps each area of the Feature 4 brief to today's platform.
+
+| Brief area | Already in the platform | Missing | Phase |
+|---|---|---|---|
+| A fourth mode | Three modes; a `feature` run kind | `project_mode = extend`, its creation flow and its start dialog | **E1** |
+| Git import | HTTPS Git URL, branch or tag, private repositories through a token used once and never stored (FR-REPO-01/03, 09 SC-31), clone in a sandbox with size limits | Branch listing for a picker | E2 |
+| ZIP import | Upload, extraction with ZIP-bomb limits and symlinks dropped (09 SC-24…SC-30) | Leaving out `node_modules`, `dist`, `build`, `vendor`, caches at extraction; a validation summary before analysis | E2 |
+| Phase 1, discovery | Stack detection (`aifp/adapters`), dependency inventory, instruction files scanned as untrusted (FR-REPO-04/07) | One discovery report for **any** stack: the AppModel reads only Laravel, ASP.NET Core, Express, Flask and Spring Boot | E2 |
+| Phase 2, business logic | AppModel modules, endpoints, entities, auth schemes and roles; feature inventory report | Workflows, validation and business rules in plain language, with source references | E3 |
+| Phase 3, UI and components | Screenshots of the running source; page inventory (migration UI) | Component inventory, design tokens, UI libraries, layouts, navigation, responsive rules, reuse candidates | E3 |
+| Phase 4, architecture | Architecture, API, DB, tech-debt, security and code-quality reports (15 §15); code index with imports and dependents (FR-REPO-05) | Frontend-to-backend map; risks of adding to each module | E2/E3 |
+| Phase 5, knowledge base | Project memory (14), `.ai-factory/` projection, analysis artifacts | The nine knowledge documents, stored per commit, reused by every later run | E2 |
+| Impact analysis | Rule V10: every feature plan starts with an `impact_analysis` task; the plan approval shows what the plan reaches in the code (15 §17) | A structured impact report (modules, components to reuse, endpoints, tables, risks) | E1 rules, E3 report |
+| Regression | Modernize baseline: build, start and every test suite on the untouched code, then `regression_tests` against it (15 §14, §18) | The same for features (`require_baseline_pass` answered `422`) | **E1** |
+| UI consistency and code rules | Feature rules: change files where they belong, no new project | Extend rules (reuse, design system, conventions, migrations, compatibility); a check of the diff against them | **E1** rules, E4 checks |
+| Planning and sprints | Requirements with stories and acceptance criteria; sprints for release builds | Stories, criteria, complexity and sprints for a feature run | E4 |
+| Review and delivery | Change report with baseline-versus-after results (15 §20), ZIP export, preview, versions | A delivery summary per feature; pushing a branch to the source repository | E4 |
+| Project-management tools | Nothing | Jira, Azure DevOps, Linear, Trello, GitHub Projects: connect, read, map, sync status, history | E5 |
+
+---
+
+## 2. Decisions
+
+1. **`extend` is a project mode; its runs are `feature` runs.** No new run kind. A feature run already has impact analysis (V10), plan approval, regression gates and a change report. Extend adds the baseline, the extend rules and, later, the knowledge base. A new run kind would duplicate all of it.
+2. **Every feature on an extend project records a baseline.** The imported code was never validated by a platform run, and some of its tests may already fail. Without a baseline, a failing test that was failing before the change would block the feature, and a test the change broke could not be told apart from one that was always broken. `regression.require_baseline_pass` defaults to the project: true for `extend`, false otherwise, and it can be set either way explicitly.
+3. **The analysis belongs to the feature run.** A project has one active run at a time (00 §3.5), so a separate analysis run would make the first feature wait. The feature run measures the code before planning. From E2 it also builds the knowledge base when none exists for the commit, and later runs reuse it.
+4. **The imported baseline stays immutable.** Knowledge documents are stored as artifacts per commit and projected into run branches under `.ai-factory/knowledge/`, never committed onto the import itself.
+5. **Integrations use the user's own credentials, sealed.** Provider tokens use the existing envelope encryption (09 SC-14): the API seals, only the worker unseals, and agents and sandboxes never see them. API tokens and personal access tokens come first; OAuth follows once the organization has registered an app with each provider.
+
+---
+
+## 3. The `extend` mode
+
+- `projects.mode` accepts `extend` (migration `0038_extend_mode`). The API's `ProjectMode` and every list filter accept it.
+- An extend project starts from an imported repository or ZIP, exactly like a modernize project (`POST /repository`, `POST /repository/upload`, 13 §2.8).
+- Plans wait for approval by default on extend projects, as on modernize and migrate projects (`approvals.APPROVAL_MODES`).
+- The web UI's project creation offers the fourth card, **Extend existing application**. Its inputs are the source (Git URL, branch, optional token, or ZIP), the feature, optional specification documents, and what must not change (one line each, the run's `constraints`).
+- In the office, the Start dialog of an extend project offers **Add a feature** once the code is imported. It does not offer Build, Plan only or Modernize, which would treat the application as a different kind of project.
+
+## 4. Application input and analysis
+
+Today (E1) the import is the existing pipeline: a Git clone in a sandbox, or a ZIP extraction, recorded as the immutable baseline commit and indexed. The feature run's baseline proves that the platform can build, start and test the code. Code it cannot build gets a clear reason before any planning: the list of supported stacks, or the adapter that is missing.
+
+**E2 adds the knowledge base.** After the baseline, and before the planner, the run makes sure a knowledge base exists for the commit. It is deterministic where it can be (inventory, AppModel, reports, code index) and uses a `t1_light`/`t2_balanced` model only to summarise, always with source references. The documents:
+
+| Document | Built from |
+|---|---|
+| `PROJECT_OVERVIEW.md` | Discovery: languages, frameworks, package managers, build tools, databases, third-party services, module list |
+| `BUSINESS_LOGIC.md` | Modules, workflows, roles and permissions, validation and business rules (E3 deepens) |
+| `SYSTEM_ARCHITECTURE.md` | Architecture report, module boundaries, frontend-to-backend map |
+| `FRONTEND_COMPONENTS.md` | Component inventory with props and usages, layouts, navigation, reuse candidates (E3) |
+| `API_DOCUMENTATION.md` | API inventory: methods, paths, auth, request and response shapes, handlers |
+| `DATABASE_SCHEMA.md` | DB inventory: tables, columns, keys, relations, indexes, migrations tool |
+| `DESIGN_SYSTEM.md` | Design tokens (CSS variables, Tailwind or theme config, SCSS variables), typography, spacing, UI libraries, responsive breakpoints (E3) |
+| `MODULE_DEPENDENCIES.md` | Code index imports and dependents per module; risky hubs |
+| `DEVELOPMENT_GUIDELINES.md` | Conventions detected from the code and from `RULES.md`, test style, how to run, build and test |
+
+The knowledge base is stored per commit (`knowledge_base` artifact), shown on a Knowledge page, given to the planner as a compact summary, and served to agents through `context.get_architecture` and `context.get_spec`. After a feature completes, only the documents whose sources changed are rebuilt.
+
+## 5. Feature development
+
+### 5.1 Flow
+
+| Brief step | What the platform does |
+|---|---|
+| 1 Feature request | `POST /projects/{id}/features` with the description, documents and constraints (or, from E5, items read from a connected board) |
+| 2 Application context | The run checks out the project's current commit; from E2, the knowledge base for that commit |
+| 3 Impact analysis | The baseline, then an `impact_analysis` task (role architect) that every implementation task depends on (V10). The plan approval shows the files the plan reaches, their dependents and tests, and the risk (15 §17) |
+| 4 Feature planning | The planner's tasks, with the extend rules (§5.3). From E4: requirements, stories, acceptance criteria and complexity stored with the run |
+| 5 Sprint planning | From E4: the run's tasks in sprints, as for release builds |
+| 6 Development | The agents, each owning its paths, with gates on every task |
+| 7 Testing | `regression_tests` on tasks and checkpoints; the final checkpoint holds the code to the baseline (§5.2) |
+| 8 Review and delivery | The change report (what, why, files, tests, risks, baseline against after); the preview; a ZIP export. From E4, a pushed branch and a delivery summary |
+
+### 5.2 Baseline and regression
+
+A feature run with `params.regression.baseline = true` (every extend project's, unless the request sets `require_baseline_pass: false`):
+
+1. before the planner, records the untouched code's gates under the checkpoint `baseline` (compile, migrations, start, runtime, frontend start and build, every test suite) and its tests as baseline test runs; `run.summary.baseline` summarises them (the same code as Modernize, `modernize.ensure_baseline`);
+2. gives the planner the baseline rules and results (tests that already fail are known failures; use `regression_tests`, not `unit_tests`);
+3. maps every test gate in the plan to `regression_tests`, and gives the final checkpoint the gates the untouched code passed, plus `regression_tests` whenever there are tests (`modernize.with_gate_policy`);
+4. shows the baseline and the constraints in the plan approval (`details.feature`).
+
+Code the platform cannot build or test fails planning with the reason ("Extending needs code the platform can build and test in a sandbox …").
+
+### 5.3 Extend rules (the planner's brief)
+
+On an extend project the planner's brief adds `EXTEND_RULES` (`aifp/agents/planner.py`) to the feature rules:
+
+- extend the application; never build a separate one beside it;
+- the impact analysis also lists the modules, screens, components, endpoints and tables touched or reusable, the authentication and permission checks to go through, and where the feature joins the navigation;
+- reuse existing components, hooks, services, validators, API clients and helpers; add a new one only when nothing fits, next to its peers and in their style;
+- keep the look and feel: UI library, design tokens, layouts, navigation, form, table and dashboard patterns, responsive behaviour; no new design system unless asked;
+- follow the code's conventions: naming, structure, error handling, API style, test style;
+- new screens join the existing navigation and permission checks; new endpoints use the existing authentication and authorization;
+- database changes are new, reversible migrations in the project's own tool; never edit an existing migration;
+- keep API contracts and behaviour backward compatible; never remove or rename what other code uses;
+- no refactoring, reformatting or dependency upgrades the feature does not need.
+
+E4 turns the checkable rules into gates: changed files within the impact set plus new files (FR-MOD-06), no new UI library or styling approach, no edited migration, and a design-consistency review by the `uiux` role.
+
+### 5.4 Delivery
+
+Today: the change report (stored as a `change_report` artifact when the run ends), checkpoints and versions, the preview and the ZIP export. E4 adds the delivery summary per feature (implemented features, modified and new files, test results, remaining tasks) and a push of the run's branch to the source repository with a transient token. Pushing is an `external_side_effect` approval.
+
+## 6. Project-management integrations (E5)
+
+**Providers.** Jira Cloud (REST v3), Azure DevOps (REST 7.1, work items and WIQL), Linear (GraphQL), Trello (REST), GitHub Projects v2 (GraphQL).
+
+**Model.**
+- `integration_connections`: organization, provider, the account, sealed credential (envelope encryption, `purpose = integration`), scopes, status, the user who connected it.
+- `integration_bindings`: a project bound to a provider project or board (and its sprint).
+- `external_items`: the provider item (key, URL, type, title, status, revision) mapped one to one to a platform requirement, run or task. A unique `(connection, external_id)` key means a re-sync never duplicates.
+- `integration_sync_events`: append-only history of every pull and push, with the outcome.
+
+**Flow.** Connect, list accessible projects and boards, bind one, pull epics, stories, tasks and acceptance criteria into requirements (external keys kept), plan and build as in §5, push status transitions (configured mapping: *planned*, *in progress*, *in review*, *done*) and a comment linking the run, change report and preview.
+
+**Security.**
+- Calls run in the worker through the egress allowlist, per provider host.
+- The user's own credential is used, so provider permissions apply as they are.
+- Tokens are never shown again, logged, put in prompts, or given to sandboxes.
+- Platform RBAC: `proj:editor` to bind and sync, `org:admin` to connect.
+- Pulled text is untrusted data (09).
+
+Every feature can still be developed without any integration.
+
+---
+
+## 7. Requirements
+
+| ID | Requirement | Phase | Acceptance |
+|---|---|---|---|
+| FR-EXT-01 | `extend` project mode, created from a Git repository (branch, private token used once) or a ZIP | E1 | An extend project is created, imported and listed with `mode=extend` |
+| FR-EXT-02 | Every feature on an extend project records the untouched code's baseline before planning; the changed code passes what the untouched code passed; known failures never block | E1 | `test_extend_runs.py`: baseline recorded, final gates are the baseline's passing gates plus `regression_tests` |
+| FR-EXT-03 | Impact analysis before the first write: modules, components, endpoints, tables, auth checks, navigation | E1 (rules), E3 (report) | Plan rejected without `impact_analysis` (V10); approval shows impact and baseline |
+| FR-EXT-04 | Extend rules: reuse, design system, conventions, migrations, compatibility, no unneeded refactoring | E1 (brief), E4 (gates) | Brief carries the rules; E4: diff checks fail on a new UI library or an edited migration |
+| FR-EXT-05 | Knowledge base of nine documents per commit, reused across runs, refreshed incrementally | E2 | A second feature on the same commit builds no new knowledge base |
+| FR-EXT-06 | Discovery for any stack the platform can import | E2 | The FastAPI, Express, Laravel, .NET and Spring fixtures each get a complete overview |
+| FR-EXT-07 | Business logic: modules, workflows, roles, entities, rules with source references | E3 | Fixture roles and entities match `fixture.yaml` |
+| FR-EXT-08 | UI understanding: components, tokens, libraries, layouts, navigation, responsive rules | E3 | React fixture component inventory and token list match |
+| FR-EXT-09 | Feature planning: requirements, stories, acceptance criteria, tasks, dependencies, complexity, sprints | E4 | A feature run's stories appear on the Requirements and Sprints pages |
+| FR-EXT-10 | Changed files within the impact set plus new files; exceptions justified | E4 | Automated diff check in the final gates |
+| FR-EXT-11 | Delivery summary; ZIP; push to a branch of the source repository | E4 | The pushed branch's head equals the run's final commit |
+| FR-EXT-12 | Connect Jira, Azure DevOps, Linear, Trello and GitHub Projects securely; pick a project or board | E5 | Credentials sealed; absent from logs, prompts, exports |
+| FR-EXT-13 | Read epics, stories, tasks and criteria as requirements with external IDs | E5 | Re-sync creates no duplicates |
+| FR-EXT-14 | Push status and links back; keep a sync history | E5 | Each transition is one provider update and one history row |
+| FR-EXT-15 | Everything works without an integration | E1 | — |
+
+## 8. Phases
+
+| Phase | Scope | Exit criteria |
+|---|---|---|
+| **E1** | The `extend` mode end to end on existing runs: mode, baselined feature runs, extend rules, approval details, creation flow, start dialog | FR-EXT-01, 02, 15; FR-EXT-03 and 04 at the brief level. Tests below |
+| E2 | Knowledge base and stack-independent discovery; ZIP exclusions and validation summary; branch picker; Knowledge page | FR-EXT-05, 06 |
+| E3 | Business logic and UI analysis; structured impact report | FR-EXT-03, 07, 08 |
+| E4 | Feature planning artifacts and sprints; diff and design checks; delivery summary; push to the source repository | FR-EXT-04, 09, 10, 11 |
+| E5 | Project-management integrations | FR-EXT-12, 13, 14 |
+
+## 9. E1 status (2026-11-21, branch `platform/extend-app`)
+
+**Done**
+- Migration `0038_extend_mode`: `projects.mode` accepts `extend` (the downgrade refuses while extend projects exist).
+- `POST /projects/{id}/features`: `regression.require_baseline_pass` is optional and follows the project when unset (true for `extend`); it no longer answers `422`. An extend project without imported code gets `409` "import its repository or ZIP first".
+- The planner job records the baseline for every run that needs one (`modernize.needs_baseline`): modernize runs, and feature runs with `regression.baseline`.
+- The planner's brief: `EXTEND_RULES` on extend projects; the baseline rules and results on baselined feature runs.
+- Final gates: a baselined feature run uses the Modernize gate policy.
+- Plan approval: extend projects wait for approval by default; `details.feature` carries the constraints and the baseline.
+- Web UI: the fourth mode card and its flow (create, documents, import, feature run, office); the office Start dialog for extend projects; the approval card shows a feature's baseline and constraints.
+
+**Evidence**
+- `tests/unit/test_extend_mode.py`: which runs record a baseline; the extend brief; the gate policy; approval details; the unsupported-code reason.
+- `tests/integration/test_extend_runs.py`: the fastapi-mini fixture imported as an extend project. Its feature records a real baseline in a local sandbox before the planner runs. The prompt carries the extend and baseline rules. The plan's gates are held to the baseline, and the approval shows it. Also covered: the explicit opt-out and opt-in, and creating and listing extend projects.
+- `tests/integration/test_feature_runs.py` and `test_modernize.py` unchanged in behaviour.
+- `CreateProjectPage.test.tsx` and `ExecutionControls.test.tsx` gained extend cases.
+
+**Not in this slice:** the knowledge base (E2), UI and business-logic analysis (E3), feature stories and sprints, diff checks, push to the source repository (E4), and integrations (E5).
+
+**Merge note:** `0038_extend_mode` revises `0036_org_playbooks`. If `0037_org_plugins` lands on `platform/main` first, set `down_revision = "0037_org_plugins"` when merging.
+
+---
+Related: [02 PRD](02_PRODUCT_REQUIREMENTS.md) · [13 API §2.17](13_API_SPECIFICATION.md#217-features-modernization-migration-p6) · [14 Project Context](14_PROJECT_CONTEXT_MANAGEMENT.md) · [15 Migration Engine, Part B](15_MIGRATION_ENGINE.md) · [09 Security](09_SECURITY_ARCHITECTURE.md)

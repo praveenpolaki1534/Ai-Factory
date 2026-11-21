@@ -329,10 +329,15 @@ def _default_suites() -> list[RegressionSuite]:
 
 
 class RegressionIn(RequestModel):
+    """``require_baseline_pass``: record what the untouched code passes before planning (the
+    baseline) and hold the changed code to it. Unset, it follows the project: an ``extend``
+    project's code was imported, never validated by a platform run, so its features always
+    start with a baseline (17 §5.2)."""
+
     suites: list[RegressionSuite] = Field(
         default_factory=_default_suites, min_length=1, max_length=3
     )
-    require_baseline_pass: bool = False
+    require_baseline_pass: bool | None = None
 
 
 class FeatureIn(RequestModel):
@@ -962,22 +967,27 @@ async def start_feature(
 ) -> RunOut:
     """Start a ``feature`` run (13 §2.17): the planner gets the existing codebase and must put
     an impact analysis before any change; the final checkpoint runs the regression suites. The
-    project needs a validated checkpoint to add to. The plan waits for approval by default."""
+    project needs a checkpoint to add to: a validated build, or an imported repository. With a
+    baseline (``regression.require_baseline_pass``, always for an ``extend`` project) the run
+    first records what the untouched code passes and the final checkpoint holds the changed code
+    to it, like a modernize run. The plan waits for approval by default."""
     async with tenant_transaction(db, user_id=principal.user_id):
         access = await load_access(db, user_id=principal.user_id, project_id=project_id)
         require(access, ProjectPermission.START_RUN)
-        if body.regression.require_baseline_pass:
-            raise field_error(
-                "regression",
-                "A baseline test run before the change is not available yet",
-                "unsupported",
-            )
+        extend = access.project.mode == "extend"
+        baseline = (
+            extend
+            if body.regression.require_baseline_pass is None
+            else body.regression.require_baseline_pass
+        )
         checkpoint = await db.scalar(
             text("SELECT current_version_id FROM projects WHERE id = :p"), {"p": project_id}
         )
         if checkpoint is None:
             raise conflict(
-                "The project has no validated checkpoint to add a feature to; build it first",
+                "The project has no code to extend yet: import its repository or ZIP first"
+                if extend
+                else "The project has no validated checkpoint to add a feature to; build it first",
                 ProblemCode.INVALID_STATE_TRANSITION,
             )
         await budgets.require_room(
@@ -989,6 +999,8 @@ async def start_feature(
         params = _params(body.description, body.document_ids)
         params["constraints"] = [c.strip() for c in body.constraints if c.strip()]
         params["regression"] = {"suites": list(dict.fromkeys(body.regression.suites))}
+        if baseline:
+            params["regression"]["baseline"] = True
         params["base_version_id"] = str(checkpoint)
         run = await service.create_run(
             db,

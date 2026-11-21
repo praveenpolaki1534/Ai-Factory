@@ -239,7 +239,7 @@ Priority: **M**ust / **S**hould / **C**ould (MoSCoW). Phase per [10_IMPLEMENTATI
 ### 7.2 FR-PRJ — Projects, lifecycle, versions, API
 | ID | Requirement | Pri | Release | Phase | Acceptance criteria |
 |---|---|---|---|---|---|
-| FR-PRJ-01 | Create project with name, `project_mode` (`build`/`modernize`/`migrate`), application type, description | M | MVP | P1 | Row + empty workspace repo created atomically |
+| FR-PRJ-01 | Create project with name, `project_mode` (`build`/`modernize`/`migrate`/`extend`, the last specified in [17](17_EXTEND_EXISTING_APPLICATION.md)), application type, description | M | MVP | P1 | Row + empty workspace repo created atomically |
 | FR-PRJ-02 | List, search, filter (status, mode, owner) and paginate projects | M | MVP | P1 | Cursor pagination; ≤ 300 ms p95 |
 | FR-PRJ-03 | Soft delete with 30-day restore; hard purge of workspace and objects after retention | M | MVP | P1 | Deleted project invisible to API; purge job removes files |
 | FR-PRJ-04 | Lifecycle uses exactly the `project_status` values; transitions only by the orchestrator, each emitting `project.status_changed` | M | MVP | P3 | Invalid transition rejected in code; UI badge matches DB |

@@ -427,6 +427,30 @@ Rules for it:
 - Add or update tests for the new behaviour. The existing tests must keep passing: they run
   again at the final checkpoint.
 """
+# An extend project (17 §5.3): the code is an application the user imported and keeps running.
+# The feature joins it, in its own architecture, components and look, and disturbs nothing else.
+EXTEND_RULES = """The codebase is an existing application the user imported (an extend project).
+Extend it; never build a separate application beside it. Rules for it:
+- The impact analysis also lists the modules, screens, components, API endpoints and database
+  tables the feature touches or can reuse, the authentication and permission checks it must go
+  through, and where it joins the navigation.
+- Reuse what exists: a component, hook, service, validator, API client or helper that fits is
+  used, not copied or rewritten. Add a new one only when nothing fits, next to its peers and in
+  their style.
+- Keep the application's look and feel: its UI library, design tokens (colours, typography,
+  spacing), layouts, navigation, form, table and dashboard patterns and responsive behaviour.
+  Introduce no new design system, UI library or styling approach unless the request asks.
+- Follow the code's conventions: naming, folder structure, error handling, API style (paths,
+  status codes, response shapes) and test style.
+- New screens join the existing navigation and permission checks; new endpoints use the
+  existing authentication and authorization.
+- Database changes are new, reversible migrations in the project's own migration tool; never
+  edit an existing migration.
+- Existing API contracts and behaviour stay backward compatible unless the request says
+  otherwise; never remove or rename what other code uses.
+- No refactoring the feature does not need, no reformatting of untouched code, and no
+  dependency upgrades the feature does not need.
+"""
 # A readiness round (aifp.orchestrator.readiness): its request is the scorecard's findings, which
 # name the files, the lines and the fix. They are the impact analysis: the plan starts fixing.
 READINESS_RULES = """This run fixes the findings of an automatic production-readiness review of
@@ -546,6 +570,15 @@ def brief(
             lines += ["", READINESS_RULES]
         else:
             lines += ["", FEATURE_RULES]
+            if project.get("mode") == "extend":
+                lines.append(EXTEND_RULES)
+            if modernize.needs_baseline(kind, params):
+                lines += [
+                    "Rules for the recorded baseline:",
+                    *modernize.BASELINE_RULES,
+                    *modernize.baseline_lines(baseline, ()),
+                    "",
+                ]
         files = codebase or []
         lines += ["Existing files (path, lines):"]
         lines += [
@@ -942,8 +975,9 @@ def with_final_gates(plan: ValidatedPlan, run: ExecutionRun | None = None) -> Va
     """Mode policy: validate the final checkpoint unless the planner chose gates. A feature
     run's final checkpoint always runs the regression suites it was started with, whatever the
     planner listed (13 §2.17)."""
-    if run is not None and run.kind == "modernize":
-        # What the untouched code passed, and the regression check (aifp.agents.modernize).
+    if run is not None and modernize.needs_baseline(run.kind, run.params):
+        # What the untouched code passed, and the regression check (aifp.agents.modernize): a
+        # modernize run, and a feature run that recorded a baseline (an extend project's).
         return modernize.with_gate_policy(plan, run)
     regression: tuple[str, ...] = ()
     if run is not None and run.kind == "feature":
@@ -1037,13 +1071,20 @@ async def run_plan(job: Job, ctx: JobContext) -> None:
         ctx.app_sessions() as session,
         tenant_transaction(session, user_id=None, org_id=job.organization_id),
     ):
-        kind = await session.scalar(select(ExecutionRun.kind).where(ExecutionRun.id == run_id))
+        found = (
+            await session.execute(
+                select(ExecutionRun.kind, ExecutionRun.params).where(ExecutionRun.id == run_id)
+            )
+        ).one_or_none()
+    kind, params = (found[0], found[1]) if found is not None else (None, None)
     if kind == "migrate":
         from aifp.agents import migration
 
         await migration.plan_migration(ctx, job.organization_id, run_id)
         return
-    if kind == "modernize" and not await modernize.ensure_baseline(ctx, job, run_id):
+    if modernize.needs_baseline(kind, params) and not await modernize.ensure_baseline(
+        ctx, job, run_id
+    ):
         return  # the run ended: it finished meanwhile, or its code could not be measured
     planner: Planner | None = ctx.services.get("planner")
     if planner is None:

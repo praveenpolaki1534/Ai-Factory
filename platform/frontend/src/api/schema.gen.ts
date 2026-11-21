@@ -1751,7 +1751,10 @@ export interface paths {
          * Start Feature
          * @description Start a ``feature`` run (13 §2.17): the planner gets the existing codebase and must put
          *     an impact analysis before any change; the final checkpoint runs the regression suites. The
-         *     project needs a validated checkpoint to add to. The plan waits for approval by default.
+         *     project needs a checkpoint to add to: a validated build, or an imported repository. With a
+         *     baseline (``regression.require_baseline_pass``, always for an ``extend`` project) the run
+         *     first records what the untouched code passes and the final checkpoint holds the changed code
+         *     to it, like a modernize run. The plan waits for approval by default.
          */
         post: operations["start_feature_api_v1_projects__project_id__features_post"];
         delete?: never;
@@ -4245,7 +4248,7 @@ export interface components {
              * Mode
              * @enum {string}
              */
-            mode: "build" | "modernize" | "migrate";
+            mode: "build" | "modernize" | "migrate" | "extend";
             /** Name */
             name: string;
             settings?: components["schemas"]["ConfigSettings"];
@@ -7096,7 +7099,7 @@ export interface components {
              * Mode
              * @enum {string}
              */
-            mode: "build" | "modernize" | "migrate";
+            mode: "build" | "modernize" | "migrate" | "extend";
             /** Name */
             name: string;
             /** Organization Id */
@@ -7165,7 +7168,7 @@ export interface components {
              * Mode
              * @enum {string}
              */
-            mode: "build" | "modernize" | "migrate";
+            mode: "build" | "modernize" | "migrate" | "extend";
             my_role: components["schemas"]["ProjectRole"];
             /** Name */
             name: string;
@@ -7517,13 +7520,16 @@ export interface components {
             organization: components["schemas"]["OrgWithRole"];
             user: components["schemas"]["UserOut"];
         };
-        /** RegressionIn */
+        /**
+         * RegressionIn
+         * @description ``require_baseline_pass``: record what the untouched code passes before planning (the
+         *     baseline) and hold the changed code to it. Unset, it follows the project: an ``extend``
+         *     project's code was imported, never validated by a platform run, so its features always
+         *     start with a baseline (17 §5.2).
+         */
         RegressionIn: {
-            /**
-             * Require Baseline Pass
-             * @default false
-             */
-            require_baseline_pass: boolean;
+            /** Require Baseline Pass */
+            require_baseline_pass?: boolean | null;
             /** Suites */
             suites?: ("unit" | "api" | "integration")[];
         };
@@ -11745,7 +11751,7 @@ export interface operations {
             query?: {
                 org_id?: string | null;
                 status?: ("created" | "analyzing" | "planning" | "architecture_ready" | "developing" | "integrating" | "testing" | "debugging" | "reviewing" | "completed" | "failed" | "paused")[] | null;
-                mode?: ("build" | "modernize" | "migrate")[] | null;
+                mode?: ("build" | "modernize" | "migrate" | "extend")[] | null;
                 q?: string | null;
                 sort?: "-last_activity_at" | "name" | "-created_at";
                 limit?: number;

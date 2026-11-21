@@ -79,6 +79,8 @@ APPROVAL_KIND_PERMISSION = {
     "external_side_effect": ProjectPermission.APPROVE_DEPLOYMENT,
 }
 APPROVAL_BY_DEFAULT = frozenset({"feature", "modernize", "migrate"})
+# Projects whose code someone else wrote: every plan waits for approval unless a setting says no.
+APPROVAL_MODES = frozenset({"modernize", "migrate", "extend"})
 # Runs that change existing code: their plan approval shows what the plan reaches in it (15 §17).
 IMPACT_RUN_KINDS = frozenset({"feature", "modernize"})
 # The other kinds are decided with the features that raise them.
@@ -141,6 +143,13 @@ def plan_details(run: ExecutionRun) -> dict[str, Any]:
             "scope_paths": list(run.params.get("scope_paths") or []),
             "baseline": (run.summary or {}).get("baseline"),
         }
+    elif run.kind == "feature" and ((run.params or {}).get("regression") or {}).get("baseline"):
+        # A feature held to the untouched code (17 §5.2): what must still hold, and what the
+        # code passed before the change.
+        details["feature"] = {
+            "constraints": list(run.params.get("constraints") or []),
+            "baseline": (run.summary or {}).get("baseline"),
+        }
     return details
 
 
@@ -174,7 +183,7 @@ async def plan_approval_required(session: AsyncSession, run: ExecutionRun) -> bo
         return explicit
     if ((run.params or {}).get("options") or {}).get("skip_plan_approval"):
         return False
-    return run.kind in APPROVAL_BY_DEFAULT or mode in APPROVAL_BY_DEFAULT
+    return run.kind in APPROVAL_BY_DEFAULT or mode in APPROVAL_MODES
 
 
 async def request_plan_approval(session: AsyncSession, run: ExecutionRun) -> UUID | None:

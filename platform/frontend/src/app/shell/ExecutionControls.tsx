@@ -43,8 +43,11 @@ export function ExecutionControls({ projectId, projectName, myRole, compact = fa
   const run = useExecution(activeRun);
   const hydrated = useExecution((s) => s.hydrated);
   const runs = useExecution((s) => s.runs);
+  const project = useProject(projectId).data;
   // A completed project has a validated checkpoint a feature can be added to.
-  const built = useProject(projectId).data?.status === "completed";
+  const built = project?.status === "completed";
+  // An extend project adds features to its imported application, measured first (17 §5).
+  const extend = project?.mode === "extend";
   // Imported code can be modernized before any run has built it.
   const imported = useHasImportedCode(projectId);
   const documentIds = (useDocuments(projectId).data?.items ?? []).map((d) => d.id);
@@ -82,6 +85,7 @@ export function ExecutionControls({ projectId, projectName, myRole, compact = fa
         stages={start.stages}
         built={built}
         hasCode={built || imported}
+        extend={extend}
         plan={readyPlan(runs)}
         onStart={(chosen) => {
           let options = chosen;
@@ -354,6 +358,8 @@ interface StartProps {
   built: boolean;
   /** The project has code, built or imported: it can be modernized. */
   hasCode: boolean;
+  /** An extend project: its runs add features to the imported application. */
+  extend?: boolean;
   plan: ReadyPlan | null;
   onStart: (options: StartOptions) => void;
 }
@@ -369,6 +375,7 @@ function StartButton({
   stages,
   built,
   hasCode,
+  extend = false,
   plan,
   onStart,
 }: StartProps) {
@@ -377,8 +384,10 @@ function StartButton({
   const [cap, setCap] = useState("");
   const [constraints, setConstraints] = useState("");
   const [goals, setGoals] = useState<Set<ModernizeOperation>>(() => new Set(DEFAULT_GOALS));
-  const canAddFeature = stages.feature && built;
-  const canModernize = stages.modernize && hasCode;
+  // An extend project's imported code is where features go; building or modernizing it from
+  // here would be a different project's job.
+  const canAddFeature = stages.feature && (built || (extend && hasCode));
+  const canModernize = !extend && stages.modernize && hasCode;
   // A finished plan is the obvious next step, then adding to what is built, then improving
   // imported code; the person can still choose otherwise.
   const choice: Choice =
@@ -387,9 +396,11 @@ function StartButton({
       ? "from_plan"
       : canAddFeature
         ? "feature"
-        : canModernize && !built
-          ? "modernize"
-          : "build");
+        : extend
+          ? "analyze"
+          : canModernize && !built
+            ? "modernize"
+            : "build");
   const choices: { id: Choice; title: string; detail: string }[] = [
     ...(plan
       ? [
@@ -405,8 +416,9 @@ function StartButton({
           {
             id: "feature" as const,
             title: "Add a feature",
-            detail:
-              "Change the existing code: impact analysis first, then the change, then the existing tests again. The plan waits for your approval.",
+            detail: extend
+              ? "Builds it into your application: measures what the code passes today, studies what the feature touches, then plans it with your components and look. Every test that passed must still pass. The plan waits for your approval."
+              : "Change the existing code: impact analysis first, then the change, then the existing tests again. The plan waits for your approval.",
           },
         ]
       : []),
@@ -420,12 +432,16 @@ function StartButton({
           },
         ]
       : []),
-    {
-      id: "build",
-      title: "Build end to end",
-      detail: "Analyze the documents, plan the work and build it.",
-    },
-    ...(stages.plan
+    ...(extend
+      ? []
+      : [
+          {
+            id: "build" as const,
+            title: "Build end to end",
+            detail: "Analyze the documents, plan the work and build it.",
+          },
+        ]),
+    ...(stages.plan && !extend
       ? [
           {
             id: "plan" as const,

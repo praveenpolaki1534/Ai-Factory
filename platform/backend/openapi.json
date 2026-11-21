@@ -2875,7 +2875,8 @@
             "enum": [
               "build",
               "modernize",
-              "migrate"
+              "migrate",
+              "extend"
             ],
             "title": "Mode",
             "type": "string"
@@ -11991,7 +11992,8 @@
             "enum": [
               "build",
               "modernize",
-              "migrate"
+              "migrate",
+              "extend"
             ],
             "title": "Mode",
             "type": "string"
@@ -12175,7 +12177,8 @@
             "enum": [
               "build",
               "modernize",
-              "migrate"
+              "migrate",
+              "extend"
             ],
             "title": "Mode",
             "type": "string"
@@ -13303,11 +13306,18 @@
       },
       "RegressionIn": {
         "additionalProperties": false,
+        "description": "``require_baseline_pass``: record what the untouched code passes before planning (the\nbaseline) and hold the changed code to it. Unset, it follows the project: an ``extend``\nproject's code was imported, never validated by a platform run, so its features always\nstart with a baseline (17 §5.2).",
         "properties": {
           "require_baseline_pass": {
-            "default": false,
-            "title": "Require Baseline Pass",
-            "type": "boolean"
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Require Baseline Pass"
           },
           "suites": {
             "items": {
@@ -22433,7 +22443,8 @@
                     "enum": [
                       "build",
                       "modernize",
-                      "migrate"
+                      "migrate",
+                      "extend"
                     ],
                     "type": "string"
                   },
@@ -25879,7 +25890,7 @@
     },
     "/api/v1/projects/{project_id}/features": {
       "post": {
-        "description": "Start a ``feature`` run (13 §2.17): the planner gets the existing codebase and must put\nan impact analysis before any change; the final checkpoint runs the regression suites. The\nproject needs a validated checkpoint to add to. The plan waits for approval by default.",
+        "description": "Start a ``feature`` run (13 §2.17): the planner gets the existing codebase and must put\nan impact analysis before any change; the final checkpoint runs the regression suites. The\nproject needs a checkpoint to add to: a validated build, or an imported repository. With a\nbaseline (``regression.require_baseline_pass``, always for an ``extend`` project) the run\nfirst records what the untouched code passes and the final checkpoint holds the changed code\nto it, like a modernize run. The plan waits for approval by default.",
         "operationId": "start_feature_api_v1_projects__project_id__features_post",
         "parameters": [
           {

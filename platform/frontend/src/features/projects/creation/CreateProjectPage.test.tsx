@@ -278,6 +278,90 @@ describe("project creation workspace", () => {
     });
   }, 15_000);
 
+  it("imports a ZIP to extend and starts the feature run, which measures the application first", async () => {
+    const requests = stubApi({
+      ...catalogRoute([
+        "POST /api/v1/projects",
+        "POST /api/v1/projects/{project_id}/repository/upload",
+        "POST /api/v1/projects/{project_id}/analyze",
+        "POST /api/v1/projects/{project_id}/features",
+      ]),
+      "GET /api/v1/auth/me": { status: 200, body: ME },
+      "GET /api/v1/projects": { status: 200, body: { items: [], next_cursor: null } },
+      "POST /api/v1/projects": { status: 201, body: { id: PROJECT, name: "HRMS" } },
+      [`POST /api/v1/projects/${PROJECT}/repository/upload`]: {
+        status: 202,
+        body: { id: "s1", kind: "zip", status: "importing" },
+      },
+      [`GET /api/v1/projects/${PROJECT}/sources/s1`]: {
+        status: 200,
+        body: { id: "s1", kind: "zip", status: "imported", file_count: 310, error: null },
+      },
+      [`POST /api/v1/projects/${PROJECT}/features`]: {
+        status: 202,
+        body: { id: "r1", run_no: 1, kind: "feature", status: "queued" },
+      },
+      [`GET /api/v1/projects/${PROJECT}`]: { status: 404, body: null },
+      [`GET /api/v1/projects/${PROJECT}/usage`]: { status: 404, body: null },
+    });
+    const router = renderNew();
+    fireEvent.click(await screen.findByLabelText(/Extend existing application/));
+    expect(
+      screen.getByText(/The run first builds, starts and tests your application as it is/),
+    ).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Project name"), { target: { value: "HRMS" } });
+    fireEvent.click(screen.getByRole("radio", { name: "ZIP upload" }));
+    const zip = new File(["PK"], "hrms.zip", { type: "application/zip" });
+    fireEvent.change(screen.getByLabelText("Source ZIP"), { target: { files: [zip] } });
+    fireEvent.change(screen.getByLabelText("Describe the feature"), {
+      target: { value: "Add performance reviews with manager feedback and ratings." },
+    });
+    fireEvent.change(screen.getByLabelText("What must not change (optional)"), {
+      target: { value: "The /api/employees contract\n\n  Payroll exports  " },
+    });
+    expect(
+      screen.getByText("One feature, built into your application; 2 things must not change"),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Create and plan the feature" }));
+
+    await waitFor(
+      () => {
+        expect(router.state.location.pathname).toBe(`/projects/${PROJECT}/office`);
+      },
+      { timeout: 8000 },
+    );
+    const created = requests.find((r) => r.method === "POST" && r.path === "/api/v1/projects");
+    expect(JSON.parse(created?.body ?? "{}")).toMatchObject({ name: "HRMS", mode: "extend" });
+    // The feature run is the analysis: no separate run would leave it waiting.
+    expect(requests.some((r) => r.path.endsWith("/analyze"))).toBe(false);
+    const feature = requests.find((r) => r.method === "POST" && r.path.endsWith("/features"));
+    expect(JSON.parse(feature?.body ?? "{}")).toEqual({
+      description: "Add performance reviews with manager feedback and ratings.",
+      document_ids: null,
+      constraints: ["The /api/employees contract", "Payroll exports"],
+      regression: { suites: ["unit"] },
+    });
+  }, 15_000);
+
+  it("asks for the feature before extending an application", async () => {
+    const requests = stubApi({
+      ...catalogRoute(["POST /api/v1/projects"]),
+      "GET /api/v1/auth/me": { status: 200, body: ME },
+      "GET /api/v1/projects": { status: 200, body: { items: [], next_cursor: null } },
+    });
+    renderNew();
+    fireEvent.click(await screen.findByLabelText(/Extend existing application/));
+    fireEvent.change(screen.getByLabelText("Project name"), { target: { value: "HRMS" } });
+    fireEvent.change(screen.getByLabelText("Repository URL"), {
+      target: { value: "https://github.com/acme/hrms.git" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Create and plan the feature" }));
+    expect(
+      await screen.findByText("Describe the feature to add", { selector: "li" }),
+    ).toBeVisible();
+    expect(requests.some((r) => r.method === "POST")).toBe(false);
+  });
+
   it("imports a ZIP for migration and analyses it, so the UI can be chosen on its screens", async () => {
     const requests = stubApi({
       ...catalogRoute([

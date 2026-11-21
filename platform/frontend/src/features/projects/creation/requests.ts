@@ -91,6 +91,30 @@ export function startModernize(
 }
 
 /**
+ * A `feature` run on an extend project (17 §5): the server records what the imported code
+ * passes first (the baseline), the planner studies the existing code and plans the feature in
+ * its architecture and components, and the changed code is held to the baseline.
+ */
+export function startFeature(
+  projectId: string,
+  description: string,
+  documentIds: string[],
+  constraints: string[],
+): Promise<Run> {
+  return request<Run>("POST", projectPath(projectId, "/features"), {
+    idempotencyKey: newIdempotencyKey(),
+    body: {
+      description: description.trim(),
+      document_ids: documentIds.length > 0 ? documentIds : null,
+      constraints,
+      // Every suite the code has runs and is compared with the baseline; unset, the project
+      // decides (an extend project always records one).
+      regression: { suites: ["unit"] },
+    },
+  });
+}
+
+/**
  * A new project has no plan yet, so the run needs a prompt or documents to analyze: the
  * description is the prompt and the uploads just accepted are the documents.
  */
