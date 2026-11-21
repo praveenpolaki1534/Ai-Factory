@@ -1412,7 +1412,7 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
 - **Status (2026-11-20), slice 6 of P9, "the export-rebuild check" (E9.1, FR-DEL-02, 13 §2.23):**
   - **Done:** a succeeded source ZIP queues `export_rebuild` (`aifp/orchestrator/rebuild.py`): the worker unpacks the ZIP into an empty directory (plain relative files only, bounded) and runs `compile`, `backend_start` and `frontend_start` in a new sandbox, `install` first when the runner has egress. The gates are recorded with evidence as the checkpoint `export_rebuild`, and the export's new `rebuild` field (migration `0030`) says `passed`, `failed` or `not_run` with each gate and the reason. `openapi.json` and the frontend schema regenerated.
   - **Tests:** a FastAPI checkpoint's ZIP compiles and starts from its own files (`passed`; the gates recorded with evidence and the commit; `export.rebuild_checked`); the same ZIP with a syntax error in `app/main.py` is `failed` at `compile`; unit tests refuse `..`, absolute and drive paths and links in the ZIP, and read the summary from the gates that applied.
-  - **Not done:** `install` in a clean sandbox needs the runner's egress proxy (on the local process sandbox, dependencies come from the host); showing the check on the delivery screen; Git export.
+  - **Not done (the check on the runner fixed in P10 slice 16):** `install` in a clean sandbox needs the runner's egress proxy (on the local process sandbox, dependencies come from the host); showing the check on the delivery screen; Git export.
 - **Status (2026-11-20), slice 7 of P9, "operations scripts with every application" (E9.5):**
   - **Done:** the FastAPI + React starter kit now carries `deploy/scripts/` adapted from the dockerize templates to its own `docker-compose.yml` (db, redis, migrate, api, worker, web), sharing `common.sh`: `deploy.sh` (refuses an `.env` with short, missing or example secrets; builds; migrations once; starts; waits for health), `update.sh` (backup, optional `--pull`, build, migrations, restart, health; remembers the previous commit), `rollback.sh` (back to that or a named commit; the database is not rolled back), `backup.sh` (database dump and stored files, last 14; `--restore`), `health-check.sh` (containers, `/health`, `/ready`, the web app) and `logs.sh`. `backups/` is kept out of git and the images; the kit's CI checks the scripts parse; `worker` and `migrate` no longer report the API image's health check. The plan's `deployment-setup` task now owns them with `.dockerignore`, the CI workflow and `frontend/nginx.conf`, and keeps them in step with what the application adds. The kit README's local setup no longer puts the example admin password on a command line (it was a secret-scan finding in every export).
   - **Tests:** unit tests render the kit and check every script is there with the project's name, parses with bash, uses only the compose file's services, keeps backups out of git and the image, and passes the export secret scan (as do the CI workflow, compose file and README); the plan test checks the task's paths.
@@ -1679,6 +1679,15 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - building and pinning the image in CI and the release manifest (CI is the platform session's);
     - a time-out case through the sandbox, which needs a document slow enough to parse;
     - Windows hosts' child process still has only the wall-clock limit.
+- **Status (2026-11-21), slice 16 of P10, "the export-rebuild check on the runner" (FR-DEL-02; P9 slice 6's open point):**
+  - **Found:** the check unpacked the ZIP into the system's temporary directory. The runner mounts only the workspace, and its client refused the directory ("outside the workspace root"), so on a deployment with the runner the check errored and never ran. The P9 test used local sandboxes, which accept any directory.
+  - **Done:** the ZIP is unpacked inside the project's workspace (`<org>/<project>/_rebuild/<export>`), cleared first (what a lost worker left) and removed afterwards. Without a workspace service (local sandboxes) it keeps the temporary directory.
+  - **Tests:** `tests/integration/test_export_rebuild_on_runner.py` (`docker`) builds and exports a project with local gates, then runs the check's gates in a real runner on Docker.
+    - `passed`: `compile` and `backend_start` pass in a runner sandbox (the record notes the runner's sandbox id), with evidence.
+    - No scratch directory or container stays.
+    - Against the previous `rebuild.py` it fails with "outside the workspace root".
+    - The local P9 test still passes.
+  - **Not done:** `install` through the egress proxy in that check (the test's app needs no installs; the gate runner adds `install` when the runner has the proxy, as for any gate run); showing the check on the delivery screen.
 
 ## 5. Milestones
 
