@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
+from aifp.jobs.worker import TransientInfraError
 from aifp.workspace.paths import resolve
 
 if TYPE_CHECKING:
@@ -42,9 +43,10 @@ _BASE_ENV = ("PATH", "SYSTEMROOT", "TEMP", "TMP", "COMSPEC", "LANG", "LC_ALL", "
 ExecStatus = Literal["exited", "timed_out", "killed", "lost"]
 
 
-class SandboxUnavailableError(Exception):
+class SandboxUnavailableError(TransientInfraError):
     """The sandbox backend cannot run commands right now (unreachable, at capacity): an
-    infrastructure condition, retried by the caller; never a verdict on the code."""
+    infrastructure condition, retried by the caller; never a verdict on the code. A job whose
+    handler lets it through is deferred without counting the delivery."""
 
 
 @dataclass(frozen=True, slots=True)

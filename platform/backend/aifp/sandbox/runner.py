@@ -54,6 +54,7 @@ import httpx
 
 from aifp.core.ids import uuid7
 from aifp.core.logging import get_logger
+from aifp.jobs.worker import TransientInfraError
 from aifp.sandbox.client import (
     ExecResult,
     ExecStatus,
@@ -83,7 +84,7 @@ class UnknownSandboxError(RuntimeError):
     """The runner does not know the sandbox (404): it was restarted or reaped the container."""
 
 
-class SandboxLostError(UnknownSandboxError):
+class SandboxLostError(UnknownSandboxError, TransientInfraError):
     """The sandbox some work was running in is gone (the runner restarted, reaped or evicted
     it): what ran there is lost and must start over in a new sandbox. Infrastructure trouble,
     never a verdict on the code."""

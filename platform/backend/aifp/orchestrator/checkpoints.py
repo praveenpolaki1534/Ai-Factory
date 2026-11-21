@@ -31,7 +31,9 @@ fixed. Only in a plan with a ``final`` checkpoint, which alone decides such a ru
     gate evidence and wait for it (08 §B5). It may change the files the evidence names and their
     neighbours in the code index (:mod:`aifp.orchestrator.grants`), or, when no file is named,
     the plan's owned paths;
-  - ``error``: the job retries under the infrastructure policy.
+  - ``error``: the job comes back later under the infrastructure policy, its delivery not
+    counted (:func:`aifp.jobs.queue.defer`: 30 s doubling to 5 minutes, for up to an hour of
+    such trouble in a row; then the checkpoint fails with the reason).
 
   A failure (``fail`` or ``not_run``) opens a ``known_issue`` (``checkpoint:<name>``) in project
   memory; the checkpoint's next pass resolves it (14 §5), so later attempts see what is broken.
@@ -63,7 +65,7 @@ from aifp.gates import webaudit
 from aifp.gates.runner import GateOutcome, GateRunner
 from aifp.jobs import queue
 from aifp.jobs.queue import Job
-from aifp.jobs.worker import Handler, JobContext, PermanentJobError
+from aifp.jobs.worker import Handler, JobContext, PermanentJobError, TransientInfraError
 from aifp.orchestrator import projection
 from aifp.orchestrator.fingerprint import error_fingerprint
 from aifp.orchestrator.grants import debug_grants
@@ -360,9 +362,13 @@ async def gate_run(job: Job, ctx: JobContext) -> None:
         checkpoint_name=None if name == "final" else name,
         advisory=frozenset() if observing else OPTIONAL_GATES,
     )
-    if any(o.status == "error" for o in outcomes):
-        msg = f"checkpoint {name}: a gate hit an infrastructure error"
-        raise RuntimeError(msg)  # retried with backoff (08 §B3 rule 4)
+    errors = [o for o in outcomes if o.status == "error"]
+    if errors:
+        reasons = "; ".join(f"{o.gate_type}: {o.reason or 'error'}" for o in errors)
+        msg = f"checkpoint {name}: a gate hit an infrastructure error ({reasons})"[:1000]
+        # 08 §B3 rule 4: the job comes back later, its delivery not counted, for up to an hour
+        # of such trouble in a row (aifp.jobs.queue.defer); a failing gate still decides.
+        raise TransientInfraError(msg)
     failed = [o for o in outcomes if o.status == "fail"]
     not_run = [o for o in outcomes if o.status == "not_run" and o.gate_type not in OPTIONAL_GATES]
     if (

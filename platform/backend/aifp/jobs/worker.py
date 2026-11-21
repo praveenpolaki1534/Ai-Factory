@@ -77,6 +77,14 @@ class PermanentJobError(Exception):
     """Raise from a handler to fail the job without retrying (bad payload, missing row, …)."""
 
 
+class TransientInfraError(Exception):
+    """Infrastructure trouble, not the job's fault: a sandbox backend that is unreachable, at
+    capacity or lost a sandbox (:class:`aifp.sandbox.client.SandboxUnavailableError` is one).
+    Raised out of a handler, the job goes back to the queue with a growing wait (30 s to
+    5 minutes) and its delivery is not counted (:func:`aifp.jobs.queue.defer`); only
+    ``WorkerConfig.infra_give_up_s`` of it in a row (an hour) make the job ``dead``."""
+
+
 @dataclass(frozen=True, slots=True)
 class JobContext:
     """What a handler receives besides the job.
@@ -129,6 +137,9 @@ class WorkerConfig:
     # them: ``concurrency`` counts every other job, ``express_slots`` only these.
     express_types: frozenset[str] = frozenset()
     express_slots: int = 0
+    # Infrastructure trouble (TransientInfraError) defers a job without counting the delivery,
+    # for at most this long in a row (AIFP_INFRA_GIVE_UP_S); then the job is dead.
+    infra_give_up_s: float = 3600.0
 
 
 def default_worker_id() -> str:
@@ -304,6 +315,33 @@ class Worker:
             with self._unrecorded(bound, "release"):
                 await self._release(job, bound)
             raise
+        except TransientInfraError as exc:
+            beat.cancel()
+            current = asyncio.current_task()
+            if self.phase is Phase.HANDING_BACK and current is not None and current.cancelling():
+                await self._release(job, bound)
+                return
+            error = {
+                "type": type(exc).__name__,
+                "message": redact_text(str(exc))[:500],
+            }
+            with self._unrecorded(bound, "defer"):
+                async with self.system_sessions() as session, session.begin():
+                    deferred = await queue.defer(
+                        session,
+                        job=job,
+                        worker_id=self.worker_id,
+                        error=error,
+                        give_up_s=self.config.infra_give_up_s,
+                    )
+                bound.warning(
+                    "job.deferred_infra",
+                    outcome=deferred.status,
+                    retry_in_s=round(deferred.delay_s, 1),
+                    infra_retries=deferred.retries,
+                    error_type=type(exc).__name__,
+                    error=redact_text(str(exc))[:300],
+                )
         except Exception as exc:
             beat.cancel()
             current = asyncio.current_task()
