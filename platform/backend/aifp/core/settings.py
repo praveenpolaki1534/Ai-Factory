@@ -166,6 +166,10 @@ class Settings(BaseSettings):
     # waits up to sandbox_quota_wait_s for one to close.
     # 12: one checkpoint alone opens the backend's, the frontend's and a database sandbox.
     org_max_concurrent_sandboxes: int = Field(default=12, ge=1, le=1000)
+    # P8: task attempts start only while the sandbox host has room for them: its capacity
+    # (the runner's /v1/health) less this many sandboxes kept for checkpoint gates and previews,
+    # which unblock whole builds, across every organization.
+    sandbox_reserved_slots: int = Field(default=4, ge=0, le=1000)
     sandbox_quota_wait_s: int = Field(default=600, ge=1, le=86_400)
     # The axe-core impacts that fail the `accessibility` gate where it may block (a test run that
     # asks for it; at a build's checkpoints the browser audit only warns). [] = never blocks.
@@ -220,7 +224,15 @@ class Settings(BaseSettings):
     audit_retention_days: int = Field(default=365, ge=30, le=3650)
     # aifp_system role (BYPASSRLS, 05 §2): job claim/lease/reap only; small separate pool.
     database_system_url: SecretStr | None = None
-    worker_concurrency: int = Field(default=8, ge=1, le=256)
+    # Job slots of the jobs in no lane: agent attempts, checkpoint gates and the rest. The real
+    # bounds on agent work are the parallel-task limits below and the sandbox host's capacity;
+    # five builds at once need about 8 attempts and 5 checkpoint gates.
+    worker_concurrency: int = Field(default=16, ge=1, le=256)
+    # Lanes of their own (aifp.jobs.worker.Lane), never taken by agent or gate jobs and never
+    # taking theirs: the run orchestrators (one per active run, mostly idle) and the short jobs
+    # that unblock a run or a person (planning, triage, scope, classification, indexing).
+    worker_orchestrator_slots: int = Field(default=32, ge=1, le=1024)
+    worker_control_slots: int = Field(default=6, ge=0, le=64)
     # Task attempts a run may have running at once (08 §A6.2), and across the organization.
     # Each attempt can hold a Python and a Node sandbox: size this to the sandbox host's memory.
     run_max_parallel_tasks: int = Field(default=4, ge=1, le=32)
@@ -234,6 +246,10 @@ class Settings(BaseSettings):
     # jobs finish for this long; then it hands the rest back to the queue at once (no reaper
     # wait, no delivery counted) and closes their sandboxes. A second signal skips the wait.
     worker_drain_timeout_s: int = Field(default=120, ge=0, le=3600)
+    # Infrastructure trouble (a sandbox host that is busy, unreachable or restarted; a provider
+    # outage) never counts: a task attempt or a job it ends comes back after 30 s, doubling to
+    # 5 minutes. Only this long of it in a row fails the task (infra_exhausted) or kills the job.
+    infra_give_up_s: int = Field(default=3600, ge=60, le=86_400)
 
     # --- sealed credentials (09 SC-14/SC-17, 12 §8-9) ---
     # RSA-3072+ KEK. The api reads only the public key (seal); only the worker reads private keys

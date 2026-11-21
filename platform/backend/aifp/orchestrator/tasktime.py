@@ -2,7 +2,9 @@
 
 - **What counts.** The wall clock of every agent execution of the task (initial attempts, retries
   and continuations), an execution still open counting until now. Time between attempts (retry
-  backoff, a question waiting for its answer, an approval, a paused run) does not count.
+  backoff, a question waiting for its answer, an approval, a paused run) does not count, nor
+  does an attempt that ended in infrastructure trouble (:data:`INFRA_CLASSES`: its gates could
+  not run, the provider was away): a busy sandbox host made such attempts slow and many.
 - **The limit** is ``execution_tasks.timeout_s`` (default 7,200 s).
 - **Where it is enforced.** An attempt is given the time the task has left; its loop guard stops
   it before the model call that would start past it (``task_timeout``,
@@ -28,6 +30,8 @@ from aifp.orchestrator.models import ExecutionTask
 TASK_TIMEOUT = "task_timeout"
 DEFAULT_TASK_TIMEOUT_S = 2 * 60 * 60  # execution_tasks.timeout_s default (08 §A9)
 ATTEMPT_WALL_CLOCK_S = 45 * 60  # one attempt (08 §A9, 07 §7.7a)
+# Executions that ended in infrastructure trouble: not the task's time.
+INFRA_CLASSES = ("sandbox_unavailable", "provider_transient")
 
 
 async def used_s(session: AsyncSession, task_id: UUID, *, now: datetime | None = None) -> float:
@@ -37,9 +41,10 @@ async def used_s(session: AsyncSession, task_id: UUID, *, now: datetime | None =
         text(
             "SELECT COALESCE(sum(GREATEST(EXTRACT(EPOCH FROM "
             "COALESCE(completed_at, CAST(:now AS timestamptz), now()) - started_at), 0)), 0) "
-            "FROM agent_executions WHERE task_id = :t"
+            "FROM agent_executions WHERE task_id = :t "
+            "AND NOT (status = 'failed' AND error_class = ANY(:infra))"
         ),
-        {"t": task_id, "now": now},
+        {"t": task_id, "now": now, "infra": list(INFRA_CLASSES)},
     )
     return float(used or 0)
 

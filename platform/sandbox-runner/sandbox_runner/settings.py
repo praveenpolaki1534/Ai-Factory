@@ -84,7 +84,16 @@ class Settings(BaseSettings):
     sandbox_max_cpus: float = 2.0
     sandbox_max_memory_mb: int = 4096
     sandbox_max_pids: int = 512
-    sandbox_max_per_host: int = 12
+    sandbox_max_per_host: int = 12  # the hard ceiling of live sandboxes on this host
+    # Admission (the capacity the host can run without thrashing): at most this many sandboxes
+    # live at once, at most ``sandbox_max_per_host``. A create beyond it waits in line (first
+    # asked, first admitted) up to ``sandbox_admission_wait_s``, then answers 429 and keeps its
+    # place for the caller's next try. Unset: the engine's memory divided by
+    # ``sandbox_memory_budget_mb`` (a sandbox with its database sidecar and installs), or 10 when
+    # the memory cannot be read.
+    sandbox_max_active: int | None = Field(default=None, ge=1, le=1000)
+    sandbox_memory_budget_mb: int = Field(default=1536, ge=256)
+    sandbox_admission_wait_s: float = Field(default=20.0, ge=0, le=300)
     sandbox_max_ttl_s: int = 4 * 3600
     sandbox_max_execs: int = 4  # concurrent execs per sandbox (08 §C6)
     # The size cap of each dependency directory a sandbox keeps in memory (`dependency_dirs`).
@@ -108,7 +117,9 @@ class Settings(BaseSettings):
     # A browser companion taking screenshots of a sandbox's service (P6 UI slice 2).
     browse_memory_mb: int = 1024
     database_cpus: float = 0.5
-    database_ready_s: int = 60
+    # How long a new database sidecar may take to answer. A loaded host (ten builds at once)
+    # took more than a minute to start PostgreSQL containers.
+    database_ready_s: int = 180
     docker_bin: str = "docker"
     # Previews (08 §D3): the gateway's container, attached to a preview sandbox's network so it
     # can reach the application, and the key the gateway signs its route lookups with. Without

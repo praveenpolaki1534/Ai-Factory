@@ -4,8 +4,13 @@ State lives in memory. After a runner restart its sandboxes are unknown (404): t
 treats them as lost and opens new ones, and the reaper removes the old containers when their
 ``aifp.expires_at`` label says so.
 
-- **Create** is idempotent on the client's ``sandbox_id``. It refuses new sandboxes beyond the
-  host limit with :class:`Capacity` (429, 08 §C11).
+- **Create** is idempotent on the client's ``sandbox_id``. **Admission** (08 §C11): at most
+  :meth:`SandboxManager.capacity` sandboxes live at once (``sandbox_max_active``, or what the
+  engine's memory holds); a create beyond it waits in line, first asked first admitted, for up to
+  ``sandbox_admission_wait_s`` and then answers :class:`Capacity` (429) while keeping its place
+  for the same ``sandbox_id``'s next try. Docker on a loaded laptop thrashed (database sidecars
+  that never became ready) instead of refusing; a queue spreads the load out. ``/healthz``
+  shows the live sandboxes, the capacity and the line.
 - **Exec** runs ``argv`` directly (no shell on the host). Inside the sandbox the command gets its
   own session and process group (``setsid``) under ``timeout``, so a timeout or a kill reaches
   every process it started. Output is kept up to 1 MiB per stream with a truncation flag. At
@@ -71,6 +76,10 @@ STATE_DIR = "/tmp/.aifp"  # noqa: S108 - inside the sandbox's tmpfs
 KILL_GRACE_S = 10
 SANDBOX_NETWORK_PREFIX = "aifp-s-"  # spec.sandbox_network
 IDLE_EVICT_S = 20 * 60  # at capacity, a sandbox unused this long gives way to a new one
+ROOM_CHECK_S = 10.0  # at capacity, the containers are listed (gone, idle) at most this often
+DEFAULT_MAX_ACTIVE = 10  # admitted sandboxes when neither the setting nor the memory says
+WAITER_GRACE_S = 30.0  # a create in line keeps its place this long after its last try
+ADMISSION_RETRY_AFTER_S = 2  # the Retry-After of a create that waited in line
 CACHE_INIT_S = 60  # handing a new cache volume to the sandbox user (one chown)
 ExecStatus = Literal["running", "exited", "timed_out", "killed", "lost"]
 # Runs the command as a session and group leader under `timeout`, recording its pid.
@@ -94,7 +103,11 @@ class Conflict(Exception):  # noqa: N818 - maps to 409
 
 
 class Capacity(Exception):  # noqa: N818 - maps to 429
-    pass
+    """No room now; ask again after ``retry_after_s`` (the 429's Retry-After)."""
+
+    def __init__(self, message: str, retry_after_s: int = 15) -> None:
+        super().__init__(message)
+        self.retry_after_s = retry_after_s
 
 
 @dataclass
@@ -166,6 +179,14 @@ class Sandbox:
         )
 
 
+@dataclass
+class _Waiter:
+    """A create waiting for a slot: since when (its place in line) and when it last asked."""
+
+    first: float
+    seen: float
+
+
 class SandboxManager:
     def __init__(self, engine: Engine, settings: Settings) -> None:
         self.engine = engine
@@ -174,27 +195,127 @@ class SandboxManager:
         self._lock = asyncio.Lock()
         self._caches: set[str] = set()  # cache volumes this process made ready
         self._cache_lock = asyncio.Lock()
+        # Admission (08 §C11): the creates waiting for a slot, by sandbox id, and an event set
+        # (and replaced) whenever a slot may have freed up.
+        self._capacity: int | None = None
+        self._waiting: dict[UUID, _Waiter] = {}
+        self._freed = asyncio.Event()
+        self._room_checked = -ROOM_CHECK_S
+
+    # --- admission ------------------------------------------------------------------------------
+
+    async def capacity(self) -> int:
+        """The live sandboxes this host admits at once: ``sandbox_max_active``, or the engine's
+        memory over ``sandbox_memory_budget_mb``; never more than ``sandbox_max_per_host``.
+        Worked out once (the engine is asked for its memory on the first create)."""
+        if self._capacity is None:
+            wanted = self.settings.sandbox_max_active
+            memory: int | None = None
+            if wanted is None:
+                probe = getattr(self.engine, "memory_mb", None)
+                if probe is not None:
+                    with contextlib.suppress(Exception):
+                        memory = await probe()
+                wanted = (
+                    max(2, memory // self.settings.sandbox_memory_budget_mb)
+                    if memory
+                    else DEFAULT_MAX_ACTIVE
+                )
+            self._capacity = max(1, min(wanted, self.settings.sandbox_max_per_host))
+            log.info("admission capacity=%s memory_mb=%s", self._capacity, memory)
+        return self._capacity
+
+    def usage(self) -> dict[str, float | int]:
+        """Live sandboxes, the capacity, the creates waiting in line and the longest wait."""
+        now = time.monotonic()
+        waiting = [w for w in self._waiting.values() if not self._stale(w, now)]
+        capacity = self._capacity or max(
+            1,
+            min(self.settings.sandbox_max_active or DEFAULT_MAX_ACTIVE,
+                self.settings.sandbox_max_per_host),
+        )  # fmt: skip
+        return {
+            "sandboxes": self._live(),
+            "capacity": capacity,
+            "waiting": len(waiting),
+            "oldest_wait_s": round(max((now - w.first for w in waiting), default=0.0), 1),
+        }
+
+    def _stale(self, waiter: _Waiter, now: float) -> bool:
+        """A caller that stopped asking (it gave up) loses its place."""
+        return now - waiter.seen > self.settings.sandbox_admission_wait_s + WAITER_GRACE_S
+
+    def _queue(self, sandbox_id: UUID) -> None:
+        now = time.monotonic()
+        for key, other in list(self._waiting.items()):
+            if key != sandbox_id and self._stale(other, now):
+                del self._waiting[key]
+        waiter = self._waiting.get(sandbox_id)
+        if waiter is None:
+            self._waiting[sandbox_id] = _Waiter(now, now)
+        else:
+            waiter.seen = now
+
+    def _admitted(self, sandbox_id: UUID, capacity: int) -> bool:
+        """Whether the create is among the first in line that the free slots can take."""
+        free = capacity - self._live()
+        if free <= 0:
+            return False
+        line = sorted(self._waiting, key=lambda k: (self._waiting[k].first, str(k)))
+        return line.index(sandbox_id) < free
+
+    def _slot_freed(self) -> None:
+        freed, self._freed = self._freed, asyncio.Event()
+        freed.set()
 
     # --- sandboxes ------------------------------------------------------------------------------
 
     async def create(self, spec: CreateSandbox) -> tuple[Sandbox, bool]:
-        """The sandbox and whether this call created it."""
-        async with self._lock:
-            existing = self.sandboxes.get(spec.sandbox_id)
-            if existing is not None and existing.status != "destroyed":
-                if existing.spec != spec:
-                    raise Conflict("this sandbox_id exists with a different specification")
-                return existing, False
-            if self._live() >= self.settings.sandbox_max_per_host:
-                await self._make_room()
-            if self._live() >= self.settings.sandbox_max_per_host:
-                raise Capacity("the sandbox host is at capacity")
-            now = time.time()
-            ttl = min(spec.ttl_s, self.settings.sandbox_max_ttl_s)
-            sandbox = Sandbox(spec, now, now + ttl)
-            # An unknown image or a runner without a workspace is refused before it counts.
-            container_args(spec, self.settings, expires_at=int(sandbox.expires_at))
-            self.sandboxes[spec.sandbox_id] = sandbox
+        """The sandbox and whether this call created it. At capacity the call waits in line
+        (first asked, first admitted) for up to ``sandbox_admission_wait_s``, then raises
+        :class:`Capacity`; the same ``sandbox_id`` asked again keeps its place."""
+        # An unknown image or a runner without a workspace is refused before it waits or counts.
+        container_args(spec, self.settings, expires_at=0)
+        capacity = await self.capacity()
+        deadline = time.monotonic() + self.settings.sandbox_admission_wait_s
+        tries = 0
+        while True:
+            tries += 1
+            async with self._lock:
+                existing = self.sandboxes.get(spec.sandbox_id)
+                if existing is not None and existing.status != "destroyed":
+                    self._waiting.pop(spec.sandbox_id, None)
+                    if existing.spec != spec:
+                        raise Conflict("this sandbox_id exists with a different specification")
+                    return existing, False
+                self._queue(spec.sandbox_id)
+                # Once per call, then at most every ROOM_CHECK_S: the creates waiting in line
+                # would otherwise list the containers on every wake-up.
+                recheck = time.monotonic() - self._room_checked >= ROOM_CHECK_S
+                if self._live() >= capacity and (tries == 1 or recheck):
+                    await self._make_room(capacity)
+                if self._admitted(spec.sandbox_id, capacity):
+                    del self._waiting[spec.sandbox_id]
+                    now = time.time()
+                    ttl = min(spec.ttl_s, self.settings.sandbox_max_ttl_s)
+                    sandbox = Sandbox(spec, now, now + ttl)
+                    self.sandboxes[spec.sandbox_id] = sandbox
+                    break
+                freed = self._freed
+                live, waiting = self._live(), len(self._waiting)
+            left = deadline - time.monotonic()
+            if left <= 0:
+                if self.settings.sandbox_admission_wait_s <= 0:
+                    # No line (admission does not wait): a refused create keeps no place.
+                    self._waiting.pop(spec.sandbox_id, None)
+                # The create waited in line already and keeps its place: ask again soon.
+                raise Capacity(
+                    f"the sandbox host is at capacity ({live} of {capacity} sandboxes live, "
+                    f"{waiting} waiting)",
+                    retry_after_s=ADMISSION_RETRY_AFTER_S,
+                )
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(freed.wait(), left)
         try:
             cache = await self._cache(spec)
             args = container_args(
@@ -219,8 +340,10 @@ class SandboxManager:
                         plain, self.settings, expires_at=int(sandbox.expires_at), cache=cache
                     )
                 )
-        except EngineError:
+        except BaseException:
+            # A failed start (or a caller that went away meanwhile) gives its slot back.
             sandbox.status = "failed"
+            self._slot_freed()
             with contextlib.suppress(EngineError):
                 await self.engine.remove(sandbox.name)
             raise
@@ -261,7 +384,7 @@ class SandboxManager:
     def _live(self) -> int:
         return sum(1 for s in self.sandboxes.values() if s.status in {"provisioning", "ready"})
 
-    async def _make_room(self) -> None:
+    async def _make_room(self, capacity: int) -> None:
         """At capacity: stop counting what is no longer in use, before refusing a new sandbox.
 
         A worker that restarts forgets its sandboxes and opens new ones; the old ones stayed
@@ -271,6 +394,7 @@ class SandboxManager:
         nobody has used for ``IDLE_EVICT_S`` are destroyed, longest idle first; one with a
         running command or a service (a preview) is never taken. A worker that still wanted
         an evicted sandbox gets ``404`` and creates it again."""
+        self._room_checked = time.monotonic()
         with contextlib.suppress(EngineError):
             running = {c.name for c in await self.engine.containers() if c.running}
             for sandbox_id, sandbox in list(self.sandboxes.items()):
@@ -287,7 +411,7 @@ class SandboxManager:
             ),
         )
         for _, sandbox_id in idle:
-            if self._live() < self.settings.sandbox_max_per_host:
+            if self._live() < capacity:
                 break
             log.warning("sandbox %s: idle, destroyed to make room", sandbox_id)
             with contextlib.suppress(EngineError):
@@ -304,6 +428,7 @@ class SandboxManager:
         sandbox = self.sandboxes.get(sandbox_id)
         if sandbox is not None:
             sandbox.status = "destroyed"
+            self._slot_freed()  # the next create in line may go
             for state in sandbox.execs.values():
                 if state.status == "running":
                     state.kill_requested = True
@@ -334,7 +459,7 @@ class SandboxManager:
             return existing
         running = sum(1 for e in sandbox.execs.values() if e.status == "running")
         if running >= self.settings.sandbox_max_execs:
-            raise Capacity("too many commands are running in this sandbox")
+            raise Capacity("too many commands are running in this sandbox", retry_after_s=5)
         if request.egress_profile is not None:
             if self.settings.egress_network is None:
                 raise ValueError("egress is not configured on this runner")
@@ -581,15 +706,21 @@ class SandboxManager:
                 # ready: see create_database.
                 sandbox.database = state
             ready = ["pg_isready", "-h", "127.0.0.1", "-U", POSTGRES_USER, "-d", POSTGRES_USER]
-            for _ in range(self.settings.database_ready_s):
+            # A deadline, not a count of tries: on a loaded host each try itself takes seconds.
+            deadline = time.monotonic() + self.settings.database_ready_s
+            while True:
                 done = await self.engine.exec(
                     state.container, ready, workdir="/", env={}, timeout_s=10
                 )
                 if done.exit_code == 0:
                     state.ready = True
                     return state
+                if time.monotonic() >= deadline:
+                    raise EngineError(
+                        "the database did not become ready",
+                        f"no answer within {self.settings.database_ready_s} s",
+                    )
                 await asyncio.sleep(1)
-            raise EngineError("the database did not become ready")
         except (EngineError, asyncio.CancelledError):
             # Forgotten and removed, so that the next request starts a new one.
             sandbox.database = None

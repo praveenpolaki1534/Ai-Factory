@@ -14,6 +14,15 @@ whose handler has not ended ``hand_back_s`` after the cancellation are released 
 another worker never waits for the lease reaper. Maintenance tasks marked ``at_stop`` (closing
 the sandboxes the cancelled handlers could not) run once more on the way out.
 
+**Lanes** (:class:`Lane`): job types with slots of their own, so that long or numerous jobs of
+one kind cannot starve another. ``concurrency`` counts only the jobs of no lane: agent attempts
+(``task_execute``), checkpoint gates (``gate_run``) and the rest. The worker's entrypoint gives
+the run orchestrators (``run_orchestrate``, one per active run, mostly waiting for a wake-up)
+a lane sized for many runs, the short jobs that unblock a run or a person (planning, triage,
+scope, classification, indexing) a lane of their own, and the file reads a person waits on the
+express lane. Three orchestrators and five gate jobs once filled all eight slots of a worker
+for ten minutes while agent attempts waited.
+
 Without the graceful path (a process killed on Windows) the reaper re-queues the jobs when their
 leases expire, and the next worker's maintenance closes their sandboxes
 (:func:`aifp.sandbox.service.close_orphans`): every sandbox a job opens records the job and the
@@ -77,6 +86,14 @@ class PermanentJobError(Exception):
     """Raise from a handler to fail the job without retrying (bad payload, missing row, …)."""
 
 
+class TransientInfraError(Exception):
+    """Infrastructure trouble, not the job's fault: a sandbox backend that is unreachable, at
+    capacity or lost a sandbox (:class:`aifp.sandbox.client.SandboxUnavailableError` is one).
+    Raised out of a handler, the job goes back to the queue with a growing wait (30 s to
+    5 minutes) and its delivery is not counted (:func:`aifp.jobs.queue.defer`); only
+    ``WorkerConfig.infra_give_up_s`` of it in a row (an hour) make the job ``dead``."""
+
+
 @dataclass(frozen=True, slots=True)
 class JobContext:
     """What a handler receives besides the job.
@@ -112,6 +129,19 @@ class MaintenanceTask:
     at_stop: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class Lane:
+    """Job types with ``slots`` of their own: they never take one of ``concurrency``'s, and
+    other jobs never take theirs. A job type belongs to the first lane that names it."""
+
+    name: str
+    job_types: frozenset[str]
+    slots: int
+
+
+DEFAULT_LANE = ""  # the jobs of no lane, counted against ``concurrency``
+
+
 @dataclass
 class WorkerConfig:
     concurrency: int
@@ -129,6 +159,10 @@ class WorkerConfig:
     # them: ``concurrency`` counts every other job, ``express_slots`` only these.
     express_types: frozenset[str] = frozenset()
     express_slots: int = 0
+    lanes: tuple[Lane, ...] = ()  # further lanes (the orchestrators', the control jobs')
+    # Infrastructure trouble (TransientInfraError) defers a job without counting the delivery,
+    # for at most this long in a row (AIFP_INFRA_GIVE_UP_S); then the job is dead.
+    infra_give_up_s: float = 3600.0
 
 
 def default_worker_id() -> str:
@@ -157,7 +191,7 @@ class Worker:
         self._force = asyncio.Event()  # a second stop: hand back without waiting
         self._wake = asyncio.Event()
         self._running: dict[int, asyncio.Task[None]] = {}
-        self._express: set[int] = set()
+        self._lane_of: dict[int, str] = {}  # running job -> its lane
         self._last_reap = 0.0
         self._last_partitions = 0.0
         self.processed = 0
@@ -186,18 +220,32 @@ class Worker:
         """Look at the queue now instead of at the next poll (a ``job_wakeup`` notification)."""
         self._wake.set()
 
-    def _lanes(self) -> list[tuple[list[str], int, bool]]:
-        """What may be claimed now: (job types, free slots, express) per lane."""
+    def lanes(self) -> tuple[Lane, ...]:
+        """The configured lanes, the express one first."""
         config = self.config
-        express = sorted(t for t in self.handlers if t in config.express_types)
-        if not express or config.express_slots <= 0:
-            return [(sorted(self.handlers), config.concurrency - len(self._running), False)]
-        ordinary = sorted(t for t in self.handlers if t not in config.express_types)
-        busy = len(self._express)
-        return [
-            (express, config.express_slots - busy, True),
-            (ordinary, config.concurrency - (len(self._running) - busy), False),
-        ]
+        express = (
+            (Lane("express", config.express_types, config.express_slots),)
+            if config.express_types and config.express_slots > 0
+            else ()
+        )
+        return (*express, *(lane for lane in config.lanes if lane.slots > 0))
+
+    def _busy(self, lane: str) -> int:
+        return sum(1 for name in self._lane_of.values() if name == lane)
+
+    def _lanes(self) -> list[tuple[list[str], int, str]]:
+        """What may be claimed now: (job types, free slots, lane) per lane; the default lane
+        (``concurrency``) last."""
+        found: list[tuple[list[str], int, str]] = []
+        taken: set[str] = set()
+        for lane in self.lanes():
+            types = sorted(t for t in self.handlers if t in lane.job_types and t not in taken)
+            taken.update(types)
+            if types:
+                found.append((types, lane.slots - self._busy(lane.name), lane.name))
+        ordinary = sorted(t for t in self.handlers if t not in taken)
+        free = self.config.concurrency - self._busy(DEFAULT_LANE)
+        return [*found, (ordinary, free, DEFAULT_LANE)]
 
     async def run(self) -> None:
         log.info(
@@ -205,6 +253,7 @@ class Worker:
             worker_id=self.worker_id,
             job_types=sorted(self.handlers),
             concurrency=self.config.concurrency,
+            lanes={lane.name: lane.slots for lane in self.lanes()},
         )
         failures = 0
         try:
@@ -243,11 +292,12 @@ class Worker:
                 handed_back=len(self.handed_back),
             )
 
-    def _start(self, job: Job, express: bool) -> None:
+    def _start(self, job: Job, lane: str | bool = DEFAULT_LANE) -> None:
         task = asyncio.create_task(self._execute(job), name=f"job-{job.id}")
         self._running[job.id] = task
-        if express:
-            self._express.add(job.id)
+        # (True/False: the express lane or not, as callers before lanes said.)
+        name = lane if isinstance(lane, str) else ("express" if lane else DEFAULT_LANE)
+        self._lane_of[job.id] = name
         task.add_done_callback(functools.partial(self._forget, job.id))
 
     async def _turn(self) -> int:
@@ -255,17 +305,17 @@ class Worker:
         await self._periodic()
         self._wake.clear()  # a notification from here on is seen by the wait in run()
         claimed = 0
-        for job_types, free, express in self._lanes():
+        for job_types, free, lane in self._lanes():
             if self._stopping.is_set():
                 break  # a signal while maintenance ran: claim nothing more
-            for job in await self._claim(free, job_types) if free > 0 else []:
-                self._start(job, express)
+            for job in await self._claim(free, job_types) if free > 0 and job_types else []:
+                self._start(job, lane)
                 claimed += 1
         return claimed
 
     def _forget(self, job_id: int, _task: asyncio.Task[None]) -> None:
         self._running.pop(job_id, None)
-        self._express.discard(job_id)
+        self._lane_of.pop(job_id, None)
 
     async def run_once(self) -> int:
         """Claim and execute one batch synchronously (tests and tooling). Returns jobs run."""
@@ -304,6 +354,33 @@ class Worker:
             with self._unrecorded(bound, "release"):
                 await self._release(job, bound)
             raise
+        except TransientInfraError as exc:
+            beat.cancel()
+            current = asyncio.current_task()
+            if self.phase is Phase.HANDING_BACK and current is not None and current.cancelling():
+                await self._release(job, bound)
+                return
+            error = {
+                "type": type(exc).__name__,
+                "message": redact_text(str(exc))[:500],
+            }
+            with self._unrecorded(bound, "defer"):
+                async with self.system_sessions() as session, session.begin():
+                    deferred = await queue.defer(
+                        session,
+                        job=job,
+                        worker_id=self.worker_id,
+                        error=error,
+                        give_up_s=self.config.infra_give_up_s,
+                    )
+                bound.warning(
+                    "job.deferred_infra",
+                    outcome=deferred.status,
+                    retry_in_s=round(deferred.delay_s, 1),
+                    infra_retries=deferred.retries,
+                    error_type=type(exc).__name__,
+                    error=redact_text(str(exc))[:300],
+                )
         except Exception as exc:
             beat.cancel()
             current = asyncio.current_task()

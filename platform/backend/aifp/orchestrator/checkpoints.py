@@ -13,7 +13,10 @@ one becomes ``superseded`` with ``by`` naming that checkpoint, and its known iss
 (:func:`supersede`): the run's summary no longer shows an old failure the build has since
 fixed. Only in a plan with a ``final`` checkpoint, which alone decides such a run.
 
-- **The tick** (:func:`advance`) enqueues a ``gate_run`` job for a due checkpoint, turns a finished
+- **The tick** (:func:`advance`) enqueues a ``gate_run`` job for a due checkpoint, one at a time
+  per run in the plan's order (every checkpoint validates the run's one worktree: run at once,
+  six sprint checkpoints shared its sandboxes and its files, and each one's end destroyed the
+  others' sandboxes, while the host ran six copies of the same tests), turns a finished
   debugging task back into ``pending`` (or ``failed`` when the debugging task did not complete),
   and decides the run: a run whose final checkpoint has gates completes only after it ``passed``
   (08 §B6); any ``failed`` checkpoint fails the run with ``mandatory_gate_failed``.
@@ -31,7 +34,13 @@ fixed. Only in a plan with a ``final`` checkpoint, which alone decides such a ru
     gate evidence and wait for it (08 §B5). It may change the files the evidence names and their
     neighbours in the code index (:mod:`aifp.orchestrator.grants`), or, when no file is named,
     the plan's owned paths;
-  - ``error``: the job retries under the infrastructure policy.
+  - ``error``: the job comes back later under the infrastructure policy, its delivery not
+    counted (:func:`aifp.jobs.queue.defer`: 30 s doubling to 5 minutes, for up to an hour of
+    such trouble in a row; then the checkpoint fails with the reason).
+
+  Gates that already passed on the same commit at a checkpoint of the run are not run again:
+  their pass is stored for this checkpoint citing the same evidence
+  (:func:`aifp.gates.runner.reusable`).
 
   A failure (``fail`` or ``not_run``) opens a ``known_issue`` (``checkpoint:<name>``) in project
   memory; the checkpoint's next pass resolves it (14 §5), so later attempts see what is broken.
@@ -60,10 +69,10 @@ from aifp.core.ids import uuid7
 from aifp.core.logging import get_logger
 from aifp.events import service as events
 from aifp.gates import webaudit
-from aifp.gates.runner import GateOutcome, GateRunner
+from aifp.gates.runner import GateOutcome, GateRunner, reusable
 from aifp.jobs import queue
 from aifp.jobs.queue import Job
-from aifp.jobs.worker import Handler, JobContext, PermanentJobError
+from aifp.jobs.worker import Handler, JobContext, PermanentJobError, TransientInfraError
 from aifp.orchestrator import projection
 from aifp.orchestrator.fingerprint import error_fingerprint
 from aifp.orchestrator.grants import debug_grants
@@ -87,6 +96,7 @@ SOFT_STORY_CYCLES = 2
 # observes) blocks on the accessibility impacts the worker is configured to block on.
 OPTIONAL_GATES = frozenset(webaudit.GATES)
 DEFAULT_FINAL_GATES = ("compile", "unit_tests", "backend_start")
+CHECKPOINT_INFRA_WAITS_S = (30.0,)  # in-delivery retries of a gate with infrastructure trouble
 
 
 def gated_checkpoints(run: ExecutionRun) -> list[dict[str, Any]]:
@@ -150,6 +160,11 @@ async def advance(
             status="failed", reason=f"the gate job stopped: {job.describe()}"
         )
         changed = True
+    # One checkpoint's gates at a time: the others that are due wait their turn as pending. A
+    # plan without a final checkpoint does not wait for its checkpoints to end the run, so its
+    # due checkpoints all start at once, as before.
+    has_final = any(c["name"] == "final" for c in checkpoints)
+    busy = has_final and any(s.get("status") == "running" for s in states.values())
     for checkpoint in checkpoints:
         name = checkpoint["name"]
         state = states.setdefault(name, {"status": "pending", "cycle": 0})
@@ -178,7 +193,8 @@ async def advance(
             else:
                 after = [by_key[k] for k in checkpoint.get("after", []) if k in by_key]
                 due = bool(after) and all(t.status in SATISFIED_TASK for t in after)
-            if due:
+            if due and not busy:
+                busy = has_final
                 await queue.enqueue(
                     session,
                     job_type=CHECKPOINT_JOB,
@@ -193,7 +209,6 @@ async def advance(
                 await emit_run(session, run, "gate.started", checkpoint=name, cycle=state["cycle"])
     if changed:
         _save(run, states)
-    has_final = any(c["name"] == "final" for c in checkpoints)
     # A checkpoint before the final one (a sprint's) that stays failing does not stop the build:
     # the final checkpoint checks everything again, with its own debugging cycles. Without a
     # final checkpoint, any failed one decides.
@@ -347,7 +362,13 @@ async def gate_run(job: Job, ctx: JobContext) -> None:
         # `.ai-factory/` is projected before the gates, so the validated commit is the tagged one.
         await projection.write(ctx.app_sessions, workspace, org, run, context)
     head = await workspace.ensure_run_branch(org, project_id, run_no)
-    outcomes = await gates.run(
+    async with ctx.app_sessions() as session, tenant_transaction(session, user_id=None, org_id=org):
+        # Gates that passed on this commit at a checkpoint of the run stand (evidence cited).
+        reuse = await reusable(session, run_id, head, checkpoint["gates"])
+    # A gate that hit infrastructure trouble runs again once within this delivery; still
+    # failing, the job comes back later (below).
+    outcomes = await gates.run_settled(
+        waits=CHECKPOINT_INFRA_WAITS_S,
         organization_id=org,
         project_id=project_id,
         run_id=run_id,
@@ -359,10 +380,15 @@ async def gate_run(job: Job, ctx: JobContext) -> None:
         attempt=cycle + 1,
         checkpoint_name=None if name == "final" else name,
         advisory=frozenset() if observing else OPTIONAL_GATES,
+        reuse=reuse,
     )
-    if any(o.status == "error" for o in outcomes):
-        msg = f"checkpoint {name}: a gate hit an infrastructure error"
-        raise RuntimeError(msg)  # retried with backoff (08 §B3 rule 4)
+    errors = [o for o in outcomes if o.status == "error"]
+    if errors:
+        reasons = "; ".join(f"{o.gate_type}: {o.reason or 'error'}" for o in errors)
+        msg = f"checkpoint {name}: a gate hit an infrastructure error ({reasons})"[:1000]
+        # 08 §B3 rule 4: the job comes back later, its delivery not counted, for up to an hour
+        # of such trouble in a row (aifp.jobs.queue.defer); a failing gate still decides.
+        raise TransientInfraError(msg)
     failed = [o for o in outcomes if o.status == "fail"]
     not_run = [o for o in outcomes if o.status == "not_run" and o.gate_type not in OPTIONAL_GATES]
     if (

@@ -129,3 +129,24 @@ def test_a_task_with_more_time_left_than_an_attempt_keeps_the_attempt_wall_clock
     stop = guard.before_call()
     assert stop is not None
     assert stop.error_class == "attempt_timeout"  # the attempt's 45 minutes come first
+
+
+def test_calls_infrastructure_refused_count_toward_no_guard() -> None:
+    """P8: an agent re-ran exec.run after "sandbox unavailable (429)" answers and the attempt
+    was failed as a repetition. A refused call may be asked again, as often as it takes."""
+    guard = LoopGuard()
+    args = {"argv": ["npx", "vitest", "run"], "timeout_s": 600}
+    refused = {
+        "error": "unavailable",
+        "message": "the sandbox is unavailable, try again: sandbox-runner answered 429",
+        "infrastructure": True,
+    }
+    for _ in range(NO_PROGRESS_LIMIT + 2):
+        assert turn(guard, "exec.run", args, refused, error=True) is None
+    # Once it runs, the usual count applies from there.
+    ran = {"status": "completed", "exit_code": 0, "output": "ok"}
+    assert turn(guard, "exec.run", args, ran) is None
+    assert turn(guard, "exec.run", args, ran) is None
+    stop = turn(guard, "exec.run", args, ran)
+    assert stop is not None
+    assert stop.error_class == "repetition"

@@ -11,6 +11,8 @@
 5. Otherwise build a :class:`~aifp.orchestrator.scheduler.Snapshot` under the project's lease lock
    (``pg_advisory_xact_lock``), apply :func:`~aifp.orchestrator.scheduler.decide`, take file leases
    and enqueue one ``task_execute`` job per dispatched attempt (dedupe ``task_id:attempt_no``).
+   The free slots include the run's fair share of the organization's running tasks when other
+   runs want them too (P8, :func:`_fair_share`, under the organization's dispatch lock).
 6. Checkpoints (:mod:`aifp.orchestrator.checkpoints`): enqueue due checkpoint gates and settle
    debugging cycles. Finish the run when every task is terminal: ``completed`` when all mandatory
    tasks completed or were skipped and, if the plan gates its final checkpoint, that checkpoint
@@ -25,6 +27,12 @@ any task is dispatched, a used-up organization, project or run budget suspends t
 its model calls (07 §7.7, :mod:`aifp.orchestrator.guards`) is ``paused`` with ``call_limit``. The
 ready tasks of a role that used its tokens for the run (07 §7.2) are held back, and while one is
 ready nothing starts and the run is ``paused`` with ``role_token_limit``.
+
+**Dispatch hold** (P8 resilience): while the sandboxes cannot take more work (the runner does
+not answer, or creates wait for its capacity: :mod:`aifp.sandbox.health`), the orchestrator
+passes the reason as ``hold`` and nothing new starts; ready tasks stay ready and the run shows
+the reason and since when in ``summary.dispatch_hold`` (events ``run.dispatch_held`` and
+``run.dispatch_resumed``). The run is not suspended: it starts again by itself.
 
 A run without a plan stays ``running`` in phase ``planning``; the tick enqueues the planner job
 (``run_plan``, deduplicated) for planning kinds. A ``plan`` run completes once its plan is stored.
@@ -67,6 +75,7 @@ from aifp.orchestrator.scheduler import (
     Snapshot,
     TaskNode,
     decide,
+    fair_shares,
 )
 from aifp.orchestrator.service import (
     ANALYZE_JOB,
@@ -93,6 +102,7 @@ WALL_CLOCK_REASON = "wall_clock_exceeded"
 # Once every planned task is over, the checkpoints' gates and debugging cycles may run this many
 # times the wall clock in all (see over_wall_clock).
 CHECKPOINT_WALL_CLOCK_FACTOR = 2
+DISPATCH_HOLD = "dispatch_hold"  # run.summary: why nothing new starts now, and since when
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,6 +111,9 @@ class Limits:
 
     running_per_project: int = 4
     running_per_org: int = 8
+    # Task attempts the sandbox host can still take, across every organization (P8: its
+    # capacity less the sandboxes kept for checkpoint gates and previews); None: no host limit.
+    free_on_host: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -328,14 +341,61 @@ async def _advance_phase(
     await _project_status(session, run)
 
 
-async def _capacity(session: AsyncSession, run: ExecutionRun, limits: Limits) -> int:
-    """Free slots: the project and organization limits (08 §A6.2), and the run's own
-    ``options.max_parallel_tasks`` (13 §2.9; one active run per project, so the project's running
-    tasks are this run's)."""
+def _run_limit(params: dict[str, Any] | None, limits: Limits) -> int:
+    """The running tasks a run may have: the project limit, or the run's own lower
+    ``options.max_parallel_tasks`` (13 §2.9)."""
     per_project = limits.running_per_project
-    wanted = ((run.params or {}).get("options") or {}).get("max_parallel_tasks")
+    wanted = ((params or {}).get("options") or {}).get("max_parallel_tasks")
     if isinstance(wanted, int) and wanted > 0:
         per_project = min(per_project, wanted)
+    return per_project
+
+
+_DEMANDS = text(
+    """
+    SELECT t.run_id, r.started_at, r.params,
+           count(*) FILTER (WHERE t.status = 'running') AS running,
+           count(*) FILTER (WHERE t.status = 'ready'
+                            OR (t.status = 'retrying' AND t.retry_at <= :now)) AS ready
+    FROM execution_tasks t JOIN execution_runs r ON r.id = t.run_id
+    WHERE t.organization_id = :org AND r.status = 'running' AND r.id <> :run
+      AND t.status IN ('running', 'ready', 'retrying')
+    GROUP BY t.run_id, r.started_at, r.params
+    """
+)
+
+
+async def _fair_share(
+    session: AsyncSession, run: ExecutionRun, limits: Limits, mine: int, running: int, now: datetime
+) -> int:
+    """This run's fair share of the organization's running tasks (P8,
+    :func:`~aifp.orchestrator.scheduler.fair_shares`): the other running runs want what runs and
+    what is ready to start (at most their own limit); this one as much as it may run. The runs
+    with fewer tasks running, then the older ones, are first in line for an odd slot."""
+    demands: dict[UUID, int] = {run.id: mine}
+    line: list[tuple[int, datetime, UUID]] = [(running, run.started_at or now, run.id)]
+    for row in await session.execute(
+        _DEMANDS, {"org": run.organization_id, "run": run.id, "now": now}
+    ):
+        demands[row.run_id] = min(int(row.running) + int(row.ready), _run_limit(row.params, limits))
+        line.append((int(row.running), row.started_at or now, row.run_id))
+    order = [run_id for *_, run_id in sorted(line, key=lambda item: (item[0], item[1]))]
+    return fair_shares(limits.running_per_org, demands, order)[run.id]
+
+
+async def _capacity(
+    session: AsyncSession, run: ExecutionRun, limits: Limits, now: datetime | None = None
+) -> int:
+    """Free slots: the project and organization limits (08 §A6.2), the run's own
+    ``options.max_parallel_tasks`` (13 §2.9; one active run per project, so the project's running
+    tasks are this run's), and the run's fair share of the organization's slots when other runs
+    want them too (:func:`_fair_share`). Counted under the organization's dispatch lock, so that
+    two runs' ticks never decide on the same free slot."""
+    await session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+        {"key": f"aifp:dispatch:{run.organization_id}"},
+    )
+    per_project = _run_limit(run.params, limits)
     running_project = await session.scalar(
         select(func.count())
         .select_from(ExecutionTask)
@@ -349,11 +409,17 @@ async def _capacity(session: AsyncSession, run: ExecutionRun, limits: Limits) ->
             ExecutionTask.status == T.RUNNING.value,
         )
     )
+    host = limits.free_on_host if limits.free_on_host is not None else per_project
+    share = await _fair_share(
+        session, run, limits, per_project, int(running_project or 0), now or _utcnow()
+    )
     return max(
         0,
         min(
             per_project - int(running_project or 0),
             limits.running_per_org - int(running_org or 0),
+            host,
+            share - int(running_project or 0),
         ),
     )
 
@@ -386,7 +452,9 @@ async def tick(
     now: datetime | None = None,
     limits: Limits | None = None,
     conditions: ConditionContext | None = None,
+    hold: str | None = None,
 ) -> TickResult:
+    """``hold``: why new task attempts must wait now (:mod:`aifp.sandbox.health`), or None."""
     now = now or _utcnow()
     limits = limits or Limits()
     run = await session.scalar(
@@ -499,9 +567,9 @@ async def tick(
         },
         edges=tuple(DepEdge(row[0], row[1], cast(EdgeKind, row[2])) for row in edges),
         now=now,
-        free_slots=await _capacity(session, run, limits),
+        free_slots=await _capacity(session, run, limits, now),
         active_leases=tuple((row[0], row[1]) for row in leases),
-        dispatch_allowed=denial is None and not limited,
+        dispatch_allowed=denial is None and not limited and hold is None,
         conditions=conditions or ConditionContext(mode=run.kind),
         held_back=held,
     )
@@ -532,6 +600,8 @@ async def tick(
         return TickResult(run.status, active=False, changed=len(decision.changes))
     for task_id in decision.dispatch:
         await _dispatch(session, run, by_id[task_id], now)
+    waiting = any(s is T.READY for s in decision.statuses.values())
+    await _note_hold(session, run, hold if waiting else None, now)
 
     counts: dict[str, int] = {}
     for task in tasks:
@@ -575,6 +645,24 @@ async def tick(
         dispatched=decision.dispatch,
         changed=len(decision.changes),
     )
+
+
+async def _note_hold(
+    session: AsyncSession, run: ExecutionRun, reason: str | None, now: datetime
+) -> None:
+    """Show why ready tasks do not start (``summary.dispatch_hold``), or that they do again."""
+    current = (run.summary or {}).get(DISPATCH_HOLD)
+    if reason is None:
+        if current is not None:
+            run.summary = {k: v for k, v in (run.summary or {}).items() if k != DISPATCH_HOLD}
+            await emit_run(session, run, "run.dispatch_resumed", held=current)
+        return
+    if isinstance(current, dict) and current.get("reason") == reason:
+        return
+    since = current.get("since") if isinstance(current, dict) else None
+    held = {"reason": reason, "since": since or now.isoformat()}
+    run.summary = {**(run.summary or {}), DISPATCH_HOLD: held}
+    await emit_run(session, run, "run.dispatch_held", **held)
 
 
 async def _dispatch(

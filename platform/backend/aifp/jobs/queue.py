@@ -8,6 +8,12 @@
 Leases: a claimed job holds ``lease_expires_at = now() + lease``; the worker extends it with
 heartbeats. An expired lease means the worker died: the reaper re-queues the job (``lost_count``+1),
 or marks it ``dead`` once attempts are exhausted.
+
+Infrastructure trouble (:func:`defer`: a sandbox backend unreachable, at capacity or that lost a
+sandbox) does not count a delivery: the job goes back to the queue after 30 s, doubling up to
+5 minutes (jittered), and only ``give_up_s`` (an hour by default) of such deliveries in a row
+make it ``dead`` (``last_error.code = infra_timeout``). Ten builds on one laptop made gate jobs
+die "on each of 5 deliveries" within a few minutes of a busy sandbox host.
 """
 
 from __future__ import annotations
@@ -40,6 +46,10 @@ RETRY_BASE_S = 5.0
 JOB_WAKEUP_CHANNEL = "job_wakeup"
 JOB_WAKEUP_KEY = "jobs"
 RETRY_CAP_S = 15 * 60.0
+INFRA_RETRY_BASE_S = 30.0  # the first wait after infrastructure trouble, doubling...
+INFRA_RETRY_CAP_S = 5 * 60.0  # ...up to this
+INFRA_RETRY = "infra_retry"  # last_error.code of a job waiting out infrastructure trouble
+INFRA_TIMEOUT = "infra_timeout"  # ... and of one that gave up after give_up_s of it
 
 
 @dataclass(frozen=True, slots=True)
@@ -323,6 +333,89 @@ async def fail(
     return "queued" if retry else "dead"
 
 
+def infra_retry_delay_s(retries: int, rng: random.Random | None = None) -> float:
+    """The wait before delivery ``retries + 1`` after infrastructure trouble: 30 s, 60 s, 2 min,
+    4 min, then 5 min, each +/-25%."""
+    base = min(INFRA_RETRY_BASE_S * (2 ** max(retries, 0)), INFRA_RETRY_CAP_S)
+    generator: random.Random = rng or random.SystemRandom()
+    return float(base * (0.75 + generator.random() * 0.5))
+
+
+@dataclass(frozen=True, slots=True)
+class Deferred:
+    """What :func:`defer` did: ``queued`` (with the wait) or ``dead``; ``lost`` when the job was
+    no longer this worker's."""
+
+    status: str
+    delay_s: float = 0.0
+    retries: int = 0
+    since: datetime | None = None
+
+
+async def defer(
+    session: AsyncSession,
+    *,
+    job: Job,
+    worker_id: str,
+    error: dict[str, Any],
+    give_up_s: float,
+    rng: random.Random | None = None,
+) -> Deferred:
+    """Infrastructure trouble: the job goes back to the queue after :func:`infra_retry_delay_s`
+    without counting the delivery. ``last_error`` keeps since when the trouble has lasted
+    (``infra_since``) and how many deliveries it took (``infra_retries``); once it has lasted
+    ``give_up_s`` the job is ``dead`` with ``code = infra_timeout`` instead (aifp_system)."""
+    row = (
+        await session.execute(
+            text(
+                "SELECT last_error, now() AS now FROM jobs "
+                "WHERE id = :id AND locked_by = :worker AND status = 'running' FOR UPDATE"
+            ),
+            {"id": job.id, "worker": worker_id},
+        )
+    ).one_or_none()
+    if row is None:
+        return Deferred("lost")
+    previous = row.last_error if isinstance(row.last_error, dict) else {}
+    now: datetime = row.now
+    since = now
+    retries = 0
+    if previous.get("code") == INFRA_RETRY:
+        try:
+            since = datetime.fromisoformat(str(previous["infra_since"]))
+            retries = int(previous.get("infra_retries", 0))
+        except (KeyError, TypeError, ValueError):
+            since, retries = now, 0
+    lasted = (now - since).total_seconds()
+    dead = lasted >= give_up_s
+    delay = 0.0 if dead else infra_retry_delay_s(retries, rng)
+    recorded = {
+        **error,
+        "code": INFRA_TIMEOUT if dead else INFRA_RETRY,
+        "infra_since": since.isoformat(),
+        "infra_retries": retries + 1,
+    }
+    await session.execute(
+        text(
+            "UPDATE jobs SET status = :status, last_error = CAST(:error AS jsonb), "
+            "attempts = CASE WHEN :dead THEN attempts ELSE GREATEST(attempts - 1, 0) END, "
+            "locked_by = NULL, lease_expires_at = NULL, updated_at = now(), "
+            "run_after = now() + make_interval(secs => :delay), "
+            "finished_at = CASE WHEN :dead THEN now() ELSE NULL END "
+            "WHERE id = :id AND locked_by = :worker AND status = 'running'"
+        ),
+        {
+            "status": "dead" if dead else "queued",
+            "error": json.dumps(recorded, default=str),
+            "dead": dead,
+            "delay": delay,
+            "id": job.id,
+            "worker": worker_id,
+        },
+    )
+    return Deferred("dead" if dead else "queued", delay, retries + 1, since)
+
+
 async def release(session: AsyncSession, *, job_id: int, worker_id: str) -> None:
     """Graceful shutdown: hand an unfinished job back without counting the attempt."""
     await session.execute(
@@ -362,10 +455,22 @@ class DeadJob:
         """Its worker was lost on the last delivery (the reaper killed it)."""
         return (self.last_error or {}).get("code") == "lease_expired"
 
+    @property
+    def infra_timeout(self) -> bool:
+        """It gave up after an hour (``give_up_s``) of infrastructure trouble."""
+        return (self.last_error or {}).get("code") == INFRA_TIMEOUT
+
     def describe(self) -> str:
         error = self.last_error or {}
         if self.lease_lost:
             return f"its worker was lost on each of {self.attempts} deliveries"
+        if self.infra_timeout:
+            retries = error.get("infra_retries", "several")
+            detail = f"{error.get('type', 'error')}: {error.get('message', '')}".strip(": ")
+            return (
+                f"infrastructure trouble on each of its last {retries} deliveries, for over an "
+                f"hour; the last: {detail}"
+            )[:500]
         detail = f"{error.get('type', 'error')}: {error.get('message', '')}".strip(": ")
         return f"it failed on each of {self.attempts} deliveries ({detail})"[:500]
 
