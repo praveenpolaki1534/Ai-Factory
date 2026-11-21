@@ -222,7 +222,15 @@ class Settings(BaseSettings):
     # --- worker and job queue (03 §5, 05 §4.9, 08 §A7) ---
     # aifp_system role (BYPASSRLS, 05 §2): job claim/lease/reap only; small separate pool.
     database_system_url: SecretStr | None = None
-    worker_concurrency: int = Field(default=8, ge=1, le=256)
+    # Job slots of the jobs in no lane: agent attempts, checkpoint gates and the rest. The real
+    # bounds on agent work are the parallel-task limits below and the sandbox host's capacity;
+    # five builds at once need about 8 attempts and 5 checkpoint gates.
+    worker_concurrency: int = Field(default=16, ge=1, le=256)
+    # Lanes of their own (aifp.jobs.worker.Lane), never taken by agent or gate jobs and never
+    # taking theirs: the run orchestrators (one per active run, mostly idle) and the short jobs
+    # that unblock a run or a person (planning, triage, scope, classification, indexing).
+    worker_orchestrator_slots: int = Field(default=32, ge=1, le=1024)
+    worker_control_slots: int = Field(default=6, ge=0, le=64)
     # Task attempts a run may have running at once (08 §A6.2), and across the organization.
     # Each attempt can hold a Python and a Node sandbox: size this to the sandbox host's memory.
     run_max_parallel_tasks: int = Field(default=4, ge=1, le=32)

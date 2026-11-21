@@ -74,6 +74,7 @@ from aifp.jobs.queue import JOB_WAKEUP_CHANNEL, JOB_WAKEUP_KEY
 from aifp.jobs.worker import (
     Handler,
     JobContext,
+    Lane,
     MaintenanceTask,
     Worker,
     WorkerConfig,
@@ -149,6 +150,34 @@ UNSEAL_HANDLERS: dict[str, Handler] = {
     **brand_designer.HANDLERS,  # brand_logo_ideas: four logos proposed for the application
     **agent_analysis.HANDLERS,  # run_analyze (13 §2.9)
 }
+
+
+# The run orchestrators: one long job per active run, mostly waiting for a wake-up.
+ORCHESTRATOR_JOBS = frozenset(orchestrator_jobs.HANDLERS)
+# Short jobs that unblock a run or a person: never queued behind agent attempts and gates.
+CONTROL_JOBS = frozenset(
+    {
+        *agent_planner.HANDLERS,  # run_plan
+        *agent_triage.HANDLERS,  # run_triage
+        *agent_scope.HANDLERS,  # propose_scope
+        *scope_requests.HANDLERS,  # scope_feature_request
+        *agent_analyst.HANDLERS,  # extract_requirements
+        *classify.HANDLERS,  # classify_document
+        *llm_tasks.HANDLERS,  # credential_test
+        *indexing_jobs.HANDLERS,  # index_codebase
+        *document_ingest.HANDLERS,  # ingest_document
+        *structured_requirements.HANDLERS,
+        *unify_requirements.HANDLERS,
+        *brand_designer.HANDLERS,  # brand_logo_ideas
+    }
+)
+
+
+def worker_lanes(settings: Settings) -> tuple[Lane, ...]:
+    return (
+        Lane("orchestrator", ORCHESTRATOR_JOBS, settings.worker_orchestrator_slots),
+        Lane("control", CONTROL_JOBS, settings.worker_control_slots),
+    )
 
 
 def harden_process() -> None:
@@ -428,6 +457,7 @@ def build_worker(
             heartbeat_file=HEARTBEAT_FILE,
             express_types=frozenset(workspace_remote.HANDLERS),
             express_slots=settings.worker_express_slots,
+            lanes=worker_lanes(settings),
             infra_give_up_s=settings.infra_give_up_s,
         ),
     )
