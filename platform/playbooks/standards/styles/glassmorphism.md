@@ -12,8 +12,10 @@ Typography
   height, sentence case; no uppercase labels.
 
 Surfaces
-- Cards, the top bar, the sidebar, dialogs and menus are glass: about 60% surface, 20 px blur,
-  a light 1 px edge, an inner top highlight and a soft long shadow. Inputs are near-opaque.
+- Cards, the top bar, dialogs and menus are glass: about 60% surface, 20 px blur, a light
+  1 px edge, an inner top highlight and a soft long shadow. Inputs are near-opaque.
+- The sidebar is frosted light glass in any theme (theme text colours on it), full height.
+  Stat tiles are lit by a glow of the primary (accent on every other tile) from their corner.
 - Badges and stat icons are glass chips with a faint edge. Primary buttons are solid with a
   coloured glow underneath. Charts use `var(--chart-1..6)` with translucent area fills.
 

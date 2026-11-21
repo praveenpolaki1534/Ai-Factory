@@ -449,12 +449,12 @@ _LAYERS: dict[str, str] = {
   --page-bg:
     radial-gradient(
       44% 56% at 10% 6%,
-      color-mix(in srgb, var(--color-primary) 42%, transparent) 0,
+      color-mix(in srgb, var(--color-primary) 48%, transparent) 0,
       transparent 70%
     ),
     radial-gradient(
       40% 50% at 92% 12%,
-      color-mix(in srgb, var(--color-accent) 34%, transparent) 0,
+      color-mix(in srgb, var(--color-accent) 40%, transparent) 0,
       transparent 70%
     ),
     radial-gradient(
@@ -462,7 +462,15 @@ _LAYERS: dict[str, str] = {
       color-mix(in srgb, var(--color-accent) 22%, transparent) 0,
       transparent 70%
     ),
-    var(--color-bg);
+    color-mix(in srgb, var(--color-primary) 6%, var(--color-bg));
+  --sidebar-bg: color-mix(in srgb, var(--color-surface) 52%, transparent);
+  --sidebar-border: rgba(255, 255, 255, 0.6);
+  --sidebar-text: var(--color-text-muted);
+  --sidebar-text-strong: var(--color-text);
+  --sidebar-section: var(--color-text-muted);
+  --sidebar-hover-bg: color-mix(in srgb, var(--color-surface) 62%, transparent);
+  --sidebar-active-bg: color-mix(in srgb, var(--color-surface) 88%, transparent);
+  --sidebar-active-text: var(--color-primary);
   --heading-tracking: -0.02em;
   --display-tracking: -0.035em;
   --label-case: none;
@@ -529,6 +537,14 @@ _LAYERS: dict[str, str] = {
   --file-chip-bg: color-mix(in srgb, var(--color-surface) 70%, transparent);
 }
 :root[data-theme='dark'] {
+  --sidebar-bg: color-mix(in srgb, var(--color-surface) 52%, transparent);
+  --sidebar-border: rgba(255, 255, 255, 0.08);
+  --sidebar-text: var(--color-text-muted);
+  --sidebar-text-strong: var(--color-text);
+  --sidebar-section: var(--color-text-muted);
+  --sidebar-hover-bg: color-mix(in srgb, var(--color-surface) 62%, transparent);
+  --sidebar-active-bg: color-mix(in srgb, var(--color-surface) 92%, transparent);
+  --sidebar-active-text: var(--color-primary);
   --page-bg:
     radial-gradient(
       44% 56% at 10% 6%,
@@ -563,8 +579,26 @@ body {
   background-attachment: fixed;
 }
 .sidebar {
-  background: color-mix(in srgb, var(--sidebar-bg) 90%, transparent);
-  border-right-color: rgba(255, 255, 255, 0.45);
+  border-right-color: var(--sidebar-border);
+  box-shadow: inset -1px 0 0 rgba(255, 255, 255, 0.35), 8px 0 32px -16px rgba(15, 23, 42, 0.18);
+}
+.stat-card {
+  background:
+    radial-gradient(
+      120% 90% at 0% 0%,
+      color-mix(in srgb, var(--color-primary) 18%, transparent),
+      transparent 62%
+    ),
+    var(--card-bg);
+}
+.grid-stats > .stat-card:nth-child(2n) {
+  background:
+    radial-gradient(
+      120% 90% at 0% 0%,
+      color-mix(in srgb, var(--color-accent) 18%, transparent),
+      transparent 62%
+    ),
+    var(--card-bg);
 }
 .badge,
 .stat-icon {
@@ -600,8 +634,8 @@ body {
     --overlay-bg: var(--color-surface);
     --topbar-bg: var(--color-surface);
   }
-  .sidebar {
-    background: var(--sidebar-bg);
+  :root {
+    --sidebar-bg: var(--color-surface);
   }
 }
 @media (prefers-reduced-transparency: reduce) {
@@ -615,9 +649,7 @@ body {
     --overlay-blur: none;
     --topbar-blur: none;
     --sidebar-blur: none;
-  }
-  .sidebar {
-    background: var(--sidebar-bg);
+    --sidebar-bg: var(--color-surface);
   }
 }
 """,
@@ -707,6 +739,33 @@ body {
 .card-header,
 .tabs {
   border-bottom-color: transparent;
+}
+.page-header {
+  padding: var(--space-5) var(--space-6);
+  border-radius: var(--card-radius);
+  box-shadow: inset 6px 6px 14px var(--neu-shade), inset -6px -6px 14px var(--neu-light);
+}
+.stat-card {
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-3);
+  text-align: center;
+}
+.stat-icon {
+  width: 56px;
+  height: 56px;
+}
+.stat-value {
+  font-size: var(--text-2xl);
+}
+@media (min-width: 1024px) {
+  .sidebar {
+    top: var(--space-4);
+    height: calc(100vh - 2 * var(--space-4));
+    margin: var(--space-4) 0 var(--space-4) var(--space-4);
+    border-radius: var(--card-radius);
+    box-shadow: 9px 9px 20px var(--neu-shade), -9px -9px 20px var(--neu-light);
+  }
 }
 .stat-icon,
 .empty-icon {
@@ -1053,6 +1112,7 @@ body {
   --dropzone-radius: 0px;
   --dropzone-active-border: var(--color-text);
   --file-chip-border: var(--color-text);
+  --stepper-line: var(--color-text);
 }
 .btn {
   font-family: var(--font-label);
@@ -1526,25 +1586,33 @@ body {
   --page-bg:
     radial-gradient(
       60% 70% at 0% 0%,
-      color-mix(in srgb, var(--color-primary) 40%, transparent) 0,
-      transparent 60%
+      color-mix(in srgb, var(--color-primary) 54%, transparent) 0,
+      transparent 62%
     ),
     radial-gradient(
-      50% 60% at 100% 8%,
+      55% 65% at 100% 6%,
+      color-mix(in srgb, var(--color-accent) 48%, transparent) 0,
+      transparent 62%
+    ),
+    radial-gradient(
+      60% 60% at 84% 100%,
+      color-mix(in srgb, var(--color-primary) 38%, var(--color-accent)) 0,
+      transparent 66%
+    ),
+    radial-gradient(
+      45% 55% at 6% 96%,
       color-mix(in srgb, var(--color-accent) 34%, transparent) 0,
-      transparent 60%
+      transparent 66%
     ),
-    radial-gradient(
-      60% 60% at 82% 100%,
-      color-mix(in srgb, var(--color-primary) 26%, transparent) 0,
-      transparent 65%
-    ),
-    radial-gradient(
-      40% 50% at 8% 92%,
-      color-mix(in srgb, var(--color-accent) 22%, transparent) 0,
-      transparent 65%
-    ),
-    var(--color-bg);
+    color-mix(in srgb, var(--color-primary) 8%, var(--color-bg));
+  --sidebar-bg: color-mix(in srgb, var(--color-surface) 66%, transparent);
+  --sidebar-border: rgba(255, 255, 255, 0.75);
+  --sidebar-text: var(--color-text-muted);
+  --sidebar-text-strong: var(--color-text);
+  --sidebar-section: var(--color-text-muted);
+  --sidebar-hover-bg: color-mix(in srgb, var(--color-surface) 70%, transparent);
+  --sidebar-active-bg: color-mix(in srgb, var(--color-surface) 94%, transparent);
+  --sidebar-active-text: var(--color-primary);
   --heading-tracking: -0.025em;
   --display-weight: var(--weight-bold);
   --display-tracking: -0.04em;
@@ -1641,6 +1709,14 @@ body {
   --file-chip-bg: color-mix(in srgb, var(--color-surface) 72%, transparent);
 }
 :root[data-theme='dark'] {
+  --sidebar-bg: color-mix(in srgb, var(--color-surface) 58%, transparent);
+  --sidebar-border: rgba(255, 255, 255, 0.12);
+  --sidebar-text: var(--color-text-muted);
+  --sidebar-text-strong: var(--color-text);
+  --sidebar-section: var(--color-text-muted);
+  --sidebar-hover-bg: color-mix(in srgb, var(--color-surface) 70%, transparent);
+  --sidebar-active-bg: color-mix(in srgb, var(--color-surface) 94%, transparent);
+  --sidebar-active-text: var(--color-primary);
   --page-bg:
     radial-gradient(
       60% 70% at 0% 0%,
@@ -1693,9 +1769,17 @@ body {
 body {
   background-attachment: fixed;
 }
-.sidebar {
-  background: color-mix(in srgb, var(--sidebar-bg) 84%, transparent);
-  border-right-color: rgba(255, 255, 255, 0.4);
+.stat-card {
+  flex-direction: row-reverse;
+  justify-content: space-between;
+}
+.stat-icon {
+  width: 52px;
+  height: 52px;
+}
+.stat-value {
+  font-size: var(--text-2xl);
+  letter-spacing: -0.035em;
 }
 .tab-active {
   background: color-mix(in srgb, var(--color-surface) 70%, transparent);
@@ -1717,9 +1801,6 @@ body {
 .nav-link-active,
 .nav-link-active:hover {
   box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.35), 0 4px 12px -6px rgba(15, 23, 42, 0.3);
-}
-:root[data-theme='dark'] .sidebar {
-  border-right-color: rgba(255, 255, 255, 0.06);
 }
 .auth-art {
   aspect-ratio: 1;
@@ -1757,6 +1838,20 @@ body {
   border-color: rgba(255, 255, 255, 0.14);
 }
 @media (min-width: 1024px) {
+  .sidebar {
+    top: var(--space-3);
+    height: calc(100vh - 2 * var(--space-3));
+    margin: var(--space-3) 0 var(--space-3) var(--space-3);
+    border: 1px solid var(--sidebar-border);
+    border-radius: calc(var(--radius-lg) + 18px);
+    box-shadow:
+      inset 0 1px 1px rgba(255, 255, 255, 0.9),
+      inset 0 -1px 1px rgba(255, 255, 255, 0.3),
+      0 24px 60px -24px rgba(15, 23, 42, 0.35);
+  }
+  :root[data-theme='dark'] .sidebar {
+    box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.14), 0 24px 60px -24px rgba(0, 0, 0, 0.7);
+  }
   .topbar {
     top: var(--space-2);
     margin: var(--space-2) var(--space-3) 0;
@@ -1771,8 +1866,8 @@ body {
     --overlay-bg: var(--color-surface);
     --topbar-bg: var(--color-surface);
   }
-  .sidebar {
-    background: var(--sidebar-bg);
+  :root {
+    --sidebar-bg: var(--color-surface);
   }
 }
 @media (prefers-reduced-transparency: reduce) {
@@ -1787,9 +1882,7 @@ body {
     --overlay-blur: none;
     --topbar-blur: none;
     --sidebar-blur: none;
-  }
-  .sidebar {
-    background: var(--sidebar-bg);
+    --sidebar-bg: var(--color-surface);
   }
 }
 """,
@@ -1808,8 +1901,9 @@ body {
     ),
     linear-gradient(
       180deg,
-      var(--color-bg),
-      color-mix(in srgb, var(--color-text) 5%, var(--color-bg))
+      color-mix(in srgb, var(--color-primary) 16%, var(--color-bg)) 0%,
+      var(--color-bg) 42%,
+      color-mix(in srgb, var(--color-text) 18%, var(--color-bg)) 100%
     );
   --heading-weight: var(--weight-bold);
   --heading-tracking: -0.02em;
@@ -1900,8 +1994,25 @@ body {
   --button-shadow-hover: 0 2px 4px rgba(0, 0, 0, 0.4), 0 14px 26px -10px rgba(0, 0, 0, 0.7);
   --segmented-thumb-shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 6px 14px -6px rgba(0, 0, 0, 0.6);
 }
+.stat-card {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-3);
+}
+.stat-value {
+  font-size: var(--text-2xl);
+}
 .stat-card:hover {
   transform: perspective(900px) translateY(-6px) rotateX(4deg);
+}
+@media (min-width: 1024px) {
+  .grid-stats > .stat-card {
+    transform: perspective(800px) rotateX(18deg);
+    transform-origin: 50% 100%;
+  }
+  .grid-stats > .stat-card:hover {
+    transform: perspective(900px) translateY(-6px) rotateX(2deg);
+  }
 }
 .stat-icon {
   box-shadow:
@@ -1913,9 +2024,12 @@ body {
     top: var(--space-3);
     height: calc(100vh - 2 * var(--space-3));
     margin: var(--space-3) 0 var(--space-3) var(--space-3);
-    border: 1px solid var(--sidebar-border);
-    border-radius: var(--card-radius);
-    box-shadow: 0 24px 48px -16px rgba(15, 23, 42, 0.3), 0 2px 6px rgba(15, 23, 42, 0.06);
+    border: 1px solid color-mix(in srgb, var(--sidebar-text) 18%, transparent);
+    border-radius: calc(var(--radius-lg) + 14px);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.12),
+      0 40px 80px -24px rgba(15, 23, 42, 0.45),
+      0 8px 16px -8px rgba(15, 23, 42, 0.2);
   }
   .topbar {
     top: var(--space-3);

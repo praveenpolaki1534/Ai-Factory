@@ -17,7 +17,8 @@ Surfaces
 - Cards: slightly translucent surface, a faint edge, four-layer shadows that grow with depth,
   radius of the theme plus 10 px. Dialogs float highest with the deepest shadow.
 - The sidebar and top bar float inside the window with margins and their own shadows on wide
-  screens. Stat icons glow softly in their tone. Charts use `var(--chart-1..6)`, luminous mixes.
+  screens; the page is a lit room (light from above, a darker floor). Stat tiles stand like a
+  shelf tilted back in perspective and straighten on hover. Charts use `var(--chart-1..6)`.
 
 Layout
 - Think in depth: the page background, then content panels, then floating tools, then dialogs.

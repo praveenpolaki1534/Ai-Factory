@@ -13,7 +13,9 @@ Typography
 
 Surfaces
 - Cards, the sidebar, the top bar and dialogs share the page colour (the sidebar too, whatever
-  the theme's sidebar) with paired light and dark shadows; no borders on panels.
+  the theme's sidebar) with paired light and dark shadows; no borders on panels. The sidebar is
+  a raised slab floating on the plane; the page header sits in a pressed-in well.
+- Stat tiles are centred: a big raised dial with the icon, the label, then the value.
 - Inputs are inset wells and keep their visible border; buttons are raised and sink when
   pressed; badges and the active nav item are pressed in; stat icons are round raised dials.
 - Charts use `var(--chart-1..6)`: soft tints of the primary and accent.

@@ -15,7 +15,9 @@ Typography
 
 Surfaces
 - Cards, dialogs, menus, the sidebar and the top bar are glass (about 70% surface, 26 px blur,
-  strong saturation) with the specular gradient rim and inner highlights.
+  strong saturation) with the specular gradient rim and inner highlights. The sidebar floats as
+  a rounded glass capsule (theme text colours on it); the top bar is a floating pill.
+- Stat tiles put the value first and the icon in a large glass orb on the right.
 - Buttons are pills with an inner highlight; inputs are rounded and near-opaque; tabs show the
   active one as a glass pill; badges are glass pills; stat icons are round glass buttons.
 - Charts use `var(--chart-1..6)` with soft translucent fills.
