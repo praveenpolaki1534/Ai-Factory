@@ -13,8 +13,8 @@ from typing import Any
 import httpx
 import pytest
 
+from aifp.core.provider_http import Http, ProviderError
 from aifp.integrations import providers
-from aifp.integrations.http import Http, ProviderError
 from aifp.integrations.providers import Credential, ItemRef, State
 from aifp.integrations.text import adf_text, criteria, html_text
 

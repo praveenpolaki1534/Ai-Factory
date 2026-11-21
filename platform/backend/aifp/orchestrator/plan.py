@@ -324,6 +324,59 @@ def _with_reviews(graph: TaskGraph, notes: list[str]) -> TaskGraph:
     return graph.model_copy(update={"tasks": (*graph.tasks, *added)})
 
 
+DESIGN_REVIEW_KEY = "design-review"
+DESIGN_REVIEWED_TYPES = frozenset({"implement_frontend", "design_ui"})
+DESIGN_DOCUMENTS = (
+    ".ai-factory/knowledge/DESIGN_SYSTEM.md",
+    ".ai-factory/knowledge/FRONTEND_COMPONENTS.md",
+)
+DESIGN_REVIEW_SPEC = (
+    "Review the screens this feature adds or changes against the application's own design, as "
+    "a feature of an existing application must look and behave like the rest of it (17 §5.3). "
+    "Read .ai-factory/knowledge/DESIGN_SYSTEM.md (its tokens, layouts and patterns) and "
+    "FRONTEND_COMPONENTS.md (the components and their props) first, then the files the screen "
+    "tasks changed. Report as blocking only clear breaks, each with the file and what the "
+    "application already has instead: a new UI library or styling approach; a colour, spacing, "
+    "radius or font hard-coded where a design token exists; a new component that duplicates one "
+    "the catalog lists; a screen outside the existing layout, navigation or permission checks; a "
+    "form, table or dashboard built differently from the existing ones. Everything else is a "
+    "suggestion."
+)
+
+
+def _with_design_review(graph: TaskGraph, notes: list[str]) -> TaskGraph:
+    """17 §5.3 (E6): a feature of an existing application that builds screens is reviewed
+    against the application's design system and component catalog by the code reviewer. Its
+    findings are the ``code_review`` gate's, and its blocking ones go back to the screens' owners
+    as change requests, like any review's."""
+    screens = [t for t in graph.tasks if t.task_type in DESIGN_REVIEWED_TYPES]
+    if not screens or any(t.key == DESIGN_REVIEW_KEY for t in graph.tasks):
+        return graph
+    if len(graph.tasks) >= MAX_TASKS:
+        notes.append("no design review: the plan is at its task limit")
+        return graph
+    read = tuple(dict.fromkeys([*DESIGN_DOCUMENTS, *(p for t in screens for p in t.owned_paths)]))
+    review = PlannedTask(
+        key=DESIGN_REVIEW_KEY,
+        role="code_review",
+        task_type="review_code",
+        title="Review the screens against the application's design",
+        spec=DESIGN_REVIEW_SPEC,
+        requirements=tuple(dict.fromkeys(r for t in screens for r in t.requirements)),
+        owned_paths=(),
+        read_paths=read[:80],
+        depends_on=tuple(t.key for t in screens),
+        gates=(),
+        priority=max(t.priority for t in screens),
+        estimate=_Estimate(complexity="s"),
+    )
+    notes.append(
+        f"Design review added after {len(screens)} screen task(s): the application's design "
+        "system and components are the standard"
+    )
+    return graph.model_copy(update={"tasks": (*graph.tasks, review)})
+
+
 ANALYSIS_TYPES = frozenset({"extract_requirements", "design_architecture", "design_database"})
 # Stages that review or describe the finished code: they wait for every implementation task.
 LATE_TYPES = ("generate_docs", "security_review")
@@ -753,13 +806,16 @@ def validate(
     write_scopes: Mapping[str, Sequence[str]] | None = None,
     required: Sequence[str] = (),
     kit: KitPlan | None = None,
+    design_review: bool = False,
 ) -> ValidatedPlan:
     """Validate a planner's task graph. With ``stages``, add the delivery stages the plan lacks
     (V11), each analysis stage carrying ``request`` (what the run was asked to build); with
     ``reviews``, add the V9 review tasks; with ``feature``, apply V10 (impact
     analysis first); with ``write_scopes`` (role -> globs), reject owned files a task's role
     may not write (V12); with ``required`` requirement keys, reject a plan that leaves one of
-    them without an implementation task (V3); with ``kit``, start from the starter kit (V14)."""
+    them without an implementation task (V3); with ``kit``, start from the starter kit (V14);
+    with ``design_review`` (a feature of an existing application), review its screens against
+    the application's design (E6)."""
     graph = _schema(raw)
     problems: list[str] = []
     notes: list[str] = []
@@ -771,6 +827,8 @@ def validate(
         graph = _with_kit(graph, notes, kit)
     if reviews:
         graph = _with_reviews(graph, notes)
+    if design_review:
+        graph = _with_design_review(graph, notes)
     graph = _with_contract(graph, notes)
     keys = [t.key for t in graph.tasks]
     if not keys:

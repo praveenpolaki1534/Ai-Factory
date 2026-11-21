@@ -41,9 +41,14 @@ function sprintOf(task: Record<string, unknown>): number | null {
   return typeof task.sprint === "number" ? task.sprint : null;
 }
 
-function sprintLabel(sprint: number | null): string {
+/** A feature built in layered sprints names what each holds (17 §5.1, E6). */
+function sprintLabel(sprint: number | null, names: Record<string, unknown> = {}): string {
   if (sprint === null) return "Other tasks";
-  return sprint === 0 ? "Foundation" : `Sprint ${String(sprint)}`;
+  if (sprint === 0) return "Foundation";
+  const name = names[String(sprint)];
+  return typeof name === "string"
+    ? `Sprint ${String(sprint)}: ${name}`
+    : `Sprint ${String(sprint)}`;
 }
 
 interface Props {
@@ -229,7 +234,7 @@ function PlanDetails({ details }: { details: Record<string, unknown> }) {
             <Fragment key={str(task.key) ?? String(i)}>
               {starts ? (
                 <li className="pt-1 text-xs font-semibold text-muted-foreground uppercase first:pt-0">
-                  {sprintLabel(sprint)}
+                  {sprintLabel(sprint, isRecord(details.sprint_names) ? details.sprint_names : {})}
                 </li>
               ) : null}
               <li className="flex items-center gap-2">

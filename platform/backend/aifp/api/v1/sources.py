@@ -39,11 +39,13 @@ from aifp.api.v1.schemas import RequestModel
 from aifp.core.db import tenant_transaction
 from aifp.core.errors import ProblemCode, not_found, problem
 from aifp.core.objectstore import ObjectStore
+from aifp.core.ratelimit import TokenBucketLimiter
 from aifp.documents.sniff import MIB, ArchiveLimits
 from aifp.iam import idempotency
-from aifp.iam.policy import ProjectPermission
+from aifp.iam.policy import OrgPermission, ProjectPermission
+from aifp.iam.service import require_org
 from aifp.projects.service import load_access, require
-from aifp.sources import push, service
+from aifp.sources import branches, git, push, service
 
 router = APIRouter(tags=["sources"])
 git_router = APIRouter(tags=["sources"])
@@ -155,6 +157,63 @@ class GitImportIn(RequestModel):
     url: str = Field(min_length=1, max_length=2000)
     ref: str | None = Field(default=None, max_length=200)
     auth: GitAuthIn | None = None
+
+
+class BranchesIn(RequestModel):
+    """A repository whose branches to list before importing it; ``token`` is used for this
+    request only (09 SC-31) and never stored."""
+
+    url: str = Field(min_length=1, max_length=2000)
+    token: SecretStr | None = Field(default=None, max_length=4096)
+
+
+class BranchesOut(BaseModel):
+    provider: str
+    default_branch: str | None
+    branches: list[str]
+    truncated: bool = Field(description="True when the host has more than were listed")
+
+
+@git_router.post("/orgs/{org_id}/git/branches", response_model=BranchesOut)
+async def list_branches(
+    org_id: UUID,
+    body: BranchesIn,
+    request: Request,
+    db: DbDep,
+    principal: PrincipalDep,
+    settings: SettingsDep,
+) -> BranchesOut:
+    """The branches of a GitHub, GitLab or Bitbucket repository, the default first, for the
+    import form (17 §4, E6). Anyone who may create projects in the organization may ask."""
+    async with tenant_transaction(db, user_id=principal.user_id):
+        await require_org(db, principal.user_id, org_id, OrgPermission.CREATE_PROJECT)
+    limiter: TokenBucketLimiter = request.app.state.branch_limiter
+    decision = limiter.hit(str(principal.user_id))
+    if not decision.allowed:
+        raise problem(
+            ProblemCode.RATE_LIMITED,
+            429,
+            f"Too many branch lists; try again in {decision.retry_after_s} s",
+        )
+    try:
+        repo = git.validate_url(body.url, settings.git_allowed_hosts)
+    except git.GitUrlRejectedError as exc:
+        raise problem(ProblemCode.GIT_URL_REJECTED, 422, str(exc)) from exc
+    token = body.token.get_secret_value() if body.token is not None else None
+    try:
+        found = await branches.list_branches(
+            repo, token or None, transport=getattr(request.app.state, "git_api_transport", None)
+        )
+    except branches.BranchesUnavailableError as exc:
+        raise problem(ProblemCode.GIT_URL_REJECTED, 422, str(exc)) from exc
+    finally:
+        token = None
+    return BranchesOut(
+        provider=repo.provider,
+        default_branch=found.default,
+        branches=found.names,
+        truncated=found.truncated,
+    )
 
 
 @git_router.post(

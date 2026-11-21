@@ -1718,6 +1718,76 @@
         "title": "BindingOut",
         "type": "object"
       },
+      "BranchesIn": {
+        "additionalProperties": false,
+        "description": "A repository whose branches to list before importing it; ``token`` is used for this\nrequest only (09 SC-31) and never stored.",
+        "properties": {
+          "token": {
+            "anyOf": [
+              {
+                "format": "password",
+                "maxLength": 4096,
+                "type": "string",
+                "writeOnly": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Token"
+          },
+          "url": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "title": "BranchesIn",
+        "type": "object"
+      },
+      "BranchesOut": {
+        "properties": {
+          "branches": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Branches",
+            "type": "array"
+          },
+          "default_branch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Branch"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          },
+          "truncated": {
+            "description": "True when the host has more than were listed",
+            "title": "Truncated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "provider",
+          "default_branch",
+          "branches",
+          "truncated"
+        ],
+        "title": "BranchesOut",
+        "type": "object"
+      },
       "BrandIn": {
         "additionalProperties": false,
         "description": "Fields left out stay as they are; null goes back to the default.",
@@ -21759,6 +21829,60 @@
         "summary": "Get Gate Stats",
         "tags": [
           "usage"
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/git/branches": {
+      "post": {
+        "description": "The branches of a GitHub, GitLab or Bitbucket repository, the default first, for the\nimport form (17 §4, E6). Anyone who may create projects in the organization may ask.",
+        "operationId": "list_branches_api_v1_orgs__org_id__git_branches_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Org Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BranchesIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BranchesOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Branches",
+        "tags": [
+          "sources"
         ]
       }
     },

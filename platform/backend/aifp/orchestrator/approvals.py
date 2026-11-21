@@ -64,6 +64,7 @@ from aifp.orchestrator.service import (
     set_run_status,
     set_task_status,
 )
+from aifp.orchestrator.sprints import sprint_names
 from aifp.orchestrator.states import RunStatus, TaskStatus
 
 R, T = RunStatus, TaskStatus
@@ -155,6 +156,9 @@ def plan_details(run: ExecutionRun) -> dict[str, Any]:
     if run.kind == "feature" and (run.summary or {}).get("fit"):
         # How the plan fits into the application, from its knowledge base (17 §5.1, E3).
         details["fit"] = run.summary["fit"]
+    if run.kind == "feature" and any("sprint" in t for t in tasks):
+        # A feature built in layered sprints (17 §5.1 step 5, E6): what each sprint holds.
+        details["sprint_names"] = {str(n): name for n, name in sprint_names(plan).items()}
     return details
 
 

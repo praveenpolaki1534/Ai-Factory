@@ -25,7 +25,7 @@ from urllib.parse import quote, urlsplit
 import httpx
 
 from aifp.core.netguard import Resolver, system_resolver
-from aifp.integrations.http import Http, ProviderError
+from aifp.core.provider_http import Http, ProviderError
 from aifp.integrations.text import (
     MAX_DESCRIPTION,
     adf_text,

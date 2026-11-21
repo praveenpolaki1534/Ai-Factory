@@ -81,6 +81,7 @@ API_PREFIX = "/api/v1"
 MIN_SESSION_SECRET_LENGTH = 32
 # 13 §1.9-style limit for provider calls made on a user's behalf; tests poll the worker this long.
 CREDENTIAL_TESTS_PER_MIN_PER_ORG = 10
+BRANCH_LISTS_PER_MIN_PER_USER = 20
 CREDENTIAL_TEST_WAIT_S = 20.0
 # Reset, verification and invitation emails per recipient per hour (mailbox-flooding guard).
 MAILS_PER_HOUR_PER_RECIPIENT = 5
@@ -169,6 +170,8 @@ def create_app(
     app.state.upload_limiter = TokenBucketLimiter(
         settings.rate_limit_uploads_per_hour, per_seconds=3600
     )
+    # 17 §4 (E6): listing a repository's branches calls the Git host's API for the person.
+    app.state.branch_limiter = TokenBucketLimiter(BRANCH_LISTS_PER_MIN_PER_USER, per_seconds=60)
     app.state.sealer = sealer
     app.state.endpoint_policy = EndpointPolicy(allow_private=settings.allow_private_provider_urls)
     app.state.credential_test_limiter = TokenBucketLimiter(

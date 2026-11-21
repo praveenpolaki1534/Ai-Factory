@@ -559,6 +559,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/orgs/{org_id}/git/branches": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * List Branches
+         * @description The branches of a GitHub, GitLab or Bitbucket repository, the default first, for the
+         *     import form (17 §4, E6). Anyone who may create projects in the organization may ask.
+         */
+        post: operations["list_branches_api_v1_orgs__org_id__git_branches_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/orgs/{org_id}/integrations": {
         parameters: {
             query?: never;
@@ -4084,6 +4105,31 @@ export interface components {
             status_map: {
                 [key: string]: string | null;
             };
+        };
+        /**
+         * BranchesIn
+         * @description A repository whose branches to list before importing it; ``token`` is used for this
+         *     request only (09 SC-31) and never stored.
+         */
+        BranchesIn: {
+            /** Token */
+            token?: string | null;
+            /** Url */
+            url: string;
+        };
+        /** BranchesOut */
+        BranchesOut: {
+            /** Branches */
+            branches: string[];
+            /** Default Branch */
+            default_branch: string | null;
+            /** Provider */
+            provider: string;
+            /**
+             * Truncated
+             * @description True when the host has more than were listed
+             */
+            truncated: boolean;
         };
         /**
          * BrandIn
@@ -11253,6 +11299,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GateStatsOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_branches_api_v1_orgs__org_id__git_branches_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BranchesIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BranchesOut"];
                 };
             };
             /** @description Validation Error */

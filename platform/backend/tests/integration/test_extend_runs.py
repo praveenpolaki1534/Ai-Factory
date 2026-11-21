@@ -194,6 +194,14 @@ async def test_an_extend_project_measures_the_imported_code_then_plans_the_featu
     [final] = [c for c in plan["checkpoints"] if c["name"] == "final"]
     # ... and, as an extend project's feature, to the extend rules (E4).
     assert final["gates"] == [*expected["final_gates"], "extend_rules"]
+    # E6: the feature is built in layered sprints; the first ends at a checkpoint held to the
+    # baseline like the final one (test gates as the regression check).
+    sprint_of = {t["key"]: t.get("sprint") for t in plan["tasks"]}
+    assert (sprint_of["impact"], sprint_of["pin-api"], sprint_of["pin-tests"]) == (0, 1, 2)
+    [sprint_1] = [c for c in plan["checkpoints"] if c["name"] == "sprint-1"]
+    assert sprint_1["after"] == ["pin-api"]
+    assert "regression_tests" in sprint_1["gates"]
+    assert not {"unit_tests", "e2e_tests"} & set(sprint_1["gates"])
 
     # It waits for approval, which shows the baseline and the impact on the existing code.
     assert planned.status == "waiting_approval"
@@ -203,6 +211,7 @@ async def test_an_extend_project_measures_the_imported_code_then_plans_the_featu
     assert details["feature"]["constraints"] == ["Do not change GET /api/notes"]
     assert details["feature"]["baseline"]["tests"]["passed"] == 5
     assert [s["title"] for s in details["feature"]["stories"]] == ["A writer pins a note"]
+    assert details["sprint_names"] == {"1": "Data and APIs", "2": "Tests and review"}
     assert "app/notes.py" in details["impact"]["existing"]
     # E3: how the plan fits into the application, from its knowledge base.
     fitted = details["fit"]

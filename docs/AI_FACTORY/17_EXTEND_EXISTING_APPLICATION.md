@@ -1,6 +1,6 @@
 # 17 · Extend Existing Application (Mode D)
 
-> **Status:** E1–E5 built on `platform/extend-app` · **Owner:** platform · **Last updated:** 2026-11-21
+> **Status:** E1–E6 built on `platform/extend-app` · **Owner:** platform · **Last updated:** 2026-11-21
 > **Applies to:** `platform/` · Requirements prefix `FR-EXT-nn`
 
 AI Factory's fourth capability. The user imports an application they already run (an HRMS, LMS, CRM, ERP, …) from a Git repository or a ZIP. The platform understands it, then builds new features **inside** it: in its architecture, with its components, in its look, without disturbing what already works. It never builds a separate application beside it and never rewrites what works.
@@ -52,7 +52,7 @@ Most of the machinery Extend needs is already in the platform: it was built for 
 
 ## 4. Application input and analysis
 
-Today (E1) the import is the existing pipeline: a Git clone in a sandbox, or a ZIP extraction, recorded as the immutable baseline commit and indexed. The feature run's baseline proves that the platform can build, start and test the code. Code it cannot build gets a clear reason before any planning: the list of supported stacks, or the adapter that is missing.
+Today (E1) the import is the existing pipeline: a Git clone in a sandbox, or a ZIP extraction, recorded as the immutable baseline commit and indexed. From E6 the import form lists a GitHub, GitLab or Bitbucket repository's branches, the default first. The feature run's baseline proves that the platform can build, start and test the code. Code it cannot build gets a clear reason before any planning: the list of supported stacks, or the adapter that is missing.
 
 **E2 adds the knowledge base** (`aifp/knowledge`). It is built for a commit once per generator version, by the worker job `knowledge_build` or by an extend project's feature run, after the baseline and before the planner. No model is called and nothing is executed. The commit's files are written to a temporary directory, never `.env`, and the following are read:
 
@@ -100,7 +100,7 @@ ZIP imports leave out directories that are always regenerated, at any depth: `no
 | 2 Application context | The run checks out the project's current commit; from E2, the knowledge base for that commit |
 | 3 Impact analysis | The baseline, then an `impact_analysis` task (role architect) that every implementation task depends on (V10). The plan approval shows the files the plan reaches, their dependents and tests, and the risk (15 §17). From E3 it also shows how the plan fits into the application (`details.fit`): modules changed and places added, endpoints, tables and workflows it works with, roles, components to reuse, where screens join the navigation, and the risky modules it changes |
 | 4 Feature planning | From E4, the requirements analyst first turns the request into requirements, user stories and acceptance criteria, stored in the project's requirements and listed in `run.summary.stories`. Then the planner writes its tasks, each with its complexity, under the extend rules (§5.3) and the stories |
-| 5 Sprint planning | Not built: a feature run's tasks run in dependency order, without sprints (§12) |
+| 5 Sprint planning | From E6, an extend feature of two layers or more is built in sprints: Data and APIs, Screens, Tests and review. Each but the last ends at a checkpoint held to the baseline (§14) |
 | 6 Development | The agents, each owning its paths, with gates on every task |
 | 7 Testing | `regression_tests` on tasks and checkpoints; the final checkpoint holds the code to the baseline (§5.2) |
 | 8 Review and delivery | The change report: what changed and why, the files, tests and risks, the baseline against the result, and, from E4, the extend-rules verdict, the tasks left and how to get the result. Also the preview, a ZIP export and, from E4, a push to a new branch of the source repository (§5.4) |
@@ -139,6 +139,7 @@ From E4 the checkable rules are enforced:
 
   It warns on major dependency upgrades, and on hard-coded colours in changed styles or components when the application has design tokens. It runs no sandbox command, so it is a judgement gate: evidence-exempt, like `code_review` (migration `0039_extend_rules_gate`).
 - **Changed files stay within the plan**: each task writes only its own paths, and the change report lists every file outside the approved plan's paths with its reason (FR-MOD-06).
+- **The design review** (E6): an extend feature that builds screens gets a `design-review` task. The code reviewer checks the screens against `DESIGN_SYSTEM.md` and `FRONTEND_COMPONENTS.md`, and its blocking findings go back to the screens' owners (§14).
 
 ### 5.4 Delivery
 
@@ -215,7 +216,7 @@ Every feature can still be developed without any integration.
 | FR-EXT-06 | Discovery for any stack the platform can import | E2 | The FastAPI, Express, Laravel, .NET and Spring fixtures each get a complete overview |
 | FR-EXT-07 | Business logic: modules, workflows, roles, entities, rules with source references | E3 | Fixture roles and entities match `fixture.yaml` |
 | FR-EXT-08 | UI understanding: components, tokens, libraries, layouts, navigation, responsive rules | E3 | React fixture component inventory and token list match |
-| FR-EXT-09 | Feature planning: requirements, stories, acceptance criteria, tasks, dependencies, complexity, sprints | E4 (sprints later) | A feature run's stories appear on the Requirements page, in the planner's brief and in the plan approval |
+| FR-EXT-09 | Feature planning: requirements, stories, acceptance criteria, tasks, dependencies, complexity, sprints | E4, E6 (sprints) | A feature run's stories appear on the Requirements page, in the planner's brief and in the plan approval |
 | FR-EXT-10 | Changed files within the impact set plus new files; exceptions justified | E4 | Automated diff check in the final gates |
 | FR-EXT-11 | Delivery summary; ZIP; push to a branch of the source repository | E4 | The pushed branch is the imported upstream commit plus one commit with exactly the run's change since the import |
 | FR-EXT-12 | Connect Jira, Azure DevOps, Linear, Trello and GitHub Projects securely; pick a project or board | E5 | Credentials sealed; absent from jobs, audit, logs and prompts |
@@ -232,6 +233,7 @@ Every feature can still be developed without any integration.
 | **E3** | Business logic and UI analysis in depth (workflows, roles, component props and uses, frontend-to-API map); what changed between versions and refresh on delivery; how a plan fits, on the approval | FR-EXT-03, 07, 08 |
 | **E4** | Feature stories and acceptance criteria; the extend-rules gate; the delivery sections of the change report; push to a new branch of the source repository | FR-EXT-04, 09 (without sprints), 10, 11 |
 | **E5** | Project-management integrations: connect, bind, pull as requirements, build from items, status and comments back with a history | FR-EXT-12, 13, 14 |
+| **E6** | What E4 left out: the branch picker at import, a feature in layered sprints, the design review of its screens | FR-EXT-04, 09 (sprints) |
 
 ## 9. E1 status (2026-11-21, branch `platform/extend-app`)
 
@@ -351,9 +353,9 @@ Every feature can still be developed without any integration.
 - `PushPanel.test.tsx`: a maintainer's push (token as a password, never kept), a pushed branch with its pull-request link, a failed push and another try, an editor's disabled button, and no panel for ZIP-imported code.
 
 **Not in this slice:**
-- **Sprints for a feature run.** A feature's tasks are few and run in dependency order; sprints remain a release-build feature.
-- **A design-consistency review by the `uiux` role.** The gate's hard-coded colour warning is the deterministic part; a model review is left for later.
-- **A branch picker at import.** The import takes the branch typed in. Listing remote branches needs a sandbox call before the import starts.
+- **Sprints for a feature run** (built in E6, §14).
+- **A design-consistency review** (built in E6 as a review by the code reviewer, §14).
+- **A branch picker at import** (built in E6 through the Git hosts' APIs, §14).
 - **Rebasing a pushed branch onto newer upstream commits.** The branch is based on the imported commit; the provider's pull request shows any conflicts.
 
 ## 13. E5 status (2026-11-21, branch `platform/extend-app`)
@@ -400,6 +402,39 @@ Every feature can still be developed without any integration.
 - **Moving items to *done*,** which a person does after merging. *Planned* is not sent either, since items are already planned in the tool.
 - **Jira Data Center and Azure DevOps Server** on private networks: the outbound rules allow only public addresses.
 - **Pushing the platform's own requirements to the tool as new items.**
+
+## 14. E6 status (2026-11-21, branch `platform/extend-app`)
+
+E6 covers the three items of the brief that E4 left out: the branch at import, sprints for a feature, and the design review.
+
+**Done**
+- **A feature in layered sprints** (`orchestrator/sprints.py`, `with_feature_sprints`), with no model call:
+  - each task's layer comes from its kind: *Data and APIs* (database design, migrations, backend, integration), then *Screens* (UI design and frontend), then *Tests and review* (tests, security review, docs);
+  - a task with no layer of its own (the impact analysis, a review, debugging) goes with what it depends on, and a task never comes before what it waits for;
+  - sprints are numbered from 1 without gaps, and only when the feature has two layers or more;
+  - each sprint but the last ends at a `sprint-<n>` checkpoint, held to the baseline like the final one (test gates run as the regression check). As for a release, a sprint does not wait for the one before.
+  - The plan approval names the sprints (`details.sprint_names`, "Sprint 1: Data and APIs").
+- **The design review** (`orchestrator/plan.py`, `_with_design_review`). An extend feature that builds screens gets a `design-review` task after them: the code reviewer reads `DESIGN_SYSTEM.md`, `FRONTEND_COMPONENTS.md` and the files the screens changed.
+  - Blocking findings are clear breaks only: a new UI library or styling approach, a hard-coded value where a token exists, a component that duplicates one in the catalog, a screen outside the layout, navigation or permission checks, or a pattern built differently.
+  - Like any review's, they become the `code_review` gate result and go back to the screens' owners as change requests, then are reviewed again.
+- **The branch picker:**
+  - `POST /orgs/{org_id}/git/branches` (13 §2.8) lists a GitHub, GitLab or Bitbucket repository's branches, the default first, through the host's REST API and the outbound rules. The token is used for that request only, and the endpoint is limited to 20 lists a minute per person.
+  - The import form's **List branches** fills the branch with the default and suggests the others; a branch can still be typed for any host.
+  - The HTTP client the integrations use moved to `aifp/core/provider_http.py`, so `sources` and `integrations` share it.
+
+**Evidence**
+- `tests/unit/test_extend_planning.py`:
+  - the design review after the screens, with its documents, paths and requirements, and none without screens or outside extend projects;
+  - the layers (`impact` 0, the API and migration 1, the screen 2, the tests 3; a review with what it reviews);
+  - numbering without gaps, and no sprints for a single layer;
+  - the `sprint-1` checkpoint held to the baseline (`compile`, `regression_tests`, `backend_start`);
+  - the sprint names on the approval.
+- `tests/integration/test_extend_runs.py`: the fastapi-mini feature's tasks in sprints 0, 1 and 2, its `sprint-1` checkpoint with the regression check, and the names on the approval.
+- `tests/unit/test_git_branches.py`: the three hosts, with the default branch first and the token in a header only. It also covers a private repository without a token, a refused token (not echoed), a host without a branch API, a URL that names no repository, and a list cut at 100.
+- `tests/integration/test_git_import.py`: the endpoint with a stand-in GitHub, an outsider's `404`, refused URLs, a missing repository, no token in the audit trail, and the rate limit. Without the sandbox-runner, the endpoint is not served.
+- `BranchField.test.tsx` and `Inbox.test.tsx`: listing and picking the default, keeping a typed branch, the refusal message; the named sprints on the approval card.
+
+**Not in this slice:** OAuth for the integrations (it needs the organization's app registrations), provider webhooks, and the other items listed under E5.
 
 ---
 Related: [02 PRD](02_PRODUCT_REQUIREMENTS.md) · [13 API §2.17](13_API_SPECIFICATION.md#217-features-modernization-migration-p6) · [14 Project Context](14_PROJECT_CONTEXT_MANAGEMENT.md) · [15 Migration Engine, Part B](15_MIGRATION_ENGINE.md) · [09 Security](09_SECURITY_ARCHITECTURE.md)

@@ -72,7 +72,7 @@ from aifp.orchestrator.plan import (
     validate,
 )
 from aifp.orchestrator.service import PLAN_JOB
-from aifp.orchestrator.sprints import with_sprints
+from aifp.orchestrator.sprints import with_feature_sprints, with_sprints
 from aifp.orchestrator.states import RunStatus
 from aifp.requirements import document as written_requirements
 from aifp.requirements import features
@@ -850,6 +850,9 @@ class Planner:
             sprints,
             e2e,
         ) = await self._inputs(org, run_id)
+        # A feature of an imported application (17 §5): its screens get a design review and the
+        # feature is built in layered sprints (E6).
+        extend = run.kind == "feature" and bool((run.params or {}).get("extend"))
         playbook = self.playbooks.render("orchestrator")
         built = build_context(
             [
@@ -919,10 +922,15 @@ class Planner:
                         write_scopes=role_scopes(),
                         required=[f.key for f in planned],  # V3: every feature gets a task
                         kit=kit_plan(*kit) if kit else None,  # V14: start from the kit
+                        # An existing application's screens look like the rest of it (E6).
+                        design_review=extend,
                     ),
                     # The release's sprints and their checkpoints (aifp.orchestrator.sprints).
                     sprints,
                 )
+                if extend and not sprints:
+                    # A feature of an existing application in layered sprints (17 §5.1, E6).
+                    validated = with_feature_sprints(validated)
                 # A release's requirements are approved: the platform writes them.
                 return (with_written_requirements(validated) if planned else validated), [], answer
             except json.JSONDecodeError as exc:

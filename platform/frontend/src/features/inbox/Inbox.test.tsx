@@ -134,6 +134,41 @@ describe("inbox", () => {
     expect(within(budget).queryByRole("button", { name: /Raise budget/ })).not.toBeInTheDocument();
   });
 
+  it("names a feature's layered sprints", async () => {
+    stubApi({
+      ...catalogRoute(OPS),
+      [`GET ${BASE}/approvals`]: {
+        status: 200,
+        body: {
+          items: [
+            approval("plan", {
+              details: {
+                plan_version: 1,
+                run_kind: "feature",
+                tasks: [
+                  { key: "impact", role: "architect", title: "Impact", sprint: 0 },
+                  { key: "api", role: "backend_dev", title: "Reviews API", sprint: 1 },
+                  { key: "screen", role: "frontend_dev", title: "Reviews page", sprint: 2 },
+                ],
+                sprint_names: { "1": "Data and APIs", "2": "Screens" },
+                notes: [],
+              },
+            }),
+          ],
+        },
+      },
+      [`GET ${BASE}/questions`]: { status: 200, body: { items: [] } },
+    });
+    renderInbox("editor");
+    const plan = await screen.findByRole("article", { name: "Approve the plan of run 1" });
+    const rows = within(plan)
+      .getAllByRole("listitem")
+      .map((li) => li.textContent);
+    expect(rows).toEqual(
+      expect.arrayContaining(["Foundation", "Sprint 1: Data and APIs", "Sprint 2: Screens"]),
+    );
+  });
+
   it("shows a release's plan by sprint, the foundation first", async () => {
     const task = (key: string, title: string, sprint: number, role = "backend_dev") => ({
       key,

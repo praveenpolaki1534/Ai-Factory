@@ -29,10 +29,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from aifp.core.db import tenant_transaction
 from aifp.core.ids import uuid7
 from aifp.core.netguard import system_resolver
+from aifp.core.provider_http import ProviderError
 from aifp.core.sealing import KeyRing, UnsealError
 from aifp.events.service import emit
 from aifp.integrations import providers
-from aifp.integrations.http import ProviderError
 from aifp.integrations.providers import Credential, Item, ItemRef, State
 from aifp.integrations.service import CHECK_JOB, PULL_JOB, STATUS_JOB, token_aad
 from aifp.jobs.queue import Job

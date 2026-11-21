@@ -1,4 +1,5 @@
-"""Calls to a project-management provider (17 §6): JSON over https, from the worker only.
+"""JSON calls to an outside provider's API: a project-management tool (17 §6, from the worker)
+or a Git host listing a repository's branches (17 §4, from the api).
 
 Every call goes through the platform's outbound rules (:mod:`aifp.core.netguard`: https, a DNS
 name, no private, loopback or reserved address) and connects only to the addresses that check

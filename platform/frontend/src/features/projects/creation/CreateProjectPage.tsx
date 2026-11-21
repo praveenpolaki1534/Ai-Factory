@@ -21,6 +21,7 @@ import { EmptyState, ProblemAlert } from "@/components/status";
 import { Button } from "@/components/ui/button";
 import { buttonVariants } from "@/components/ui/button-variants";
 import { Field, Input, Select, Textarea } from "@/components/ui/field";
+import { BranchField } from "@/features/projects/creation/BranchField";
 import { DropZone } from "@/features/projects/DocumentUploader";
 import {
   importGitRepository,
@@ -646,6 +647,7 @@ export function CreateProjectPage() {
           ) : (
             <>
               <SourceSection
+                orgId={org.id}
                 kind={repoKind}
                 setKind={setRepoKind}
                 gitUrl={gitUrl}
@@ -1086,6 +1088,7 @@ function Documents({
 }
 
 interface SourceProps {
+  orgId: string;
   kind: "git" | "zip";
   setKind: (k: "git" | "zip") => void;
   gitUrl: string;
@@ -1142,17 +1145,13 @@ function SourceSection(p: SourceProps) {
               />
             )}
           </Field>
-          <Field label="Branch or tag">
-            {(props) => (
-              <Input
-                {...props}
-                value={p.gitRef}
-                onChange={(e) => {
-                  p.setGitRef(e.target.value);
-                }}
-              />
-            )}
-          </Field>
+          <BranchField
+            orgId={p.orgId}
+            url={p.gitUrl}
+            token={p.token}
+            value={p.gitRef}
+            onChange={p.setGitRef}
+          />
           <div className="sm:col-span-2">
             <Field
               label="Access token for private repositories (optional)"
