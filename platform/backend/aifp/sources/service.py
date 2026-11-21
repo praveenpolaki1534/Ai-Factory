@@ -20,7 +20,10 @@ What is left out of the archive, counted in ``error``-free ``skipped`` details o
 ``.git/`` (the platform keeps its own history) and ``.ai-factory/`` (the platform writes that
 directory; agents treat it as instructions, so it is never taken from an upload). A single
 top-level folder, the usual shape of a downloaded repository, is unwrapped. Files the
-repository's own ``.gitignore`` excludes are not committed.
+repository's own ``.gitignore`` excludes are not committed. Directories that are always
+regenerated (``node_modules/``, ``__pycache__/``, ``.next/``, tool caches) and system files
+(``.DS_Store``) are left out at any depth even without a ``.gitignore``, and named in the
+event's ``left_out`` with their file counts (17 §4).
 
 **Git import** (P5, :mod:`aifp.sources.git`): :func:`create_git_import` (the api) checks the
 URL (09 SC-29) and seals a token for the worker into the job; :func:`git_import` (the worker)
@@ -38,6 +41,7 @@ import json
 import shutil
 import tempfile
 import zipfile
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PurePosixPath
@@ -73,6 +77,27 @@ log = structlog.get_logger(__name__)
 
 IMPORT_JOB = "source_import"
 SKIPPED_ROOTS = frozenset({".git", ".ai-factory"})
+# Never source, always rebuilt by a package manager or a tool: left out of an uploaded ZIP at
+# any depth, with or without a .gitignore. Directories that may be meant (dist, build, vendor,
+# bin, .venv) are left to the repository's own .gitignore.
+REGENERATED_DIRS = frozenset(
+    {
+        "node_modules",
+        "bower_components",
+        "__pycache__",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        ".next",
+        ".nuxt",
+        ".turbo",
+        ".parcel-cache",
+        ".svelte-kit",
+        ".angular",
+        ".gradle",
+    }
+)
+JUNK_FILES = frozenset({".DS_Store", "Thumbs.db", "desktop.ini"})
 CHUNK = 1024 * 1024
 _COLUMNS = (
     "s.id, s.kind, s.provider, s.repo_url, s.requested_ref, s.resolved_commit_sha, "
@@ -239,12 +264,16 @@ class ImportRejectedError(Exception):
     """The archive cannot be imported as it is; the message is shown to the tenant."""
 
 
-def _members(infos: list[zipfile.ZipInfo]) -> tuple[list[tuple[zipfile.ZipInfo, str]], int]:
+def _members(
+    infos: list[zipfile.ZipInfo], left_out: Counter[str] | None = None
+) -> tuple[list[tuple[zipfile.ZipInfo, str]], int]:
     """The files to write with their repository paths, and how many entries are left out.
 
     A single top-level folder is unwrapped. Entry names were checked when the archive was
     uploaded (no absolute paths, ``..`` or backslashes); they are checked again here because
-    the archive came back from storage."""
+    the archive came back from storage. Directories that are always regenerated (installed
+    dependencies, caches, build caches: :data:`REGENERATED_DIRS`) and operating-system files are
+    left out at any depth, counted in ``left_out`` by name (17 §4, a ZIP of a working copy)."""
     files = [info for info in infos if not info.is_dir()]
     paths = [PurePosixPath(info.filename) for info in files]
     for path in paths:
@@ -260,13 +289,23 @@ def _members(infos: list[zipfile.ZipInfo]) -> tuple[list[tuple[zipfile.ZipInfo, 
         if not parts or parts[0].lower() in SKIPPED_ROOTS:
             skipped += 1
             continue
+        regenerated = next((p for p in parts[:-1] if p in REGENERATED_DIRS), None)
+        junk = parts[-1] if parts[-1] in JUNK_FILES else None
+        if regenerated or junk:
+            skipped += 1
+            if left_out is not None:
+                left_out[f"{regenerated}/" if regenerated else str(junk)] += 1
+            continue
         members.append((info, "/".join(parts)))
     return members, skipped
 
 
-def extract(archive: Path, target: Path, limits: ArchiveLimits) -> tuple[int, int]:
+def extract(
+    archive: Path, target: Path, limits: ArchiveLimits, left_out: Counter[str] | None = None
+) -> tuple[int, int]:
     """Write the archive's files under ``target``; returns (files written, entries left out).
-    The bytes actually produced are counted: a declared size is not trusted."""
+    The bytes actually produced are counted: a declared size is not trusted. ``left_out``
+    counts the regenerated directories and system files that were left out, by name."""
     root = target.resolve()
     written = 0
     total = 0
@@ -275,7 +314,7 @@ def extract(archive: Path, target: Path, limits: ArchiveLimits) -> tuple[int, in
         if len(infos) > limits.max_entries:
             msg = "The archive has too many entries"
             raise ImportRejectedError(msg)
-        members, skipped = _members(infos)
+        members, skipped = _members(infos, left_out)
         for info, relative in members:
             destination = (root / relative).resolve()
             if not destination.is_relative_to(root):
@@ -396,10 +435,12 @@ async def source_import(job: Job, ctx: JobContext) -> None:
         return
 
     skipped = 0
+    left_out: Counter[str] = Counter()
 
     def unpack(target: Path) -> int:
         nonlocal skipped
-        written, skipped = extract(archive, target, limits)
+        left_out.clear()
+        written, skipped = extract(archive, target, limits, left_out)
         return written
 
     with tempfile.TemporaryDirectory(prefix="aifp-import-") as tmp:
@@ -417,7 +458,16 @@ async def source_import(job: Job, ctx: JobContext) -> None:
             return
 
     await _finish(
-        ctx, workspace, org, project_id, source_id, commit, files, skipped, resolved=commit
+        ctx,
+        workspace,
+        org,
+        project_id,
+        source_id,
+        commit,
+        files,
+        skipped,
+        resolved=commit,
+        extra={"left_out": dict(left_out.most_common())} if left_out else None,
     )
 
 

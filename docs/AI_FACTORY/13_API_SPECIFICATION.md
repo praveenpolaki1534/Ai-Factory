@@ -952,6 +952,17 @@ POST /api/v1/projects/{project_id}/migrate
 | GET | `/projects/{project_id}/migrations/{migration_job_id}/reports/{report_id}` | proj:viewer | A stored report snapshot (`migration_reports`) as a file: `text/markdown` or `application/json`, `Content-Disposition: attachment`. The final report is stored once when the run completes |
 | GET | `/migration/support-matrix` | user | Supported source → target pairs with release status |
 
+### 2.17a Application knowledge base [17 E2]
+
+The knowledge base of the code of the project's current version ([17 §4](17_EXTEND_EXISTING_APPLICATION.md#4-application-input-and-analysis)): nine Markdown documents built by the worker job `knowledge_build` once per commit and generator version. The builder calls no model and executes nothing, and it stores the documents in the object store (`knowledge/v<N>/<commit>.json`). Both endpoints need `project:view_code`.
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/projects/{project_id}/knowledge` | `{status: ready \| pending \| unavailable, reason, commit_sha, version_no, generated_at, documents: [{name, title, bytes}], summary}`. `pending` queues the build (deduplicated); `unavailable` before the project has code. `summary`: `stack`, `languages`, `kind`, `files`, `modules`, `endpoints`, `tables`, `components`, `tokens`, `databases`, `services`, `detailed_model` |
+| GET | `/projects/{project_id}/knowledge/{name}` | One document as `text/markdown`. `name` is one of `PROJECT_OVERVIEW.md`, `BUSINESS_LOGIC.md`, `SYSTEM_ARCHITECTURE.md`, `FRONTEND_COMPONENTS.md`, `API_DOCUMENTATION.md`, `DATABASE_SCHEMA.md`, `DESIGN_SYSTEM.md`, `MODULE_DEPENDENCIES.md`, `DEVELOPMENT_GUIDELINES.md` (else `404`); `409` while the build is pending or the project has no code |
+
+An extend project's feature run also builds or reuses the knowledge base before planning. It commits the documents to `.ai-factory/knowledge/` on the run branch and records `run.summary.knowledge` (`{status, commit, version, documents, summary, branch_commit}`), with the event `run.knowledge_ready`.
+
 ### 2.18 Preview [P4 basic, P7 complete]
 
 | Method | Path | Role | Description |

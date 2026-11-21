@@ -1951,6 +1951,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/knowledge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Knowledge */
+        get: operations["get_knowledge_api_v1_projects__project_id__knowledge_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/knowledge/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Knowledge Document */
+        get: operations["get_knowledge_document_api_v1_projects__project_id__knowledge__name__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/logs": {
         parameters: {
             query?: never;
@@ -5759,6 +5793,43 @@ export interface components {
         InvitationTokenIn: {
             /** Token */
             token: string;
+        };
+        /** KnowledgeDocumentOut */
+        KnowledgeDocumentOut: {
+            /** Bytes */
+            bytes: number;
+            /**
+             * Name
+             * @description File name under .ai-factory/knowledge/, e.g. DESIGN_SYSTEM.md
+             */
+            name: string;
+            /** Title */
+            title: string;
+        };
+        /** KnowledgeOut */
+        KnowledgeOut: {
+            /** Commit Sha */
+            commit_sha?: string | null;
+            /** Documents */
+            documents?: components["schemas"]["KnowledgeDocumentOut"][];
+            /** Generated At */
+            generated_at?: string | null;
+            /** Reason */
+            reason?: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ready" | "pending" | "unavailable";
+            /**
+             * Summary
+             * @description stack, languages, kind, files, modules, endpoints, tables, components, tokens, databases, services, detailed_model
+             */
+            summary?: {
+                [key: string]: unknown;
+            };
+            /** Version No */
+            version_no?: number | null;
         };
         /** LinkOut */
         LinkOut: {
@@ -14128,6 +14199,69 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GateDetailOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_knowledge_api_v1_projects__project_id__knowledge_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgeOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_knowledge_document_api_v1_projects__project_id__knowledge__name__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The document */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/markdown": unknown;
                 };
             };
             /** @description Validation Error */

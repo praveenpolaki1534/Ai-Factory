@@ -81,6 +81,7 @@ from aifp.jobs.worker import (
     WorkerConfig,
     heartbeat_age_s,
 )
+from aifp.knowledge import service as knowledge_service
 from aifp.llm import budget
 from aifp.llm import tasks as llm_tasks
 from aifp.llm.gateway import LLMGateway
@@ -130,6 +131,7 @@ HANDLERS: dict[str, Handler] = {
     **agent_migration.HANDLERS,  # migration_report: a completed migration's report (15 §12)
     **agent_modernize.HANDLERS,  # change_report: a modernize or feature run's (15 §20)
     **scorecard_service.HANDLERS,  # scorecard_assess: a checkpoint's production readiness
+    **knowledge_service.HANDLERS,  # knowledge_build: an imported application's knowledge base
     **orchestrator_readiness.HANDLERS,  # readiness_review: score a delivery, fix up to the target
     **orchestrator_golden.HANDLERS,  # golden_build: the nightly golden build and its outcome
     **project_versions.HANDLERS,  # version_checkpoint, version_restore (13 §2.16)

@@ -126,8 +126,30 @@ async def test_an_extend_project_measures_the_imported_code_then_plans_the_featu
     )
     assert [e[0] for e in events] == ["run.baseline_started", "run.baseline_recorded"]
 
+    # E2: the knowledge base of the untouched commit, on the run branch and in project memory.
+    knowledge = (planned.summary or {})["knowledge"]
+    assert knowledge["status"] == "ready", knowledge
+    assert knowledge["commit"] == baseline["commit_sha"]
+    assert [s.split()[0] for s in knowledge["summary"]["stack"]] == ["FastAPI"]
+    assert "_knowledge" not in knowledge  # the documents themselves stay in the object store
+    branch = workspace.run_worktree(w.user.org_id, w.project, planned.run_no)
+    overview = (branch / ".ai-factory" / "knowledge" / "PROJECT_OVERVIEW.md").read_text("utf-8")
+    assert "FastAPI" in overview
+    api = (branch / ".ai-factory" / "knowledge" / "API_DOCUMENTATION.md").read_text("utf-8")
+    assert "| POST | /api/notes |" in api
+    ready = await owner_sql(
+        w.owner_url,
+        "SELECT payload FROM run_events WHERE run_id = :r AND type = 'run.knowledge_ready'",
+        {"r": run_id},
+    )
+    assert ready[0][0]["status"] == "ready"
+
     # The planner got the feature, the extend rules, the baseline and the existing files.
     prompt = request_text(w.provider.requests[0])
+    # ... and the knowledge base, through project memory.
+    assert "An existing backend application the user imported to extend" in prompt
+    assert "Knowledge base: .ai-factory/knowledge/" in prompt
+    assert "`.ai-factory/knowledge/` (PROJECT_OVERVIEW" in prompt
     assert "(mode: extend)" in prompt
     assert FEATURE in prompt
     assert "adds a feature to an existing, working codebase" in prompt

@@ -8,6 +8,7 @@ export const PROJECT_VIEWS = [
   "agents",
   "files",
   "analysis",
+  "knowledge",
   "architecture",
   "scope",
   "brand",

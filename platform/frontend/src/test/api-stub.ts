@@ -9,8 +9,15 @@ export interface Recorded {
   body: string;
 }
 
-type Reply =
-  { status: number; body?: unknown } | ((request: Recorded) => { status: number; body?: unknown });
+/** `body` is sent as JSON; `text` as it is, with `contentType` (a Markdown document, say). */
+interface Answer {
+  status: number;
+  body?: unknown;
+  text?: string;
+  contentType?: string;
+}
+
+type Reply = Answer | ((request: Recorded) => Answer);
 
 /**
  * Stub `fetch` with routes keyed by "METHOD /path" (query string ignored) and record every request.
@@ -36,6 +43,12 @@ export function stubApi(routes: Record<string, Reply>) {
     const reply = typeof route === "function" ? route(recorded) : route;
     const headers = { "Content-Type": "application/json" };
     if (reply.status === 204) return new Response(null, { status: 204 });
+    if (reply.text !== undefined) {
+      return new Response(reply.text, {
+        status: reply.status,
+        headers: { "Content-Type": reply.contentType ?? "text/plain" },
+      });
+    }
     return new Response(JSON.stringify(reply.body ?? null), { status: reply.status, headers });
   });
   vi.stubGlobal("fetch", fetchMock);

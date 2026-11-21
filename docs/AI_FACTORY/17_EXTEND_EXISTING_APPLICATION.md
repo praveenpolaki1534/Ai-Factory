@@ -1,6 +1,6 @@
 # 17 · Extend Existing Application (Mode D)
 
-> **Status:** E1 built on `platform/extend-app`; E2–E5 planned · **Owner:** platform · **Last updated:** 2026-11-21
+> **Status:** E1 and E2 built on `platform/extend-app`; E3–E5 planned · **Owner:** platform · **Last updated:** 2026-11-21
 > **Applies to:** `platform/` · Requirements prefix `FR-EXT-nn`
 
 AI Factory's fourth capability. The user imports an application they already run (an HRMS, LMS, CRM, ERP, …) from a Git repository or a ZIP. The platform understands it, then builds new features **inside** it: in its architecture, with its components, in its look, without disturbing what already works. It never builds a separate application beside it and never rewrites what works.
@@ -37,7 +37,7 @@ Most of the machinery Extend needs is already in the platform: it was built for 
 1. **`extend` is a project mode; its runs are `feature` runs.** No new run kind. A feature run already has impact analysis (V10), plan approval, regression gates and a change report. Extend adds the baseline, the extend rules and, later, the knowledge base. A new run kind would duplicate all of it.
 2. **Every feature on an extend project records a baseline.** The imported code was never validated by a platform run, and some of its tests may already fail. Without a baseline, a failing test that was failing before the change would block the feature, and a test the change broke could not be told apart from one that was always broken. `regression.require_baseline_pass` defaults to the project: true for `extend`, false otherwise, and it can be set either way explicitly.
 3. **The analysis belongs to the feature run.** A project has one active run at a time (00 §3.5), so a separate analysis run would make the first feature wait. The feature run measures the code before planning. From E2 it also builds the knowledge base when none exists for the commit, and later runs reuse it.
-4. **The imported baseline stays immutable.** Knowledge documents are stored as artifacts per commit and projected into run branches under `.ai-factory/knowledge/`, never committed onto the import itself.
+4. **The imported baseline stays immutable.** Knowledge documents are stored in the object store per commit and committed on run branches under `.ai-factory/knowledge/`, never onto the import itself.
 5. **Integrations use the user's own credentials, sealed.** Provider tokens use the existing envelope encryption (09 SC-14): the API seals, only the worker unseals, and agents and sandboxes never see them. API tokens and personal access tokens come first; OAuth follows once the organization has registered an app with each provider.
 
 ---
@@ -54,7 +54,15 @@ Most of the machinery Extend needs is already in the platform: it was built for 
 
 Today (E1) the import is the existing pipeline: a Git clone in a sandbox, or a ZIP extraction, recorded as the immutable baseline commit and indexed. The feature run's baseline proves that the platform can build, start and test the code. Code it cannot build gets a clear reason before any planning: the list of supported stacks, or the adapter that is missing.
 
-**E2 adds the knowledge base.** After the baseline, and before the planner, the run makes sure a knowledge base exists for the commit. It is deterministic where it can be (inventory, AppModel, reports, code index) and uses a `t1_light`/`t2_balanced` model only to summarise, always with source references. The documents:
+**E2 adds the knowledge base** (`aifp/knowledge`). It is built for a commit once per generator version, by the worker job `knowledge_build` or by an extend project's feature run, after the baseline and before the planner. No model is called and nothing is executed. The commit's files are written to a temporary directory, never `.env`, and the following are read:
+
+- **Discovery** (`discovery.py`), for any stack: languages by bytes, the frontend and backend roots of a monorepo, frameworks with versions, package managers, build tools, databases and ORMs, third-party services, authentication libraries, test and quality tools, CI, containers, migration directories and declared commands. Each finding names its evidence (`frontend/package.json: react ^18.3.1`). Example environment files give variable names only.
+- **The AppModel and its reports** (15 §15) where the stack has an extractor (Laravel, ASP.NET Core, Express, Flask, Spring Boot): use cases, roles, policies, validation, jobs, entities and tables. The reports now run for every stack, so code without an AppModel still gets its dependency, tech-debt, security and code-quality findings.
+- **Declared routes** (`endpoints.py`) where there is no AppModel: FastAPI and Flask decorators, Django `urls.py`, Express, Koa, Fastify, NestJS, Spring, ASP.NET Core, Laravel, Go and Rails routes. Comments and docstrings are blanked first, so example code is not taken for a route.
+- **The UI** (`frontend.py`): UI libraries by role (components, primitives, styling, icons, charts, forms, data, routing, state), the styling approach, and the components of React, Vue, Svelte, Angular, Blade and Razor code. Each component counts the files that use its tag, so the most reused come first. Also layout and navigation components, CSS custom properties grouped by role (base values before their aliases), Sass variables, the Tailwind theme, dark-theme files, fonts, breakpoints and declared routes.
+- **Modules** (`modules.py`): the code index's parsers and import resolver give file edges. The largest directory is split until about 40 modules remain, and module edges, the most depended-on modules and the most imported packages follow. Python and JavaScript/TypeScript resolve fully; PHP, C# and Java imports name namespaces, which are not resolved to files yet.
+
+Its summaries become `project_summary`, `architecture_summary` and `convention` memory, which the planner and every agent read (14 §4). They are written by `orchestrator` with the source reference `knowledge_base`, and never replace an entry another writer made, such as the architect's architecture summary. The documents:
 
 | Document | Built from |
 |---|---|
@@ -68,7 +76,9 @@ Today (E1) the import is the existing pipeline: a Git clone in a sandbox, or a Z
 | `MODULE_DEPENDENCIES.md` | Code index imports and dependents per module; risky hubs |
 | `DEVELOPMENT_GUIDELINES.md` | Conventions detected from the code and from `RULES.md`, test style, how to run, build and test |
 
-The knowledge base is stored per commit (`knowledge_base` artifact), shown on a Knowledge page, given to the planner as a compact summary, and served to agents through `context.get_architecture` and `context.get_spec`. After a feature completes, only the documents whose sources changed are rebuilt.
+The knowledge base is stored in the object store per commit (`knowledge/v<N>/<commit>.json`) and served by `GET /projects/{id}/knowledge` (13 §2.17a). The web UI shows it on the **Knowledge Base** page. On an extend project's run branch it is committed under `.ai-factory/knowledge/` (with a `README.md` index), where agents read it and cannot write it, and it travels with the delivered code. The planner's extend rules name the documents each kind of task reads first. A new commit (a completed feature) gets its own knowledge base when it is asked for, rebuilt in full; incremental refresh is E3 work.
+
+ZIP imports leave out directories that are always regenerated, at any depth: `node_modules/`, `__pycache__/`, `.next/`, `.nuxt/`, tool caches, plus `.DS_Store` and `Thumbs.db`. This holds with or without a `.gitignore`, and the import event names what was left out (`left_out`). Directories that may be meant (`dist/`, `build/`, `vendor/`, `bin/`, `.venv/`) are left to the repository's own `.gitignore`, which the import already honours.
 
 ## 5. Feature development
 
@@ -164,9 +174,9 @@ Every feature can still be developed without any integration.
 | Phase | Scope | Exit criteria |
 |---|---|---|
 | **E1** | The `extend` mode end to end on existing runs: mode, baselined feature runs, extend rules, approval details, creation flow, start dialog | FR-EXT-01, 02, 15; FR-EXT-03 and 04 at the brief level. Tests below |
-| E2 | Knowledge base and stack-independent discovery; ZIP exclusions and validation summary; branch picker; Knowledge page | FR-EXT-05, 06 |
-| E3 | Business logic and UI analysis; structured impact report | FR-EXT-03, 07, 08 |
-| E4 | Feature planning artifacts and sprints; diff and design checks; delivery summary; push to the source repository | FR-EXT-04, 09, 10, 11 |
+| **E2** | Knowledge base and stack-independent discovery; ZIP exclusions; Knowledge page | FR-EXT-05, 06 |
+| E3 | Business logic and UI analysis in depth (workflows, component props, per-screen frontend-to-API map); incremental knowledge refresh; structured impact report | FR-EXT-03, 07, 08 |
+| E4 | Feature planning artifacts and sprints; diff and design checks; delivery summary; push to the source repository; branch picker at import (both need the same remote access) | FR-EXT-04, 09, 10, 11 |
 | E5 | Project-management integrations | FR-EXT-12, 13, 14 |
 
 ## 9. E1 status (2026-11-21, branch `platform/extend-app`)
@@ -188,7 +198,33 @@ Every feature can still be developed without any integration.
 
 **Not in this slice:** the knowledge base (E2), UI and business-logic analysis (E3), feature stories and sprints, diff checks, push to the source repository (E4), and integrations (E5).
 
-**Merge note:** `0038_extend_mode` revises `0036_org_playbooks`. If `0037_org_plugins` lands on `platform/main` first, set `down_revision = "0037_org_plugins"` when merging.
+`0038_extend_mode` follows `0037_org_plugins` since `platform/main` was merged into the branch.
+
+## 10. E2 status (2026-11-21, branch `platform/extend-app`)
+
+**Done**
+- `aifp/knowledge`, a new layer beside `sources` and `gates` (import-linter contract), with `discovery`, `endpoints`, `frontend`, `modules`, `documents` and `service` (§4).
+- The `knowledge_build` worker job and `GET /projects/{id}/knowledge` and `…/knowledge/{name}` (13 §2.17a).
+- In the planner job of an extend project's feature run (`aifp/agents/knowledge.py`): the knowledge base of the baseline commit, its memory written, its documents committed to `.ai-factory/knowledge/` on the run branch, `run.summary.knowledge` and `run.knowledge_ready`. A knowledge base that cannot be built is recorded and never stops the feature.
+- `EXTEND_RULES` point the planner at the documents and say which ones each kind of task reads first.
+- ZIP imports leave out regenerated directories and system files, and name them in the import event.
+- Web UI: the **Knowledge Base** page (sidebar, after Source Analysis). It shows the stack and counts, the nine documents with the chosen one in the URL (`?doc=`), and a notice while the build runs.
+
+**Evidence**
+- `tests/unit/test_knowledge.py`, on the starter kit (React + FastAPI, no AppModel) and the Laravel fixture (an AppModel):
+  - discovery of a monorepo, and a `.env` never read;
+  - component reuse counts and design tokens;
+  - module splitting and import edges;
+  - declared routes in seven stacks, with docstring and comment examples ignored;
+  - the nine documents, deterministic for the same commit;
+  - memory sizes within their context layers;
+  - the `.ai-factory/knowledge/` files.
+- `tests/unit/test_source_import.py`: what a ZIP leaves out.
+- `tests/integration/test_knowledge_base.py`: a ZIP of the kit imported; `unavailable`, then `pending` with one deduplicated job, then `ready` with nine documents; `text/markdown` documents and `404` for any other name; memory written, an architect's entry kept, and a rebuild of the same commit writing nothing.
+- `tests/integration/test_extend_runs.py`: the feature run's knowledge base is on the run branch, in the planner's prompt through memory, and recorded with its event.
+- `KnowledgePage.test.tsx`: ready, pending then ready, unavailable, a failed document, and the endpoint not served.
+
+**Not in this slice:** a branch picker at import (moved to E4); incremental refresh, business workflows and component props in depth (E3); model-written summaries (none needed so far).
 
 ---
 Related: [02 PRD](02_PRODUCT_REQUIREMENTS.md) · [13 API §2.17](13_API_SPECIFICATION.md#217-features-modernization-migration-p6) · [14 Project Context](14_PROJECT_CONTEXT_MANAGEMENT.md) · [15 Migration Engine, Part B](15_MIGRATION_ENGINE.md) · [09 Security](09_SECURITY_ARCHITECTURE.md)

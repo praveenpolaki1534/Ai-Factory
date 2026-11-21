@@ -430,7 +430,13 @@ Rules for it:
 # An extend project (17 §5.3): the code is an application the user imported and keeps running.
 # The feature joins it, in its own architecture, components and look, and disturbs nothing else.
 EXTEND_RULES = """The codebase is an existing application the user imported (an extend project).
-Extend it; never build a separate application beside it. Rules for it:
+Extend it; never build a separate application beside it. Its knowledge base is in
+`.ai-factory/knowledge/` (PROJECT_OVERVIEW, BUSINESS_LOGIC, SYSTEM_ARCHITECTURE,
+FRONTEND_COMPONENTS, API_DOCUMENTATION, DATABASE_SCHEMA, DESIGN_SYSTEM, MODULE_DEPENDENCIES,
+DEVELOPMENT_GUIDELINES; the project summary, architecture and conventions you were given come
+from it).
+Each task's spec names the documents its agent reads first: FRONTEND_COMPONENTS and DESIGN_SYSTEM
+for screens, API_DOCUMENTATION and DATABASE_SCHEMA for endpoints and data. Rules for it:
 - The impact analysis also lists the modules, screens, components, API endpoints and database
   tables the feature touches or can reuse, the authentication and permission checks it must go
   through, and where it joins the navigation.
@@ -1086,6 +1092,11 @@ async def run_plan(job: Job, ctx: JobContext) -> None:
         ctx, job, run_id
     ):
         return  # the run ended: it finished meanwhile, or its code could not be measured
+    if kind == "feature":
+        # An extend project's knowledge base, before the planner reads project memory (17 §4).
+        from aifp.agents import knowledge
+
+        await knowledge.prepare_run(ctx, job.organization_id, run_id)
     planner: Planner | None = ctx.services.get("planner")
     if planner is None:
         gateway: LLMGateway | None = ctx.services.get("llm_gateway")

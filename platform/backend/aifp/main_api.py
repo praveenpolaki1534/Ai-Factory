@@ -30,6 +30,7 @@ from aifp.api.v1 import (
     files,
     inbox,
     invitations,
+    knowledge,
     logs,
     migrations,
     orgs,
@@ -230,6 +231,7 @@ def create_app(
     v1.include_router(brand.router)
     v1.include_router(changes.router)
     v1.include_router(scorecard.router)
+    v1.include_router(knowledge.router)
     app.include_router(v1)
     return app
 

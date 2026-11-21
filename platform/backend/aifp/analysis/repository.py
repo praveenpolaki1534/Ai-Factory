@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import tempfile
+from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 from typing import Any
 from uuid import UUID
@@ -63,16 +64,24 @@ def wanted(path: str, size: int) -> bool:
 
 
 async def materialize(
-    workspace: WorkspaceService, org: UUID, project: UUID, commit: str, target: Path
+    workspace: WorkspaceService,
+    org: UUID,
+    project: UUID,
+    commit: str,
+    target: Path,
+    want: Callable[[str, int], bool] = wanted,
+    tree: list[TreeFile] | None = None,
 ) -> dict[str, int]:
     """Write the commit's analysable files under ``target``; returns what was written and what
-    was left out by the limits."""
-    tree = await workspace.tree(org, project, commit)
+    was left out by the limits. ``want`` chooses the files (the AppModel extractors' by
+    default); ``tree`` saves a second listing when the caller has one."""
+    if tree is None:
+        tree = await workspace.tree(org, project, commit)
     chosen: list[TreeFile] = []
     total = 0
     left_out = 0
     for item in tree:
-        if not wanted(item.path, item.size):
+        if not want(item.path, item.size):
             continue
         if len(chosen) >= MAX_FILES or total + item.size > MAX_TOTAL_BYTES:
             left_out += 1

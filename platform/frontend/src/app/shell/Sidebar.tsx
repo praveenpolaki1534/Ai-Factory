@@ -1,4 +1,5 @@
 import {
+  BookOpen,
   Bot,
   Building2,
   ChartColumn,
@@ -42,6 +43,7 @@ const PROJECT_ITEMS: { view: ProjectView; label: string; icon: LucideIcon }[] = 
   { view: "agents", label: "Agent Workforce", icon: Bot },
   { view: "files", label: "Project Files", icon: FileCode },
   { view: "analysis", label: "Source Analysis", icon: ScanSearch },
+  { view: "knowledge", label: "Knowledge Base", icon: BookOpen },
   { view: "architecture", label: "Architecture", icon: Network },
   { view: "scope", label: "Scope", icon: ListTree },
   { view: "brand", label: "Look & Feel", icon: Palette },
