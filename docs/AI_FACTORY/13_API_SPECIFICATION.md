@@ -375,6 +375,30 @@ Implementation notes (P9 slice 9: deleting an organization, 05 §11 step 4):
 - A platform admin can restore it until `restorable_until` (§2.26). After that it is purged: projects, rows, objects and repositories go; the audit entries stay, anonymised.
 - Since P10 slice 2 every member, the owner included, is emailed after the response: who deleted it, and until when it can be restored. Without a mail backend nobody is emailed, and the deletion still happens.
 
+### 2.2a Organization playbooks [P10]
+
+| Method | Path | Role | Description |
+|---|---|---|---|
+| GET | `/orgs/{org_id}/playbooks` | org:viewer | Every version, newest first per `(role, name)`; `?role=` |
+| POST | `/orgs/{org_id}/playbooks` | org:admin | `{role, name, content}` → `201`: a new version, scanned at once |
+| POST | `/orgs/{org_id}/playbooks/{playbook_id}/activate` | org:admin | `{acknowledge_warnings}`: given to the role's agents; retires the previous one |
+| POST | `/orgs/{org_id}/playbooks/{playbook_id}/retire` | org:admin | Switched off |
+
+Implementation notes (P10 slice 3, FR-PLG-05; 04 §6.5):
+- **The playbook:** `PlaybookOut = {id, role, name, version, content, sha256, status, scan, created_by, created_at, activated_by, activated_at, retired_at}`.
+- **Statuses:**
+  - `blocked`: a critical scan finding; activating it is `409`;
+  - `scanned`: ready to activate;
+  - `active`: at most one per `(role, name)`;
+  - `retired`.
+- **The scan:** `{verdict: clean|warning|critical, findings: [{severity, description, line, match}], scanned_at}`.
+- **Fields:**
+  - `role` must be one of the platform's agent roles (`422 unknown_role`);
+  - `name` is lowercase with dashes;
+  - `content` is 1 to 8,000 characters.
+- **Errors on activation:** `422` for a version with warnings and no `acknowledge_warnings`; `409` for a retired version, as a change is a new version.
+- **Audit:** `org.playbook_create`, `org.playbook_activate` and `org.playbook_retire`.
+
 ### 2.3 Personal API tokens [P1]
 
 | Method | Path | Role | Description |

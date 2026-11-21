@@ -1478,6 +1478,23 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
   - **Tests:**
     - A repeated git import is replayed with the same source and `Location`, one import job, and the token absent from the stored key; the same key with another ref is `409`.
     - The organization-deletion test checks the owner and the colleague are emailed and nobody else. The idempotency tests pass.
+- **Status (2026-11-21), slice 3 of P10, "organization playbooks, scanned before activation" (E10.7, FR-PLG-05):**
+  - **Done:** organization admins add their own instructions for an agent role (`/orgs/{id}/playbooks`, migration `0036`).
+    - Each version is scanned for prompt injection when written, strictly: a critical finding blocks it for good.
+    - A person activates a version, acknowledging any warnings, and that retires the previous one. Versions are never edited.
+    - The role's agents in that organization get the active versions as L2 context after the platform playbook, which takes precedence.
+    - Every step is audited. `openapi.json` and the frontend schema regenerated.
+  - **Tests:** the playbook test checks that:
+    - the scanner blocks a malicious playbook (an instruction override and exfiltration, FR-PLG-05's acceptance test), and activating it is `409`;
+    - a version with warnings is `422` until acknowledged; an unknown role is refused; a member cannot write;
+    - a second version retires the first;
+    - a real agent run of the role sees the active versions after its platform playbook, and neither the retired nor the blocked text.
+
+    The tenancy, agent runtime, project memory and migration tests pass.
+  - **Not done:**
+    - the planner and triage roles, which render their playbook directly;
+    - the screen;
+    - custom tools by plugin manifest (FR-PLG-03) and the MCP client (FR-PLG-04).
 
 ## 5. Milestones
 

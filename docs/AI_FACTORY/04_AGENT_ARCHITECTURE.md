@@ -305,6 +305,16 @@ Allowed in L1: `{role}`, `{task_type}`, `{frontend_adapter}`, `{backend_adapter}
 - `platform/playbooks/manifest.yaml` records `skills_commit` (currently `f91c705`) and the sha256 of every referenced source file. CI recomputes the hashes and fails on drift. Upgrading skills means bumping the commit, re-rendering the goldens and bumping the affected definition versions.
 - Every `agent_execution` stores `playbook_sha256`, `manifest_version` and `definition_version`. This is the platform equivalent of the CLI's instruction manifest: the exact instructions behind any output can be reproduced.
 
+### 6.5 Organization playbooks (FR-PLG-05, P10 slice 3)
+
+An organization may add its own instructions for a role: its conventions, or its review checklist (`/orgs/{id}/playbooks`, 13 §2.2a; `aifp/agents/org_playbooks.py`). They are untrusted input that would become instructions, so:
+
+- **Each version is scanned when written,** with the platform's injection scanner (09 SC-38) in strict mode: an example in a code block is not excused. A critical finding makes the version `blocked`, and it can never be activated.
+- **A person activates a version** (`org:manage_settings`), acknowledging any warnings. This retires the version that was active for the same `(role, name)`.
+- **The role's agents in that organization** get each active version as an L2 context item after the L1 playbook. The item says the platform rules take precedence. L1 stays the same bytes for every organization, so its cache prefix is still shared, and the context builder keeps the item within L2's budget or records the drop.
+- **Versions are never edited.** A change is a new version, scanned again.
+- **Not yet:** the planner and triage (`orchestrator`), which render their playbook directly; per-project playbooks.
+
 ## 7. Agent runtime loop
 
 ### 7.1 Types

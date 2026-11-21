@@ -46,7 +46,7 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from aifp.agents import codecontext
+from aifp.agents import codecontext, org_playbooks
 from aifp.agents.definitions import AgentDef
 from aifp.agents.guards import LoopGuard
 from aifp.agents.history import Fit, HistoryManager, clear
@@ -353,6 +353,10 @@ class AgentRuntime:
             tenant_transaction(session, user_id=None, org_id=ctx.organization_id),
         ):
             entries = await memory.current_of_kinds(session, ctx.project_id, (*L2_KINDS, *L3_KINDS))
+            # The organization's own playbooks for this role (FR-PLG-05), scanned and activated.
+            org_rules = await org_playbooks.active_for(
+                session, ctx.organization_id, ctx.definition.role
+            )
             note = await memory.current(
                 session, ctx.project_id, MemoryKind.AGENT_NOTE, ctx.definition.role
             )
@@ -379,6 +383,16 @@ class AgentRuntime:
             ):
                 look = await brand_service.look(session, ctx.project_id)
         items += [memory_item(entry) for entry in entries]
+        items += [
+            ContextItem.of(
+                "L2",
+                f"org_playbook:{p.name}",
+                org_playbooks.context_text(p),
+                source_ref=f"org_playbook/{p.id}@v{p.version}",
+                priority=0.95,
+            )
+            for p in org_rules
+        ]
         if note is not None:
             items.append(memory_item(note, priority=0.6))
         if decisions:
