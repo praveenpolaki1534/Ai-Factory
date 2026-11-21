@@ -1,32 +1,45 @@
 ## UI style: Minimalism
 
-The project's chosen UI style. It governs the surfaces of every screen; the theme still decides
-colours, fonts and corners. Minimalism is the starter kit's own look: `style.css` adds nothing.
+The project's chosen UI style: a signature, not a skin. `frontend/src/styles/style.css` holds
+its rules (after the components), `theme.css` its fonts. Build on them with theme tokens only.
 
-Layout
-- One clear column of content on the tinted page background, aligned to one grid; 24 px between
-  sections, 16 px inside cards. White space separates groups before borders do.
-- Few elements per screen: one primary action, secondary actions as outline or ghost buttons.
-
-Surfaces
-- Cards (`.card`, `.stat-card`) are flat: the surface colour, a 1 px soft border, the theme's
-  radius and at most the faint `--shadow-sm`. No gradients, no blur, no texture.
-- Tables sit on cards with hairline row dividers; the header row is the tinted `--color-surface-2`.
+Signature
+- Swiss precision: a white page, hairline borders, generous white space, monochrome type and one
+  accent (the theme's primary) used only for the main action, the active item and key figures.
 
 Typography
-- The theme's fonts at the kit's sizes; hierarchy from weight and size, not colour. Sentence case.
+- Geist for headings and text, Geist Mono for labels and figures (tabular, self-hosted, OFL).
+- Tight display tracking; small uppercase mono labels (`.stat-label`, table heads) above values.
+  Headings in sentence case, never bold body text for emphasis.
+
+Surfaces
+- Cards are flat: 1 px `--color-border`, no shadow, the theme's base radius. Page headers end
+  with a hairline. Stat icons are outlined squares, badges outlined, table heads transparent.
+- Sidebar active item: a 2 px bar and the accent text, no fill. Charts: the primary plus greys
+  (`var(--chart-1..6)` are already a monochrome ramp).
+
+Layout
+- One column of content up to 1280 px; align everything to the left edge of the page header.
+  Use space, not boxes, to group: fewer cards, more `.stack` gaps. Icons at 1.5 px stroke.
 
 Motion
-- Short colour and background transitions (150 ms); no bounce, no parallax.
+- A 4 px fade-up on page load (staggered 40 ms), borders darken on hover. Nothing bounces.
+
+Sign-in pages
+- The `minimal` layout: the brand top left, the form high in a 360 px column with no card,
+  then a hairline and the domain line art (outlined, one accent fill), the headline and three
+  numbered value points. Change words in `src/auth/brand.ts`, not the layout.
 
 Do
-- Reuse the kit's components and tokens; let empty space do the work.
+- Let one primary button per screen carry the colour; keep tables dense and quiet.
+- Use Geist Mono for numbers that compare (amounts, counts, dates in tables).
 Don't
-- Add decorative shadows, gradients, borders on everything or several accent colours.
+- Add shadows, gradients, tinted panels or decorative illustrations to inner screens.
+- Mix accent colours: success/warning/danger appear only as states.
 
 Accessibility guard
-- Text keeps the theme's text colours; inputs and secondary buttons keep visible borders; the
-  focus ring (`--focus`) stays on every interactive element; `prefers-reduced-motion` stops motion.
 - Sizes never change with the style: control heights (32/40/48 px), spacing and form alignment
-  are the kit's; the style only restyles the component tokens (`--card-*`, `--control-*`,
-  `--button-*`, `--overlay-*`) in `style.css`. Build every control from the kit's components.
+  are the kit's; the style restyles tokens (`--card-*`, `--control-*`, `--button-*`,
+  `--overlay-*`, signature tokens) only. Build every control from the kit's components.
+- Text keeps the theme's colours (AA), inputs keep visible borders, focus rings stay visible,
+  reduced motion stops the entrance and hover motion.

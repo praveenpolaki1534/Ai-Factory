@@ -1,32 +1,46 @@
 ## UI style: Neumorphism
 
-The project's chosen UI style. It governs the surfaces of every screen; the theme still decides
-colours, fonts and corners. `frontend/src/styles/style.css` holds its rules: build on them.
+The project's chosen UI style: a signature, not a skin. `frontend/src/styles/style.css` holds
+its rules (after the components), `theme.css` its fonts. Build on them with theme tokens only.
 
-Layout
-- Calm, spacious screens with few controls; generous padding so the soft shadows have room.
-
-Surfaces
-- Cards are the page's own colour, extruded by two soft shadows (dark to the bottom right, light
-  to the top left) with a faint border. Inputs, icons and badges are pressed in (inset shadows).
-- Buttons are raised and press in when active; the primary button keeps the primary colour.
-- Menus, modals and toasts are raised panels of the page colour.
+Signature
+- One calm plane: everything is the page colour, shaped by light from the top left. Panels and
+  buttons are extruded, inputs and active items pressed in, icons sit in round raised dials.
 
 Typography
-- The theme's fonts; semibold labels; muted text only for secondary information.
+- Lexend for headings and text (self-hosted, OFL): soft, wide and very readable. Medium
+  weights, sentence case, generous spacing; colour comes from the theme's primary only.
+
+Surfaces
+- Cards, the sidebar, the top bar and dialogs share the page colour (the sidebar too, whatever
+  the theme's sidebar) with paired light and dark shadows; no borders on panels.
+- Inputs are inset wells and keep their visible border; buttons are raised and sink when
+  pressed; badges and the active nav item are pressed in; stat icons are round raised dials.
+- Charts use `var(--chart-1..6)`: soft tints of the primary and accent.
+
+Layout
+- Few controls per screen and plenty of space: shadows need 24 px or more around each shape.
+  Group with raised panels, not lines; avoid dense tables (use lists of raised rows instead).
 
 Motion
-- Shadows change on press (150 ms); nothing slides or bounces.
+- Shapes swell into place (scale 0.97 to 1, 560 ms); panels extrude further on hover; buttons
+  press in on click. Quiet and tactile, never springy.
+
+Sign-in pages
+- The `centered` layout: the headline, then one extruded card in the upper middle of the plane,
+  the domain illustration inside a raised round dial on its left and the value points as
+  pressed-in chips on its right. Change words in `src/auth/brand.ts`, not the layout.
 
 Do
-- Use the effect for a few large surfaces and the main controls.
+- Keep every interactive shape distinguishable by more than shadow: borders, icons, labels.
+- Use the primary for the one action that matters on the screen.
 Don't
-- Rely on shadows alone to show what is clickable, or make every element raised.
+- Put shadows on text, use extruded shapes inside extruded shapes, or colour the plane.
+- Use this style for data-heavy back offices.
 
 Accessibility guard
-- Neumorphism is low-contrast by nature, so every interactive element keeps a visible border
-  (`--color-border-strong` on inputs and secondary buttons) and a visible focus ring (outline,
-  not shadow); text keeps the theme's text colours; reduced motion stops motion.
 - Sizes never change with the style: control heights (32/40/48 px), spacing and form alignment
-  are the kit's; the style only restyles the component tokens (`--card-*`, `--control-*`,
-  `--button-*`, `--overlay-*`) in `style.css`. Build every control from the kit's components.
+  are the kit's; the style restyles tokens (`--card-*`, `--control-*`, `--button-*`,
+  `--overlay-*`, signature tokens) only. Build every control from the kit's components.
+- Text keeps the theme's colours (AA), inputs keep visible borders, focus rings stay visible,
+  reduced motion stops the entrance and hover motion.

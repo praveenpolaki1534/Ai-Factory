@@ -1,35 +1,48 @@
-## UI style: Spatial UI (approximation)
+## UI style: Spatial UI
 
-The project's chosen UI style. It governs the surfaces of every screen; the theme still decides
-colours, fonts and corners. `frontend/src/styles/style.css` holds its rules: build on them.
-A browser has no real depth: this approximates floating panels with layered depth shadows.
+The project's chosen UI style: a signature, not a skin. `frontend/src/styles/style.css` holds
+its rules (after the components), `theme.css` its fonts. Build on them with theme tokens only.
+It is a browser approximation: depth is drawn with layered shadows and gentle tilt, not 3D.
 
-Layout
-- Panels float at different depths in a softly lit space. On wide screens the sidebar and the top
-  bar are detached from the window's edges (a margin, a large radius, their own shadow). Group
-  content into a few large panels; the most important panel is nearest (deepest shadow).
-
-Surfaces
-- Cards and stat cards are slightly translucent (about 88 percent surface) with a light 12 px blur,
-  a 1 px border and a stack of four shadows (contact, near, mid, far) for depth. Menus, modals and
-  toasts float highest with the deepest shadows. Buttons and inputs share one radius (the theme's radius plus 4 px).
-- Blur only on panels and cards, never on table rows or list items; no 3D transforms on content.
+Signature
+- Floating layers in a lit room: a spotlight from above, panels hovering at different depths
+  with long volumetric shadows, a sidebar and top bar detached from the window's edges, and
+  cards that tilt towards the viewer when pointed at.
 
 Typography
-- The theme's fonts; clear hierarchy by size; avoid thin weights on translucent panels.
+- Manrope for headings and text (self-hosted, OFL): wide and airy. Extra-bold display type for
+  heroes, bold headings with tight tracking, regular text; no uppercase labels.
+
+Surfaces
+- Cards: slightly translucent surface, a faint edge, four-layer shadows that grow with depth,
+  radius of the theme plus 10 px. Dialogs float highest with the deepest shadow.
+- The sidebar and top bar float inside the window with margins and their own shadows on wide
+  screens. Stat icons glow softly in their tone. Charts use `var(--chart-1..6)`, luminous mixes.
+
+Layout
+- Think in depth: the page background, then content panels, then floating tools, then dialogs.
+  Leave air (24 px+) around floating panels so their shadows read. Icons at 1.75 px.
 
 Motion
-- Interactive panels rise a few pixels with a deeper shadow on hover (250 ms ease); nothing loops.
+- Layers rise into place from below with a slight backward tilt (760 ms, 80 ms apart); stat
+  cards tilt and lift 6 px on hover; dialogs swing forward from depth.
+
+Sign-in pages
+- The `collage` layout: a floating form card on the left, and on the right the app's own
+  screens (its modules as a mini dashboard) layered at three depths with the domain
+  illustration in front, all following the pointer at their own depth (parallax). Change words
+  in `src/auth/brand.ts`, not the layout.
 
 Do
-- Keep depth meaningful: nearer means more important or temporary (menus, dialogs).
+- Use depth to show hierarchy: the more important or temporary, the higher it floats.
+- Keep layers few (three at most on a screen).
 Don't
-- Tilt, rotate or parallax content, or float every small element.
+- Tilt text people must read for long, add depth to every small element, or stack blur.
+- Animate the background or move layers without the pointer.
 
 Accessibility guard
-- Text keeps the theme's text colours on mostly opaque panels; interactive elements keep borders
-  and visible focus rings; browsers without backdrop-filter get solid panels; reduced motion
-  stops the rise.
 - Sizes never change with the style: control heights (32/40/48 px), spacing and form alignment
-  are the kit's; the style only restyles the component tokens (`--card-*`, `--control-*`,
-  `--button-*`, `--overlay-*`) in `style.css`. Build every control from the kit's components.
+  are the kit's; the style restyles tokens (`--card-*`, `--control-*`, `--button-*`,
+  `--overlay-*`, signature tokens) only. Build every control from the kit's components.
+- Text keeps the theme's colours (AA), inputs keep visible borders, focus rings stay visible,
+  reduced motion stops the entrance, tilt and parallax.
