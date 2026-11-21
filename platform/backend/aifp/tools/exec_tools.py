@@ -157,6 +157,11 @@ class ExecAccess:
                 )
         return failed
 
+    def losses(self) -> int:
+        """How many of the work directory's sandboxes the client found lost so far."""
+        count = getattr(self.sandboxes.client, "losses", None)
+        return int(count(self.workdir)) if callable(count) else 0
+
     def lost(self) -> None:
         """The sandbox was lost: install again and ask for a new database on the next command."""
         self.installed.clear()
@@ -166,6 +171,16 @@ class ExecAccess:
         if self.ref is not None:
             ref, self.ref = self.ref, None
             await self.sandboxes.close(ref)
+
+
+def unavailable(exc: Exception) -> FileOpError:
+    """The tool error of a sandbox that cannot run the command now: infrastructure, marked so
+    the attempt's loop guards do not count it (:func:`aifp.agents.guards.infrastructure`)."""
+    return FileOpError(
+        "unavailable",
+        f"the sandbox is unavailable, try again: {exc}"[:500],
+        {"infrastructure": True},
+    )
 
 
 def _manifest_digest(root: Path) -> str:
@@ -226,6 +241,7 @@ async def run(access: ExecAccess, data: dict[str, Any]) -> dict[str, Any]:
     except CommandDeniedError as exc:
         raise FileOpError("command_denied", str(exc)) from exc
     for tries in (1, 2):
+        before = access.losses()
         try:
             ref = await access.sandbox()
             install_failures = await access.ensure_dependencies(ref)
@@ -239,19 +255,20 @@ async def run(access: ExecAccess, data: dict[str, Any]) -> dict[str, Any]:
                 env=await access.environment() or None,
                 image=access.image(argv[0]) if argv else None,
             )
+            if access.losses() > before and tries == 1:
+                # The runner lost the sandbox and it was made again under the command: it ran
+                # without what was installed in the old one. Install again and run it again.
+                access.lost()
+                continue
             break
         except SandboxLostError as exc:
             # The runner lost the attempt's sandbox (restarted, reaped): the next command gets a
             # new one, without what was installed in the old one or its database. Once.
             access.lost()
             if tries == 2:
-                raise FileOpError(
-                    "unavailable", f"the sandbox is unavailable, try again: {exc}"
-                ) from exc
+                raise unavailable(exc) from exc
         except SandboxUnavailableError as exc:
-            raise FileOpError(
-                "unavailable", f"the sandbox is unavailable, try again: {exc}"
-            ) from exc
+            raise unavailable(exc) from exc
     output = combined(result)
     archived = await _archive(access, ref, exec_id, output)
     return {

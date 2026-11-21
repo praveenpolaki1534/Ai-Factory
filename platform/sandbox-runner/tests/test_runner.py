@@ -976,3 +976,26 @@ async def test_the_database_waits_up_to_its_deadline() -> None:
     # Forgotten and removed: the next request starts a new sidecar.
     assert manager.sandboxes[request.sandbox_id].database is None
     assert not [n for n in engine.created if n.startswith("aifp-db-")]
+
+
+async def test_at_capacity_a_sandbox_its_worker_keeps_asking_about_is_never_evicted() -> None:
+    """P8: a gate sequence's sandbox between two commands, or an attempt's while its agent
+    thought, looked idle and was evicted at capacity; the worker's client then made it again,
+    empty (`vite: not found`, `No module named 'bcrypt'` right after a passing install). The
+    worker asks about its open sandboxes every few minutes (GET), which keeps them in use."""
+    from sandbox_runner.manager import IDLE_EVICT_S
+
+    engine = FakeEngine()
+    runner = Runner(engine, settings(sandbox_max_per_host=2, sandbox_admission_wait_s=0))
+    manager: SandboxManager = runner.app.state.manager
+    kept, orphan = spec(), spec()
+    for created in (kept, orphan):
+        assert (await runner.call("POST", "/v1/sandboxes", created)).status_code == 201
+    long_ago = time.time() - IDLE_EVICT_S - 1
+    for created in (kept, orphan):
+        manager.sandboxes[UUID(created["sandbox_id"])].used_at = long_ago
+    # The kept one's worker asks about it (its keep-alive); nobody asks about the orphan.
+    assert (await runner.call("GET", f"/v1/sandboxes/{kept['sandbox_id']}")).status_code == 200
+    assert (await runner.call("POST", "/v1/sandboxes", spec())).status_code == 201
+    assert manager.sandboxes[UUID(kept["sandbox_id"])].status == "ready"
+    assert manager.sandboxes[UUID(orphan["sandbox_id"])].status == "destroyed"

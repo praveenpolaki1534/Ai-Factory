@@ -456,3 +456,142 @@ async def test_a_429_is_honoured_with_its_retry_after(
     assert pauses
     assert pauses[0] <= 1.2
     await sandbox.aclose()
+
+
+async def test_no_sandbox_to_be_had_makes_every_gate_an_infrastructure_error(
+    python_project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An organization's sandbox quota that stays full is infrastructure trouble for the
+    gates (retried later), not an exception that ends the attempt's job."""
+
+    class Full(LosingSandboxes):
+        async def open(self, *, workdir: Path, **_: Any) -> SandboxRef:
+            raise SandboxUnavailableError("the organization already has 12 sandboxes running")
+
+    sandboxes = Full()
+    outcomes, ran = await gate_run(python_project, monkeypatch, sandboxes, {})
+    assert ran == []
+    assert [(o.gate_type, o.status) for o in outcomes] == [
+        ("install", "error"),
+        ("unit_tests", "error"),
+    ]
+    assert "already has 12 sandboxes" in (outcomes[1].reason or "")
+
+
+class EvictingRunner(Runner):
+    """Evicts a sandbox at capacity right after its install ended (it looked idle), and keeps
+    what each sandbox installed: a command that needs the packages fails without them."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.installed: set[str] = set()
+        self.commands: dict[str, tuple[str, list[str]]] = {}  # exec id -> (sandbox, argv)
+        self.evict_after_install = True
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.raw_path.decode()
+        body: Any = json.loads(request.content) if request.content else {}
+        sandbox_id = path.split("/")[3] if path.startswith("/v1/sandboxes/") else ""
+        if request.method == "POST" and path.endswith("/exec") and sandbox_id in self.sandboxes:
+            self.commands[body["exec_id"]] = (sandbox_id, list(body["argv"]))
+        if request.method == "GET" and "/exec/" in path and sandbox_id in self.sandboxes:
+            exec_id = path.split("/")[5].split("?")[0]
+            owner, argv = self.commands[exec_id]
+            self.calls.append((request.method, path, body))
+            if "pip" in argv:
+                self.installed.add(owner)
+                if self.evict_after_install:
+                    self.evict_after_install = False
+                    self.sandboxes.discard(owner)  # the runner made room: it looked idle
+                return httpx.Response(200, json={"status": "exited", "exit_code": 0})
+            if owner not in self.installed:
+                error = "ModuleNotFoundError: No module named 'fastapi'"
+                return httpx.Response(200, json={"status": "exited", "exit_code": 1,
+                                                 "stderr": error})  # fmt: skip
+            return httpx.Response(200, json={"status": "exited", "exit_code": 0, "stdout": ""})
+        return super().__call__(request)
+
+
+class RunnerService:
+    """The sandbox service's part the gates use, over a real runner client (no records)."""
+
+    def __init__(self, client: RunnerSandbox) -> None:
+        self.client = client
+        self.opened = 0
+
+    async def open(self, *, workdir: Path, **_: Any) -> SandboxRef:
+        self.opened += 1
+        return SandboxRef(uuid4(), uuid4(), uuid4(), None, None, workdir)
+
+    async def close(self, ref: SandboxRef) -> None:
+        await self.client.release(ref.workdir)
+
+    async def exec(self, ref: SandboxRef, argv: list[str], **kw: Any) -> tuple[UUID, Any]:
+        keep = {k: kw[k] for k in ("cwd", "env", "timeout_s", "egress", "image") if k in kw}
+        return uuid4(), await self.client.exec(ref.workdir, argv, **keep)
+
+
+async def test_a_sandbox_evicted_between_install_and_compile_is_not_a_compile_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P8: "vite: not found" and "No module named 'bcrypt'" right after a passing install: the
+    runner evicted the sandbox between two commands at capacity, and the client made it again,
+    empty. The gates notice the sandbox was made again and run the install before the step."""
+
+    async def persist(self: GateRunner, *_: Any) -> None:
+        return None
+
+    monkeypatch.setattr(GateRunner, "_persist", persist)
+    workdir = tmp_path / ORG / PROJECT / "worktrees" / "_run-1"
+    (workdir / "app").mkdir(parents=True)
+    (workdir / "app" / "main.py").write_text("import fastapi\n", encoding="utf-8")
+    (workdir / "requirements.txt").write_text("fastapi\n", encoding="utf-8")
+    fake = EvictingRunner()
+    client = RunnerSandbox(
+        "http://runner:8100",
+        key_id="worker",
+        secret=SECRET,
+        workspace_root=tmp_path,
+        egress=True,
+        transport=httpx.MockTransport(fake),
+    )
+    service = RunnerService(client)
+    gates = GateRunner(None, service)  # type: ignore[arg-type]
+    outcomes = await gates.run(
+        organization_id=uuid4(),
+        project_id=uuid4(),
+        run_id=uuid4(),
+        task_id=None,
+        gates=["install", "compile"],
+        workdir=workdir,
+        commit_sha="0" * 40,
+        scope="checkpoint",
+    )
+    assert [(o.gate_type, o.status) for o in outcomes] == [("install", "pass"), ("compile", "pass")]
+    assert client.losses(workdir) == 1  # the eviction was noticed
+    assert service.opened == 2  # the compile ran again in a new sandbox, after an install
+    installs = [c for c in fake.calls if c[0] == "POST" and "pip" in json.dumps(c[2])]
+    assert len(installs) == 2
+    await client.aclose()
+
+
+async def test_the_keep_alive_asks_about_open_sandboxes_and_finds_lost_ones(
+    tmp_path: Path, workdir: Path
+) -> None:
+    runner = Runner()
+    sandbox = client(runner, tmp_path)
+    await sandbox.exec(workdir, ["true"])
+    await sandbox.exec(workdir, ["npm", "test"], image="node22")
+    runner.calls.clear()
+    await sandbox.touch()
+    asked = sorted(c[1] for c in runner.calls)
+    assert len(asked) == 2
+    assert all(c[0] == "GET" and c[1].count("/") == 3 for c in runner.calls)
+    # One the runner no longer has is forgotten before any command needs it.
+    runner.sandboxes.clear()
+    await sandbox.touch()
+    assert sandbox.losses(workdir) == 2
+    assert sandbox.known(workdir) == []
+    assert sandbox._keepalive is not None  # started with the first sandbox
+    await sandbox.aclose()
+    assert sandbox._keepalive.cancelled() or sandbox._keepalive.done()

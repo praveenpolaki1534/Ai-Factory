@@ -22,7 +22,7 @@ from typing import Any
 
 from aifp.core.logging import get_logger
 from aifp.sandbox.client import SandboxUnavailableError
-from aifp.tools.exec_tools import ExecAccess
+from aifp.tools.exec_tools import ExecAccess, unavailable
 from aifp.workspace.files import FileOpError
 
 log = get_logger(__name__)
@@ -160,7 +160,7 @@ async def run(access: ExecAccess, data: dict[str, Any]) -> dict[str, Any]:
             agent_execution_id=access.agent_execution_id,
         )
     except SandboxUnavailableError as exc:
-        raise FileOpError("unavailable", f"the sandbox is unavailable, try again: {exc}") from exc
+        raise unavailable(exc) from exc
     except FileOpError:
         raise
     except Exception as exc:  # the runner or the stack in trouble: a tool error, never a crash

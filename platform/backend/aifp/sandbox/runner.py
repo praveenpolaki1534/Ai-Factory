@@ -75,6 +75,7 @@ CREATE_WAIT_S = 120
 CAPACITY_WAIT_S = 30 * 60  # how long a create keeps asking a runner at capacity
 CAPACITY_PAUSE_S = 30.0  # the longest wait between those tries (the runner's Retry-After)
 RETRY_AFTER_S = 15.0  # when a 429 names no Retry-After
+KEEPALIVE_S = 240.0  # how often the open sandboxes are asked about (the runner's idle: 20 min)
 USAGE_WAIT_S = 5.0  # GET /v1/health, for the dispatch hold (aifp.sandbox.health)
 # Creating a sandbox's first database starts a PostgreSQL sidecar and waits for it: the runner
 # tries for up to a minute (``database_ready_s``), longer than an ordinary call may take.
@@ -207,12 +208,40 @@ class RunnerSandbox:
         self.capacity_wait_s: float = CAPACITY_WAIT_S
         self.capacity_pause_s: float = CAPACITY_PAUSE_S
         self.health = RunnerHealth()
+        # Keep-alive: the sandboxes this client has open are asked about every keepalive_s, so
+        # the runner never takes one for idle (it evicts sandboxes unused for 20 minutes when it
+        # is full): a gate sequence between two commands, or an attempt whose agent thinks for
+        # long, kept its sandbox; an evicted one came back empty (no node_modules, no packages).
+        self.keepalive_s: float = KEEPALIVE_S
+        self._keepalive: asyncio.Task[None] | None = None
         # Called with (work directory, image, runner sandbox id) after each sandbox it creates
         # (the SandboxService records the id on the directory's open records).
         self.on_create: Callable[[Path, str, UUID], Awaitable[None]] | None = None
 
     async def aclose(self) -> None:
+        if self._keepalive is not None:
+            self._keepalive.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._keepalive
         await self._http.aclose()
+
+    def _keep_alive(self) -> None:
+        if self._keepalive is None or self._keepalive.done():
+            self._keepalive = asyncio.create_task(self._touch_forever(), name="sandbox-keepalive")
+
+    async def _touch_forever(self) -> None:
+        while True:
+            await asyncio.sleep(self.keepalive_s)
+            await self.touch()
+
+    async def touch(self) -> None:
+        """Ask the runner about every sandbox this client has open (``GET``: the runner notes
+        the use). One it no longer has is found lost here (:meth:`losses`), before a command."""
+        async with self._lock:
+            open_ids = sorted(set(self._sandboxes.values()), key=str)
+        for sandbox_id in open_ids:
+            with contextlib.suppress(Exception):
+                await self._call("GET", f"/v1/sandboxes/{sandbox_id}", wait_s=10)
 
     # --- transport ------------------------------------------------------------------------------
 
@@ -468,6 +497,7 @@ class RunnerSandbox:
             await self._create(body)
             async with self._lock:
                 self._sandboxes[key] = sandbox_id
+            self._keep_alive()
         if self.on_create is not None:
             # The record of the work directory notes the runner's id, so that another worker
             # can destroy the container if this one stops without closing it. Best effort: a
