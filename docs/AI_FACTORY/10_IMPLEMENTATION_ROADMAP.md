@@ -1291,7 +1291,7 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - a second rebuild delivery after the check: the same result and no new gate results (the previous code ran the gates again).
 
     The export tests pass.
-  - **Not done:** killing the API mid-request and the sandbox runner; a real Postgres server restart.
+  - **Not done:** killing the API mid-request and the sandbox runner (the runner done in P10 slice 14); a real Postgres server restart.
 - **Status (2026-11-21), slice 10 of P8, "a request repeated after the api died" (E8.4, the api; 13 §1.7):**
   - **Done:** the api keeps nothing between requests, so its death leaves a request either uncommitted or committed with the answer lost. A client that repeats it used to get the work done twice: a second export, checkpoint or restore. `Idempotency-Key` (13 §1.7; the `idempotency_keys` table existed but was unused) now works on `POST /exports`, `/versions` and `/versions/{id}/restore`.
     - The key is claimed and the response stored in the endpoint's own transaction. An uncommitted request leaves nothing, so its repeat is processed as new; a committed one is replayed (`Idempotent-Replayed: true`).
@@ -1633,6 +1633,31 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
   - **Tool name length (checked the same day):** a model tool name may be up to 128 characters (`^[a-zA-Z0-9_-]{1,128}$`, platform docs "Define tools").
     - The manifest's patterns allow plugin names of 31 characters, declared tools of 41 and MCP tools of 40. The longest name is then 82 characters on the API backend (`plugin__…`) and 93 in a session (`mcp__aifp__plugin__…`), so no limit is passed.
     - `tests/unit/test_plugin_tool_names.py` computes those lengths from the patterns, so it fails if a pattern grows past the limit.
+- **Status (2026-11-21), slice 14 of P10, "the sandbox runner killed and restarted" (E8.4, 08 runner restart):**
+  - **Done:** a restarted runner cleans up after the process that died.
+    - Its state is in memory, so after a restart its sandboxes are lost to the worker, which opens new ones. Their containers, a sandbox and its PostgreSQL sidecar still running, used to stay until their four-hour expiry: the reaper removed unknown containers only once expired or stopped.
+    - With `AIFP_SANDBOX_RUNNER_ID` (new; the dev compose sets `compose-runner`), every container the runner starts is labelled `aifp.runner` and `aifp.boot` (the process's own id). The reaper, whose first pass runs at start-up, removes this runner's containers from an earlier process, running or not.
+    - Unset, nothing changes. Runners sharing an engine (a laptop's live stack and its tests) never remove each other's.
+    - Destroying a sandbox the runner does not know (the worker's orphan cleanup) now removes its database sidecar and network too, not only the container.
+  - **Tests:**
+    - Runner unit tests:
+      - the labels are added, and the same process keeps its sandbox;
+      - the next process removes the earlier one's, and leaves another runner's and unlabelled containers;
+      - without an id nothing is labelled;
+      - destroying an unknown sandbox removes container, sidecar and network.
+
+      53 pass.
+    - `tests/integration/test_chaos_runner.py` (`docker`) runs a real runner from its virtualenv on Docker:
+      - a sandbox with a PostgreSQL sidecar runs `sleep 90`, and the runner process is killed outright;
+      - the command raises `SandboxUnavailableError`, and both containers keep running;
+      - the runner, started again under the same id, removes both;
+      - the client's next command finds its sandbox lost (`losses` 1), runs in a new one, and releasing it leaves no container.
+
+      Three runs of four passed. The fourth timed out waiting for a new PostgreSQL sidecar on the loaded machine (229 s, the client's database wait). With the reaper's new rule switched off, the test fails with the sandbox and database still running.
+  - **Not done:**
+    - killing the API mid-request;
+    - a runner restarted under another id, or without one, still leaves running containers to their expiry;
+    - the dev compose's id is fixed, so a second compose stack on the same engine must set its own.
 
 ## 5. Milestones
 

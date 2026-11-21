@@ -151,6 +151,9 @@ services:
       AIFP_WORKSPACE_VOLUME: ${AIFP_WORKSPACE_VOLUME:-aifp-workspaces}
       # install commands reach registries through the egress proxy, on this network only
       AIFP_EGRESS_NETWORK: aifp-egress
+      # this runner's name on the engine: after a restart it removes what its earlier process
+      # left running (unique per runner sharing an engine)
+      AIFP_SANDBOX_RUNNER_ID: ${AIFP_SANDBOX_RUNNER_ID:-compose-runner}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     networks: [control, sandbox_internal]

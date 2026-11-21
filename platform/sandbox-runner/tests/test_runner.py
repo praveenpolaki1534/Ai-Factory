@@ -1196,3 +1196,61 @@ async def test_a_lock_held_too_long_is_reported_with_where_its_holder_waits(
     await other
     assert not manager._lock.locked()
     assert manager.held_lock_report(now=later) is None  # no holder, no time held
+
+
+async def test_a_restarted_runner_removes_what_its_earlier_process_left() -> None:
+    """P10 slice 14: with a runner id, containers carry the runner and its process; the next
+    process removes the earlier one's, running and unexpired, and leaves another runner's and
+    unlabelled ones (a laptop's live stack and its tests share the engine) to their expiry."""
+    engine = FakeEngine()
+    first = SandboxManager(engine, settings(sandbox_runner_id="runner-a"))
+    lost = CreateSandbox.model_validate(spec(ttl_s=3600))
+    await first.create(lost)
+    args = engine.created[f"aifp-sbx-{lost.sandbox_id}"]
+    assert args[:5] == ["run", "--label", "aifp.runner=runner-a", "--label",
+                        f"aifp.boot={first.boot}"]  # fmt: skip
+    future = str(int(time.time()) + 3600)
+    engine.labels[f"aifp-sbx-{lost.sandbox_id}"] = {
+        "aifp.sandbox": str(lost.sandbox_id), "aifp.expires_at": future,
+        "aifp.runner": "runner-a", "aifp.boot": first.boot,
+    }  # fmt: skip
+    engine.labels["aifp-sbx-other-runner"] = {
+        "aifp.sandbox": "o", "aifp.expires_at": future, "aifp.runner": "runner-b", "aifp.boot": "x",
+    }  # fmt: skip
+    engine.labels["aifp-sbx-unlabelled"] = {"aifp.sandbox": "u", "aifp.expires_at": future}
+
+    # The same process keeps its own sandbox.
+    assert await first.reap() == []
+
+    # A new process of the same runner: the earlier one's container goes, the others stay.
+    second = SandboxManager(engine, settings(sandbox_runner_id="runner-a"))
+    assert second.boot != first.boot
+    kept = CreateSandbox.model_validate(spec(ttl_s=3600))
+    await second.create(kept)
+    engine.labels[f"aifp-sbx-{kept.sandbox_id}"] = {
+        "aifp.sandbox": str(kept.sandbox_id), "aifp.expires_at": future,
+        "aifp.runner": "runner-a", "aifp.boot": second.boot,
+    }  # fmt: skip
+    assert set(await second.reap()) == {f"aifp-sbx-{lost.sandbox_id}"}
+    assert "aifp-sbx-other-runner" in engine.labels
+    assert "aifp-sbx-unlabelled" in engine.labels
+    assert f"aifp-sbx-{kept.sandbox_id}" in engine.created
+
+    # Without a runner id nothing is labelled and only expiry counts (the old behaviour).
+    plain = SandboxManager(engine, settings())
+    loose = CreateSandbox.model_validate(spec(ttl_s=3600))
+    await plain.create(loose)
+    assert "--label" not in engine.created[f"aifp-sbx-{loose.sandbox_id}"][:2]
+
+
+async def test_destroying_an_unknown_sandbox_removes_its_database_and_network() -> None:
+    """The worker destroys the sandboxes it lost at a restart: by name, the container, the
+    database sidecar and the sandbox's network go, though this process never knew them."""
+    engine = FakeEngine()
+    manager = SandboxManager(engine, settings())
+    sandbox_id = uuid4()
+    engine.created[f"aifp-sbx-{sandbox_id}"] = []
+    engine.created[f"aifp-db-{sandbox_id}"] = []
+    await manager.destroy(sandbox_id)
+    assert engine.created == {}
+    assert engine.removed_networks == [f"aifp-s-{sandbox_id.hex[:20]}"]

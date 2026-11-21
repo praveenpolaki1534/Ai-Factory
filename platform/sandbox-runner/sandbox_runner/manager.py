@@ -30,8 +30,13 @@ treats them as lost and opens new ones, and the reaper removes the old container
   runner started creates the volume and hands its root to the sandbox user; when that fails the
   sandbox starts without a cache, never not at all.
 - **The reaper** destroys sandboxes past their ``expires_at`` and containers labelled ``aifp.*``
-  that this runner does not know and whose label says they expired. It also logs the holder of
-  the manager's lock, with where it waits, when one holder has kept it too long.
+  that this runner does not know and whose label says they expired. With ``sandbox_runner_id``
+  set, it also removes this runner's containers that an earlier process of it started
+  (``aifp.runner`` is this runner, ``aifp.boot`` another process), running or not: after a
+  restart their sandboxes are lost to the worker, which has opened new ones. It also logs the
+  holder of the manager's lock, with where it waits, when one holder has kept it too long.
+- **Destroying a sandbox this process does not know** (the worker cleaning up after a restart)
+  removes its container, its database sidecar and its network by their names.
 """
 
 from __future__ import annotations
@@ -273,6 +278,24 @@ class SandboxManager:
         self._waiting: dict[UUID, _Waiter] = {}
         self._freed = asyncio.Event()
         self._room_checked = -ROOM_CHECK_S
+        self.boot = secrets.token_hex(8)  # this process: what an earlier one started is not it
+
+    def _owned(self, args: list[str]) -> list[str]:
+        """``docker run`` arguments with this runner's and this process's labels."""
+        runner_id = self.settings.sandbox_runner_id
+        if runner_id is None:
+            return args
+        return [args[0], "--label", f"aifp.runner={runner_id}", "--label",
+                f"aifp.boot={self.boot}", *args[1:]]  # fmt: skip
+
+    def _earlier_process(self, labels: dict[str, str]) -> bool:
+        """A container this runner's earlier process started."""
+        runner_id = self.settings.sandbox_runner_id
+        return (
+            runner_id is not None
+            and labels.get("aifp.runner") == runner_id
+            and labels.get("aifp.boot") not in (None, self.boot)
+        )
 
     # --- admission ------------------------------------------------------------------------------
 
@@ -396,7 +419,7 @@ class SandboxManager:
             if spec.network == "project":
                 await self.engine.ensure_network(network_name(spec.project_id))
             try:
-                await self.engine.run(args)
+                await self.engine.run(self._owned(args))
             except EngineError as exc:
                 if not spec.dependency_dirs:
                     raise
@@ -408,8 +431,10 @@ class SandboxManager:
                     await self.engine.remove(sandbox.name)
                 plain = spec.model_copy(update={"dependency_dirs": []})
                 await self.engine.run(
-                    container_args(
-                        plain, self.settings, expires_at=int(sandbox.expires_at), cache=cache
+                    self._owned(
+                        container_args(
+                            plain, self.settings, expires_at=int(sandbox.expires_at), cache=cache
+                        )
                     )
                 )
         except BaseException:
@@ -442,7 +467,7 @@ class SandboxManager:
             )
             try:
                 await self.engine.ensure_volume(volume, labels)
-                done = await self.engine.run_once(args, timeout_s=CACHE_INIT_S)
+                done = await self.engine.run_once(self._owned(args), timeout_s=CACHE_INIT_S)
             except EngineError as exc:
                 log.warning("cache %s: not prepared (%s)", volume, exc.detail or exc)
                 return None
@@ -523,9 +548,15 @@ class SandboxManager:
         if sandbox is not None and sandbox.database is not None:
             with contextlib.suppress(EngineError):
                 await self.engine.remove(sandbox.database.container)
+        if sandbox is None:  # an earlier process's (or none): what it may have left, by name
+            with contextlib.suppress(EngineError):
+                await self.engine.remove(database_container(sandbox_id))
         await self.engine.remove(container_name(sandbox_id))
         for network in sorted(sandbox.networks) if sandbox is not None else []:
             await self._drop_network(network)
+        if sandbox is None:
+            with contextlib.suppress(EngineError):
+                await self._drop_network(sandbox_network(sandbox_id))
         if sandbox is not None and wait:
             for state in sandbox.execs.values():
                 if state.task is not None:
@@ -793,7 +824,7 @@ class SandboxManager:
         )
         try:
             await self.engine.ensure_network(state.network)
-            await self.engine.run(args)
+            await self.engine.run(self._owned(args))
             async with self._lock:  # network changes are serialised with egress
                 if state.network not in sandbox.networks:  # a preview may have done it
                     if sandbox.spec.network == "none" and sandbox.egress_users == 0:
@@ -837,7 +868,7 @@ class SandboxManager:
             sandbox.spec, self.settings, request, sandbox.name, expires_at=expires_at
         )
         sandbox.used_at = time.time()
-        return await self.engine.run_once(args, timeout_s=request.timeout_s)
+        return await self.engine.run_once(self._owned(args), timeout_s=request.timeout_s)
 
     async def e2e(self, sandbox_id: UUID, request: E2ERequest) -> Completed:
         """The project's end-to-end tests against the sandbox's own service
@@ -847,7 +878,7 @@ class SandboxManager:
         expires_at = int(time.time()) + request.timeout_s + 60
         args = e2e_args(sandbox.spec, self.settings, request, sandbox.name, expires_at=expires_at)
         sandbox.used_at = time.time()
-        return await self.engine.run_once(args, timeout_s=request.timeout_s)
+        return await self.engine.run_once(self._owned(args), timeout_s=request.timeout_s)
 
     async def audit(self, sandbox_id: UUID, request: AuditRequest) -> Completed:
         """Accessibility and performance of the sandbox's own web app (:class:`AuditRequest`):
@@ -878,7 +909,7 @@ class SandboxManager:
         expires_at = int(time.time()) + request.timeout_s + 60
         args = audit_args(sandbox.spec, self.settings, request, sandbox.name, expires_at=expires_at)
         sandbox.used_at = time.time()
-        return await self.engine.run_once(args, timeout_s=request.timeout_s)
+        return await self.engine.run_once(self._owned(args), timeout_s=request.timeout_s)
 
     async def create_database(
         self, sandbox_id: UUID, request: DatabaseRequest
@@ -1041,7 +1072,8 @@ class SandboxManager:
             for container in containers:
                 expires = container.labels.get("aifp.expires_at", "0")
                 expired = not expires.isdigit() or int(expires) <= now
-                if container.name not in known and (expired or not container.running):
+                earlier = self._earlier_process(container.labels)
+                if container.name not in known and (expired or not container.running or earlier):
                     with contextlib.suppress(EngineError):
                         await self.engine.remove(container.name)
                         removed.append(container.name)

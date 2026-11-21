@@ -475,6 +475,7 @@ Settings are loaded with `pydantic-settings` (backend, sandbox-runner) and a zod
 | `AIFP_SANDBOX_RUNNER_HMAC_SECRET` / `…_PREVIOUS` | — (secret) | api, worker, sandbox-runner, gateway | SC-18 |
 | `AIFP_SANDBOX_RUNNER_CA_FILE` | empty | api, worker | Internal CA for runner TLS (split topology) |
 | `AIFP_SANDBOX_RUNTIME` | `runsc` | sandbox-runner, api (safety check) | `runc` allowed only in `local`/`ci` |
+| `AIFP_SANDBOX_RUNNER_ID` | — | sandbox-runner | This runner's name on its Docker engine: stable across restarts, unique among runners sharing the engine. A restarted runner removes the containers its earlier process left running (P10 slice 14); unset, only expired or stopped ones are reaped |
 | `AIFP_SANDBOX_CPUS` / `AIFP_SANDBOX_MEMORY_MB` / `AIFP_SANDBOX_PIDS` | `2` / `4096` / `512` | sandbox-runner | 00 §3.5 |
 | `AIFP_SANDBOX_DISK_GB` / `AIFP_SANDBOX_QUOTA_MODE` | `10` / `hard` | sandbox-runner | `soft` in local/ci |
 | `AIFP_SANDBOX_CMD_TIMEOUT_S` / `AIFP_SANDBOX_INSTALL_TIMEOUT_S` | `900` / `1200` | worker, sandbox-runner | 00 §3.5 |
