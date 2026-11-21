@@ -1,6 +1,9 @@
 import { Download, FileText, IndianRupee, LayoutDashboard, Pencil, Plus, Receipt, Send, Settings, Trash2, Users } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 
+import { APP_LOGO, APP_NAME } from '@/app/config';
+import { authDesign } from '@/auth/design';
+
 import {
   Alert,
   Avatar,
@@ -46,6 +49,11 @@ import {
   type Column,
   type Tone,
 } from '@/components';
+
+import { GalleryAuth, GalleryDashboard } from './GalleryViews';
+
+/** The gallery's pages (?view=): every component, or one full page to check a style against. */
+export type GalleryView = 'components' | 'auth' | 'signup' | 'dashboard' | 'form' | 'table';
 
 /*
  * The style gallery: one page with every component of the design system, drawn in the
@@ -173,6 +181,55 @@ const COLUMNS: Column<SampleInvoice>[] = [
   },
 ];
 
+function InvoiceList({
+  tab,
+  setTab,
+  search,
+  setSearch,
+  page,
+  setPage,
+}: {
+  tab: string;
+  setTab: (tab: string) => void;
+  search: string;
+  setSearch: (value: string) => void;
+  page: number;
+  setPage: (page: number) => void;
+}) {
+  return (
+  <Card>
+    <Tabs
+      label="Invoice lists"
+      value={tab}
+      onChange={setTab}
+      tabs={[
+        { key: 'all', label: 'All', count: 4 },
+        { key: 'pending', label: 'Pending IRN', count: 1 },
+        { key: 'drafts', label: 'Drafts' },
+      ]}
+    />
+    <Toolbar>
+      <SearchField value={search} onChange={setSearch} label="Search invoices" placeholder="Search by number or buyer" />
+      <Select aria-label="Filter by status" defaultValue="">
+        <option value="">All statuses</option>
+        <option>Registered</option>
+        <option>Pending IRN</option>
+      </Select>
+      <Select aria-label="Filter by period" defaultValue="month">
+        <option value="month">This month</option>
+        <option value="quarter">This quarter</option>
+      </Select>
+      <ToolbarSpacer />
+      <Button variant="secondary" icon={Download}>
+        Download CSV
+      </Button>
+    </Toolbar>
+    <DataTable label="Invoices" columns={COLUMNS} rows={INVOICES} rowKey={(row) => row.number} />
+    <Pagination page={page} size={4} total={18} onChange={setPage} />
+  </Card>
+  );
+}
+
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
     <Card>
@@ -182,7 +239,14 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-export function StyleGallery({ dialogOpen = false }: { dialogOpen?: boolean }) {
+export function StyleGallery({ dialogOpen = false, view = 'components' }: { dialogOpen?: boolean; view?: GalleryView }) {
+  if (view === 'auth' || view === 'signup') return <GalleryAuth signUp={view === 'signup'} />;
+  return <GalleryShell dialogOpen={dialogOpen} view={view} />;
+}
+
+const NAV_ICONS = [LayoutDashboard, Receipt, Users, FileText, Send, IndianRupee];
+
+function GalleryShell({ dialogOpen, view }: { dialogOpen: boolean; view: GalleryView }) {
   const toast = useToast();
   const [dialog, setDialog] = useState(dialogOpen);
   const [tab, setTab] = useState('all');
@@ -192,11 +256,14 @@ export function StyleGallery({ dialogOpen = false }: { dialogOpen?: boolean }) {
 
   return (
     <div className="shell">
-      <Sidebar brand={<Brand name="Design system" logo="/logo.svg" />}>
+      <Sidebar brand={<Brand name={APP_NAME} logo={APP_LOGO} />}>
         <NavGroup>
           <NavItem to="/" label="Dashboard" icon={LayoutDashboard} />
-          <NavItem to="/invoices" label="Invoices" icon={Receipt} count={4} />
-          <NavItem to="/buyers" label="Buyers" icon={Users} />
+          {authDesign()
+            .modules.slice(0, 5)
+            .map((name, index) => (
+              <NavItem key={name} to={`/m${index}`} label={name} icon={NAV_ICONS[(index + 1) % NAV_ICONS.length]} />
+            ))}
         </NavGroup>
         <NavGroup label="Administration">
           <NavItem to="/settings" label="Settings" icon={Settings} />
@@ -204,13 +271,48 @@ export function StyleGallery({ dialogOpen = false }: { dialogOpen?: boolean }) {
       </Sidebar>
       <div className="main">
         <header className="topbar">
-          <span className="topbar-title">Style gallery</span>
+          <span className="topbar-title">{view === 'components' ? 'Style gallery' : APP_NAME}</span>
           <div className="topbar-spacer" />
           <Tooltip content="Every component, in this project's theme and style">
             <IconButton icon={FileText} label="About this page" />
           </Tooltip>
         </header>
-        <main className="content">
+        <main className="content" key={view}>
+          {view === 'dashboard' ? <GalleryDashboard /> : null}
+          {view === 'form' ? (
+            <>
+              <PageHeader title="New invoice" description="A two- and three-column form on one grid." back={{ to: '/', label: 'Invoices' }} />
+              <Card>
+                <CardBody>
+                  <InvoiceForm
+                    actions={
+                      <>
+                        <Button variant="ghost">Save as draft</Button>
+                        <Button variant="secondary">Cancel</Button>
+                        <Button type="submit">Create invoice</Button>
+                      </>
+                    }
+                  />
+                </CardBody>
+              </Card>
+            </>
+          ) : null}
+          {view === 'table' ? (
+            <>
+              <PageHeader
+                title="Invoices"
+                description="Every invoice of this financial year."
+                actions={
+                  <Button icon={Plus} onClick={() => setDialog(true)}>
+                    New invoice
+                  </Button>
+                }
+              />
+              <InvoiceList tab={tab} setTab={setTab} search={search} setSearch={setSearch} page={page} setPage={setPage} />
+            </>
+          ) : null}
+          {view === 'components' ? (
+          <>
           <PageHeader
             title="Invoices"
             description="A sample page: the page header, stat cards, a form, a list and a dialog."
@@ -246,36 +348,7 @@ export function StyleGallery({ dialogOpen = false }: { dialogOpen?: boolean }) {
             </CardBody>
           </Card>
 
-          <Card>
-            <Tabs
-              label="Invoice lists"
-              value={tab}
-              onChange={setTab}
-              tabs={[
-                { key: 'all', label: 'All', count: 4 },
-                { key: 'pending', label: 'Pending IRN', count: 1 },
-                { key: 'drafts', label: 'Drafts' },
-              ]}
-            />
-            <Toolbar>
-              <SearchField value={search} onChange={setSearch} label="Search invoices" placeholder="Search by number or buyer" />
-              <Select aria-label="Filter by status" defaultValue="">
-                <option value="">All statuses</option>
-                <option>Registered</option>
-                <option>Pending IRN</option>
-              </Select>
-              <Select aria-label="Filter by period" defaultValue="month">
-                <option value="month">This month</option>
-                <option value="quarter">This quarter</option>
-              </Select>
-              <ToolbarSpacer />
-              <Button variant="secondary" icon={Download}>
-                Download CSV
-              </Button>
-            </Toolbar>
-            <DataTable label="Invoices" columns={COLUMNS} rows={INVOICES} rowKey={(row) => row.number} />
-            <Pagination page={page} size={4} total={18} onChange={setPage} />
-          </Card>
+          <InvoiceList tab={tab} setTab={setTab} search={search} setSearch={setSearch} page={page} setPage={setPage} />
 
           <div className="grid grid-2">
             <Section title="Buttons">
@@ -357,6 +430,8 @@ export function StyleGallery({ dialogOpen = false }: { dialogOpen?: boolean }) {
               </CardBody>
             </Card>
           </div>
+          </>
+          ) : null}
         </main>
       </div>
 
