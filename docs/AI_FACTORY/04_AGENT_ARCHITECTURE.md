@@ -314,7 +314,8 @@ An organization may add its own instructions for a role: its conventions, or its
 - **The role's agents in that organization** get each active version as an L2 context item after the L1 playbook. The item says the platform rules take precedence. L1 stays the same bytes for every organization, so its cache prefix is still shared, and the context builder keeps the item within L2's budget or records the drop.
 - **Versions are never edited.** A change is a new version, scanned again.
 - **The planner and run triage** (the `orchestrator` role, P10 slice 11) get the organization's `orchestrator` playbooks the same way, as L2 items after their L1 playbook (`org_playbooks.context_items`).
-- **Not yet:** per-project playbooks; the `claude_session` runtime, which gives the CLI its own instructions.
+- **The `claude_session` runtime** builds its system prompt from the same context items, so it gets them too.
+- **Not yet:** per-project playbooks.
 
 ## 7. Agent runtime loop
 

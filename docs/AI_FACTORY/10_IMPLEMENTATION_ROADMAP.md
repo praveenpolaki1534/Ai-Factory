@@ -1524,7 +1524,7 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
 
     The agent runtime, tool, session runtime, playbook, plugin and tenancy tests pass.
   - **Not done:**
-    - the `claude_session` runtime and the planner/triage roles;
+    - the `claude_session` runtime (done in slice 13) and the planner/triage roles;
     - connect-time pinning against DNS rebinding (done in slice 7);
     - the MCP client (FR-PLG-04);
     - the screens.
@@ -1613,12 +1613,24 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - So does the triage of a failed task.
 
     The planner (8), triage (6) and agent runtime (3) tests pass.
-  - **Not done:** the `claude_session` runtime; per-project playbooks; the screen.
+  - **Not done:** per-project playbooks; the screen. (The `claude_session` runtime already had them: it builds its prompt from the same context items.)
 - **Status (2026-11-21), slice 12 of P10, "`audit-verify --anchors`" (09 SC-43):**
   - **Done:** `python -m aifp.manage audit-verify --anchors` also checks the chains against the object store anchors of today and the last 7 days (`audit_anchors.verify`).
     - It prints one more JSON line with the summary and the problems, and exits 1 when there is one.
     - It is read-only, like the rest of the command: no audit row and no anchor written.
   - **Tests:** `test_audit_anchors.py` runs the command twice. While the chains match, it reports both anchors, no problems and exit 0. After the rewrite, the hash chain line shows no breaks while the anchor line shows `anchor_mismatch`, and the exit is 1.
+- **Status (2026-11-21), slice 13 of P10, "plugin tools on the `claude_session` backend" (FR-PLG-03/04):**
+  - **Done:** the session runtime offered only the platform's tools, so on `AIFP_AGENT_BACKEND=claude_session` an organization's plugins were never available.
+    - It now looks up the role's plugin tools as the API runtime does (`AgentRuntime._plugin_tools`, shared) and serves them from the session's MCP server, in name order with the platform's, named in the tool note (`mcp__aifp__plugin__<plugin>__<tool>`).
+    - Calls go through the gateway's plugin path: token, schema, scan, notice, size limit.
+    - The organization's playbooks already reached the session (the same context items).
+  - **Tests:** `test_session_runtime.py` installs and activates a plugin, then runs a scripted session.
+    - Its spec lists the plugin tools in order, and the tool note names them.
+    - The lookup reaches the local service with the token and comes back as data with the notice. The injected answer is withheld.
+    - The task reports and no API call is made.
+
+    The session runtime (7), plugin, MCP and agent runtime tests pass.
+  - **Not done:** long plugin and tool names can pass the 64 characters a tool name may have once prefixed (`mcp__aifp__plugin__…`); the manifest limits (plugin 31, tool 40) allow that, and it is not checked yet.
 
 ## 5. Milestones
 

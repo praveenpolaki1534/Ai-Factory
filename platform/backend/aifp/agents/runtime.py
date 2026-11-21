@@ -503,6 +503,17 @@ class AgentRuntime:
             if sandbox is not None:
                 await sandbox.close()
 
+    async def _plugin_tools(self, ctx: AttemptContext) -> dict[str, PluginToolSpec]:
+        """The organization's plugin tools for the role, when the worker can call them."""
+        if self.plugins is None:
+            return {}
+        async with (
+            self.sessions() as session,
+            tenant_transaction(session, user_id=None, org_id=ctx.organization_id),
+        ):
+            found = await plugin_calls.tools_for(session, ctx.organization_id, ctx.definition.role)
+        return {spec.name: spec for spec in found}
+
     async def _run_attempt(
         self,
         ctx: AttemptContext,
@@ -515,17 +526,8 @@ class AgentRuntime:
             allowed -= EXEC_TOOLS  # not even described to the model (09 SC-39)
         # The organization's plugin tools for this role (FR-PLG-03): offered next to the
         # platform's, sorted by name with them so the cached prefix stays stable.
-        plugin_specs: dict[str, PluginToolSpec] = {}
-        if self.plugins is not None:
-            async with (
-                self.sessions() as session,
-                tenant_transaction(session, user_id=None, org_id=ctx.organization_id),
-            ):
-                found = await plugin_calls.tools_for(
-                    session, ctx.organization_id, ctx.definition.role
-                )
-            plugin_specs = {spec.name: spec for spec in found}
-            allowed |= frozenset(plugin_specs)
+        plugin_specs = await self._plugin_tools(ctx)
+        allowed |= frozenset(plugin_specs)
         specs = tuple(
             sorted(
                 (*llm_tools(allowed), *(spec.llm_spec() for spec in plugin_specs.values())),
