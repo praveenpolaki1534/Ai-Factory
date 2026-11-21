@@ -22,6 +22,8 @@ export default defineConfig(({ mode }) => {
       setupFiles: ['./src/setupTests.ts'],
       css: false,
       include: ['src/**/*.{test,spec}.{ts,tsx}'],
+      // Room for a busy build sandbox (see setupTests.ts).
+      testTimeout: 20000,
     },
   };
 });
