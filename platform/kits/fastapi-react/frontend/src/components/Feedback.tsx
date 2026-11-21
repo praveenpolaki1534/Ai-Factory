@@ -1,17 +1,84 @@
 import clsx from 'clsx';
 import type { LucideIcon } from 'lucide-react';
 import { CircleAlert, CircleCheck, Inbox, Info, RotateCw, TriangleAlert } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 
-export type Tone = 'neutral' | 'info' | 'success' | 'warning' | 'danger';
+export type Tone = 'neutral' | 'info' | 'success' | 'warning' | 'danger' | 'primary';
 
-/** A status chip: a coloured label, optionally with a dot. Colour is never the only signal. */
-export function Badge({ tone = 'neutral', dot, children }: { tone?: Tone; dot?: boolean; children: ReactNode }) {
+export interface BadgeProps {
+  tone?: Tone;
+  /** soft (tinted, the default), solid (filled, for counts and strong states) or outline. */
+  variant?: 'soft' | 'solid' | 'outline';
+  size?: 'sm' | 'md';
+  dot?: boolean;
+  icon?: LucideIcon;
+  className?: string;
+  children: ReactNode;
+}
+
+/** A status chip: a coloured label, optionally with a dot or an icon. Colour is never the only signal. */
+export function Badge({ tone = 'neutral', variant = 'soft', size = 'md', dot, icon: Icon, className, children }: BadgeProps) {
   return (
-    <span className={clsx('badge', `badge-${tone}`)}>
+    <span className={clsx('badge', `badge-${tone}`, variant !== 'soft' && `badge-${variant}`, size === 'sm' && 'badge-sm', className)}>
       {dot ? <span className="badge-dot" aria-hidden /> : null}
+      {Icon ? <Icon size={size === 'sm' ? 12 : 14} aria-hidden /> : null}
       {children}
     </span>
+  );
+}
+
+/**
+ * The state of a record in a list or a header: a dot and the state's name ("Paid", "Overdue").
+ * `pulse` for a state that is in progress right now ("Running", "Live").
+ */
+export function StatusPill({ tone = 'neutral', pulse, children }: { tone?: Tone; pulse?: boolean; children: ReactNode }) {
+  return (
+    <span className={clsx('badge', 'status-pill', `badge-${tone}`, pulse && 'status-pill-pulse')}>
+      <span className="badge-dot" aria-hidden />
+      {children}
+    </span>
+  );
+}
+
+export interface ProgressProps {
+  /** Done so far, out of `max` (100). Leave out for work of unknown length. */
+  value?: number;
+  max?: number;
+  /** Names the bar for screen readers ("Uploading invoice.pdf"). */
+  label: string;
+  /** Shows the percentage (or `valueText`) beside the label above the bar. */
+  showValue?: boolean;
+  valueText?: string;
+  tone?: 'primary' | 'success' | 'warning' | 'danger';
+  size?: 'sm' | 'md';
+  className?: string;
+}
+
+/** How far along a task is: an upload, an import, a profile's completeness. */
+export function Progress({ value, max = 100, label, showValue, valueText, tone = 'primary', size = 'md', className }: ProgressProps) {
+  const known = value !== undefined && Number.isFinite(value);
+  const percent = known ? Math.max(0, Math.min(100, ((value as number) / max) * 100)) : 0;
+  const text = valueText ?? (known ? `${Math.round(percent)}%` : undefined);
+  return (
+    <div className={clsx('progress', `progress-${tone}`, size === 'sm' && 'progress-sm', className)}>
+      {showValue ? (
+        <div className="progress-head">
+          <span>{label}</span>
+          {text ? <span className="progress-value">{text}</span> : null}
+        </div>
+      ) : null}
+      <div
+        className={clsx('progress-track', !known && 'progress-indeterminate')}
+        role="progressbar"
+        aria-label={label}
+        aria-valuemin={known ? 0 : undefined}
+        aria-valuemax={known ? max : undefined}
+        aria-valuenow={known ? value : undefined}
+        aria-valuetext={known ? text : undefined}
+      >
+        <span className="progress-bar" style={known ? { width: `${percent}%` } : undefined} />
+      </div>
+    </div>
   );
 }
 
@@ -57,40 +124,79 @@ export function initials(name: string): string {
   return ((parts[0][0] ?? '') + (parts.length > 1 ? (parts[parts.length - 1][0] ?? '') : '')).toUpperCase();
 }
 
-/** A person: initials on a colour picked from the name (tokens --avatar-1 to --avatar-7). */
-export function Avatar({ name, size = 32 }: { name: string; size?: number }) {
+export interface AvatarProps {
+  name: string;
+  /** The person's picture; initials when it is missing or fails to load. */
+  src?: string | null;
+  size?: number;
+  /** Read out instead of hidden: for an avatar shown without the name beside it. */
+  label?: string;
+  className?: string;
+}
+
+/**
+ * A person: their picture, or their initials on a colour picked from the name (tokens
+ * --avatar-1 to --avatar-7). Hidden from screen readers unless `label` is given, as the name
+ * is usually beside it.
+ */
+export function Avatar({ name, src, size = 32, label, className }: AvatarProps) {
+  const [failed, setFailed] = useState<string | null>(null);
   const hash = [...name].reduce((sum, ch) => sum + ch.charCodeAt(0), 0);
+  const image = src && failed !== src ? src : null;
   return (
     <span
-      className="avatar"
-      style={{ width: size, height: size, fontSize: size * 0.4, background: `var(--avatar-${(hash % AVATAR_COLORS) + 1})` }}
-      aria-hidden
+      className={clsx('avatar', image && 'avatar-image', className)}
+      style={{ width: size, height: size, fontSize: size * 0.4, background: image ? undefined : `var(--avatar-${(hash % AVATAR_COLORS) + 1})` }}
+      role={label ? 'img' : undefined}
+      aria-label={label}
+      aria-hidden={label ? undefined : true}
     >
-      {initials(name)}
+      {image ? <img src={image} alt="" onError={() => setFailed(image)} /> : initials(name)}
     </span>
   );
 }
 
-/** Nothing to show yet: an icon, a helpful sentence and the action that fills the space. */
+/**
+ * Nothing to show yet: an icon (or an illustration), a helpful sentence and the action that
+ * fills the space. `size="sm"` inside a card or a panel.
+ */
 export function EmptyState({
   icon: Icon = Inbox,
+  illustration,
   title,
   description,
   action,
+  secondaryAction,
+  size = 'md',
 }: {
   icon?: LucideIcon;
+  /** An image or SVG drawn in the theme's colours (currentColor), instead of the icon. */
+  illustration?: ReactNode;
   title: ReactNode;
   description?: ReactNode;
   action?: ReactNode;
+  secondaryAction?: ReactNode;
+  size?: 'sm' | 'md';
 }) {
   return (
-    <div className="empty-state">
-      <span className="empty-icon">
-        <Icon size={24} aria-hidden />
-      </span>
+    <div className={clsx('empty-state', size === 'sm' && 'empty-state-sm')}>
+      {illustration ? (
+        <span className="empty-illustration" aria-hidden>
+          {illustration}
+        </span>
+      ) : (
+        <span className="empty-icon">
+          <Icon size={24} aria-hidden />
+        </span>
+      )}
       <h3>{title}</h3>
       {description ? <p>{description}</p> : null}
-      {action ? <div className="empty-action">{action}</div> : null}
+      {action || secondaryAction ? (
+        <div className="empty-action">
+          {secondaryAction}
+          {action}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -123,7 +229,9 @@ export function ErrorState({
   );
 }
 
-const ALERT_ICONS: Record<Exclude<Tone, 'neutral'>, LucideIcon> = {
+type AlertTone = 'info' | 'success' | 'warning' | 'danger';
+
+const ALERT_ICONS: Record<AlertTone, LucideIcon> = {
   info: Info,
   success: CircleCheck,
   warning: TriangleAlert,
@@ -139,7 +247,7 @@ export function Alert({
   title,
   children,
 }: {
-  tone?: Exclude<Tone, 'neutral'>;
+  tone?: AlertTone;
   title?: ReactNode;
   children?: ReactNode;
 }) {

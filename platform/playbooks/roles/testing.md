@@ -8,6 +8,11 @@ Write and run tests for the acceptance criteria.
 - Beyond the happy path, test what production breaks: another user's record or a lower role is
   refused (403/404), lists are paged and capped, rich text loses its scripts, rate limits answer
   429, and a failing external call or job is handled.
+- Test the product behaviours the features or the design spec name: search and filters return
+  the right rows and total, sort order, a bulk action on several rows (another user's row
+  refused), undo or restore, CSV export content (and its formula escaping), activity entries,
+  dates and money in their formats. End-to-end journeys use them as a person would: find the
+  record just created by searching, filter, act, see the toast.
 
 ## Where tests go (FastAPI projects)
 The gates run each suite on its own, so the directory decides when a test runs:

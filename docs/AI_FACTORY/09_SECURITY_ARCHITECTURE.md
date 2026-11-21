@@ -667,10 +667,19 @@ Approvals expire after 7 days and then count as rejected (08 §A9; `approvals.ex
   - one edited;
   - entries deleted from the end.
 
+  Since P8 slice 13 a worker task verifies every chain once a day. It records the result in `integrity_checks`, logs `integrity.findings` at error level, and platform admins read it at `GET /admin/integrity`.
+
   What it does not cover:
   - an attacker with owner rights who rewrites a chain and its head consistently. Anchoring heads outside the database, for example in the daily export, is not built;
   - anonymised entries, whose links are still checked but not their content;
-  - retention deletion, which is not built, so the chain start for deleted entries is not handled yet.
+- **Retention (built, P8 slice 14; migration `0034`, `aifp/iam/audit_retention.py`).** Entries older than `AIFP_AUDIT_RETENTION_DAYS` (365, never below 30) are handled per chain, oldest first:
+  - **Only a prefix is removed:** an entry written late by a long transaction stops the run, so no chain gets a hole.
+  - **Exported first** as gzip JSON lines, every column and hash, to `objects/{chain}/{nil}/audit/{first}-{last}.jsonl.gz`.
+  - **Then deleted in the same transaction.** The trigger allows the delete only with `aifp.audit_retention` set, and only for entries older than 30 days.
+  - **The chain's head records its new base** (the last entry removed and its hash), so the chain still verifies from there.
+  - **Recorded as `audit.prune`:** the range, the file and its sha256.
+  - **The organization purge removes a purged organization's exports.**
+  - The SC-43 text says "an owner-role job". The job runs as `aifp_system`, which the trigger confines to that narrow delete.
 - Event catalogue:
 
 | Domain | Actions |

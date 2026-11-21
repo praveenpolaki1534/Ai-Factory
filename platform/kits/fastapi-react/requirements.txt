@@ -14,6 +14,8 @@ pyjwt>=2.8
 bcrypt>=4.1
 python-multipart>=0.0.9
 nh3>=0.2.17
+# IANA time zones for the profile (the operating system may have none, as on Windows)
+tzdata>=2024.1
 
 # Shared rate limits (REDIS_URL) and S3-compatible file storage (STORAGE_BACKEND=s3)
 redis>=5.0

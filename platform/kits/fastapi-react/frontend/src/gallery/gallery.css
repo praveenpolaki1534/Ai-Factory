@@ -50,3 +50,9 @@
     display: none;
   }
 }
+.gallery-stretch {
+  justify-items: stretch;
+}
+.gallery-popover {
+  width: 260px;
+}

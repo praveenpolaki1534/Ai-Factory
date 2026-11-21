@@ -2,7 +2,9 @@
 
 A token belongs to a family: one sign-in and every token rotated from it. Using a token revokes it
 as its successor is issued, so ``revoked_at`` is set on a used token as on a revoked one; either
-presented again revokes the whole family (reuse detection, see ``service.py``).
+presented again revokes the whole family (reuse detection, see ``service.py``). A family is what
+the person sees as one session (Account > Security): its first token's ``created_at`` is when they
+signed in, its newest one's when the browser was last seen, with that browser and address.
 """
 
 from __future__ import annotations
@@ -26,3 +28,6 @@ class RefreshToken(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     # Used (rotated) or revoked (sign-out, reuse, password change, deactivated account).
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    # The browser that was given the token, for the sessions list.
+    user_agent: Mapped[str | None] = mapped_column(String(300), default=None)
+    ip_address: Mapped[str | None] = mapped_column(String(64), default=None)

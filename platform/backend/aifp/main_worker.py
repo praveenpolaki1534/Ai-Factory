@@ -32,6 +32,7 @@ import signal
 import sys
 import tempfile
 from collections.abc import Callable
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -56,7 +57,7 @@ from aifp.context import classify
 from aifp.context import ingest as document_ingest
 from aifp.core.db import create_engine, create_sessionmaker
 from aifp.core.logging import configure_logging, get_logger
-from aifp.core.objectstore import create_object_store
+from aifp.core.objectstore import ObjectStore, create_object_store
 from aifp.core.sealing import (
     KeyRing,
     SealingError,
@@ -68,7 +69,7 @@ from aifp.events.broker import EventBroker, asyncpg_dsn
 from aifp.exports import service as export_service
 from aifp.gates import webaudit
 from aifp.gates.runner import GateRunner
-from aifp.iam import idempotency
+from aifp.iam import audit_retention, idempotency
 from aifp.indexing import jobs as indexing_jobs
 from aifp.jobs.queue import JOB_WAKEUP_CHANNEL, JOB_WAKEUP_KEY
 from aifp.jobs.worker import (
@@ -89,9 +90,9 @@ from aifp.orchestrator import checkpoints as orchestrator_checkpoints
 from aifp.orchestrator import delivery as orchestrator_delivery
 from aifp.orchestrator import golden as orchestrator_golden
 from aifp.orchestrator import guards as orchestrator_guards
+from aifp.orchestrator import integrity, quota_resume
 from aifp.orchestrator import jobs as orchestrator_jobs
 from aifp.orchestrator import lifecycle as project_lifecycle
-from aifp.orchestrator import quota_resume
 from aifp.orchestrator import readiness as orchestrator_readiness
 from aifp.orchestrator import rebuild as export_rebuild
 from aifp.orchestrator import versions as project_versions
@@ -208,6 +209,14 @@ PROJECT_PURGE = MaintenanceTask(
     interval_s=project_lifecycle.INTERVAL_S,
     run=project_lifecycle.queue_due,
 )
+# P8 slice 13: the audit hash chains and the false-pass audit, checked once a day.
+INTEGRITY_CHECKS = MaintenanceTask(
+    name="integrity_checks",
+    lock_key=integrity.LOCK_KEY,
+    interval_s=integrity.INTERVAL_S,
+    run=integrity.run_due,
+    routine=True,
+)
 # 13 §1.7: Idempotency-Key answers are kept 24 hours.
 IDEMPOTENCY_EXPIRY = MaintenanceTask(
     name="idempotency_expiry",
@@ -263,6 +272,23 @@ def install_signal_handlers(loop: asyncio.AbstractEventLoop, stop: Callable[[], 
             loop.add_signal_handler(sig, stop)
         except (NotImplementedError, RuntimeError, ValueError):
             signal.signal(sig, lambda *_: loop.call_soon_threadsafe(stop))
+
+
+def audit_retention_task(settings: Settings, store: ObjectStore) -> MaintenanceTask:
+    """09 SC-43: audit entries past AIFP_AUDIT_RETENTION_DAYS are exported, then removed."""
+    retention = timedelta(days=settings.audit_retention_days)
+    workdir = Path(tempfile.gettempdir())
+
+    async def run(session: AsyncSession) -> int:
+        return await audit_retention.prune_due(session, store, retention=retention, workdir=workdir)
+
+    return MaintenanceTask(
+        name="audit_retention",
+        lock_key=audit_retention.LOCK_KEY,
+        interval_s=audit_retention.INTERVAL_S,
+        run=run,
+        routine=True,
+    )
 
 
 def quota_resume_task(settings: Settings) -> MaintenanceTask:
@@ -401,6 +427,8 @@ def build_worker(
             PREVIEW_EXPIRY,
             PROJECT_PURGE,
             IDEMPOTENCY_EXPIRY,
+            INTEGRITY_CHECKS,
+            audit_retention_task(settings, object_store),
             quota_resume_task(settings),
             sandbox_orphans_task(sandbox),
             orchestrator_golden.schedule_task(settings),  # the nightly golden build

@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from aifp.core.db import tenant_transaction
 from aifp.core.errors import ProblemError
 from aifp.core.objectstore import LocalObjectStore, project_key
+from aifp.iam import audit_retention
 from aifp.jobs.queue import Job
 from aifp.jobs.worker import JobContext
 from aifp.orchestrator import lifecycle, service
@@ -146,6 +147,12 @@ async def test_an_organization_is_deleted_restored_and_purged(
         services={"object_store": store, "workspace": ws},
         system_sessions=system_sessions,
     )
+    # An audit export of the organization, as retention writes them (09 SC-43): it holds names.
+    exported = tmp_path / "audit.jsonl.gz"
+    exported.write_bytes(b"retained entries")
+    await store.put_file(
+        audit_retention.export_key(w.org, 1, 1), exported, content_type="application/gzip"
+    )
     job = Job(job_row.id, w.org, "maintenance", lifecycle.ORG_PURGE_JOB, job_row.payload, 1, 5, 0)
     await lifecycle.purge_organization(job, ctx)
     await lifecycle.purge_organization(job, ctx)  # a second run finds nothing to do
@@ -200,6 +207,7 @@ async def test_an_organization_is_deleted_restored_and_purged(
     )  # fmt: skip
     assert purge.details["projects"] == 2
     assert purge.details["objects"] == 2
+    assert purge.details["audit_exports"] == 1
     assert purge.details["audit_anonymised"] == len(entries)
     # Where its audit chain ended (09 SC-43): every anonymised entry, still verifiable.
     assert purge.details["audit_chain"]["seq"] == len(entries)

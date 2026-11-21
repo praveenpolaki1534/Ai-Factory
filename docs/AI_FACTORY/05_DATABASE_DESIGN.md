@@ -2065,6 +2065,11 @@ REVOKE UPDATE, DELETE, TRUNCATE ON audit_logs FROM aifp_app;
   - a head that does not name the last entry.
 - **The purge's anchor:** the organization purge records the purged chain's head in `org.purge` (`audit_chain: {seq, hash}`), in the nil chain.
 
+**Retention (migration `0034`, P8 slice 14; 09 SC-43).**
+- **Chain base:** `audit_chain_heads` gains `base_seq` and `base_hash`, the last entry removed (0 and NULL until then). A pruned chain starts at `base_seq + 1`, linked to `base_hash`, and the verifier starts there. `aifp_system` may update only these two columns.
+- **The delete exception:** the immutability trigger allows a `DELETE` only in a transaction that set `aifp.audit_retention = 'on'`, and only for entries older than 30 days.
+- **The job:** the worker's `audit_retention` task, every 6 hours, up to 20 000 entries per run. It exports, then deletes the prefix of each chain older than `AIFP_AUDIT_RETENTION_DAYS` (09 SC-43).
+
 **Audited actions (minimum set; the full event list is in 09):** `auth.login`, `auth.login_failed`, `auth.logout`, `auth.password_reset`, `user.update`, `org.create`, `org.update`, `org.member.add|update|remove`, `org.invite.create|accept`, `api_token.create|revoke`, `project.create|update|delete|restore|purge`, `project.member.add|update|remove`, `env_secret.create|replace|delete`, `document.upload|delete|download|quarantined|released`, `source.import`, `source.credential_remembered|cleared`, `run.start|cancel|pause|resume`, `task.retry|skip`, `approval.approve|reject`, `question.answer`, `provider.create|update|delete`, `credential.create|rotate|delete|test`, `model_config.create|update|verify_pricing`, `routing_policy.update`, `budget.update`, `checkpoint.create|restore`, `preview.start|stop`, `terminal.open|close`, `export.create|download|blocked`, `admin.*` (every platform-admin action), and every `aifp_system` cross-tenant operation except the routine claim/reap loop. Authorisation denials on sensitive endpoints are logged with `outcome = 'denied'`.
 
 ## 10. Backup and restore

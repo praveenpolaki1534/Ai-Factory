@@ -84,7 +84,8 @@
   color: var(--color-text-muted);
   cursor: not-allowed;
 }
-.input:read-only:not(select):not(:disabled) {
+input.input:read-only:not(:disabled),
+textarea.input:read-only:not(:disabled) {
   background: var(--control-bg-disabled);
 }
 .input[aria-invalid='true'],
@@ -111,18 +112,65 @@
   resize: vertical;
 }
 
-/* Select: the native element (keyboard and screen readers for free) with the kit's chevron. */
+/* The native controls behind the custom ones (Select, Combobox, the pickers): they carry the
+   name, the value and `required` for forms and validation, and are never seen. */
+.control-native {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  height: 1px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+/* A real file input, kept focusable (keyboard and screen readers) while its look is drawn. */
+.file-native {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+  opacity: 0;
+}
+
+/* Select, MultiSelect, Combobox and the pickers: drawn as an Input (.input), opening a list. */
 .select-wrap {
   position: relative;
   display: block;
   width: 100%;
   min-width: 0;
 }
-.select {
-  appearance: none;
+.select-trigger {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
   padding-right: var(--space-7);
+  text-align: left;
   cursor: pointer;
+}
+.select-trigger:disabled {
+  cursor: not-allowed;
+}
+.select-value {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  overflow: hidden;
+}
+.select-placeholder {
+  overflow: hidden;
+  color: var(--control-placeholder);
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .select-icon {
   position: absolute;
@@ -131,6 +179,528 @@
   transform: translateY(-50%);
   color: var(--color-text-muted);
   pointer-events: none;
+  transition: transform var(--duration-fast) var(--ease);
+}
+.select-trigger[aria-expanded='true'] .select-icon {
+  transform: translateY(-50%) rotate(180deg);
+}
+.select-clearable,
+.combobox-clearable {
+  padding-right: calc(var(--space-7) + 24px);
+}
+.select-clear {
+  position: absolute;
+  top: 50%;
+  right: 34px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-muted);
+  transform: translateY(-50%);
+  cursor: pointer;
+}
+.select-clear:hover {
+  background: var(--color-surface-2);
+  color: var(--color-text);
+}
+
+/* An option's parts, in a list or a closed control: icon or colour dot, label, description. */
+.option-icon {
+  flex: none;
+  color: var(--color-text-muted);
+}
+.option-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+.option-text {
+  display: grid;
+  min-width: 0;
+}
+.option-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.option-description {
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-regular);
+  line-height: var(--leading-snug);
+}
+
+/* Combobox: a typed input with a clear button and a list button at its end. */
+.combobox-input {
+  padding-right: var(--space-7);
+}
+.combobox-toggle {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  bottom: 4px;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: calc(var(--control-radius) - 2px);
+  background: transparent;
+  color: var(--color-text-muted);
+  cursor: pointer;
+}
+.combobox-toggle:hover:not(:disabled) {
+  background: var(--color-surface-2);
+  color: var(--color-text);
+}
+.combobox-toggle svg {
+  transition: transform var(--duration-fast) var(--ease);
+}
+.combobox:has(.combobox-input[aria-expanded='true']) .combobox-toggle svg {
+  transform: rotate(180deg);
+}
+
+/* MultiSelect: chips and a search input on one wrapping line, the control's height at least. */
+.multiselect {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  height: auto;
+  min-height: var(--control-h-md);
+  padding: 3px var(--space-7) 3px 4px;
+  cursor: text;
+}
+.multiselect.input-sm {
+  height: auto;
+  min-height: var(--control-h-sm);
+  padding-top: 2px;
+  padding-bottom: 2px;
+}
+.multiselect.input-lg {
+  height: auto;
+  min-height: var(--control-h-lg);
+}
+.multiselect:focus-within {
+  border-color: var(--color-primary);
+  box-shadow: var(--control-shadow), var(--focus-ring);
+}
+.multiselect[aria-invalid='true'] {
+  border-color: var(--color-danger);
+}
+.multiselect-disabled {
+  background: var(--control-bg-disabled);
+  cursor: not-allowed;
+}
+.multiselect-input {
+  flex: 1 0 72px;
+  min-width: 72px;
+  height: 28px;
+  padding: 0 var(--space-2);
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--color-text);
+}
+.multiselect-input::placeholder {
+  color: var(--control-placeholder);
+  opacity: 1;
+}
+.multiselect-input:focus-visible {
+  box-shadow: none;
+}
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  max-width: 100%;
+  height: 26px;
+  padding: 0 2px 0 var(--space-2);
+  border-radius: var(--chip-radius);
+  background: var(--chip-bg);
+  color: var(--chip-text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+.input-sm .chip {
+  height: 22px;
+}
+.chip-remove {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-muted);
+  cursor: pointer;
+}
+.chip-remove:hover {
+  background: color-mix(in srgb, var(--color-text) 10%, transparent);
+  color: var(--color-text);
+}
+
+/* DatePicker: a typed date with the calendar button inside the control's end. */
+.date-input {
+  padding-right: var(--space-7);
+}
+.date-button,
+.password-toggle {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  bottom: 4px;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: calc(var(--control-radius) - 2px);
+  background: transparent;
+  color: var(--color-text-muted);
+  cursor: pointer;
+}
+.date-button:hover:not(:disabled),
+.date-button[aria-expanded='true'],
+.password-toggle:hover:not(:disabled) {
+  background: var(--color-surface-2);
+  color: var(--color-text);
+}
+.date-button:disabled,
+.password-toggle:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+/* NumberInput: the number between an optional prefix (₹) and suffix (%), and − + buttons. */
+.affix-field {
+  display: flex;
+  align-items: center;
+  padding: 0;
+  overflow: hidden;
+  cursor: text;
+}
+.affix-field:focus-within {
+  border-color: var(--color-primary);
+  box-shadow: var(--control-shadow), var(--focus-ring);
+}
+.affix-invalid,
+.field-invalid .affix-field {
+  border-color: var(--color-danger);
+}
+.affix-disabled {
+  background: var(--control-bg-disabled);
+  color: var(--color-text-muted);
+  cursor: not-allowed;
+}
+.affix-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0 var(--control-pad-x);
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: inherit;
+  font-variant-numeric: tabular-nums;
+}
+.affix-input:focus-visible {
+  box-shadow: none;
+}
+.affix-input::placeholder {
+  color: var(--control-placeholder);
+  opacity: 1;
+}
+.affix {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: 100%;
+  color: var(--color-text-muted);
+  white-space: nowrap;
+}
+.affix-prefix {
+  padding-left: var(--control-pad-x);
+}
+.affix-prefix + .affix-input {
+  padding-left: var(--space-2);
+}
+.affix-suffix {
+  padding-right: var(--control-pad-x);
+}
+.affix-input:has(+ .affix-suffix) {
+  padding-right: var(--space-2);
+}
+.spin-buttons {
+  display: flex;
+  flex: none;
+  align-self: stretch;
+  border-left: 1px solid var(--color-border);
+}
+.spin-button {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-text-muted);
+  cursor: pointer;
+}
+.spin-button + .spin-button {
+  border-left: 1px solid var(--color-border);
+}
+.spin-button:hover:not(:disabled) {
+  background: var(--color-surface-2);
+  color: var(--color-text);
+}
+.spin-button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* PasswordInput: show/hide inside the control, an optional strength meter under it. */
+.password-field {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.password-control {
+  position: relative;
+  display: block;
+}
+.password-input {
+  padding-right: 44px;
+}
+.strength {
+  display: grid;
+  gap: 6px;
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+  line-height: var(--leading-snug);
+}
+.strength-bars {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: var(--space-1);
+}
+.strength-bar {
+  height: 4px;
+  border-radius: var(--radius-full);
+  background: var(--progress-track);
+  transition: background var(--duration) var(--ease);
+}
+.strength-1 .strength-bar-on {
+  background: var(--color-danger);
+}
+.strength-2 .strength-bar-on {
+  background: var(--color-warning);
+}
+.strength-3 .strength-bar-on {
+  background: var(--color-info);
+}
+.strength-4 .strength-bar-on {
+  background: var(--color-success);
+}
+.strength strong {
+  color: var(--color-text);
+}
+
+/* FileDropzone: a dashed zone to drop on or click, then the chosen files as rows. */
+.file-field {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.dropzone {
+  position: relative;
+  border: var(--dropzone-border-width) var(--dropzone-border-style) var(--dropzone-border);
+  border-radius: var(--dropzone-radius);
+  background: var(--dropzone-bg);
+  transition:
+    border-color var(--duration-fast) var(--ease),
+    background var(--duration-fast) var(--ease),
+    box-shadow var(--duration-fast) var(--ease);
+}
+.dropzone:hover:not(.dropzone-disabled) {
+  border-color: var(--color-primary);
+}
+.dropzone:has(.file-native:focus-visible) {
+  border-color: var(--color-primary);
+  box-shadow: var(--focus-ring);
+}
+.dropzone-active {
+  border-color: var(--dropzone-active-border);
+  border-style: solid;
+  background: var(--dropzone-active-bg);
+}
+.dropzone-invalid,
+.field-invalid .dropzone {
+  border-color: var(--color-danger);
+}
+.dropzone-disabled {
+  opacity: 0.6;
+}
+.dropzone-disabled .dropzone-body {
+  cursor: not-allowed;
+}
+.dropzone-body {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-1);
+  padding: var(--space-5) var(--space-4);
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+  text-align: center;
+  cursor: pointer;
+}
+.dropzone-icon {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin-bottom: var(--space-1);
+  border-radius: 50%;
+  background: var(--color-primary-soft);
+  color: var(--color-primary);
+  transition: transform var(--duration) var(--ease);
+}
+.dropzone-active .dropzone-icon {
+  transform: translateY(-2px) scale(1.06);
+}
+.dropzone-title {
+  color: var(--color-text);
+  font-size: var(--text-base);
+}
+.dropzone-title strong {
+  font-weight: var(--weight-semibold);
+}
+.dropzone-browse {
+  color: var(--color-primary);
+  font-weight: var(--weight-semibold);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.file-list {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.file-chip {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2);
+  border: 1px solid var(--file-chip-border);
+  border-radius: var(--control-radius);
+  background: var(--file-chip-bg);
+}
+.file-thumb {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-2);
+  object-fit: cover;
+}
+.file-thumb-icon {
+  display: grid;
+  place-items: center;
+  color: var(--color-text-muted);
+}
+.file-meta {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+  min-width: 0;
+}
+.file-name {
+  overflow: hidden;
+  font-weight: var(--weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.file-size {
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+.file-errors {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--color-danger);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+/* FileInput: one file in an Input-sized control with a Browse button at its end. */
+.file-input-wrap {
+  display: grid;
+  gap: var(--field-gap);
+  min-width: 0;
+}
+.file-input {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0 4px 0 var(--control-pad-x);
+}
+.file-input:has(.file-native:focus-visible) {
+  border-color: var(--color-primary);
+  box-shadow: var(--control-shadow), var(--focus-ring);
+}
+.file-input-invalid,
+.field-invalid .file-input {
+  border-color: var(--color-danger);
+}
+.file-input-disabled {
+  background: var(--control-bg-disabled);
+  color: var(--color-text-muted);
+}
+.file-input-icon {
+  flex: none;
+  color: var(--color-text-muted);
+}
+.file-input-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.file-input-size {
+  flex: none;
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+}
+.file-input .btn {
+  flex: none;
+  height: calc(100% - 8px);
+  padding: 0 var(--space-3);
+}
+.file-input-disabled .btn {
+  opacity: 0.55;
+  pointer-events: none;
+}
+.file-input-error {
+  color: var(--color-danger);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
 }
 
 /* Search field: an input with a leading icon, the same height as the controls beside it. */
@@ -353,6 +923,7 @@
 .form-section-head {
   display: grid;
   gap: var(--space-1);
+  align-content: start;
 }
 .form-section-title {
   font-size: var(--text-md);

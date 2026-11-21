@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { BrowserRouter } from 'react-router-dom';
 
 import App from './App';
-import { applyTheme, storedTheme } from './app/theme';
+import { applyDensity, applyTheme, storedDensity, storedTheme } from './app/theme';
 import { AuthProvider } from './auth/AuthContext';
 import { ToastProvider } from './components';
 import './styles/fonts';
@@ -20,6 +20,7 @@ import './styles/auth.css';
 import './styles/style.css';
 
 applyTheme(storedTheme());
+applyDensity(storedDensity());
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { staleTime: 30_000, retry: 1, refetchOnWindowFocus: false } },

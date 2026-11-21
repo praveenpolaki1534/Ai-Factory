@@ -1,5 +1,5 @@
 import clsx from 'clsx';
-import { ChevronDown, CircleAlert } from 'lucide-react';
+import { CircleAlert } from 'lucide-react';
 import {
   cloneElement,
   forwardRef,
@@ -8,7 +8,6 @@ import {
   type InputHTMLAttributes,
   type ReactElement,
   type ReactNode,
-  type SelectHTMLAttributes,
   type TextareaHTMLAttributes,
 } from 'react';
 
@@ -97,22 +96,11 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input({ c
   return <input ref={ref} className={clsx('input', controlSize !== 'md' && `input-${controlSize}`, className)} {...rest} />;
 });
 
-export interface SelectProps extends Omit<SelectHTMLAttributes<HTMLSelectElement>, 'size'> {
-  controlSize?: ControlSize;
-}
-
-/** The native select (keyboard and screen readers work), drawn at the control height. */
-export const Select = forwardRef<HTMLSelectElement, SelectProps>(function Select({ className, controlSize = 'md', ...rest }, ref) {
-  return (
-    <span className="select-wrap">
-      <select ref={ref} className={clsx('input', 'select', controlSize !== 'md' && `input-${controlSize}`, className)} {...rest} />
-      <ChevronDown className="select-icon" size={16} aria-hidden />
-    </span>
-  );
-});
-
 export const Textarea = forwardRef<HTMLTextAreaElement, TextareaHTMLAttributes<HTMLTextAreaElement>>(
   function Textarea({ className, rows = 4, ...rest }, ref) {
     return <textarea ref={ref} rows={rows} className={clsx('input', 'textarea', className)} {...rest} />;
   },
 );
+
+/** The custom Select (Select.tsx), still importable from here as before. */
+export { Select, type SelectProps } from './Select';

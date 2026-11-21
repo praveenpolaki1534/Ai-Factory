@@ -3,7 +3,8 @@
 Each chain (one per organization, and the nil chain for entries without one) is read in
 ``chain_seq`` order and checked:
 
-- the numbers run 1, 2, 3, ... with none missing (``missing``) or repeated;
+- the numbers run 1, 2, 3, ... with none missing (``missing``) or repeated; a chain pruned by
+  retention (:mod:`aifp.iam.audit_retention`) starts after its base, linked to its hash;
 - each entry's ``prev_hash`` is the previous entry's ``hash`` (``broken_link``): an entry
   deleted, inserted or moved breaks the chain there;
 - each entry's ``hash`` is ``sha256(prev_hash || audit_entry_content(entry))`` recomputed by
@@ -60,9 +61,16 @@ async def chain_keys(session: AsyncSession) -> list[UUID]:
 
 async def verify_chain(session: AsyncSession, chain_key: UUID) -> ChainReport:
     report = ChainReport(chain_key)
-    expected_seq = 1
-    previous: bytes | None = None
-    after = 0
+    # A chain pruned by retention starts after its base, linked to the last entry removed.
+    base = (
+        await session.execute(
+            text("SELECT base_seq, base_hash FROM audit_chain_heads WHERE chain_key = :k"),
+            {"k": chain_key},
+        )
+    ).one_or_none()
+    after = int(base.base_seq) if base is not None else 0
+    expected_seq = after + 1
+    previous: bytes | None = bytes(base.base_hash) if base is not None and base.base_hash else None
     while True:
         rows = (
             await session.execute(
