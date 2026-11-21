@@ -35,8 +35,8 @@ class NotAnImage(Exception):
 
 def image_type(data: bytes) -> str:
     """The extension of the image in ``data`` (png, jpg, gif, webp); raises :class:`NotAnImage`."""
-    for ext, _, signature, offset in IMAGE_SIGNATURES:
-        if data[offset : offset + len(signature)] == signature and (ext != "webp" or data[:4] == b"RIFF"):
+    for ext, _, signature, at in IMAGE_SIGNATURES:
+        if data[at : at + len(signature)] == signature and (ext != "webp" or data[:4] == b"RIFF"):
             return ext
     raise NotAnImage
 
