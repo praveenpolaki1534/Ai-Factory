@@ -25,6 +25,7 @@ from sandbox_runner.spec import (
     ExecRequest,
     cache_volume,
     container_args,
+    container_name,
     filter_env,
 )
 
@@ -999,3 +1000,143 @@ async def test_at_capacity_a_sandbox_its_worker_keeps_asking_about_is_never_evic
     assert (await runner.call("POST", "/v1/sandboxes", spec())).status_code == 201
     assert manager.sandboxes[UUID(kept["sandbox_id"])].status == "ready"
     assert manager.sandboxes[UUID(orphan["sandbox_id"])].status == "destroyed"
+
+
+# --- the manager's lock -------------------------------------------------------------------------
+
+
+class Hangs(FakeEngine):
+    """A command (argv ending in "hang") that never ends by itself: its ``docker exec`` outlived
+    the container it ran in."""
+
+    async def exec(self, name: str, argv: list[str], **kwargs: Any) -> Completed:
+        if argv[-1] == "hang":
+            if name not in self.created:
+                raise EngineError("docker exec failed", "no such container")
+            await asyncio.Event().wait()
+        return await super().exec(name, argv, **kwargs)
+
+
+async def test_a_create_never_waits_on_a_command_while_holding_the_lock() -> None:
+    """The runner stopped creating sandboxes for hours while ``/healthz`` still answered. A
+    create at capacity found a sandbox whose container was gone and destroyed it under the lock,
+    waiting for its install to end; the install, cancelled after 15 s, then waited for that same
+    lock to switch its egress off. Every later create waited behind the two."""
+    engine = Hangs()
+    config = settings(
+        egress_network="aifp-egress", sandbox_max_active=1, sandbox_admission_wait_s=1
+    )
+    manager = SandboxManager(engine, config)
+    gone = CreateSandbox.model_validate(spec())
+    await manager.create(gone)
+    install = manager.start_exec(
+        gone.sandbox_id, ExecRequest(exec_id=uuid4(), argv=["npm", "hang"], egress_profile="npm")
+    )
+    await asyncio.sleep(0.05)
+    assert manager.sandboxes[gone.sandbox_id].egress_users == 1
+    await engine.remove(container_name(gone.sandbox_id))  # behind the runner's back
+
+    creating = asyncio.create_task(manager.create(CreateSandbox.model_validate(spec())))
+    done, _ = await asyncio.wait({creating}, timeout=3)
+    assert creating in done, "the create waited on a command while holding the lock"
+    sandbox, created = creating.result()
+    assert created
+    assert sandbox.status == "ready"
+    assert manager.sandboxes[gone.sandbox_id].status == "destroyed"
+    assert not manager._lock.locked()
+
+    # The command ends at last (its docker exec killed): it needs no lock, nothing stays counted.
+    assert install.task is not None
+    install.task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await install.task
+    assert manager.sandboxes[gone.sandbox_id].egress_users == 0
+    assert not manager._lock.locked()
+
+
+async def test_a_command_of_a_destroyed_sandbox_ends_without_the_lock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sandbox_runner import manager as manager_module
+
+    monkeypatch.setattr(manager_module, "EXEC_STOP_WAIT_S", 0.1)
+    engine = Hangs()
+    manager = SandboxManager(engine, settings(egress_network="aifp-egress"))
+    request = CreateSandbox.model_validate(spec())
+    await manager.create(request)
+    install = manager.start_exec(
+        request.sandbox_id,
+        ExecRequest(exec_id=uuid4(), argv=["pip", "hang"], egress_profile="pypi"),
+    )
+    await asyncio.sleep(0.05)
+    engine.net_ops.clear()
+
+    # A destroy that stops waiting for the command ends it; switching its egress off then
+    # needs no lock, whoever holds it.
+    async with manager._lock:
+        destroying = asyncio.create_task(manager.destroy(request.sandbox_id))
+        done, _ = await asyncio.wait({destroying}, timeout=3)
+        assert destroying in done, "the command's end waited for the lock"
+    assert install.task is not None
+    assert install.task.done()
+    assert manager.sandboxes[request.sandbox_id].egress_users == 0
+    assert engine.net_ops == []  # no network switched for a container that is going
+
+
+async def test_a_lock_held_too_long_is_reported_with_where_its_holder_waits(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from sandbox_runner.manager import LOCK_HELD_WARN_S
+
+    manager = SandboxManager(FakeEngine(), settings())
+    assert manager.held_lock_report() is None
+    stuck = asyncio.Event()
+
+    async def holder() -> None:
+        async with manager._lock:
+            await stuck.wait()
+
+    task = asyncio.create_task(holder())
+    await asyncio.sleep(0.05)
+    assert manager._lock.holder is task
+    assert manager.held_lock_report() is None  # held briefly: nothing to say
+    later = time.monotonic() + LOCK_HELD_WARN_S + 1
+    report = manager.held_lock_report(now=later)
+    assert report is not None
+    assert "held for" in report
+    assert "in holder" in report  # the holder's own frame
+    assert "in wait" in report  # what it awaits (Event.wait)
+    assert "waiting on <Future pending" in report
+
+    # A holder waiting on another task (a command) shows that task's chain too.
+    async def command() -> None:
+        await stuck.wait()
+
+    async def waits_on_command() -> None:
+        await asyncio.create_task(command())
+
+    other = asyncio.create_task(waits_on_command())
+    await asyncio.sleep(0.05)
+    from sandbox_runner.manager import await_chain
+
+    chain = "\n".join(await_chain(other))
+    assert "waiting on <Task pending" in chain
+    assert "in command" in chain
+
+    # The reaper says so on every pass, and leaves the lock alone.
+    assert manager._lock.since is not None
+    manager._lock.since -= LOCK_HELD_WARN_S + 1
+    with caplog.at_level("WARNING", logger="sandbox_runner"):
+        reaper = asyncio.create_task(manager.reap_forever(interval_s=0.01))
+        await asyncio.sleep(0.05)
+        reaper.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await reaper
+    assert "the sandbox lock has been held" in caplog.text
+    assert manager._lock.holder is task
+
+    stuck.set()
+    await task
+    await other
+    assert not manager._lock.locked()
+    assert manager.held_lock_report(now=later) is None  # no holder, no time held

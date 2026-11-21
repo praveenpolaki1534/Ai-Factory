@@ -30,7 +30,8 @@ treats them as lost and opens new ones, and the reaper removes the old container
   runner started creates the volume and hands its root to the sandbox user; when that fails the
   sandbox starts without a cache, never not at all.
 - **The reaper** destroys sandboxes past their ``expires_at`` and containers labelled ``aifp.*``
-  that this runner does not know and whose label says they expired.
+  that this runner does not know and whose label says they expired. It also logs the holder of
+  the manager's lock, with where it waits, when one holder has kept it too long.
 """
 
 from __future__ import annotations
@@ -42,7 +43,8 @@ import logging
 import secrets
 import time
 from dataclasses import dataclass, field
-from typing import Literal
+from types import TracebackType
+from typing import Any, Literal
 from uuid import UUID
 
 from sandbox_runner import snapshot
@@ -81,6 +83,8 @@ DEFAULT_MAX_ACTIVE = 10  # admitted sandboxes when neither the setting nor the m
 WAITER_GRACE_S = 30.0  # a create in line keeps its place this long after its last try
 ADMISSION_RETRY_AFTER_S = 2  # the Retry-After of a create that waited in line
 CACHE_INIT_S = 60  # handing a new cache volume to the sandbox user (one chown)
+EXEC_STOP_WAIT_S = 15.0  # a destroy outside the lock waits this long for its commands to end
+LOCK_HELD_WARN_S = 120.0  # the reaper reports the lock's holder past this (it never takes it)
 ExecStatus = Literal["running", "exited", "timed_out", "killed", "lost"]
 # Runs the command as a session and group leader under `timeout`, recording its pid.
 _EXEC = (
@@ -172,6 +176,11 @@ class Sandbox:
         return container_name(self.spec.sandbox_id)
 
     @property
+    def destroyed(self) -> bool:
+        """Read afresh at each use: a destroy can happen while a caller waits for the lock."""
+        return self.status == "destroyed"
+
+    @property
     def busy(self) -> bool:
         """A command is running in it or a service of it has not been stopped."""
         return any(e.status == "running" for e in self.execs.values()) or any(
@@ -187,12 +196,75 @@ class _Waiter:
     seen: float
 
 
+class TrackedLock:
+    """An ``asyncio.Lock`` that knows which task holds it and since when.
+
+    Every create, network change and egress switch goes through the manager's lock: one holder
+    that never lets go stops the runner from creating sandboxes while ``/healthz`` still
+    answers. That happened (a create waiting on a command whose end waited on the lock), and
+    nothing said so. The reaper reports a lock held too long with the holder's await chain."""
+
+    def __init__(self) -> None:
+        self._lock = asyncio.Lock()
+        self.holder: asyncio.Task[Any] | None = None
+        self.since: float | None = None
+
+    def locked(self) -> bool:
+        return self._lock.locked()
+
+    def held_for(self, now: float | None = None) -> float | None:
+        """Seconds the current holder has had the lock; None when it is free."""
+        if self.since is None:
+            return None
+        return (time.monotonic() if now is None else now) - self.since
+
+    async def __aenter__(self) -> None:
+        await self._lock.acquire()
+        self.holder = asyncio.current_task()
+        self.since = time.monotonic()
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        self.holder = self.since = None
+        self._lock.release()
+
+
+def await_chain(task: asyncio.Task[Any], depth: int = 3) -> list[str]:
+    """Where ``task`` is suspended: each coroutine down its ``await`` chain (file:line in
+    function), then what the innermost one waits on. A task it waits on is followed in turn,
+    ``depth`` tasks deep. ``Task.get_stack`` shows only the outermost frame of a suspended
+    coroutine, which says nothing about what it waits for."""
+    lines: list[str] = [repr(task)[:200]]
+    awaited: Any = task.get_coro()
+    while awaited is not None:
+        frame = getattr(awaited, "cr_frame", None) or getattr(awaited, "gi_frame", None)
+        if frame is None and not hasattr(awaited, "cr_await"):
+            break
+        if frame is not None:
+            code = frame.f_code
+            lines.append(f"  {code.co_filename}:{frame.f_lineno} in {code.co_name}")
+        awaited = getattr(awaited, "cr_await", None) or getattr(awaited, "gi_yieldfrom", None)
+    # The innermost await is an iterator over a future; the task itself knows the future (its
+    # ``_fut_waiter``, asyncio's own record of what a task is blocked on).
+    waiter = getattr(task, "_fut_waiter", None) or awaited
+    if waiter is not None:
+        lines.append(f"  waiting on {repr(waiter)[:200]}")
+        if isinstance(waiter, asyncio.Task) and depth > 1:
+            lines += ["  " + line for line in await_chain(waiter, depth - 1)]
+    return lines
+
+
 class SandboxManager:
     def __init__(self, engine: Engine, settings: Settings) -> None:
         self.engine = engine
         self.settings = settings
         self.sandboxes: dict[UUID, Sandbox] = {}
-        self._lock = asyncio.Lock()
+        # Never held across a wait on a command (an exec ending takes it to switch egress off).
+        self._lock = TrackedLock()
         self._caches: set[str] = set()  # cache volumes this process made ready
         self._cache_lock = asyncio.Lock()
         # Admission (08 §C11): the creates waiting for a slot, by sandbox id, and an event set
@@ -393,7 +465,11 @@ class SandboxManager:
         hand, or lost with the engine) are dropped. Then, while still full, the sandboxes
         nobody has used for ``IDLE_EVICT_S`` are destroyed, longest idle first; one with a
         running command or a service (a preview) is never taken. A worker that still wanted
-        an evicted sandbox gets ``404`` and creates it again."""
+        an evicted sandbox gets ``404`` and creates it again.
+
+        It runs under the lock, so it never waits for a destroyed sandbox's commands to end:
+        a command that ends switches its egress off, and a create once waited here on a
+        command whose last step waited for this lock, until the runner was restarted."""
         self._room_checked = time.monotonic()
         with contextlib.suppress(EngineError):
             running = {c.name for c in await self.engine.containers() if c.running}
@@ -401,7 +477,7 @@ class SandboxManager:
                 if sandbox.status == "ready" and sandbox.name not in running:
                     log.warning("sandbox %s: its container is gone", sandbox_id)
                     with contextlib.suppress(EngineError):
-                        await self.destroy(sandbox_id)
+                        await self.destroy(sandbox_id, wait=False)
         now = time.time()
         idle = sorted(
             (
@@ -415,7 +491,7 @@ class SandboxManager:
                 break
             log.warning("sandbox %s: idle, destroyed to make room", sandbox_id)
             with contextlib.suppress(EngineError):
-                await self.destroy(sandbox_id)
+                await self.destroy(sandbox_id, wait=False)
 
     def get(self, sandbox_id: UUID) -> Sandbox:
         sandbox = self.sandboxes.get(sandbox_id)
@@ -424,7 +500,10 @@ class SandboxManager:
         sandbox.used_at = time.time()
         return sandbox
 
-    async def destroy(self, sandbox_id: UUID) -> None:
+    async def destroy(self, sandbox_id: UUID, *, wait: bool = True) -> None:
+        """Remove the sandbox, its database sidecar and its networks. With ``wait`` its running
+        commands get up to :data:`EXEC_STOP_WAIT_S` to end (their container is gone, so they
+        end soon). Under the lock, ``wait=False``: the commands end on their own."""
         sandbox = self.sandboxes.get(sandbox_id)
         if sandbox is not None:
             sandbox.status = "destroyed"
@@ -438,11 +517,11 @@ class SandboxManager:
         await self.engine.remove(container_name(sandbox_id))
         for network in sorted(sandbox.networks) if sandbox is not None else []:
             await self._drop_network(network)
-        if sandbox is not None:
+        if sandbox is not None and wait:
             for state in sandbox.execs.values():
                 if state.task is not None:
                     with contextlib.suppress(asyncio.CancelledError, Exception):
-                        await asyncio.wait_for(state.task, 15)
+                        await asyncio.wait_for(state.task, EXEC_STOP_WAIT_S)
 
     # --- execs ----------------------------------------------------------------------------------
 
@@ -526,7 +605,11 @@ class SandboxManager:
 
     async def _egress_on(self, sandbox: Sandbox) -> None:
         network = self.settings.egress_network or ""
+        if sandbox.destroyed:
+            raise EngineError("the sandbox was destroyed")
         async with self._lock:
+            if sandbox.destroyed:  # while this waited for the lock
+                raise EngineError("the sandbox was destroyed")
             sandbox.egress_users += 1
             if sandbox.egress_users > 1:
                 return
@@ -540,6 +623,12 @@ class SandboxManager:
 
     async def _egress_off(self, sandbox: Sandbox) -> None:
         network = self.settings.egress_network or ""
+        if sandbox.destroyed:
+            # Its container is going: no network to switch back, so no lock either. A destroy
+            # may be waiting for this command to end, and a lock held by whoever called it
+            # would then never be let go.
+            sandbox.egress_users = max(0, sandbox.egress_users - 1)
+            return
         async with self._lock:
             if sandbox.egress_users == 0:
                 return
@@ -939,9 +1028,24 @@ class SandboxManager:
         removed += await self._reap_networks()
         return removed
 
+    def held_lock_report(self, now: float | None = None) -> str | None:
+        """The lock's holder and where it waits, when it has held the lock longer than
+        :data:`LOCK_HELD_WARN_S`; None otherwise. Only a report: the lock is never taken back."""
+        held = self._lock.held_for(now)
+        holder = self._lock.holder
+        if held is None or held < LOCK_HELD_WARN_S or holder is None:
+            return None
+        chain = "\n".join(await_chain(holder))
+        return f"the sandbox lock has been held for {held:.0f}s by:\n{chain}"
+
     async def reap_forever(self, interval_s: float = 60.0) -> None:
         # Once at start-up too: what the previous runner process left behind.
         while True:
+            # Before reaping, which may itself wait: a stuck lock is reported every pass.
+            with contextlib.suppress(Exception):
+                report = self.held_lock_report()
+                if report is not None:
+                    log.warning("%s", report)
             with contextlib.suppress(Exception):
                 await self.reap()
             await asyncio.sleep(interval_s)
