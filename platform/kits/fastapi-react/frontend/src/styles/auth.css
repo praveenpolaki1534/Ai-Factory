@@ -925,9 +925,10 @@
   }
   .auth[data-layout='poster'] .auth-display {
     display: block;
-    overflow-wrap: anywhere;
+    overflow-wrap: break-word;
     font-family: var(--font-display);
-    font-size: clamp(64px, 8.4vw, 140px);
+    /* The panel's text column is about 42vw wide; a heavy grotesque letter about 0.6em. */
+    font-size: clamp(44px, min(8.4vw, calc(42vw / (var(--word-chars, 8) * 0.6))), 140px);
     font-weight: 800;
     line-height: 0.86;
     letter-spacing: -0.05em;
@@ -1014,9 +1015,9 @@
   }
   .auth[data-layout='poster'] .auth-display {
     display: block;
-    overflow-wrap: anywhere;
+    overflow-wrap: break-word;
     font-family: var(--font-display);
-    font-size: clamp(44px, 13vw, 72px);
+    font-size: clamp(36px, min(13vw, calc(88vw / (var(--word-chars, 8) * 0.6))), 72px);
     font-weight: 800;
     line-height: 0.9;
     letter-spacing: -0.045em;

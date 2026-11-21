@@ -1,5 +1,5 @@
 import { Check } from 'lucide-react';
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useRef, type CSSProperties, type ReactNode } from 'react';
 
 import { APP_LOGO, APP_NAME } from '@/app/config';
 
@@ -9,6 +9,7 @@ import { Illustration } from './illustrations';
 import type { AuthDesign, AuthLayoutKind } from './types';
 
 const PREVIEW: ReadonlySet<AuthLayoutKind> = new Set(['collage', 'bento']);
+const LONGEST_WORD = Math.max(4, ...APP_NAME.split(/\s+/).map((word) => word.length));
 
 /**
  * Pointer parallax for the layered layouts: --px / --py in [-1, 1] on the page, which the
@@ -72,7 +73,8 @@ export function AuthLayout({
         <span className="auth-brandname">{APP_NAME}</span>
       </header>
       {layout === 'poster' ? (
-        <p className="auth-display" aria-hidden>
+        // The name as large as its longest word fits: a word is never split across lines.
+        <p className="auth-display" aria-hidden style={{ '--word-chars': LONGEST_WORD } as CSSProperties}>
           {APP_NAME}
         </p>
       ) : null}
