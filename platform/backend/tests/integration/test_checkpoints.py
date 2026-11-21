@@ -5,8 +5,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
+
+import pytest
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from aifp.agents.runtime import Outcome
 from aifp.context import memory
@@ -14,11 +19,12 @@ from aifp.context.memory import MemoryKind
 from aifp.core.db import tenant_transaction
 from aifp.gates.runner import GateOutcome, GateRunner
 from aifp.jobs.queue import Job
-from aifp.jobs.worker import JobContext
+from aifp.jobs.worker import JobContext, Worker, WorkerConfig
 from aifp.orchestrator import service
 from aifp.orchestrator.checkpoints import gate_run
 from aifp.orchestrator.models import ExecutionRun
 from aifp.orchestrator.plan import validate
+from aifp.sandbox.service import SandboxRef
 from tests.integration.conftest import owner_sql
 from tests.integration.test_agent_runtime import (  # noqa: F401 - fixtures
     World,
@@ -336,6 +342,10 @@ class StoriesFail:
         units = GateOutcome("unit_tests", "fail" if unit else "pass", blockers=unit)
         return [units, stories]
 
+    async def run_settled(self, **kwargs: Any) -> list[GateOutcome]:
+        kwargs.pop("waits", None)
+        return await self.run(**kwargs)
+
 
 async def test_stories_still_failing_after_their_cycles_are_warnings_not_a_stuck_build(
     world: World,  # noqa: F811
@@ -391,6 +401,10 @@ class AllPass:
     async def run(self, **kwargs: Any) -> list[GateOutcome]:
         return [GateOutcome(gate, "pass") for gate in kwargs["gates"]]
 
+    async def run_settled(self, **kwargs: Any) -> list[GateOutcome]:
+        kwargs.pop("waits", None)
+        return await self.run(**kwargs)
+
 
 async def test_a_failed_sprint_checkpoint_is_superseded_when_the_final_one_passes(
     world: World,  # noqa: F811
@@ -430,3 +444,185 @@ async def test_a_failed_sprint_checkpoint_is_superseded_when_the_final_one_passe
     assert json.loads(row[0])["status"] == "resolved"
     await w.tick()
     assert (await run_row(w)).status == "completed"  # decided by the final checkpoint, as before
+
+
+class BusyHost:
+    """A gate runner on a sandbox host that is at capacity for the first ``busy`` runs of the
+    gates, then lets every gate pass."""
+
+    def __init__(self, busy: int) -> None:
+        self.busy = busy
+        self.runs = 0
+
+    async def run(self, **kwargs: Any) -> list[GateOutcome]:
+        self.runs += 1
+        if self.runs <= self.busy:
+            reason = "sandbox unavailable: the sandbox host is at capacity"
+            return [GateOutcome(g, "error", reason=reason) for g in kwargs["gates"]]
+        return [GateOutcome(g, "pass") for g in kwargs["gates"]]
+
+    async def run_settled(self, **kwargs: Any) -> list[GateOutcome]:
+        kwargs.pop("waits", None)
+        return await GateRunner.run_settled(self, waits=(0.0,), **kwargs)  # type: ignore[arg-type]
+
+
+async def test_a_checkpoint_whose_gates_hit_infrastructure_errors_comes_back_until_it_runs(
+    world: World,  # noqa: F811
+    system_sessions: async_sessionmaker[AsyncSession],  # noqa: F811
+) -> None:
+    """P8 resilience: the gate jobs of ten builds on one laptop died "on each of 5 deliveries"
+    of a busy sandbox host within minutes, and their checkpoints failed. Now the job comes back
+    later, its deliveries not counted, and the checkpoint passes once the host has room."""
+    w = world
+    graph = {
+        "schema_version": 1,
+        "tasks": [task("service", owned_paths=["app/**", "tests/**"], gates=[])],
+        "checkpoints": [{"name": "final", "after": ["service"], "gates": ["unit_tests"]}],
+    }
+    async with w.sessions() as s, tenant_transaction(s, user_id=None, org_id=w.org):
+        run = await service.get_run(s, w.project, w.run_id, lock=True)
+        await service.insert_plan(s, run, validate(graph))
+    await w.tick()
+    w.provider.turns = turns(201)
+    assert await w.execute("service") is Outcome.REPORTED
+    await w.tick()
+    host = BusyHost(busy=14)  # seven deliveries of two tries each
+    worker = Worker(
+        handlers={"gate_run": gate_run},
+        system_sessions=system_sessions,
+        context=JobContext(
+            app_sessions=w.sessions,
+            services={"gates": host, "workspace": w.executor.workspace},
+        ),
+        config=WorkerConfig(concurrency=1, lease_s=60, heartbeat_s=10),
+    )
+    for delivery in range(1, 8):  # more than the job's five deliveries
+        await owner_sql(w.owner_url, "UPDATE jobs SET run_after = now()")
+        assert await worker.run_once() == 1
+        [(status, attempts, error)] = await owner_sql(
+            w.owner_url, "SELECT status, attempts, last_error FROM jobs WHERE job_type = 'gate_run'"
+        )
+        assert (status, attempts) == ("queued", 0)
+        assert error["code"] == "infra_retry"
+        assert error["infra_retries"] == delivery
+        assert "the sandbox host is at capacity" in error["message"]
+        await w.tick()
+        assert (await run_row(w)).summary["checkpoints"]["final"]["status"] == "running"
+    assert host.runs == 14  # each delivery tried its gates once more before coming back
+
+    await owner_sql(w.owner_url, "UPDATE jobs SET run_after = now()")
+    assert await worker.run_once() == 1
+    final = (await run_row(w)).summary["checkpoints"]["final"]
+    assert final["status"] == "passed"
+    await w.tick()
+    assert (await run_row(w)).status == "completed"
+
+
+async def test_a_runs_checkpoints_validate_its_worktree_one_at_a_time(
+    world: World,  # noqa: F811
+) -> None:
+    """P8: six sprint checkpoints due together validated the run's one worktree at once; they
+    shared its sandboxes and files, and each one's end destroyed the others' sandboxes ("404 no
+    such sandbox" on every delivery). One checkpoint's gates run at a time, in the plan's
+    order."""
+    w = world
+    graph = {
+        "schema_version": 1,
+        "tasks": [task("service", owned_paths=["app/**", "tests/**"], gates=[])],
+        "checkpoints": [
+            {"name": "sprint-1", "after": ["service"], "gates": ["unit_tests"]},
+            {"name": "sprint-2", "after": ["service"], "gates": ["unit_tests"]},
+            {"name": "final", "after": ["service"], "gates": ["unit_tests"]},
+        ],
+    }
+    async with w.sessions() as s, tenant_transaction(s, user_id=None, org_id=w.org):
+        run = await service.get_run(s, w.project, w.run_id, lock=True)
+        await service.insert_plan(s, run, validate(graph))
+    await w.tick()
+    w.provider.turns = turns(201)
+    assert await w.execute("service") is Outcome.REPORTED
+
+    async def queued() -> list[str]:
+        rows = await owner_sql(
+            w.owner_url, "SELECT dedupe_key FROM jobs WHERE job_type = 'gate_run' ORDER BY id"
+        )
+        return [str(r[0]).split(":", 1)[1] for r in rows]
+
+    await w.tick()
+    states = (await run_row(w)).summary["checkpoints"]
+    assert (states["sprint-1"]["status"], states["sprint-2"]["status"]) == ("running", "pending")
+    assert await queued() == ["sprint-1:0"]
+    await w.tick()
+    assert await queued() == ["sprint-1:0"]  # still one at a time
+    assert (await run_checkpoint(w, AllPass(), "sprint-1"))["status"] == "passed"  # type: ignore[arg-type]
+    await w.tick()
+    assert await queued() == ["sprint-1:0", "sprint-2:0"]
+    assert (await run_checkpoint(w, AllPass(), "sprint-2"))["status"] == "passed"  # type: ignore[arg-type]
+    await w.tick()
+    assert await queued() == ["sprint-1:0", "sprint-2:0", "final:0"]
+    assert (await run_checkpoint(w, AllPass(), "final"))["status"] == "passed"  # type: ignore[arg-type]
+    await w.tick()
+    assert (await run_row(w)).status == "completed"
+
+
+async def test_a_gate_that_passed_on_the_commit_is_not_run_again_at_the_next_checkpoint(
+    world: World,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P8: one build ran 37 checkpoint unit test runs, most of them on a commit whose tests
+    had already passed at an earlier checkpoint or delivery. A pass on the same commit stands,
+    stored again for the later checkpoint with the same evidence."""
+    w = world
+    graph = {
+        "schema_version": 1,
+        "tasks": [task("service", owned_paths=["app/**", "tests/**"], gates=[])],
+        "checkpoints": [
+            {"name": "sprint-1", "after": ["service"], "gates": ["unit_tests"]},
+            {"name": "sprint-2", "after": ["service"], "gates": ["unit_tests", "backend_start"]},
+            {"name": "final", "after": ["service"], "gates": ["unit_tests", "backend_start"]},
+        ],
+    }
+    async with w.sessions() as s, tenant_transaction(s, user_id=None, org_id=w.org):
+        run = await service.get_run(s, w.project, w.run_id, lock=True)
+        await service.insert_plan(s, run, validate(graph))
+    await w.tick()
+    w.provider.turns = turns(201)
+    assert await w.execute("service") is Outcome.REPORTED
+    await w.tick()
+    ran: list[str] = []
+
+    async def one(self: GateRunner, gate: str, *_: Any, **__: Any) -> GateOutcome:
+        ran.append(gate)
+        return GateOutcome(gate, "pass", exec_ids=[uuid4()], exit_code=0)
+
+    class Sandboxes:
+        client = SimpleNamespace(egress=False)
+
+        async def open(self, *, workdir: Path, **_: Any) -> SandboxRef:
+            return SandboxRef(uuid4(), w.org, w.project, w.run_id, None, workdir)
+
+        async def close(self, ref: SandboxRef) -> None:
+            return None
+
+    monkeypatch.setattr(GateRunner, "_one", one)
+    runner = GateRunner(w.sessions, Sandboxes())  # type: ignore[arg-type]
+    assert (await run_checkpoint(w, runner, "sprint-1"))["status"] == "passed"
+    await w.tick()
+    assert (await run_checkpoint(w, runner, "sprint-2"))["status"] == "passed"
+    assert ran == ["unit_tests", "backend_start"]  # sprint-2's unit tests were not run again
+    rows = await owner_sql(
+        w.owner_url,
+        "SELECT checkpoint_name, gate_type, result->'metrics'->>'reused_from', commit_sha "
+        "FROM quality_gate_results ORDER BY created_at",
+    )
+    assert [(r[0], r[1], r[2] is not None) for r in rows] == [
+        ("sprint-1", "unit_tests", False),
+        ("sprint-2", "unit_tests", True),
+        ("sprint-2", "backend_start", False),
+    ]
+    assert len({r[3] for r in rows}) == 1  # all on the same commit
+    await w.tick()
+    assert (await run_checkpoint(w, runner, "final"))["status"] == "passed"
+    assert ran == ["unit_tests", "backend_start"]  # the final checkpoint reused both
+    # The fake gates cited commands that were never recorded: not evidence for the audit.
+    await owner_sql(w.owner_url, "DELETE FROM quality_gate_results")

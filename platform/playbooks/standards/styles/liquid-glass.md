@@ -1,37 +1,50 @@
-## UI style: Liquid glass (approximation)
+## UI style: Liquid glass
 
-The project's chosen UI style. It governs the surfaces of every screen; the theme still decides
-colours, fonts and corners. `frontend/src/styles/style.css` holds its rules: build on them.
-A browser cannot refract light: this is an approximation with blur and layered highlights.
+The project's chosen UI style: a signature, not a skin. `frontend/src/styles/style.css` holds
+its rules (after the components), `theme.css` its fonts. Build on them with theme tokens only.
+It is a browser approximation: no real refraction, only blur, layered light and specular edges.
 
-Layout
-- Content floats on a vivid backdrop of the theme's primary and accent. The top bar is a floating
-  pill on wide screens; buttons and inputs share one near-pill radius (the theme's radius
-  plus 10 px).
-
-Surfaces
-- Cards, stat cards, menus, modals and toasts are glossy glass: a diagonal gradient of the surface
-  colour between about 80 and 68 percent opacity, `backdrop-filter: blur(22px) saturate(180%)`,
-  bright edge light (inset highlights on the top and left edges, a faint inner glow) and a soft
-  drop shadow. Primary buttons are solid primary with a light top edge.
-- Keep it cheap: blur only on panels and cards, never on table rows or list items; no SVG
-  displacement or turbulence filters; no animated blur.
+Signature
+- Glossy glass over a vivid wallpaper: thick translucent panels with a specular rim (bright top
+  left, fading, bright again bottom right), pill-shaped buttons and a floating pill top bar.
+  Premium and Apple-like.
 
 Typography
-- The theme's fonts, semibold for labels on glass; generous line height.
+- Inter Tight for headings, Inter for text (self-hosted, OFL): an SF-like pairing. Semibold
+  headings with tight tracking, regular text, sentence case, no uppercase labels.
+
+Surfaces
+- Cards, dialogs, menus, the sidebar and the top bar are glass (about 70% surface, 26 px blur,
+  strong saturation) with the specular gradient rim and inner highlights. The sidebar floats as
+  a rounded glass capsule (theme text colours on it); the top bar is a floating pill.
+- Stat tiles put the value first and the icon in a large glass orb on the right.
+- Buttons are pills with an inner highlight; inputs are rounded and near-opaque; tabs show the
+  active one as a glass pill; badges are glass pills; stat icons are round glass buttons.
+- Charts use `var(--chart-1..6)` with soft translucent fills.
+
+Layout
+- Generous radii and padding, few large panels; the wallpaper shows between them. One blur per
+  panel, never on rows or list items; turn dense data panels solid if needed. Icons 1.6 px.
 
 Motion
-- Soft 150 to 200 ms fades and scale on press; nothing loops.
+- Liquid: panels rise and scale from 96% with a fluid ease (720 ms); buttons squeeze to 96% when
+  pressed; cards lift 2 px on hover. The wallpaper never moves.
+
+Sign-in pages
+- The `centered` layout over the wallpaper: the headline, then a thick glass card in the upper
+  middle, the domain illustration in translucent glass beside it and the value points as glass
+  chips on the other side. Change words in `src/auth/brand.ts`, not the layout.
 
 Do
-- Keep text on surfaces opaque enough to read on the brightest part of the backdrop.
+- Keep text at full theme contrast on the glass; use colour in the wallpaper, not in text.
+- Use pills for actions and filters, rounded rectangles for content.
 Don't
-- Stack glass panels more than two deep or put long scrolling lists on blurred layers.
+- Stack glass on glass, add extra gradients or glow, or animate the background.
+- Use square corners anywhere.
 
 Accessibility guard
-- Text keeps the theme's text colours; interactive elements keep visible borders and focus rings;
-  `prefers-reduced-transparency` and browsers without backdrop-filter get solid surfaces (already
-  in `style.css`); reduced motion stops motion.
 - Sizes never change with the style: control heights (32/40/48 px), spacing and form alignment
-  are the kit's; the style only restyles the component tokens (`--card-*`, `--control-*`,
-  `--button-*`, `--overlay-*`) in `style.css`. Build every control from the kit's components.
+  are the kit's; the style restyles tokens (`--card-*`, `--control-*`, `--button-*`,
+  `--overlay-*`, signature tokens) only. Build every control from the kit's components.
+- Text keeps the theme's colours (AA); glass turns solid without blur support or with reduced
+  transparency; focus rings stay visible; reduced motion stops the entrance and press squeeze.

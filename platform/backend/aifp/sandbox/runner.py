@@ -21,7 +21,21 @@ no capabilities and a read-only root, so agents get ``exec.*`` on it.
 - Every request is signed (key id, timestamp, nonce, HMAC-SHA256 over the method, path and body
   hash); :func:`sign` must stay byte-identical to ``sandbox_runner.auth.sign``.
 - An unreachable runner, a 429 (capacity) or a 5xx raise :class:`SandboxUnavailableError`:
-  infrastructure trouble, never a verdict on the code.
+  infrastructure trouble, never a verdict on the code. A request the runner cannot take yet
+  (429 ``capacity_exhausted``: the host at capacity, or a sandbox running its most commands) is
+  asked again after its ``Retry-After`` (+/-20%, at most ``capacity_pause_s``) for up to
+  ``capacity_wait_s`` (30 minutes) in all; every such request (create, exec, service, database)
+  is idempotent on its id, and a create keeps its place in the runner's line. A gate or an
+  attempt used to fail at once on the 429, burning the attempt: 910 of 1,330 gate results in
+  three hours of ten builds were "sandbox-runner answered 429".
+- A sandbox the runner no longer has (404 "no such sandbox": the runner restarted, reaped or
+  evicted it) is forgotten at once, so the next use creates a new one, and counted in
+  :meth:`RunnerSandbox.losses`. The first request of a command or a service creates the sandbox
+  again (once); any later request about work in the lost sandbox (polling a command, a
+  service's probe, exit or stop) raises :class:`SandboxLostError`: what ran there is gone, and
+  the caller starts it over (the gates run the step again in a fresh sandbox).
+- :attr:`RunnerSandbox.health` counts the answers: consecutive failures and since when, and the
+  creates waiting for capacity (:mod:`aifp.sandbox.health` turns them into a dispatch hold).
 """
 
 from __future__ import annotations
@@ -31,9 +45,11 @@ import contextlib
 import hashlib
 import hmac
 import json
+import random
 import secrets
 import time
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -43,6 +59,7 @@ import httpx
 
 from aifp.core.ids import uuid7
 from aifp.core.logging import get_logger
+from aifp.jobs.worker import TransientInfraError
 from aifp.sandbox.client import (
     ExecResult,
     ExecStatus,
@@ -52,17 +69,104 @@ from aifp.sandbox.client import (
 from aifp.workspace.paths import FRONTEND_DIRS
 
 WAIT_S = 25
+# A create may wait in the runner's line (AIFP_SANDBOX_ADMISSION_WAIT_S, 20 s) and then start a
+# container on a loaded engine.
+CREATE_WAIT_S = 120
+CAPACITY_WAIT_S = 30 * 60  # how long a create keeps asking a runner at capacity
+CAPACITY_PAUSE_S = 30.0  # the longest wait between those tries (the runner's Retry-After)
+RETRY_AFTER_S = 15.0  # when a 429 names no Retry-After
+KEEPALIVE_S = 240.0  # how often the open sandboxes are asked about (the runner's idle: 20 min)
+USAGE_WAIT_S = 5.0  # GET /v1/health, for the dispatch hold (aifp.sandbox.health)
 # Creating a sandbox's first database starts a PostgreSQL sidecar and waits for it: the runner
 # tries for up to a minute (``database_ready_s``), longer than an ordinary call may take.
 DATABASE_WAIT_S = 180
 SNAPSHOT_WAIT_S = 90  # two read-only statements of at most 30 s each, plus the engine
 KILL_MARGIN_S = 60
+POLL_RETRIES = 5  # unanswered polls of a running command in a row before it is given up
+POLL_PAUSE_S = 3.0
 SANDBOX_TTL_S = 2 * 3600
 log = get_logger(__name__)
 
 
 class UnknownSandboxError(RuntimeError):
     """The runner does not know the sandbox (404): it was restarted or reaped the container."""
+
+
+class SandboxLostError(UnknownSandboxError, TransientInfraError):
+    """The sandbox some work was running in is gone (the runner restarted, reaped or evicted
+    it): what ran there is lost and must start over in a new sandbox. Infrastructure trouble,
+    never a verdict on the code."""
+
+
+class RunnerCapacityError(SandboxUnavailableError):
+    """The runner is at capacity (429): no new sandbox (or command) for now. ``retryable`` when
+    the runner said ``capacity_exhausted``, to be asked again after ``retry_after_s``."""
+
+    def __init__(self, message: str, *, retry_after_s: float = RETRY_AFTER_S,
+                 retryable: bool = False) -> None:  # fmt: skip
+        super().__init__(message)
+        self.retry_after_s = retry_after_s
+        self.retryable = retryable
+
+
+@dataclass
+class RunnerHealth:
+    """What the runner's answers say about it, for :mod:`aifp.sandbox.health`."""
+
+    failures: int = 0  # consecutive failed requests (unreachable, 5xx)
+    failing_since: float | None = None  # monotonic time of the first of them
+    last_ok: float | None = None
+    capacity_waiting: int = 0  # creates waiting for the runner's capacity right now
+    capacity_since: float | None = None  # since when one has been waiting
+
+    def ok(self) -> None:
+        self.failures, self.failing_since, self.last_ok = 0, None, time.monotonic()
+
+    def failed(self) -> None:
+        self.failures += 1
+        if self.failing_since is None:
+            self.failing_since = time.monotonic()
+
+    def waiting(self, delta: int) -> None:
+        self.capacity_waiting = max(0, self.capacity_waiting + delta)
+        if self.capacity_waiting == 0:
+            self.capacity_since = None
+        elif self.capacity_since is None:
+            self.capacity_since = time.monotonic()
+
+
+_rng = random.Random()  # noqa: S311 - jitter, not security
+
+
+def _retry_after(response: httpx.Response) -> float:
+    """The 429's ``Retry-After`` (seconds), or the body's ``retry_after_s``; 15 s otherwise."""
+    for value in (response.headers.get("retry-after"), _body(response).get("retry_after_s")):
+        try:
+            seconds = float(value) if value is not None else None
+        except (TypeError, ValueError):
+            seconds = None
+        if seconds is not None and seconds >= 0:
+            return seconds
+    return RETRY_AFTER_S
+
+
+def _body(response: httpx.Response) -> dict[str, Any]:
+    try:
+        body = response.json()
+    except ValueError:
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
+def _detail(response: httpx.Response) -> str:
+    """The runner's problem code and detail (``{"code", "detail"}``), short."""
+    try:
+        body = response.json()
+    except ValueError:
+        return response.text[:200]
+    if isinstance(body, dict):
+        return f"{body.get('code', '')} {body.get('detail', '')}".strip()[:300]
+    return str(body)[:200]
 
 
 def sign(secret: str, timestamp: str, nonce: str, method: str, path: str, body: bytes) -> str:
@@ -97,16 +201,78 @@ class RunnerSandbox:
         )
         self._sandboxes: dict[tuple[Path, str], UUID] = {}
         self._lock = asyncio.Lock()
+        # One lock per work directory and image: a create waiting for the runner's capacity
+        # holds up only the commands of its own directory, not every create of the worker.
+        self._creating: dict[tuple[Path, str], asyncio.Lock] = {}
+        self._losses: dict[Path, int] = {}  # sandboxes found lost, per work directory
+        self.capacity_wait_s: float = CAPACITY_WAIT_S
+        self.capacity_pause_s: float = CAPACITY_PAUSE_S
+        self.health = RunnerHealth()
+        # Keep-alive: the sandboxes this client has open are asked about every keepalive_s, so
+        # the runner never takes one for idle (it evicts sandboxes unused for 20 minutes when it
+        # is full): a gate sequence between two commands, or an attempt whose agent thinks for
+        # long, kept its sandbox; an evicted one came back empty (no node_modules, no packages).
+        self.keepalive_s: float = KEEPALIVE_S
+        self._keepalive: asyncio.Task[None] | None = None
         # Called with (work directory, image, runner sandbox id) after each sandbox it creates
         # (the SandboxService records the id on the directory's open records).
         self.on_create: Callable[[Path, str, UUID], Awaitable[None]] | None = None
 
     async def aclose(self) -> None:
+        if self._keepalive is not None:
+            self._keepalive.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._keepalive
         await self._http.aclose()
+
+    def _keep_alive(self) -> None:
+        if self._keepalive is None or self._keepalive.done():
+            self._keepalive = asyncio.create_task(self._touch_forever(), name="sandbox-keepalive")
+
+    async def _touch_forever(self) -> None:
+        while True:
+            await asyncio.sleep(self.keepalive_s)
+            await self.touch()
+
+    async def touch(self) -> None:
+        """Ask the runner about every sandbox this client has open (``GET``: the runner notes
+        the use). One it no longer has is found lost here (:meth:`losses`), before a command."""
+        async with self._lock:
+            open_ids = sorted(set(self._sandboxes.values()), key=str)
+        for sandbox_id in open_ids:
+            with contextlib.suppress(Exception):
+                await self._call("GET", f"/v1/sandboxes/{sandbox_id}", wait_s=10)
 
     # --- transport ------------------------------------------------------------------------------
 
     async def _call(
+        self, method: str, path: str, body: Any = None, *, wait_s: float | None = None
+    ) -> dict[str, Any]:
+        """One signed request; a ``POST`` the runner cannot take yet (429 ``capacity_exhausted``)
+        is asked again after its Retry-After, for up to ``capacity_wait_s`` in all."""
+        deadline: float | None = None
+        waiting = False
+        try:
+            while True:
+                try:
+                    return await self._request(method, path, body, wait_s=wait_s)
+                except RunnerCapacityError as exc:
+                    now = time.monotonic()
+                    deadline = deadline if deadline is not None else now + self.capacity_wait_s
+                    if method != "POST" or not exc.retryable or now >= deadline:
+                        raise
+                    if not waiting:
+                        waiting = True
+                        self.health.waiting(+1)
+                        log.info("sandbox.runner_capacity_wait", path=path.split("?")[0])
+                    pause = min(exc.retry_after_s, self.capacity_pause_s)
+                    pause *= 0.8 + _rng.random() * 0.4
+                    await asyncio.sleep(max(0.0, min(pause, deadline - now)))
+        finally:
+            if waiting:
+                self.health.waiting(-1)
+
+    async def _request(
         self, method: str, path: str, body: Any = None, *, wait_s: float | None = None
     ) -> dict[str, Any]:
         data = json.dumps(body, sort_keys=True).encode("utf-8") if body is not None else b""
@@ -132,17 +298,49 @@ class RunnerSandbox:
                 ),
             )
         except httpx.HTTPError as exc:
+            self.health.failed()
             raise SandboxUnavailableError(
                 f"sandbox-runner unreachable: {type(exc).__name__}"
             ) from exc
-        if response.status_code == 429 or response.status_code >= 500:
-            raise SandboxUnavailableError(f"sandbox-runner answered {response.status_code}")
+        if response.status_code >= 500:
+            self.health.failed()
+            raise SandboxUnavailableError(
+                f"sandbox-runner answered {response.status_code}: {_detail(response)}"
+            )
+        self.health.ok()
+        if response.status_code == 429:
+            detail = _detail(response)
+            raise RunnerCapacityError(
+                f"sandbox-runner answered 429: {detail}",
+                retry_after_s=_retry_after(response),
+                retryable=detail.startswith("capacity_exhausted"),
+            )
         if response.status_code >= 400:
             detail = response.text[:300]
+            message = f"sandbox-runner refused {method} {path}: {response.status_code} {detail}"
+            if response.status_code == 404 and "no such sandbox" in detail:
+                await self._lost(path)
+                raise SandboxLostError(message)
             error = UnknownSandboxError if response.status_code == 404 else RuntimeError
-            raise error(f"sandbox-runner refused {method} {path}: {response.status_code} {detail}")
+            raise error(message)
         result: dict[str, Any] = response.json()
         return result
+
+    async def _lost(self, path: str) -> None:
+        """Forget the sandbox a 404 "no such sandbox" named, and count the loss."""
+        parts = path.split("?")[0].split("/")
+        if len(parts) < 4 or parts[2] != "sandboxes":
+            return
+        async with self._lock:
+            for key in [k for k, v in self._sandboxes.items() if str(v) == parts[3]]:
+                del self._sandboxes[key]
+                self._losses[key[0]] = self._losses.get(key[0], 0) + 1
+                log.warning("sandbox.runner_sandbox_lost", runner_sandbox=parts[3])
+
+    def losses(self, workdir: Path) -> int:
+        """How many of the work directory's sandboxes this client found lost (404): a caller
+        that sees the number grow knows a later command ran in a new, empty sandbox."""
+        return self._losses.get(workdir, 0)
 
     def _relative(self, workdir: Path) -> str:
         try:
@@ -175,8 +373,9 @@ class RunnerSandbox:
     ) -> tuple[UUID, dict[str, Any]]:
         """Run the first request against the work directory's sandbox. When the runner no
         longer knows that sandbox (it was restarted, or its reaper removed the container), the
-        sandbox is forgotten and created again, once. Without this every later command for the
-        directory failed with "no such sandbox" until the worker restarted."""
+        sandbox is forgotten (and the loss counted, :meth:`losses`) and created again, once.
+        Without this every later command for the directory failed with "no such sandbox" until
+        the worker restarted."""
         for attempt in (1, 2):
             sandbox_id = await self._sandbox(workdir, image)
             try:
@@ -186,8 +385,9 @@ class RunnerSandbox:
                     raise
                 async with self._lock:
                     key = (workdir, image or self.image)
-                    if self._sandboxes.get(key) == sandbox_id:
+                    if self._sandboxes.get(key) == sandbox_id:  # _lost has not seen it
                         del self._sandboxes[key]
+                        self._losses[workdir] = self._losses.get(workdir, 0) + 1
         raise AssertionError("unreachable")
 
     async def import_exec(
@@ -239,11 +439,21 @@ class RunnerSandbox:
     ) -> ExecResult:
         base = f"/v1/sandboxes/{sandbox_id}/exec"
         state: dict[str, Any] = {"status": "running"}
+        missed = 0
         while state["status"] == "running":
-            if time.perf_counter() - started > timeout_s + KILL_MARGIN_S:
-                state = await self._call("POST", f"{base}/{exec_id}/kill")
-                break
-            state = await self._call("GET", f"{base}/{exec_id}?wait_s={WAIT_S}")
+            try:
+                if time.perf_counter() - started > timeout_s + KILL_MARGIN_S:
+                    state = await self._call("POST", f"{base}/{exec_id}/kill")
+                    break
+                state = await self._call("GET", f"{base}/{exec_id}?wait_s={WAIT_S}")
+                missed = 0
+            except SandboxUnavailableError:
+                # A loaded runner may answer one long poll late or not at all while the command
+                # still runs there: ask again a few times before giving the command up.
+                missed += 1
+                if missed > POLL_RETRIES:
+                    raise
+                await asyncio.sleep(POLL_PAUSE_S)
         status: ExecStatus = state["status"] if state["status"] != "running" else "lost"
         return ExecResult(
             status=status,
@@ -258,10 +468,17 @@ class RunnerSandbox:
 
     async def _sandbox(self, workdir: Path, image: str | None = None) -> UUID:
         image = image or self.image
+        key = (workdir, image)
         async with self._lock:
-            known = self._sandboxes.get((workdir, image))
+            known = self._sandboxes.get(key)
             if known is not None:
                 return known
+            creating = self._creating.setdefault(key, asyncio.Lock())
+        async with creating:
+            async with self._lock:
+                known = self._sandboxes.get(key)
+            if known is not None:
+                return known  # made while this call waited for the directory's lock
             relative = self._relative(workdir)
             parts = relative.split("/")
             sandbox_id = uuid7()
@@ -277,8 +494,10 @@ class RunnerSandbox:
             dirs = await asyncio.to_thread(self._dependency_dirs, workdir, image)
             if dirs:
                 body["dependency_dirs"] = dirs
-            await self._call("POST", "/v1/sandboxes", body)
-            self._sandboxes[(workdir, image)] = sandbox_id
+            await self._create(body)
+            async with self._lock:
+                self._sandboxes[key] = sandbox_id
+            self._keep_alive()
         if self.on_create is not None:
             # The record of the work directory notes the runner's id, so that another worker
             # can destroy the container if this one stops without closing it. Best effort: a
@@ -288,6 +507,19 @@ class RunnerSandbox:
             except Exception as exc:  # the command must not fail on a note
                 log.warning("sandbox.runner_id_not_recorded", error=type(exc).__name__)
         return sandbox_id
+
+    async def _create(self, body: dict[str, Any]) -> None:
+        """``POST /v1/sandboxes``; at capacity :meth:`_call` asks again with the same id, which
+        keeps its place in the runner's line."""
+        await self._call("POST", "/v1/sandboxes", body, wait_s=CREATE_WAIT_S)
+
+    async def usage(self) -> dict[str, Any] | None:
+        """The runner's admission (``GET /v1/health``: live sandboxes, capacity, the creates
+        waiting in its line and the longest wait); None when it cannot be asked."""
+        try:
+            return await self._call("GET", "/v1/health", wait_s=USAGE_WAIT_S)
+        except (SandboxUnavailableError, RuntimeError, ValueError):
+            return None
 
     def known(self, workdir: Path) -> list[UUID]:
         """The runner sandboxes this client has open for ``workdir`` (one per image)."""
@@ -330,24 +562,7 @@ class RunnerSandbox:
         sandbox_id, _ = await self._in_sandbox(
             workdir, image, lambda sid: self._call("POST", f"/v1/sandboxes/{sid}/exec", body)
         )
-        base = f"/v1/sandboxes/{sandbox_id}/exec"
-        state: dict[str, Any] = {"status": "running"}
-        while state["status"] == "running":
-            if time.perf_counter() - started > timeout_s + KILL_MARGIN_S:
-                state = await self._call("POST", f"{base}/{exec_id}/kill")
-                break
-            state = await self._call("GET", f"{base}/{exec_id}?wait_s={WAIT_S}")
-        status: ExecStatus = state["status"] if state["status"] != "running" else "lost"
-        return ExecResult(
-            status=status,
-            exit_code=state.get("exit_code"),
-            stdout=state.get("stdout") or "",
-            stderr=state.get("stderr") or "",
-            duration_ms=state.get("duration_ms") or round((time.perf_counter() - started) * 1000),
-            stdout_bytes=state.get("stdout_bytes") or 0,
-            stderr_bytes=state.get("stderr_bytes") or 0,
-            output_truncated=bool(state.get("output_truncated")),
-        )
+        return await self._wait(sandbox_id, exec_id, started, timeout_s)
 
     async def start_service(
         self,
@@ -524,6 +739,9 @@ class RunnerSandbox:
         async with self._lock:
             mine = [key for key in self._sandboxes if key[0] == workdir]
             sandbox_ids = [self._sandboxes.pop(key) for key in mine]
+            idle = [k for k, v in self._creating.items() if k[0] == workdir and not v.locked()]
+            for key in idle:
+                del self._creating[key]
         for sandbox_id in sandbox_ids:
             await self._call("DELETE", f"/v1/sandboxes/{sandbox_id}")
 

@@ -28,7 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from aifp.brand import custom as custom_colors
 from aifp.brand import look as looks
-from aifp.brand import styles, themes
+from aifp.brand import signin, styles, themes
 from aifp.brand.svg import UnsafeSvgError, clean, raster_type
 from aifp.core.errors import field_error, not_found
 from aifp.events.service import emit
@@ -132,6 +132,25 @@ class Product:
             if len(picked) == MAX_HIGHLIGHTS:
                 break
         return tuple(picked)
+
+    def motif(self) -> str:
+        """The sign-in illustration's motif, from the words of the brief."""
+        names = [str(m.get("name") or "") for m in self.modules]
+        return signin.motif(self.domain, self.name, self.summary, self.description, names)
+
+    def module_purposes(self) -> tuple[tuple[str, str], ...]:
+        """The modules' names and purposes (the MVP's first), for the sign-in page's points
+        and preview."""
+
+        def release(module: dict[str, Any]) -> int:
+            value = module.get("release")
+            return value if isinstance(value, int) else 9
+
+        return tuple(
+            (str(m.get("name") or "").strip(), str(m.get("purpose") or "").strip())
+            for m in sorted(self.modules, key=release)
+            if str(m.get("name") or "").strip()
+        )
 
     def tagline(self) -> str | None:
         """The summary's first sentence, when it is short enough to be a tagline."""
@@ -454,6 +473,9 @@ async def look(
         customized=brand.colors is not None,
         style=styles.get(brand.style_key),
         style_chosen=brand.style_key is not None,
+        fonts_chosen=brand.colors is not None and brand.colors.fonts is not None,
+        motif=about.motif(),
+        modules=about.module_purposes(),
     )
 
 
@@ -467,8 +489,11 @@ def effective_theme(brand: Brand, about: Product) -> themes.Theme:
 def design_brief(look: looks.Look) -> str:
     """What the agents that build screens must know about the look (a few hundred tokens)."""
     theme, light, dark = look.theme, look.theme.light, look.theme.dark
+    typography = looks.typography(look)
     fonts = (
-        f"{theme.heading.label} for every text"
+        typography.describe()
+        if look.style_chosen and not look.fonts_chosen
+        else f"{theme.heading.label} for every text"
         if theme.heading == theme.body
         else f"{theme.heading.label} for headings, {theme.body.label} for body text"
     )
@@ -484,7 +509,9 @@ def design_brief(look: looks.Look) -> str:
         f"- UI style: {look.style.name}"
         + (" (a browser approximation)" if look.style.approximate else "")
         + f". {look.style.summary} It governs the surfaces (cards, panels, buttons, inputs, "
-        "shadows, borders, blur, backgrounds); follow its guide.",
+        "shadows, borders, blur, backgrounds), the type roles, the icon stroke, the chart "
+        "palette (var(--chart-1..6)) and the motion; follow its guide. Sign-in pages: the "
+        f"{look.style.auth_layout} layout of frontend/src/auth/ (keep it).",
         f"- Logo: frontend/public{look.logo_path} (APP_LOGO in frontend/src/app/config.ts).",
         "Rules: style every screen with the design tokens (the CSS variables of "
         "frontend/src/styles/tokens.css and theme.css) and the components of "

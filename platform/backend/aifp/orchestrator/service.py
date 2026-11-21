@@ -10,13 +10,18 @@ Attempt outcomes (the executor's contract, 08 §A8):
 - ``failed`` (counted): the same error fingerprint as the previous failure blocks the task
   (``stagnation``); a non-retryable error or the last attempt fails it; otherwise it retries
   after 10 s (before attempt 2) or 60 s (before attempt 3), plus up to 20% jitter;
-- ``infra`` (``provider_transient``, ``sandbox_unavailable``, ``worker_lost``): not counted;
-  backoff 5 s, 15 s, 45 s, 2 min, 5 min, then ``failed`` with ``infra_exhausted``;
+- ``infra`` (``provider_transient``, ``sandbox_unavailable``, ``worker_lost``): not counted and
+  not charged to the task's total time; retried after 30 s, 60 s, 2 min, 4 min, then every
+  5 minutes (+/-25%, :func:`aifp.jobs.queue.infra_retry_delay_s`). Only ``infra_give_up_s``
+  (an hour) of infrastructure trouble in a row fails the task with ``infra_exhausted``.
+  ``last_error`` keeps since when (``infra_since``), how many attempts it took
+  (``infra_retries``) and when the next one starts (``retry_in_s``). Five quick retries used
+  to fail a build's first task, and everything behind it, while ten builds shared one laptop;
 - ``waiting``: suspended on ``wait_reason``.
 
-A ``failed`` or ``infra`` outcome that would retry a task past its total time across attempts
-(08 §A9, :mod:`aifp.orchestrator.tasktime`) fails it with ``task_timeout`` instead; the
-attempt's own error stays in ``last_error.last_attempt``.
+A ``failed`` outcome that would retry a task past its total time across attempts (08 §A9,
+:mod:`aifp.orchestrator.tasktime`) fails it with ``task_timeout`` instead; the attempt's own
+error stays in ``last_error.last_attempt``.
 
 Every outcome releases the task's file leases.
 """
@@ -65,8 +70,8 @@ ANALYZE_JOB = "run_analyze"
 PLANNING_KINDS = frozenset({"build", "plan", "feature", "modernize", "migrate"})
 WAKEUP_CHANNEL = "run_wakeup"
 RETRY_BACKOFF_S = {2: 10.0, 3: 60.0}  # before counted attempt n
-INFRA_BACKOFF_S = (5.0, 15.0, 45.0, 120.0, 300.0)
-MAX_INFRA_RETRIES = len(INFRA_BACKOFF_S)
+INFRA_SINCE = "infra_since"  # last_error: when the task's infrastructure trouble began
+INFRA_KEYS = frozenset({INFRA_SINCE, "infra_retries", "retry_in_s"})  # the streak's last_error keys
 _rng = random.Random()  # noqa: S311 - jitter, not security
 
 RunKind = Literal[
@@ -673,6 +678,7 @@ async def record_outcome(
     now = now or _now()
     if task.status != T.RUNNING.value:
         raise InvalidTransitionError("task", task.status, f"outcome:{outcome.kind}")
+    previous = task.last_error or {}
     if outcome.error is not None:
         task.last_error = {**outcome.error, "error_class": outcome.error_class}
     if not outcome.counted:
@@ -692,17 +698,7 @@ async def record_outcome(
     elif outcome.kind == "requeued":
         await set_task_status(session, task, T.READY, reason=outcome.error_class, now=now)
     elif outcome.kind == "infra":
-        task.attempt_count = max(0, task.attempt_count - 1)  # infra failures are not counted
-        task.infra_retry_count += 1
-        if task.infra_retry_count > MAX_INFRA_RETRIES:
-            task.last_error = {**(task.last_error or {}), "error_class": "infra_exhausted"}
-            await set_task_status(session, task, T.FAILED, reason="infra_exhausted", now=now)
-        elif await tasktime.left_s(session, task, now=now) <= 0:
-            await _time_out(session, task, now)
-        else:
-            await set_task_status(session, task, T.RETRYING, now=now)
-            delay = INFRA_BACKOFF_S[task.infra_retry_count - 1]
-            task.retry_at = now + timedelta(seconds=_jitter(delay))
+        await _infra_retry(session, task, previous, now)
     else:
         stagnated = (
             outcome.fingerprint is not None and outcome.fingerprint == task.error_fingerprint
@@ -718,10 +714,59 @@ async def record_outcome(
             await set_task_status(session, task, T.RETRYING, now=now)
             delay = RETRY_BACKOFF_S.get(task.attempt_count + 1, 60.0)
             task.retry_at = now + timedelta(seconds=_jitter(delay))
+    if outcome.kind != "infra" and task.last_error and INFRA_SINCE in task.last_error:
+        # Any other outcome ends the streak of infrastructure trouble.
+        task.last_error = {k: v for k, v in task.last_error.items() if k not in INFRA_KEYS}
     await release_leases(session, [task.id], now)
     await session.flush()
     await wake(session, task.run_id)
     return task
+
+
+def infra_streak(last_error: dict[str, Any] | None, now: datetime) -> tuple[datetime, int]:
+    """Since when the task's infrastructure trouble has lasted and how many attempts it ended:
+    carried on from the previous outcome when that was infrastructure trouble too, else from
+    ``now``."""
+    previous = last_error or {}
+    raw = previous.get(INFRA_SINCE)
+    if isinstance(raw, str):
+        try:
+            since = datetime.fromisoformat(raw)
+        except ValueError:
+            return now, 0
+        return since, int(previous.get("infra_retries") or 0)
+    return now, 0
+
+
+async def _infra_retry(
+    session: AsyncSession, task: ExecutionTask, previous: dict[str, Any], now: datetime
+) -> None:
+    """An infrastructure outcome: the attempt is given back (not counted, and its time is not
+    charged to the task's total, :mod:`aifp.orchestrator.tasktime`), and the task retries after
+    a growing wait, until ``infra_give_up_s`` of such outcomes in a row fail it."""
+    task.attempt_count = max(0, task.attempt_count - 1)
+    task.infra_retry_count += 1  # a new job key (and worktree) for the next attempt
+    since, retries = infra_streak(previous, now)
+    lasted = (now - since).total_seconds()
+    error = dict(task.last_error or {})
+    error.update({INFRA_SINCE: since.isoformat(), "infra_retries": retries + 1})
+    give_up = get_settings().infra_give_up_s
+    if lasted >= give_up:
+        error.update(
+            error_class="infra_exhausted",
+            message=(
+                f"infrastructure trouble for {round(lasted / 60)} minutes in a row "
+                f"({retries + 1} attempts); the last: {error.get('message') or 'no detail'}"
+            )[:1000],
+        )
+        task.last_error = error
+        await set_task_status(session, task, T.FAILED, reason="infra_exhausted", now=now)
+        return
+    delay = queue.infra_retry_delay_s(retries, _rng)
+    error["retry_in_s"] = round(delay)
+    task.last_error = error
+    await set_task_status(session, task, T.RETRYING, reason=error.get("error_class"), now=now)
+    task.retry_at = now + timedelta(seconds=delay)
 
 
 async def _time_out(session: AsyncSession, task: ExecutionTask, now: datetime) -> None:
@@ -788,6 +833,9 @@ async def retry_task(
     task.blocked_reason = None
     task.completed_at = None
     task.error_fingerprint = None
+    if task.last_error and INFRA_SINCE in task.last_error:
+        # A person's retry starts a new streak: an hour of earlier trouble must not end it.
+        task.last_error = {k: v for k, v in task.last_error.items() if k not in INFRA_KEYS}
     if tier_hint is not None:
         task.tier_hint = tier_hint
     if note:

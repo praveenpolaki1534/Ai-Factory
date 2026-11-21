@@ -1,3 +1,123 @@
-/* UI style: Minimalism. Flat, quiet surfaces with thin borders and generous white space.
-   Chosen on the platform's Look and feel page. Surfaces only: every colour comes from
-   the theme's tokens (theme.css), so any theme combines with any style. */
+/* UI style: Minimalism. Precise hairlines, white space and one accent colour on a monochrome page.
+   Chosen on the platform's Look and feel page. Every colour comes from the theme's
+   tokens (theme.css), so any theme combines with any style; the style's fonts are in
+   theme.css too. Sign-in layout: minimal. */
+:root {
+  --page-bg: var(--color-surface);
+  --divider: var(--color-border);
+  --heading-weight: var(--weight-semibold);
+  --heading-tracking: -0.025em;
+  --display-weight: var(--weight-semibold);
+  --display-tracking: -0.045em;
+  --label-case: uppercase;
+  --label-tracking: 0.08em;
+  --card-border: var(--color-border);
+  --card-radius: var(--radius);
+  --card-shadow: none;
+  --card-hover-border: var(--color-border-strong);
+  --control-radius: var(--radius-sm);
+  --button-weight: var(--weight-medium);
+  --overlay-radius: var(--radius-lg);
+  --overlay-shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 24px 56px -16px rgba(0, 0, 0, 0.2);
+  --menu-shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 12px 32px -12px rgba(0, 0, 0, 0.18);
+  --table-head-bg: transparent;
+  --badge-radius: var(--radius-sm);
+  --icon-tile-radius: var(--radius-sm);
+  --topbar-bg: var(--color-surface);
+  --icon-stroke: 1.5;
+  --enter-from: translateY(4px);
+  --enter-duration: 360ms;
+  --enter-stagger: 40ms;
+  --chart-1: var(--color-primary);
+  --chart-2: color-mix(in srgb, var(--color-text) 72%, var(--color-surface));
+  --chart-3: color-mix(in srgb, var(--color-primary) 45%, var(--color-surface));
+  --chart-4: color-mix(in srgb, var(--color-text) 38%, var(--color-surface));
+  --chart-5: color-mix(in srgb, var(--color-primary) 22%, var(--color-surface));
+  --chart-6: color-mix(in srgb, var(--color-text) 18%, var(--color-surface));
+  --ill-soft: transparent;
+  --ill-paper: var(--color-surface);
+  --ill-b: var(--color-surface-2);
+  --ill-stroke: var(--color-text);
+  --ill-stroke-width: 1.25px;
+  /* The pickers, lists, chips, calendars and drop zones */
+  --option-radius: var(--radius-sm);
+  --chip-radius: var(--radius-sm);
+  --chip-bg: transparent;
+  --calendar-day-radius: var(--radius-sm);
+  --dropzone-bg: transparent;
+  --dropzone-border-width: 1px;
+  --segmented-thumb-shadow: 0 0 0 1px var(--color-border-strong);
+}
+:root[data-theme='dark'] {
+  --page-bg: var(--color-bg);
+  --card-bg: var(--color-bg);
+  --topbar-bg: var(--color-bg);
+  --overlay-shadow: 0 0 0 1px rgba(255, 255, 255, 0.06), 0 24px 56px -16px rgba(0, 0, 0, 0.7);
+  --ill-paper: var(--color-bg);
+}
+.page-header {
+  padding-bottom: var(--space-5);
+  border-bottom: 1px solid var(--divider);
+}
+.stat-icon {
+  background: transparent;
+  border: 1px solid var(--color-border);
+}
+.stat-label {
+  font-size: var(--text-xs);
+  text-transform: var(--label-case);
+  letter-spacing: var(--label-tracking);
+}
+.stat-value {
+  font-family: var(--font-label);
+  font-weight: var(--weight-medium);
+  letter-spacing: -0.03em;
+}
+.badge {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 40%, transparent);
+}
+.nav-link-active,
+.nav-link-active:hover {
+  background: transparent;
+  box-shadow: inset 2px 0 0 var(--sidebar-active-text);
+}
+.table th {
+  border-bottom: 1px solid var(--divider);
+}
+.auth-art {
+  color: var(--color-primary);
+}
+/* Accessibility guard: a style's shadows never hide the focus ring, nothing moves for people
+   who asked for reduced motion. */
+.btn:focus-visible,
+.icon-button:focus-visible,
+.input:focus-visible,
+.tab:focus-visible,
+.menu-item:focus-visible,
+.user-button:focus-visible,
+a:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+.nav-link:focus-visible {
+  outline: 2px solid var(--sidebar-active-text);
+  outline-offset: 1px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .card,
+  .stat-card,
+  .btn,
+  .icon-button,
+  .nav-link,
+  .auth-card,
+  .auth-preview,
+  .auth-art {
+    transition: none !important;
+    transform: none !important;
+    animation: none !important;
+  }
+  .btn {
+    scale: none !important;
+  }
+}

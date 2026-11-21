@@ -1,0 +1,137 @@
+/* Signature tokens: what makes a UI style recognisable beyond its surfaces. The page-load
+   choreography, hover and press feedback, the type roles, the icon stroke, the chart palette
+   and the sign-in illustration's paint. The UI style (style.css, loaded last) tunes these; the
+   defaults here are a quiet, neutral look. Never a size: heights, padding and gaps stay the
+   kit's in every style.
+
+   Charts: recharts reads the palette as CSS variables, e.g. <Bar fill="var(--chart-1)" />,
+   or CHART_COLORS from src/styles/charts.ts. */
+:root {
+  --display-weight: var(--weight-bold);
+  --display-tracking: -0.03em;
+  --label-case: uppercase;
+  --label-tracking: 0.04em;
+  --icon-stroke: 2;
+
+  --chart-1: var(--color-primary);
+  --chart-2: var(--color-accent);
+  --chart-3: color-mix(in srgb, var(--color-primary) 50%, var(--color-accent));
+  --chart-4: color-mix(in srgb, var(--color-primary) 40%, var(--color-surface));
+  --chart-5: var(--color-warning);
+  --chart-6: var(--color-success);
+  --chart-grid: var(--divider);
+  --chart-axis: var(--color-text-muted);
+  --chart-area-opacity: 0.18;
+
+  /* Motion: one orchestrated entrance per page, then quiet. */
+  --enter-from: translateY(6px);
+  --enter-duration: 420ms;
+  --enter-ease: var(--ease);
+  --enter-stagger: 50ms;
+  --dialog-from: translateY(8px);
+  --dialog-duration: var(--duration-slow);
+  --hover-lift: 0px;
+  --card-hover-shadow: var(--card-shadow);
+  --card-hover-border: var(--card-border);
+  --press-scale: 0.98;
+
+  --sidebar-blur: none;
+
+  /* The sign-in illustration (src/auth/illustrations.tsx): fills and an optional outline. */
+  --ill-a: var(--color-primary);
+  --ill-b: var(--color-accent);
+  --ill-soft: var(--color-primary-soft);
+  --ill-paper: var(--color-surface);
+  --ill-ink: var(--color-text);
+  --ill-stroke: transparent;
+  --ill-stroke-width: 0px;
+}
+
+/* Native parts (scrollbars, date and file pickers) follow the appearance. */
+:root {
+  color-scheme: light;
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
+}
+
+/* Icons: one stroke weight per style (lucide draws with stroke-width, CSS wins). */
+.lucide {
+  stroke-width: var(--icon-stroke);
+}
+
+/* Type roles */
+.page-header h1 {
+  letter-spacing: var(--display-tracking);
+}
+.stat-label,
+.table th,
+.nav-section {
+  font-family: var(--font-label);
+}
+.table th,
+.nav-section {
+  text-transform: var(--label-case);
+  letter-spacing: var(--label-tracking);
+}
+.stat-value {
+  font-family: var(--font-display);
+}
+
+/* Feedback: summaries answer the pointer, buttons answer the press. */
+.stat-card {
+  transition:
+    transform var(--duration) var(--ease),
+    box-shadow var(--duration) var(--ease),
+    border-color var(--duration) var(--ease);
+}
+.stat-card:hover {
+  transform: translateY(calc(-1 * var(--hover-lift)));
+  box-shadow: var(--card-hover-shadow);
+  border-color: var(--card-hover-border);
+}
+.btn:active:not(:disabled) {
+  scale: var(--press-scale);
+}
+
+/* The page's entrance: header, then summaries one by one, then the rest. Backwards fill only,
+   so nothing keeps a transform (menus and sticky bars inside stay positioned). */
+@keyframes aif-enter {
+  from {
+    opacity: 0;
+    transform: var(--enter-from);
+  }
+}
+@keyframes aif-dialog {
+  from {
+    opacity: 0;
+    transform: var(--dialog-from);
+  }
+}
+.content > :not(.grid),
+.grid > * {
+  animation: aif-enter var(--enter-duration) var(--enter-ease) backwards;
+}
+.content > :nth-child(2),
+.grid > :nth-child(1) {
+  animation-delay: calc(var(--enter-stagger) * 1);
+}
+.content > :nth-child(3),
+.grid > :nth-child(2) {
+  animation-delay: calc(var(--enter-stagger) * 2);
+}
+.content > :nth-child(4),
+.grid > :nth-child(3) {
+  animation-delay: calc(var(--enter-stagger) * 3);
+}
+.content > :nth-child(5),
+.grid > :nth-child(4) {
+  animation-delay: calc(var(--enter-stagger) * 4);
+}
+.content > :nth-child(n + 6),
+.grid > :nth-child(n + 5) {
+  animation-delay: calc(var(--enter-stagger) * 5);
+}
+.modal {
+  animation: aif-dialog var(--dialog-duration) var(--enter-ease);
+}

@@ -21,7 +21,7 @@ next tick. ``retrying`` tasks whose ``retry_at`` has passed become ``ready``.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal
@@ -256,3 +256,29 @@ def run_outcome(tasks: Mapping[UUID, TaskNode], status: Mapping[UUID, TaskStatus
     if not any(s in IN_FLIGHT_TASK for s in status.values()):
         return "stuck"
     return "continue"
+
+
+def fair_shares(limit: int, demands: Mapping[UUID, int], order: Sequence[UUID]) -> dict[UUID, int]:
+    """Split an organization's ``limit`` of running tasks between its runs, max-min fair (P8):
+    each run gets as many as it wants up to an equal share, and what one does not need goes to
+    the others, again in equal shares. Single slots left over go to the runs first in ``order``
+    (those with fewer tasks running, then the older ones). One big run used to take every slot
+    of the organization while the runs started after it waited."""
+    shares = dict.fromkeys(demands, 0)
+    left = max(limit, 0)
+    wanting = [run for run in order if demands.get(run, 0) > 0]
+    while left > 0 and wanting:
+        each = left // len(wanting)
+        if each == 0:
+            for run in wanting[:left]:
+                shares[run] += 1
+            break
+        still: list[UUID] = []
+        for run in wanting:
+            given = min(each, demands[run] - shares[run])
+            shares[run] += given
+            left -= given
+            if shares[run] < demands[run]:
+                still.append(run)
+        wanting = still
+    return shares

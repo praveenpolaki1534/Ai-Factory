@@ -103,8 +103,8 @@ the head (one line; two lines mean two migrations took the same place). Take the
 never one already used, and name the file after its revision id:
 
 ```bash
-alembic heads                                                        # 0003_refresh_tokens (head)
-alembic revision --autogenerate --rev-id 0004_invoices -m "invoices"   # versions/0004_invoices.py
+alembic heads                                                        # 0004_account (head)
+alembic revision --autogenerate --rev-id 0005_invoices -m "invoices"   # versions/0005_invoices.py
 alembic upgrade head && alembic check     # "No new upgrade operations detected": nothing left out
 ```
 

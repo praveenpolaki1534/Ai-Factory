@@ -272,7 +272,7 @@ async def test_a_ui_style_is_chosen_previewed_and_reset(
     shown = previews.json()
     assert ".ui-style-preview .card {" in shown["base_css"]
     by_key = {s["key"]: s for s in shown["styles"]}
-    assert by_key["minimalism"]["css"] == ""
+    assert by_key["minimalism"]["css"].startswith(".ui-style-preview[data-style='minimalism']")
     assert by_key["glassmorphism"]["css"].startswith(
         ".ui-style-preview[data-style='glassmorphism']"
     )

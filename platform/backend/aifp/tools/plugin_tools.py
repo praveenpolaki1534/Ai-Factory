@@ -35,6 +35,7 @@ class PluginToolSpec:
     plugin_version: int
     tool: str
     has_token: bool
+    kind: str = "http"  # http: POST to the endpoint; mcp: tools/call on the MCP server
 
     def llm_spec(self) -> ToolSpec:
         return ToolSpec(self.name, f"[{self.plugin} plugin] {self.description}", self.input_schema)

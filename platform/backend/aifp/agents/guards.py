@@ -11,6 +11,10 @@ Each guard ends the attempt as a counted failure (04 §12) with its error class:
   Fields that differ on every call (``exec_ref``, ``duration_ms``) do not make a result new.
 - ``stagnation``: the same failing command three times in one attempt: ``exec.run`` with a
   non-zero exit or a timeout, compared by the command and its normalized output's fingerprint.
+- A tool call that infrastructure refused (``infrastructure: true`` in its error, e.g. the
+  sandbox host at capacity) counts toward none of these: the agent may ask again. One agent
+  re-ran ``exec.run`` after two "sandbox unavailable" answers and the attempt was failed as a
+  repetition.
 - ``attempt_timeout``: the attempt has run for 45 minutes; checked before each model call.
 - ``task_timeout``: the task's total across all its attempts (08 §A9, 2 hours by default) runs out
   first; checked the same way with the time the task had left when the attempt started
@@ -56,6 +60,11 @@ def _digest(text: str) -> str:
 def _writes(name: str) -> bool:
     tool = TOOLS.get(name)
     return tool is not None and tool.side_effect == "write"
+
+
+def infrastructure(result: ToolResult) -> bool:
+    """Infrastructure refused the call (a sandbox unavailable): not the agent's doing."""
+    return result.is_error and result.content.get("infrastructure") is True
 
 
 def call_key(call: ToolCall) -> str:
@@ -126,6 +135,14 @@ class LoopGuard:
         wrote = any(not r.is_error and _writes(r.name) for r in results)
         if wrote:
             self.calls.clear()  # a changed workspace makes the same call meaningful again
+        by_id = {c.id: c for c in calls}
+        refused = [r for r in results if infrastructure(r)]
+        for result in refused:  # asked again later, it is not a repetition
+            call = by_id.get(result.call_id)
+            if call is not None and self.calls[call_key(call)] > 0:
+                self.calls[call_key(call)] -= 1
+        if refused and len(refused) == len(results):
+            return None  # a turn infrastructure refused is neither progress nor idleness
         fresh = False
         for result in results:
             key = result_key(result)
@@ -133,7 +150,6 @@ class LoopGuard:
                 self.seen.add(key)
                 fresh = True
         self.idle_turns = 0 if wrote or fresh else self.idle_turns + 1
-        by_id = {c.id: c for c in calls}
         for result in results:
             call = by_id.get(result.call_id)
             fingerprint = failed_command(call, result) if call is not None else None

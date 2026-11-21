@@ -22,6 +22,11 @@ async def test_healthz_reports_runtime() -> None:
         "service": "sandbox-runner",
         "version": __version__,
         "runtime": "runc",
+        # Admission: nothing live, the default capacity (no engine memory read yet), no line.
+        "sandboxes": 0,
+        "capacity": 10,
+        "waiting": 0,
+        "oldest_wait_s": 0.0,
     }
 
 

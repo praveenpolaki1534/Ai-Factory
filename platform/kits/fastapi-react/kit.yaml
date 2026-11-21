@@ -13,8 +13,9 @@
 #   __DEFAULT_MODE__ the theme's default appearance: light, dark or system
 #   __APP_HIGHLIGHTS__ the sign-in page's lines beside the form, as a TypeScript string array
 # The project's brand (Look and feel page, aifp/brand) then replaces frontend/src/styles/theme.css,
-# style.css (the UI style's surfaces) and fonts.ts, the font packages in frontend/package.json,
-# and public/logo.* and favicon.svg.
+# style.css (the UI style's layer) and fonts.ts (the theme's or the chosen style's fonts), the font
+# packages in frontend/package.json, src/auth/brand.ts (the sign-in pages' layout, illustration,
+# value points and preview) and public/logo.* and favicon.svg.
 key: fastapi-react
 version: 1
 name: FastAPI + React starter kit
@@ -32,13 +33,20 @@ provides: |
   - app/core/security.py (bcrypt passwords, JWT access tokens) and app/core/deps.py
     (get_db, get_current_user, require_roles("admin", ...)); the roles are in app/core/roles.py.
   - modules auth (POST /api/v1/auth/login, /auth/register, /auth/refresh, /auth/logout, GET and
-    PATCH /auth/me, POST /auth/change-password) and users (admin user management: list with search
-    and paging, create, update role and status, deactivate). The access token stays in the web
+    PATCH /auth/me, POST /auth/change-password, GET /auth/sessions, DELETE /auth/sessions/{id},
+    POST /auth/sessions/revoke-others), users (admin user management: list with search and
+    paging, create, update role and status, deactivate), account (the own account: GET /account,
+    PATCH /account/profile with display name, job title, phone in E.164, IANA time zone, locale,
+    date and number format; PATCH /account/preferences with theme, density and email topics from
+    app/modules/account/notifications.py, checked with `wants_email(user, topic)` before sending;
+    PUT/DELETE /account/avatar; GET /account/activity) and audit (`record(db, user, "x.y",
+    request=request, detail={...})` adds an audit_events row in the caller's transaction; the
+    account's Activity tab lists them). The access token stays in the web
     app's memory (frontend/src/api/client.ts, never localStorage); a refresh token in an HttpOnly
     SameSite=Strict cookie restores it, rotated at every use with reuse detection
     (app/modules/auth/service.py). An admin is created at startup from ADMIN_EMAIL and
     ADMIN_PASSWORD.
-  - Alembic in migrations/ (0001 users, 0002 jobs, 0003 refresh tokens); tests/conftest.py gives an in-memory SQLite
+  - Alembic in migrations/ (0001 users, 0002 jobs, 0003 refresh tokens, 0004 account); tests/conftest.py gives an in-memory SQLite
     database, a `client`, `make_user(role=...)` and `auth_headers(user)` fixtures, and registers
     the `req` marker.
   - Production building blocks in app/core (use them; never reimplement them):
@@ -60,26 +68,46 @@ provides: |
     dangerouslySetInnerHTML. Signing out clears the query cache.
   - frontend/src/api/client.ts (`api.get/post/patch/put/delete`, the token, ApiError) and
     frontend/src/auth (AuthProvider, useAuth, RequireAuth with roles, the sign-in page at /login
-    and the sign-up page at /sign-up). Those two paths are the kit's; every other one, /register
-    included, is free for the application's screens.
-  - The design system in frontend/src/components (catalog in its README.md): Button,
-    IconButton, LinkButton (sizes sm/md/lg = the shared control heights), Field (label above,
-    hint, error, required), Input, Select, Textarea, Checkbox, Radio, RadioGroup, ChoiceGroup,
-    Switch, SearchField, Form, FormGrid (1-3 aligned columns, one on a phone), FormSection,
-    FormActions, Card, CardHeader, CardBody, CardFooter, Modal and ConfirmDialog (a sheet on a
-    phone), Menu and MenuItem, Tooltip, Tabs, Toolbar, DataTable, Pagination, Badge, Avatar,
-    Alert, EmptyState, ErrorState, LoadingState, Skeleton, Spinner, PageHeader, StatCard, Toast
-    with useToast, Sidebar/NavItem. Feature code never renders a raw button, input, select or
-    textarea (the lint and a unit test refuse it) and never hard-codes a colour or a size.
+    and the sign-up page at /sign-up, drawn in the UI style's sign-in layout with the app's own
+    illustration and value points from src/auth/brand.ts). Those two paths are the kit's; every
+    other one, /register included, is free for the application's screens.
+  - The design system in frontend/src/components (catalog in its README.md, with which control
+    to use when): Button, IconButton, LinkButton (sizes sm/md/lg = the shared control heights),
+    Field (label above, hint, error, required), Input, Textarea, Checkbox, Radio, RadioGroup,
+    ChoiceGroup, Switch, SearchField, Form, FormGrid (1-3 aligned columns, one on a phone),
+    FormSection, FormActions, Stepper (multi-step forms); choosing values: Select (a custom
+    listbox, search from 8 options, options with icon/colour dot/description, also takes
+    `<option>` children and onChange(event) like the native one), MultiSelect (chips),
+    Combobox (type-ahead, local `options` or server `loadOptions`), DatePicker, DateRangePicker
+    (presets), MonthPicker, TimePicker, Calendar (ISO values "2026-11-21", "2026-11", "14:30"),
+    NumberInput (prefix ₹, suffix %, stepper, the person's number format), PasswordInput
+    (show/hide, strength), FileDropzone and FileInput (accept, maxSize, thumbnails, progress),
+    AvatarUpload, SegmentedControl; all lists and calendars in one Popover surface (above
+    dialogs, flips near the bottom, a sheet on a phone), also usable as a Popover panel. Card,
+    CardHeader, CardBody, CardFooter, Modal and ConfirmDialog (a sheet on a phone), Drawer /
+    SidePanel, Menu and MenuItem, Tooltip, Tabs (vertical for settings), Toolbar, DataTable,
+    Pagination, Badge (tones, soft/solid/outline), StatusPill, Progress, Avatar (picture or
+    initials), Alert, EmptyState (icon or illustration), ErrorState, LoadingState, Skeleton,
+    Spinner, PageHeader, StatCard, Toast with useToast, CommandMenu (Ctrl/⌘+K over the feature
+    registry), Sidebar/NavItem, and useFormat() (formatDay, formatDateTime, formatRelative,
+    formatNumber in the person's locale, time zone and formats). Feature code never renders a
+    raw button, input, select or textarea, nor an Input of type date, month, time, file, number
+    or password (the lint and a unit test refuse it), and never hard-codes a colour or a size.
     Tokens in frontend/src/styles: tokens.css (primitives: space, type, radius, shadow, control
-    heights, layers, motion), theme.css (the chosen theme's fonts, colours light and dark,
-    radii, sidebar and brand gradients; fonts self-hosted via fonts.ts), the component tokens at
-    the top of components.css (--card-*, --control-*, --button-*, --overlay-*), forms.css, and
-    style.css with the chosen UI style, loaded last, which restyles those component tokens. The
-    layout shell (sidebar with the logo APP_LOGO, top bar, user menu, light/dark switch) is in
-    frontend/src/layout. `npm run dev` serves /gallery.html: every component in the project's
-    theme and style, for checking a screen against.
-  - Features dashboard (a home page to extend), profile (own profile, password) and admin-users.
+    heights, layers, motion; compact density), theme.css (the chosen theme's fonts, colours
+    light and dark, radii, sidebar and brand gradients; fonts self-hosted via fonts.ts), the
+    component tokens at the top of components.css (--card-*, --control-*, --button-*,
+    --overlay-*, --popover-*, --option-*, --calendar-*, --dropzone-*, --segmented-*...),
+    forms.css, signature.css (type roles, icon stroke, chart palette --chart-1..6 with
+    CHART_COLORS in styles/charts.ts for recharts, page-load motion) and style.css with the
+    chosen UI style, loaded last, which restyles those tokens. The layout shell (sidebar with the logo APP_LOGO, top bar with the
+    command menu, user menu, light/dark switch; it applies the account's theme, density and
+    formats) is in frontend/src/layout. `npm run dev` serves /gallery.html: every component in
+    the project's theme and style, for checking a screen against.
+  - Features dashboard (a home page to extend), profile (the account area at /profile,
+    /profile/preferences, /profile/security, /profile/activity: photo, name, display name, job
+    title, phone, time zone, locale, date and number formats; theme, density, email topics;
+    password with strength, signed-in sessions with sign-out; activity) and admin-users.
   End-to-end tests (e2e/README.md): one Playwright test per user story, `e2e/test_<key>.py` with
   `STORY = "REQ-..."` and a `test_*(page, app, step)` that walks through its acceptance criteria
   with `step("AC-... what a person sees")`; e2e/test_sign_in.py is the example. The platform runs

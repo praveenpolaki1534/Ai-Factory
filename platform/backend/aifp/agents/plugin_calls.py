@@ -13,6 +13,10 @@ manifests). :class:`HttpPluginCaller` (the worker's, ``services["plugins"]``) ma
 4. a 2xx JSON answer is the result; anything else is a typed error (``plugin_unavailable``,
    ``plugin_error`` with the status, ``plugin_bad_response``).
 
+A tool of the plugin's MCP server (FR-PLG-04) takes steps 1 and 2 the same way, then is a
+``tools/call`` on the server (:mod:`aifp.agents.mcp_client`): its text content and structured
+content are the result, and an MCP tool error is ``plugin_error``.
+
 The gateway then scans the result and keeps it within the tool's ``max_result_bytes``
 (:mod:`aifp.tools.plugin_tools`). Every call is in the attempt's tool audit like any tool call.
 """
@@ -27,7 +31,7 @@ import httpx
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from aifp.agents import org_plugins
+from aifp.agents import mcp_client, org_plugins
 from aifp.core.logging import get_logger
 from aifp.core.netguard import UrlRejectedError, check_endpoint
 from aifp.core.sealing import KeyRing, UnsealError
@@ -50,6 +54,25 @@ async def tools_for(session: AsyncSession, org_id: UUID, role: str) -> list[Plug
     )
     found: list[PluginToolSpec] = []
     for row in rows:
+        server = row.manifest.get("mcp") or {}
+        if role in server.get("roles", []):
+            for tool in server.get("discovered", []):  # the snapshot taken at install
+                found.append(
+                    PluginToolSpec(
+                        name=org_plugins.tool_name(row.name, tool["name"]),
+                        description=str(tool["description"]),
+                        input_schema=dict(tool["input_schema"]),
+                        endpoint=str(server["url"]),
+                        timeout_s=int(server.get("timeout_s", 15)),
+                        max_result_bytes=int(server.get("max_result_bytes", 16 * 1024)),
+                        plugin_id=row.id,
+                        plugin=row.name,
+                        plugin_version=int(row.version),
+                        tool=str(tool["name"]),
+                        has_token=bool(row.has_token),
+                        kind="mcp",
+                    )
+                )
         for tool in row.manifest.get("tools", []):
             if role not in tool.get("roles", []):
                 continue
@@ -127,6 +150,14 @@ class HttpPluginCaller:
         except UrlRejectedError as exc:
             raise PluginCallError("plugin_endpoint_rejected", exc.message) from None
         token = await self._token(spec, context.organization_id)
+        if spec.kind == "mcp":
+            try:
+                return await mcp_client.call(
+                    checked.url, spec.tool, data, token=token, timeout_s=spec.timeout_s
+                )
+            except mcp_client.McpError as exc:
+                code = "plugin_error" if exc.code == "plugin_error" else "plugin_unavailable"
+                raise PluginCallError(code, exc.message) from None
         headers = {"User-Agent": USER_AGENT, "Content-Type": "application/json"}
         if token is not None:
             headers["Authorization"] = f"Bearer {token}"

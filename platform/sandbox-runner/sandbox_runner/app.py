@@ -75,6 +75,12 @@ class HealthResponse(BaseModel):
     service: Literal["sandbox-runner"]
     version: str
     runtime: SandboxRuntime
+    # Admission (08 §C11): live sandboxes, how many the host admits, the creates waiting in line
+    # and the longest wait. Counts only, nothing about tenants.
+    sandboxes: int = 0
+    capacity: int = 0
+    waiting: int = 0
+    oldest_wait_s: float = 0.0
 
 
 async def signed(request: Request) -> str:
@@ -142,6 +148,8 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
 
     @contextlib.asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        with contextlib.suppress(Exception):  # the capacity is worked out again on first use
+            await manager.capacity()
         reaper = asyncio.create_task(manager.reap_forever())
         try:
             yield
@@ -183,8 +191,8 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
 
     @app.exception_handler(Capacity)
     async def _capacity(_: Request, exc: Capacity) -> Response:
-        response = _problem(429, "capacity_exhausted", str(exc), retry_after_s=15)
-        response.headers["Retry-After"] = "15"
+        response = _problem(429, "capacity_exhausted", str(exc), retry_after_s=exc.retry_after_s)
+        response.headers["Retry-After"] = str(exc.retry_after_s)
         return response
 
     @app.exception_handler(EngineError)
@@ -199,21 +207,25 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
     @app.get("/healthz", response_model=HealthResponse)
     async def healthz(response: Response) -> HealthResponse:
         response.headers["Cache-Control"] = "no-store"
+        usage = manager.usage()
         return HealthResponse(
             status="ok",
             service="sandbox-runner",
             version=__version__,
             runtime=settings.sandbox_runtime,
+            sandboxes=int(usage["sandboxes"]),
+            capacity=int(usage["capacity"]),
+            waiting=int(usage["waiting"]),
+            oldest_wait_s=float(usage["oldest_wait_s"]),
         )
 
     @app.get("/v1/health")
     async def health(_: Signed) -> dict[str, Any]:
-        live = sum(1 for s in manager.sandboxes.values() if s.status in {"provisioning", "ready"})
         return {
             "status": "ok",
             "runtime": settings.sandbox_runtime.value,
-            "sandboxes": live,
-            "capacity": settings.sandbox_max_per_host,
+            **manager.usage(),
+            "max_per_host": settings.sandbox_max_per_host,
             "images": sorted(settings.sandbox_images),
             "egress": settings.egress_network is not None,
             "databases": sorted(settings.database_images),

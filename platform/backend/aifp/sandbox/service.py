@@ -33,7 +33,7 @@ from aifp.core.logging import get_logger, redact_text
 from aifp.events import service as events
 from aifp.jobs.worker import CURRENT_JOB
 from aifp.sandbox.client import ExecResult, SandboxClient, SandboxUnavailableError
-from aifp.sandbox.runner import RunnerSandbox, UnknownSandboxError
+from aifp.sandbox.runner import RunnerSandbox, SandboxLostError, UnknownSandboxError
 
 SANDBOX_TTL = timedelta(hours=4)
 log = get_logger(__name__)
@@ -81,8 +81,16 @@ class SandboxService:
         # The sandboxes this process has open, by work directory: the runner's ids of the
         # containers made for a directory are noted on its records (close_orphans needs them).
         self._open: dict[Path, list[SandboxRef]] = {}
+        # Opens waiting for their organisation's quota: since when (aifp.sandbox.health).
+        self._quota_waits: dict[UUID, list[float]] = {}
         if isinstance(client, RunnerSandbox):
             client.on_create = self._note_runner
+
+    def quota_waiting_since(self, organization_id: UUID) -> float | None:
+        """Since when (monotonic) an open of this process has been waiting for the
+        organisation's quota; None when none is."""
+        waits = self._quota_waits.get(organization_id)
+        return min(waits) if waits else None
 
     async def open(
         self,
@@ -94,6 +102,30 @@ class SandboxService:
         run_id: UUID | None = None,
         task_id: UUID | None = None,
         agent_execution_id: UUID | None = None,
+    ) -> SandboxRef:
+        started = time.monotonic()
+        try:
+            return await self._open_within_quota(
+                organization_id, project_id, workdir, kind, run_id, task_id, agent_execution_id,
+                started,
+            )  # fmt: skip
+        finally:
+            waits = self._quota_waits.get(organization_id)
+            if waits is not None and started in waits:
+                waits.remove(started)
+                if not waits:
+                    del self._quota_waits[organization_id]
+
+    async def _open_within_quota(
+        self,
+        organization_id: UUID,
+        project_id: UUID,
+        workdir: Path,
+        kind: str,
+        run_id: UUID | None,
+        task_id: UUID | None,
+        agent_execution_id: UUID | None,
+        started: float,
     ) -> SandboxRef:
         sandbox_id = uuid7()
         deadline = time.monotonic() + self.wait_s
@@ -126,6 +158,7 @@ class SandboxService:
                 log.info("sandbox.quota_wait", organization_id=str(organization_id),
                          running=running, limit=self.max_per_org)  # fmt: skip
                 waited = True
+                self._quota_waits.setdefault(organization_id, []).append(started)
             await asyncio.sleep(self.poll_s)
 
     async def _running(self, session: AsyncSession, organization_id: UUID) -> int | None:
@@ -219,15 +252,19 @@ class SandboxService:
                 )
 
     async def close(self, ref: SandboxRef) -> None:
+        """Close the record; the work directory's containers go with the last record of this
+        process that uses them. Two jobs on one directory (a run's checkpoints share its
+        worktree) share its containers: the first to finish destroyed them under the other,
+        whose command polls and service stops then failed with "no such sandbox"."""
         opened = self._open.get(ref.workdir, [])
         if ref in opened:
             opened.remove(ref)
         if not opened:
             self._open.pop(ref.workdir, None)
-        # An unreachable runner's reaper removes the sandbox; one the runner no longer knows (it
-        # restarted, or reaped it) is already gone. Either way the record is closed.
-        with contextlib.suppress(SandboxUnavailableError, UnknownSandboxError):
-            await self.client.release(ref.workdir)
+            # An unreachable runner's reaper removes the sandbox; one the runner no longer knows
+            # (it restarted, or reaped it) is already gone. Either way the record is closed.
+            with contextlib.suppress(SandboxUnavailableError, UnknownSandboxError):
+                await self.client.release(ref.workdir)
         async with (
             self.sessions() as session,
             tenant_transaction(session, user_id=None, org_id=ref.organization_id),
@@ -370,9 +407,16 @@ class SandboxService:
             cwd=cwd,
             agent_execution_id=agent_execution_id,
         )
-        result = await self.client.exec(
-            ref.workdir, argv, cwd=cwd, env=env, timeout_s=timeout_s, egress=egress, image=image
-        )
+        try:
+            result = await self.client.exec(
+                ref.workdir, argv, cwd=cwd, env=env, timeout_s=timeout_s, egress=egress, image=image
+            )
+        except (SandboxUnavailableError, SandboxLostError) as exc:
+            # The command's evidence row ends with it: lost, with why (never left running).
+            lost = ExecResult("lost", None, "", f"[sandbox] {exc}"[:2000], 0)
+            with contextlib.suppress(Exception):
+                await self.record_end(ref, exec_id, lost)
+            raise
         await self.record_end(ref, exec_id, result)
         return exec_id, result
 

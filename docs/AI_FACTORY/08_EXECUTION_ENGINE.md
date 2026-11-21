@@ -183,8 +183,11 @@ Claim ordering requirement (implemented in 05's claim query): `priority DESC`, t
 | Running tasks per project (all runs) | 4 |
 | Running tasks per organization | 8 |
 | Active runs per project | 1 (feature/modernize runs queue behind an active build) |
-| Async agent slots per worker process | 8 |
+| Async agent slots per worker process | 16 (`AIFP_WORKER_CONCURRENCY`; orchestrators and control jobs have lanes of their own) |
 | Sandboxes per organization / per project | 6 / 3 (C11) |
+| Running tasks on the sandbox host (all organizations) | the runner's capacity less `AIFP_SANDBOX_RESERVED_SLOTS` (4) |
+
+**P8 resilience.** An organization's running-task slots are shared max-min fair between its running runs (each gets up to an equal share of what they want; what one does not need goes to the others; an odd slot goes to the run with fewer tasks running, then the older one), decided under the organization's dispatch lock. Task attempts also start only while the sandbox host has room: the runner's capacity (`GET /v1/health`) less the sandboxes kept for checkpoint gates and previews, less the attempts running in every organization. Worker lanes (`aifp.jobs.worker.Lane`) give the run orchestrators (`AIFP_WORKER_ORCHESTRATOR_SLOTS`, 32) and short control jobs (planning, triage, scope, classification, indexing: `AIFP_WORKER_CONTROL_SLOTS`, 6) slots of their own, so they never starve agent attempts and checkpoint gates, nor are starved by them.
 
 ### A6.3 Orchestrator tick
 
@@ -259,7 +262,7 @@ Invariants checked on every tick (violations raise `internal_error` and pause th
 | 3 | **Escalated once**: `t1→t2`, `t2→t3`, `t3→t3` with higher effort (per definition `escalation`) | digest of attempts 1–2 | 60 s + jitter |
 
 - **Retry budget:** retries (attempts 2 and 3) may spend at most 30% of the task's token budget (00 §3.5). An exhausted retry budget means `failed`, with no further attempts.
-- **Infrastructure failures** (`provider_transient` after adapter retries, `sandbox_unavailable`, `worker_lost`) do not consume attempts. They back off exponentially (5 s, 15 s, 45 s, 2 min, 5 min) and give up after 5 tries, marking the task `failed` with `error_class = infra_exhausted`.
+- **Infrastructure failures** (`provider_transient` after adapter retries, `sandbox_unavailable`, `worker_lost`) do not consume attempts, and the time of an attempt that ended in one is not charged to the task total (§A9). They back off 30 s, 60 s, 2 min, 4 min, then every 5 min (±25%), and give up only after `AIFP_INFRA_GIVE_UP_S` (1 hour) of such failures in a row, marking the task `failed` with `error_class = infra_exhausted` and a message saying how long. `last_error` carries the streak (`infra_since`, `infra_retries`, `retry_in_s`); any other outcome, or a manual retry, starts it over. Before an attempt is given up this way, its gates that hit infrastructure trouble run again within the attempt (after 30 s and 90 s). A job whose handler raises `TransientInfraError` (a sandbox backend unreachable, at capacity or that lost a sandbox) is deferred the same way without counting the delivery (`aifp.jobs.queue.defer`), and is `dead` (`infra_timeout`) only after the same hour. While the sandboxes cannot take more work (the runner does not answer, or creates wait a minute for its capacity), the orchestrator holds dispatch: ready tasks stay ready and `summary.dispatch_hold` says why.
 - **Error fingerprint:** `sha256(error_class | gate_type | normalize(top_error_message) | sorted(failing_test_ids))`. `normalize` lowercases, replaces numbers, hex IDs, UUIDs, timestamps, temp paths and line/column numbers with placeholders, and collapses whitespace.
 - **Stagnation:** the same fingerprint on **2 consecutive attempts** (or 2 consecutive debug cycles of the same gate) stops retrying immediately. The task becomes `blocked` with `needs_human_input`, and a `triage_report` is attached. Paying for a third identical failure is not allowed.
 
@@ -366,7 +369,7 @@ The only sources of truth are Postgres and the git workspace. Every recovery pat
 | Full platform restart (AS-07) | Workers start, leases expired | All `running` runs resume. Completed tasks stay completed (their merges are on the run branch). In-flight attempts are recovered as above. Agents see prior work through execution summaries and task reports (14). |
 | `sandbox-runner` restart | Health check fails, then recovers | On start it reconciles Docker containers by label (`aifp.sandbox_id`) against `sandbox_environments`: adopt known ones, destroy unknown ones. Running execs are reported `lost`, and the affected attempt gets `sandbox_unavailable`. |
 | Postgres restart / failover | Connection errors | Workers retry with backoff. Job leases may expire, which leads to the recovery paths above. |
-| Provider outage | Adapter circuit breaker open (06) | Router uses a fallback model. Without one, attempts get `provider_transient` infra backoff; after 5 tries the task fails (`infra_exhausted`). |
+| Provider outage | Adapter circuit breaker open (06) | Router uses a fallback model. Without one, attempts get `provider_transient` infra backoff; after an hour of it in a row the task fails (`infra_exhausted`). |
 
 **Fencing.** Only the task's current execution may apply an outcome. A worker that stalled long enough for its job to be re-claimed is replaced. It stops at its next turn, and it never merges, records an outcome or removes the worktree.
 
@@ -384,7 +387,7 @@ The only sources of truth are Postgres and the git workspace. Every recovery pat
   A merge left half done in the run worktree (`MERGE_HEAD`, a stale `index.lock`) is undone first; every writer of that worktree holds the project's merge lock.
 - **The outcome was applied but the execution was never closed.** The returning job closes it to match the task (`reported`, `needs_human_input`, `failed` or `cancelled`) and removes the worktree.
 - **Jobs whose deliveries ran out** (`dead`) are settled by the tick (`aifp/orchestrator/recovery.py`), using a partial index on dead jobs (05 rev 0011):
-  - **`task_execute`:** if its workers were lost, an uncounted infrastructure retry (after 5, `infra_exhausted`); if its handler kept failing, the task fails at once and triage takes over (04 §10.5). An execution with a landing receipt is kept, so the retried job lands it.
+  - **`task_execute`:** if its workers were lost, an uncounted infrastructure retry (after an hour of them in a row, `infra_exhausted`); if its handler kept failing, the task fails at once and triage takes over (04 §10.5). An execution with a landing receipt is kept, so the retried job lands it.
   - **`gate_run`:** its checkpoint fails. A pass is never claimed without evidence.
   - **`run_plan`:** the run fails with `planning_failed`, instead of the planner being queued again on every tick.
   - **`run_triage`:** its round ends (`job_dead`).
@@ -723,7 +726,7 @@ Debug tasks follow the **Canonical Regression-First Policy** (aif-fix). Each att
 ## B8. Implementation status (P3 slice 6: checkpoints and self-correction)
 
 **Done:** `aifp/orchestrator/checkpoints.py`.
-- **When gates run.** A plan checkpoint with gates is validated on the run-branch head once its `after` tasks are done; `final` waits until every task is done. The tick enqueues a `gate_run` job, and state is kept in `execution_runs.summary.checkpoints`.
+- **When gates run.** A plan checkpoint with gates is validated on the run-branch head once its `after` tasks are done; `final` waits until every task is done. The tick enqueues a `gate_run` job, one checkpoint at a time per run in the plan's order (they all validate the run's one worktree), and state is kept in `execution_runs.summary.checkpoints`. A gate that already passed on the same commit at a checkpoint of the run (compile, unit/API/integration tests, starts, build, migrations, contract, security) is not run again: its pass is stored for this checkpoint citing the same evidence.
 - **Pass.** Every gate passes or warns: an immutable tag `aif/cp/<run_no>/<name>` and a `project_versions` row (`integration`, or `run_final`). For `final`, `main` is also fast-forwarded (never forced), the project's current version is set, and the run's `checkpoint_end_id` is filled.
 - **Fail (§B5).** A debugging task is inserted, carrying the gate evidence. It is granted the plan's owned paths and runs the failed gates as its own task gates. The checkpoint reruns after the task merges.
   - **Stop conditions:** the same failure fingerprint as the previous cycle (stagnation), three cycles, or a debugging task that does not complete.
@@ -898,7 +901,7 @@ During an active run, runtime errors on checkpoint/final sandboxes feed gate res
   - the `unit_tests` gate writes its JUnit report inside the workspace by a relative path and removes it afterwards, because a container shares only the workspace with the worker;
   - **verified against Docker:** `test_egress_reaches_only_allowed_registries` starts the real Squid image with this configuration on an internal network and checks that an exec with the `pypi` profile gets `200` from PyPI, that another host and plain HTTP are refused, and that the sandbox has no network before and after. The first run found two faults in `squid.conf` that kept the proxy from starting (a subdomain listed next to its parent domain, and an access log on `/dev/stdout`); both are fixed.
 - **Since P4 slice 13, database sidecars (§C5):**
-  - `POST /v1/sandboxes/{id}/databases {database_id, engine: "postgres"}` answers `{host: "db", port: 5432, name, url}`. The first request starts one PostgreSQL container for the sandbox; every request creates one empty database in it (`201`, or `200` for a repeated `database_id`). Requests that come in while the sidecar starts wait for `pg_isready` (up to `database_ready_s`, 60 tries); the worker's client allows 180 s for this call. The sidecar belongs to its sandbox (one per sandbox and image, P7): the backend asks for it in the sandbox of the image whose commands use it.
+  - `POST /v1/sandboxes/{id}/databases {database_id, engine: "postgres"}` answers `{host: "db", port: 5432, name, url}`. The first request starts one PostgreSQL container for the sandbox; every request creates one empty database in it (`201`, or `200` for a repeated `database_id`). Requests that come in while the sidecar starts wait for `pg_isready` (up to `database_ready_s`, 180 s by default); the worker's client allows 180 s for this call. The sidecar belongs to its sandbox (one per sandbox and image, P7): the backend asks for it in the sandbox of the image whose commands use it.
   - The sidecar follows SC-28 as far as PostgreSQL allows: uid 70, read-only root, no capabilities, `no-new-privileges`, 0.5 CPU, 512 MiB, 128 PIDs, no published port. Its data is a tmpfs, so it is gone with the container. The password is random per sidecar and only returned to the caller.
   - **Network: one internal network per sandbox** (`aifp-s-<sandbox>`), not the project network of §C5: two sandboxes of a project must not see each other's `db`. A sandbox created with no network is moved from `none` to this network; it still has no route out. Egress for one exec is added on top as before.
   - Destroying the sandbox removes the sidecar and the network. Expired sidecars of an unknown sandbox are removed by the reaper; an orphaned network is not removed yet.

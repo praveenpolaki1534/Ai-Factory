@@ -163,13 +163,15 @@ async def start(session: AsyncSession, access: ProjectAccess, *, user_id: UUID) 
     return created
 
 
-def defaults(tier: str, priority: str) -> tuple[bool, int]:
+def defaults(tier: str, priority: str, *, essential: bool = False) -> tuple[bool, int]:
     """Whether a feature starts selected, and its release: the PRD's own features are
-    selected (must and should in the MVP); what the platform adds is offered, not chosen."""
+    selected (must and should in the MVP), and so are the few standard essentials the analyst
+    ranked (:func:`aifp.agents.scope.choose_essentials`); everything else the platform adds is
+    offered, not chosen."""
     if tier == "prd":
         return True, 1 if priority in {"must", "should"} else 2
     if tier == "standard":
-        return False, 2 if priority == "must" else 3
+        return essential, 2 if priority == "must" or essential else 3
     return False, 3
 
 
@@ -242,7 +244,7 @@ def capped(
     and the modules with the phase each now starts in."""
     chosen: list[tuple[bool, int]] = []
     for f in features:
-        selected, release = defaults(f["tier"], f["priority"])
+        selected, release = defaults(f["tier"], f["priority"], essential=bool(f.get("essential")))
         if isinstance(f.get("release"), int) and 1 <= f["release"] <= MAX_RELEASE:
             release = f["release"]  # the analyst planned the releases around the core journey
         chosen.append((selected, release))

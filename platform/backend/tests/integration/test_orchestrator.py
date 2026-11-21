@@ -24,7 +24,7 @@ from aifp.orchestrator.models import ExecutionRun, ExecutionTask, FileLease
 from aifp.orchestrator.plan import validate
 from aifp.orchestrator.replan import TriageReport
 from aifp.orchestrator.service import AttemptOutcome
-from aifp.orchestrator.tick import TickResult, tick
+from aifp.orchestrator.tick import Limits, TickResult, tick
 from tests.integration.conftest import ApiUser, Users, add_org_member, owner_sql
 
 X = TypeVar("X")
@@ -278,13 +278,24 @@ async def test_retries_infra_backoff_stagnation_and_manual_retry(
     )
     api = (await ctx.tasks(run.id))["api"]
     assert (api.status, api.attempt_count, api.infra_retry_count) == ("retrying", 1, 1)
+    # The infrastructure wait starts at 30 s (+/-25%), and the streak is kept.
+    assert api.retry_at is not None
+    wait = api.retry_at - (T0 + timedelta(seconds=14))
+    assert timedelta(seconds=22.4) <= wait <= timedelta(seconds=37.6)
+    assert api.last_error is not None
+    assert (api.last_error["infra_retries"], api.last_error["retry_in_s"]) == (
+        1,
+        round(wait.total_seconds()),
+    )
     await ctx.tick(run.id, T0 + timedelta(seconds=21))
+    assert (await ctx.statuses(run.id))["api"] == "retrying"
+    await ctx.tick(run.id, T0 + timedelta(seconds=52))
     api = (await ctx.tasks(run.id))["api"]
     assert (api.status, api.attempt_count) == ("running", 2)
 
     # The same fingerprint twice in a row: stagnation, no third paid attempt.
-    await ctx.outcome(run.id, "api", failure, T0 + timedelta(seconds=22))
-    await ctx.tick(run.id, T0 + timedelta(seconds=23))
+    await ctx.outcome(run.id, "api", failure, T0 + timedelta(seconds=62))
+    await ctx.tick(run.id, T0 + timedelta(seconds=63))
     tasks = await ctx.tasks(run.id)
     assert (tasks["api"].status, tasks["api"].blocked_reason) == ("blocked", "stagnation")
     assert (tasks["client"].status, tasks["client"].blocked_reason) == (
@@ -302,13 +313,13 @@ async def test_retries_infra_backoff_stagnation_and_manual_retry(
     tasks = await ctx.tasks(run.id)
     assert (tasks["api"].status, tasks["client"].status) == ("ready", "pending")
     assert tasks["api"].spec["retry_note"] == "Use the shared validator."
-    await ctx.tick(run.id, T0 + timedelta(seconds=24))
+    await ctx.tick(run.id, T0 + timedelta(seconds=64))
     assert (await ctx.tasks(run.id))["api"].attempt_count == 3
     for key in ("api", "docs"):
-        await ctx.outcome(run.id, key, DONE, T0 + timedelta(seconds=25))
-    await ctx.tick(run.id, T0 + timedelta(seconds=26))
-    await ctx.outcome(run.id, "client", DONE, T0 + timedelta(seconds=27))
-    assert (await ctx.tick(run.id, T0 + timedelta(seconds=28))).status == "completed"
+        await ctx.outcome(run.id, key, DONE, T0 + timedelta(seconds=65))
+    await ctx.tick(run.id, T0 + timedelta(seconds=66))
+    await ctx.outcome(run.id, "client", DONE, T0 + timedelta(seconds=67))
+    assert (await ctx.tick(run.id, T0 + timedelta(seconds=68))).status == "completed"
 
 
 async def test_failed_mandatory_task_fails_the_run(
@@ -624,3 +635,91 @@ async def test_time_spent_suspended_does_not_count_towards_the_wall_clock(
     over = await ctx.tick(run.id, morning + timedelta(seconds=90))
     assert over.status == "failed"
     assert (await ctx.get_run(run.id)).failure_reason == "wall_clock_exceeded"
+
+
+async def test_a_dispatch_hold_keeps_ready_tasks_ready_and_says_why(
+    users: Users, sessions: async_sessionmaker[AsyncSession], db_urls: tuple[str, str]
+) -> None:
+    """P8 resilience: while the sandboxes cannot take more work, nothing new starts (an attempt
+    would only burn on infrastructure errors); the run stays running and shows why."""
+    ctx = await setup(users, sessions, "hold@orch.test")
+    run = await ctx.run()
+    await ctx.tick(run.id, T0)
+    await ctx.plan(run.id, graph(task("api"), task("docs", owned_paths=["docs/**"])))
+    held = await ctx.tx(lambda s: tick(s, run.id, now=T0, hold="waiting for sandbox capacity"))
+    assert (held.status, held.active, held.dispatched) == ("running", True, ())
+    assert await ctx.statuses(run.id) == {"api": "ready", "docs": "ready"}
+    summary = (await ctx.get_run(run.id)).summary
+    assert summary["dispatch_hold"] == {
+        "reason": "waiting for sandbox capacity",
+        "since": T0.isoformat(),
+    }
+    # Still held a minute later: the same reason keeps its first time, no new event.
+    later = T0 + timedelta(minutes=1)
+    await ctx.tx(lambda s: tick(s, run.id, now=later, hold="waiting for sandbox capacity"))
+    assert (await ctx.get_run(run.id)).summary["dispatch_hold"]["since"] == T0.isoformat()
+
+    resumed = await ctx.tick(run.id, T0 + timedelta(minutes=2))
+    assert len(resumed.dispatched) == 2
+    assert "dispatch_hold" not in (await ctx.get_run(run.id)).summary
+    events = await owner_sql(
+        db_urls[1],
+        "SELECT type FROM run_events WHERE run_id = :r AND type LIKE 'run.dispatch_%' ORDER BY id",
+        {"r": run.id},
+    )
+    assert [e[0] for e in events] == ["run.dispatch_held", "run.dispatch_resumed"]
+
+
+async def test_new_attempts_are_capped_by_the_sandbox_hosts_free_slots(
+    users: Users, sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    """P8: the attempts' sandboxes alone filled the host and every checkpoint gate got a 429;
+    an attempt starts only while the host has room left for it (its capacity less the
+    sandboxes kept for gates and previews, less every organization's running attempts)."""
+    ctx = await setup(users, sessions, "host@orch.test")
+    run = await ctx.run()
+    await ctx.tick(run.id, T0)
+    await ctx.plan(run.id, graph(*(task(f"t{i}", owned_paths=[f"m{i}/**"]) for i in range(4))))
+    one = await ctx.tx(lambda s: tick(s, run.id, now=T0, limits=Limits(free_on_host=1)))
+    assert len(one.dispatched) == 1
+    none = await ctx.tx(lambda s: tick(s, run.id, now=T0, limits=Limits(free_on_host=0)))
+    assert none.dispatched == ()
+    rest = await ctx.tick(run.id, T0 + timedelta(seconds=1))  # no host limit known
+    assert len(rest.dispatched) == 3
+
+
+async def test_runs_of_an_organization_share_its_slots_fairly(
+    users: Users, sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    """P8: the first run to tick took every slot of the organization, and took each freed one
+    back, while the runs started after it waited. The slots are shared max-min fair."""
+    big = await setup(users, sessions, "fair@orch.test", "Big")
+    small = await project_ctx(big.user, sessions, "Small")
+    limits = Limits(running_per_project=4, running_per_org=6)
+    six = graph(*(task(f"t{i}", owned_paths=[f"m{i}/**"]) for i in range(6)))
+    runs = []
+    for ctx in (big, small):
+        run = await ctx.run()
+        await ctx.tick(run.id, T0)
+        await ctx.plan(run.id, six)
+        # Held: the tasks become ready, nothing starts yet.
+        await ctx.tx(lambda s, r=run.id: tick(s, r, now=T0, hold="held"))  # type: ignore[misc]
+        runs.append(run)
+    first = await big.tx(lambda s: tick(s, runs[0].id, now=T0, limits=limits))
+    # Its fair share: the other run wants slots too (its tasks are ready).
+    assert len(first.dispatched) == 3
+    second = await small.tx(lambda s: tick(s, runs[1].id, now=T0, limits=limits))
+    assert len(second.dispatched) == 3
+    # A task of the big run ends: the slot goes to its own next task only while it is not
+    # above its share; the shares are equal here, so it takes it back.
+    done = next(k for k, v in (await big.statuses(runs[0].id)).items() if v == "running")
+    await big.outcome(runs[0].id, done, DONE, T0 + timedelta(seconds=1))
+    again = await big.tx(
+        lambda s: tick(s, runs[0].id, now=T0 + timedelta(seconds=2), limits=limits)
+    )
+    assert len(again.dispatched) == 1
+    # The small run cannot exceed its share while the big one wants as many.
+    more = await small.tx(
+        lambda s: tick(s, runs[1].id, now=T0 + timedelta(seconds=2), limits=limits)
+    )
+    assert more.dispatched == ()

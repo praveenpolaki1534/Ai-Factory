@@ -1,39 +1,47 @@
 ## UI style: Bento Grid
 
-The project's chosen UI style. It governs the surfaces of every screen; the theme still decides
-colours, fonts and corners. `frontend/src/styles/style.css` holds its rules: build on them.
+The project's chosen UI style: a signature, not a skin. `frontend/src/styles/style.css` holds
+its rules (after the components), `theme.css` its fonts. Build on them with theme tokens only.
 
-Layout
-- Content is a set of rounded tiles of different sizes on one grid, like a bento box. Use the
-  kit's grid classes: `.bento-grid` (four columns, rows of at least 140 px, 16 px gaps, dense
-  packing) with `.bento-wide` (two columns), `.bento-tall` (two rows) and `.bento-hero` (two by
-  two). It falls to two columns under 1024 px and one under 640 px by itself.
-- Dashboards and home pages: one hero tile (`.bento-hero`) with the main number or chart, stat
-  tiles (`.stat-card`) around it, a wide tile for the list that needs attention, a tall tile for
-  recent activity. Every tile answers one question; no tile is only decoration.
-- Other screens (lists, forms, details) keep their normal layout on large rounded cards.
-
-Surfaces
-- Tiles are cards with a large radius (the theme's radius plus 8 px), a 1 px soft border and no
-  heavy shadow; card headers lose their divider line. Stat tiles stack icon, value and label.
-- Inputs and buttons are softly rounded (the theme's radius plus 2 px) with the kit's visible
-  border; badges are small rounded squares.
+Signature
+- A keynote of tiles: rounded tiles of different sizes on one grid, a soft grey page between
+  them, big numbers, and one tile in the solid brand colour that leads the eye.
 
 Typography
-- Big numbers in tiles (24 px, tight letter spacing), short labels; titles in sentence case.
+- Outfit for headings and big figures, Figtree for text (self-hosted, OFL). Stat values are
+  30 px Outfit with tight tracking; labels short, sentence case, above the value.
+
+Surfaces
+- Tiles: radius of the theme plus 12 px, a 1 px hairline, almost no shadow; card headers lose
+  their divider. The first stat tile is solid primary with on-primary text (automatic in
+  `.grid-stats`, which also makes it two columns wide). Badges are small rounded squares.
+- Sidebar and top bar sit on the page grey; the active nav item is a white raised pill.
+
+Layout
+- Dashboards and home pages: `.bento-grid` (4 columns, rows of 148 px, 16 px gaps, dense) with
+  `.bento-hero` (2x2: the main chart or number), `.bento-wide` (lists that need attention) and
+  `.bento-tall` (activity). Every tile answers one question. Other screens keep their normal
+  layout on large rounded cards. Charts use `var(--chart-1..6)` with rounded bars.
 
 Motion
-- Interactive tiles lift slightly on hover (150 to 200 ms); nothing else moves.
+- Tiles pop in one by one (scale 0.96 to 1, a slight overshoot, 55 ms apart); interactive tiles
+  lift 3 px with a deeper shadow on hover.
+
+Sign-in pages
+- The `bento` layout: a tall form tile, the headline on a brand-coloured tile, the domain
+  illustration on a tinted tile, the value points, and a preview tile of the app built from its
+  module names. Change words in `src/auth/brand.ts`, not the layout.
 
 Do
 - Vary tile sizes by importance; keep gaps equal; align every tile to the grid.
+- Put one big number or one chart per tile, with its label and period.
 Don't
-- Put long tables inside small tiles, nest tiles in tiles, or fill a grid with tiles of one size.
+- Put long tables inside small tiles, nest tiles in tiles, or fill a grid with equal tiles.
+- Use more than one solid colour tile per screen.
 
 Accessibility guard
-- Text keeps the theme's text colours; tile order in the DOM follows reading order (dense packing
-  must not reorder meaning); inputs keep borders; focus rings stay visible; reduced motion stops
-  the hover lift.
 - Sizes never change with the style: control heights (32/40/48 px), spacing and form alignment
-  are the kit's; the style only restyles the component tokens (`--card-*`, `--control-*`,
-  `--button-*`, `--overlay-*`) in `style.css`. Build every control from the kit's components.
+  are the kit's; the style restyles tokens (`--card-*`, `--control-*`, `--button-*`,
+  `--overlay-*`, signature tokens) only. Build every control from the kit's components.
+- Text keeps the theme's colours (AA); tile order in the DOM follows reading order; inputs keep
+  borders; focus rings stay visible; reduced motion stops the pop-in and the hover lift.

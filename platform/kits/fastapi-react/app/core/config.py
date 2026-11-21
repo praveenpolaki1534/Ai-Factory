@@ -62,6 +62,8 @@ class Settings(BaseSettings):
     S3_BUCKET: str | None = None
     S3_ENDPOINT_URL: str | None = None
     S3_REGION: str | None = None
+    # The largest profile picture accepted (bytes); the web app shrinks photos before uploading.
+    AVATAR_MAX_BYTES: int = 2 * 1024 * 1024
     # Background jobs (app/modules/jobs): how often an idle worker looks for work, and retries.
     JOBS_POLL_INTERVAL_S: float = 1.0
     JOBS_MAX_ATTEMPTS: int = 5

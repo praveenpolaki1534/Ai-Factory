@@ -21,7 +21,9 @@ agents:
   orchestrator:
     # v2: short chains (disjoint files per task, dependencies only on code a task needs, about
     # 10 a sprint at most) and one migration task per sprint.
-    version: 2
+    # v3: the domain's signature screen is a frontend task of its own; product essentials are built
+    # inside the features' tasks.
+    version: 3
     name: Orchestrator
     kind: planner
     tier: t3_reasoning
@@ -35,7 +37,8 @@ agents:
     # the task could never produce it and blocked the run.
     # v3: the planner names the document either way, `docs/requirements/**` or
     # `docs/requirements.md`; v2 allowed only the directory and refused the single file.
-    version: 3
+    # v4: every record's fields listed in full (type, required, format, validation message).
+    version: 4
     name: Requirements Analyst
     kind: analyst
     tier: t2_balanced
@@ -86,7 +89,11 @@ agents:
     # v10: a designer's workflow (requirements, personas, journeys, IA, screen specs in
     # docs/design/), a design review with an explicit checklist that fixes or requests changes,
     # and the kit's full design system (FormGrid, controls at shared heights, restraint).
-    version: 10
+    # v11: a domain pattern (standards/domains.md: signature screen, layout archetype) justified by
+    # the personas, every entity's fields with type, format and validation, the visual language
+    # (illustrations, icons, charts, micro-interactions, real delight), the product standard
+    # (standards/product.md) named per screen and checked in the design review.
+    version: 11
     name: UI/UX Designer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -112,7 +119,11 @@ agents:
     # v13: kit components only (no raw controls, the lint and a unit test refuse them), every
     # form on Form/FormSection/FormGrid/Field, screens from docs/design specs, real interactions
     # and every state, an avoid list and the design review checklist before reporting.
-    version: 13
+    # v14: the product standard (standards/product.md: search, filters, bulk, undo, skeletons,
+    # empty states, command menu, export, formats) and the domain's signature screen from the spec;
+    # every field the spec lists; the kit's typed controls; the role card no longer repeats the
+    # standards (prompt budget: IMPLEMENTATION-GUIDE fits instead of IMPLEMENT-TASK).
+    version: 14
     name: Frontend Developer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -127,7 +138,9 @@ agents:
     # limits, paging in SQL, no N+1, jobs for slow work, storage, logging.
     # v5: a model change ships with its migration (or, when a migration task owns
     # migrations/versions/**, is named for it); alembic heads, the next unused number, alembic check.
-    version: 5
+    # v6: what the screens need: every listed field with its constraints, lists with q/filters/sort
+    # and totals, bulk and restore endpoints, CSV export and import, a per-record activity log.
+    version: 6
     name: Backend Developer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -144,7 +157,8 @@ agents:
     # v7: the project's chosen UI style guide is in context (standards/styles/<key>.md)
     # v8: accessible name = visible text (frontend standard)
     # v9: frontend standard: design-system components only, memoisation and long lists
-    version: 9
+    # v10: frontend standard: the kit's typed controls, server-side search/filter/sort, Intl formats
+    version: 10
     name: Integrator
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -161,7 +175,8 @@ agents:
     # v6: shared lists refetch when their screen opens (frontend standard)
     # v7: accessible name = visible text (frontend standard)
     # v8: frontend standard: design-system components only, memoisation and long lists
-    version: 8
+    # v9: frontend standard: the kit's typed controls, server-side search/filter/sort, Intl formats
+    version: 9
     name: Migration Engineer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -178,7 +193,9 @@ agents:
     # v7: names copied from the screens' code and SCREENS.md, whole and exact; data-bearing
     # elements found through their region; no regular expressions or partial names.
     # v8: names also from the screen spec (docs/design/<module>.md)
-    version: 8
+    # v9: the product behaviours the spec names (search, filters, sort, bulk, undo, export,
+    # activity, formats) are tested, and end-to-end journeys use them.
+    version: 9
     name: Test Engineer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -196,7 +213,9 @@ agents:
     # v6: a locator naming what the screen does not show is the test's fault (exact names); a
     # fix that changes a model adds its migration onto the single head.
     # v7: a screen fix keeps the design system (kit components, FormGrid, no raw controls)
-    version: 7
+    # v8: the frontend standard names the kit's typed controls (never native inputs) and server-side
+    # search, filter and sort; formats through Intl.
+    version: 8
     name: Debugger
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.

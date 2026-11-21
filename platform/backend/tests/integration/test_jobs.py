@@ -19,6 +19,7 @@ from aifp.jobs.worker import (
     JobContext,
     MaintenanceTask,
     PermanentJobError,
+    TransientInfraError,
     Worker,
     WorkerConfig,
 )
@@ -338,3 +339,73 @@ async def test_claims_are_fair_across_organizations(sessions, db_urls) -> None: 
     await enqueue(ORG, 2)
     await enqueue(OTHER, 2)
     assert await claim(2, ["test_job"]) == [OTHER, OTHER]
+
+
+async def test_infrastructure_trouble_defers_a_job_without_counting_deliveries(  # type: ignore[no-untyped-def]
+    sessions, db_urls
+) -> None:
+    """P8 resilience: a handler that hits infrastructure trouble (a busy or restarted sandbox
+    host) is deferred with a growing wait and never uses up its deliveries; only an hour of
+    trouble in a row makes the job dead, with a reason that says so."""
+    app, system = sessions
+    calls = 0
+
+    async def busy(_job: Job, _ctx: JobContext) -> None:
+        nonlocal calls
+        calls += 1
+        raise TransientInfraError("the sandbox host is at capacity")
+
+    await _enqueue(app, max_attempts=2)
+    worker = Worker(
+        handlers={"test_job": busy},
+        system_sessions=system,
+        context=JobContext(app_sessions=app),
+        config=WorkerConfig(concurrency=1, lease_s=60, heartbeat_s=10, infra_give_up_s=3600),
+    )
+    waits: list[float] = []
+    for _ in range(4):  # twice the job's max_attempts: still queued, nothing counted
+        await owner_sql(db_urls[1], "UPDATE jobs SET run_after = now()")
+        assert await worker.run_once() == 1
+        [(status, attempts, wait, error)] = await owner_sql(
+            db_urls[1],
+            "SELECT status, attempts, EXTRACT(EPOCH FROM run_after - updated_at)::float, "
+            "last_error FROM jobs",
+        )
+        assert (status, attempts) == ("queued", 0)
+        assert error["code"] == "infra_retry"
+        assert error["message"] == "the sandbox host is at capacity"
+        waits.append(wait)
+    assert calls == 4
+    assert error["infra_retries"] == 4
+    # 30 s, 60 s, 2 min, 4 min (+/-25%), never the five-second retry of a failing handler.
+    for wait, base in zip(waits, (30, 60, 120, 240), strict=True):
+        assert base * 0.74 <= wait <= base * 1.26
+    since = error["infra_since"]
+
+    # A real failure in between starts the count again, and counts the delivery.
+    async def broken(_job: Job, _ctx: JobContext) -> None:
+        raise RuntimeError("a bug")
+
+    worker.handlers["test_job"] = broken
+    await owner_sql(db_urls[1], "UPDATE jobs SET run_after = now()")
+    await worker.run_once()
+    assert await _status(db_urls) == [("queued", 1, 0)]
+    worker.handlers["test_job"] = busy
+    await owner_sql(db_urls[1], "UPDATE jobs SET run_after = now()")
+    await worker.run_once()
+    [(error,)] = await owner_sql(db_urls[1], "SELECT last_error FROM jobs")
+    assert (error["infra_retries"], error["infra_since"] != since) == (1, True)
+
+    # An hour of trouble in a row: dead, and the reason names it.
+    await owner_sql(
+        db_urls[1],
+        "UPDATE jobs SET run_after = now(), last_error = jsonb_set(last_error, '{infra_since}', "
+        "to_jsonb(CAST(now() - interval '61 minutes' AS text)))",
+    )
+    await worker.run_once()
+    [(status, error)] = await owner_sql(db_urls[1], "SELECT status, last_error FROM jobs")
+    assert status == "dead"
+    assert error["code"] == "infra_timeout"
+    described = queue.DeadJob(1, error).describe()
+    assert "infrastructure trouble" in described
+    assert "the sandbox host is at capacity" in described
