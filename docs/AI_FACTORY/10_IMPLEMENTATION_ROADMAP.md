@@ -1525,7 +1525,7 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     The agent runtime, tool, session runtime, playbook, plugin and tenancy tests pass.
   - **Not done:**
     - the `claude_session` runtime and the planner/triage roles;
-    - connect-time pinning against DNS rebinding;
+    - connect-time pinning against DNS rebinding (done in slice 7);
     - the MCP client (FR-PLG-04);
     - the screens.
 - **Status (2026-11-21), slice 6 of P10, "the MCP client" (E10.7, FR-PLG-04):**
@@ -1542,6 +1542,40 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
 
     The plugin, agent runtime and tenancy tests pass.
   - **Not done:** local (`stdio`) MCP servers such as Playwright, which need the sandbox runner; refreshing a snapshot (install a new version); the screens.
+- **Status (2026-11-21), slice 7 of P10, "connect-time pinning" (09 SC-29, plugin endpoints):**
+  - **Done:** plugin calls connect only to the addresses the endpoint check returned, so a DNS server that answers differently the second time (rebinding) is never asked again.
+    - `aifp/core/pinned_http.py` gives `httpx` (plugin HTTP tools) and `httpx2` (the MCP SDK) a transport whose network backend connects to the checked addresses in order.
+    - The request keeps its URL, so the `Host` header, TLS SNI and certificate verification use the host name.
+    - A connection to another host is refused, and so is a blocked address unless private destinations are allowed. No environment proxy is used.
+    - Used by the plugin caller, MCP discovery at install, and MCP calls.
+  - **Tests:** `tests/unit/test_pinned_http.py` uses host names that cannot be resolved (every lookup fails and is recorded), with real local servers. It checks that:
+    - HTTP through both transports reaches the checked address with the host name in `Host`, and DNS is never asked;
+    - another host, and loopback for an endpoint not allowed to be private, are refused;
+    - with a test CA, a certificate for the host name is accepted at the pinned address and one for another name is refused;
+    - a plugin call resolves the host once and is answered;
+    - MCP discovery and a call go through the pin.
+
+    With the plain transport swapped back in, the plugin call test fails (the second lookup). The plugin and MCP integration tests pass.
+  - **Not done:** model provider base URLs (done in slice 8); Git import and sandbox egress already go through the proxy.
+- **Status (2026-11-21), slice 8 of P10, "pinned model provider endpoints" (09 SC-29/SC-42, §7.13):**
+  - **Done:** a custom model provider base URL is reached only at the addresses its check returned.
+    - The provider adapter and the credential connection test use the Anthropic SDK's client with a pinned transport (`pinned_client_factory`; the SDK's timeouts are kept and its connection limits move to the transport).
+    - `CheckedUrl` records whether the check allowed private destinations, and the pin defaults to that.
+    - A cached adapter (per credential version and base URL) re-checks its URL every 5 minutes (`PIN_TTL_S`):
+      - the same addresses keep it;
+      - new ones build an adapter pinned to them, and the replaced one is closed after 15 minutes;
+      - a refused answer takes the target out (`ProviderUnavailable`, so the call moves along the fallback chain).
+
+      Before, a cached adapter was never re-checked, and editing a base URL took effect only on the next key rotation.
+  - **Tests:** `tests/unit/test_provider_pinning.py` uses an unresolvable host and a local server standing in for the Models API.
+    - The connection test is answered at the checked address, with the host name in `Host`.
+    - A cached adapter's call reaches it with the key, and DNS is never asked.
+    - Within the TTL there is no lookup. After it, the same answer keeps the adapter and a new one replaces it.
+    - A failed lookup is `ProviderUnavailable` and empties the cache.
+    - Replaced adapters are closed after 15 minutes.
+
+    With the plain client swapped back in, the adapter test fails (the second lookup). The provider, budget gateway, plugin and MCP integration tests pass (23).
+  - **Not done:** OpenAI, Gemini and compatible adapters (later P2 adapters) will need the same factory when they are added.
 
 ## 5. Milestones
 

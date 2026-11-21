@@ -8,7 +8,8 @@ A probe makes one minimal, non-generative provider call and classifies the resul
   base URL that fails SC-29 at call time). The credential keeps its status.
 
 Anthropic uses the Models API (``GET /v1/models?limit=1``) through the official SDK (06 §4.1) with
-SDK retries off. Provider error text is never copied into results: messages are fixed strings,
+SDK retries off. A custom base URL is reached only at the addresses its check returned (``checked``,
+09 SC-29). Provider error text is never copied into results: messages are fixed strings,
 so nothing a provider echoes can reach logs, audit rows or the API.
 """
 
@@ -22,6 +23,8 @@ from typing import TYPE_CHECKING, Literal, Protocol
 import anthropic
 
 from aifp.core.logging import get_logger
+from aifp.core.netguard import CheckedUrl
+from aifp.llm.adapters.anthropic import pinned_client_factory
 from aifp.llm.models import ProviderKind
 
 log = get_logger(__name__)
@@ -60,7 +63,9 @@ class ProbeOutcome:
 
 
 class Probe(Protocol):
-    async def __call__(self, *, kind: str, api_key: str, base_url: str | None) -> ProbeOutcome: ...
+    async def __call__(
+        self, *, kind: str, api_key: str, base_url: str | None, checked: CheckedUrl | None = None
+    ) -> ProbeOutcome: ...
 
 
 @dataclass
@@ -70,14 +75,21 @@ class ProviderProbe:
     timeout_s: float = PROBE_TIMEOUT_S
     http_client_factory: HttpClientFactory | None = field(default=None)
 
-    async def __call__(self, *, kind: str, api_key: str, base_url: str | None) -> ProbeOutcome:
+    async def __call__(
+        self, *, kind: str, api_key: str, base_url: str | None, checked: CheckedUrl | None = None
+    ) -> ProbeOutcome:
         if kind == ProviderKind.ANTHROPIC:
-            return await self._anthropic(api_key=api_key, base_url=base_url)
+            return await self._anthropic(api_key=api_key, base_url=base_url, checked=checked)
         msg = f"no connection test for provider kind {kind!r} yet"
         raise NotImplementedError(msg)
 
-    async def _anthropic(self, *, api_key: str, base_url: str | None) -> ProbeOutcome:
-        http_client = self.http_client_factory() if self.http_client_factory else None
+    async def _anthropic(
+        self, *, api_key: str, base_url: str | None, checked: CheckedUrl | None
+    ) -> ProbeOutcome:
+        factory = self.http_client_factory
+        if factory is None and checked is not None:
+            factory = pinned_client_factory(checked)
+        http_client = factory() if factory else None
         client = anthropic.AsyncAnthropic(
             api_key=api_key,
             base_url=base_url,

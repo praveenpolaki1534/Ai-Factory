@@ -4,7 +4,9 @@
 manifests). :class:`HttpPluginCaller` (the worker's, ``services["plugins"]``) makes a call:
 
 1. the endpoint is checked again by the outbound rules (:mod:`aifp.core.netguard`), so a host
-   that now resolves to a private address is refused (``plugin_endpoint_rejected``);
+   that now resolves to a private address is refused (``plugin_endpoint_rejected``), and the
+   connection goes only to the addresses that check returned (:mod:`aifp.core.pinned_http`), so
+   a second, different DNS answer is never used;
 2. the endpoint token, when the plugin has one, is unsealed with the system role and the worker's
    keyring (the api cannot read it) and sent as ``Authorization: Bearer``;
 3. the request is ``POST`` ``{"tool", "input", "context": {organization_id, project_id, task_id,
@@ -34,6 +36,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from aifp.agents import mcp_client, org_plugins
 from aifp.core.logging import get_logger
 from aifp.core.netguard import UrlRejectedError, check_endpoint
+from aifp.core.pinned_http import pinned_transport
 from aifp.core.sealing import KeyRing, UnsealError
 from aifp.tools.plugin_tools import PluginCallContext, PluginCallError, PluginToolSpec
 
@@ -153,8 +156,9 @@ class HttpPluginCaller:
         if spec.kind == "mcp":
             try:
                 return await mcp_client.call(
-                    checked.url, spec.tool, data, token=token, timeout_s=spec.timeout_s
-                )
+                    checked, spec.tool, data, token=token, timeout_s=spec.timeout_s,
+                    allow_private=self.allow_private,
+                )  # fmt: skip
             except mcp_client.McpError as exc:
                 code = "plugin_error" if exc.code == "plugin_error" else "plugin_unavailable"
                 raise PluginCallError(code, exc.message) from None
@@ -175,7 +179,10 @@ class HttpPluginCaller:
         try:
             async with (
                 httpx.AsyncClient(
-                    timeout=spec.timeout_s, follow_redirects=False, transport=self.transport
+                    timeout=spec.timeout_s,
+                    follow_redirects=False,
+                    transport=self.transport
+                    or pinned_transport(checked, allow_private=self.allow_private),
                 ) as client,
                 client.stream("POST", checked.url, headers=headers, json=body) as response,
             ):

@@ -9,8 +9,9 @@ the plugin's bearer token and an overall time limit:
 - :func:`call`: ``tools/call`` for one tool; the content blocks and any structured content come
   back, and an MCP tool error is a :class:`McpError`.
 
-The SDK follows a redirect only within the endpoint's origin. Servers on ``stdio`` (a local
-process) are not supported: they would need the sandbox runner.
+The connection is pinned to the addresses the endpoint check returned
+(:mod:`aifp.core.pinned_http`), so a redirect to another host is refused. Servers on ``stdio``
+(a local process) are not supported: they would need the sandbox runner.
 """
 
 from __future__ import annotations
@@ -21,6 +22,9 @@ import anyio
 import httpx2
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
+
+from aifp.core.netguard import CheckedUrl
+from aifp.core.pinned_http import pinned_transport_v2
 
 
 class McpError(Exception):
@@ -39,6 +43,16 @@ def _headers(token: str | None) -> dict[str, str]:
     return headers
 
 
+def _client(
+    checked: CheckedUrl, token: str | None, timeout_s: float, *, allow_private: bool
+) -> httpx2.AsyncClient:
+    return httpx2.AsyncClient(
+        headers=_headers(token),
+        timeout=timeout_s,
+        transport=pinned_transport_v2(checked, allow_private=allow_private),
+    )
+
+
 def _block(content: Any) -> dict[str, Any]:
     """One content block as plain data: text kept, other kinds named."""
     kind = getattr(content, "type", "unknown")
@@ -47,12 +61,14 @@ def _block(content: Any) -> dict[str, Any]:
     return {"type": str(kind)}  # images, audio, resources: not passed on to the model
 
 
-async def discover(url: str, *, token: str | None, timeout_s: float) -> list[dict[str, Any]]:
+async def discover(
+    checked: CheckedUrl, *, token: str | None, timeout_s: float, allow_private: bool
+) -> list[dict[str, Any]]:
     try:
         with anyio.fail_after(timeout_s):
             async with (
-                httpx2.AsyncClient(headers=_headers(token), timeout=timeout_s) as http,
-                streamable_http_client(url, http_client=http) as streams,
+                _client(checked, token, timeout_s, allow_private=allow_private) as http,
+                streamable_http_client(checked.url, http_client=http) as streams,
                 ClientSession(streams[0], streams[1]) as session,
             ):
                 await session.initialize()
@@ -76,13 +92,19 @@ async def discover(url: str, *, token: str | None, timeout_s: float) -> list[dic
 
 
 async def call(
-    url: str, tool: str, arguments: dict[str, Any], *, token: str | None, timeout_s: float
+    checked: CheckedUrl,
+    tool: str,
+    arguments: dict[str, Any],
+    *,
+    token: str | None,
+    timeout_s: float,
+    allow_private: bool,
 ) -> dict[str, Any]:
     try:
         with anyio.fail_after(timeout_s):
             async with (
-                httpx2.AsyncClient(headers=_headers(token), timeout=timeout_s) as http,
-                streamable_http_client(url, http_client=http) as streams,
+                _client(checked, token, timeout_s, allow_private=allow_private) as http,
+                streamable_http_client(checked.url, http_client=http) as streams,
                 ClientSession(streams[0], streams[1]) as session,
             ):
                 await session.initialize()

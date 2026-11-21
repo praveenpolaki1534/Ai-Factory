@@ -227,7 +227,9 @@ async def _discover(
     except UrlRejectedError as exc:
         raise field_error("manifest.mcp.url", exc.message, exc.reason) from None
     try:
-        listed = await mcp_client.discover(checked.url, token=token, timeout_s=server.timeout_s)
+        listed = await mcp_client.discover(
+            checked, token=token, timeout_s=server.timeout_s, allow_private=allow_private
+        )
     except mcp_client.McpError as exc:
         raise field_error("manifest.mcp.url", exc.message, exc.code) from None
     if server.tools is not None:

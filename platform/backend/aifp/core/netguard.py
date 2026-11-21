@@ -10,8 +10,8 @@ Rules (SC-29, adapted for provider endpoints by SC-42):
 
 Validation happens when a URL is saved and again right before each call. A call made by an HTTP
 library resolves the name once more, so a rebinding DNS server could still answer differently in
-between; connect-time enforcement arrives with the LLM gateway transport (P2) and, for sandboxes,
-the egress proxy (SC-32).
+between. Plugin calls and custom model provider base URLs connect only to the checked addresses
+(:mod:`aifp.core.pinned_http`); sandboxes go through the egress proxy (SC-32).
 """
 
 from __future__ import annotations
@@ -65,6 +65,7 @@ class CheckedUrl:
     host: str
     port: int
     addresses: tuple[str, ...]
+    private_allowed: bool = False  # the check let private destinations through
 
 
 def is_blocked_address(address: str) -> bool:
@@ -136,4 +137,10 @@ async def check_endpoint(
         )
     netloc = parts.netloc.lower()
     normalised = urlunsplit((parts.scheme.lower(), netloc, parts.path.rstrip("/"), "", ""))
-    return CheckedUrl(url=normalised, host=host, port=port, addresses=tuple(addresses))
+    return CheckedUrl(
+        url=normalised,
+        host=host,
+        port=port,
+        addresses=tuple(addresses),
+        private_allowed=allow_private,
+    )

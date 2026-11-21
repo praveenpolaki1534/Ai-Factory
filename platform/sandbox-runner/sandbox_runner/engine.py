@@ -10,11 +10,17 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 from dataclasses import dataclass, field
 from typing import Protocol
 
+log = logging.getLogger("sandbox_runner")
 MAX_STREAM_BYTES = 1024 * 1024
 CONTROL_TIMEOUT_S = 120.0
+# Output still unread once the command ended is read for this long at most: a process the
+# command left behind can hold the pipe open, and the caller (often under the manager's lock)
+# must not wait for it.
+DRAIN_TIMEOUT_S = 5.0
 
 
 class EngineError(Exception):
@@ -81,17 +87,38 @@ class Engine(Protocol):
     ) -> Completed: ...
 
 
-async def _read(stream: asyncio.StreamReader | None) -> tuple[bytes, int]:
-    if stream is None:
-        return b"", 0
-    kept: list[bytes] = []
-    size = total = 0
-    while chunk := await stream.read(65536):
-        total += len(chunk)
-        if size < MAX_STREAM_BYTES:
-            kept.append(chunk[: MAX_STREAM_BYTES - size])
-            size += len(kept[-1])
-    return b"".join(kept), total
+class _Output:
+    """One stream's output: up to :data:`MAX_STREAM_BYTES` kept, and the size it had in all.
+    Filled as it is read, so what was read is still there when the reading is cut short."""
+
+    def __init__(self) -> None:
+        self.kept: list[bytes] = []
+        self.size = self.total = 0
+
+    def add(self, chunk: bytes) -> None:
+        self.total += len(chunk)
+        if self.size < MAX_STREAM_BYTES:
+            self.kept.append(chunk[: MAX_STREAM_BYTES - self.size])
+            self.size += len(self.kept[-1])
+
+    def result(self) -> tuple[bytes, int]:
+        return b"".join(self.kept), self.total
+
+
+async def _read(
+    stream: asyncio.StreamReader | None, into: _Output | None = None
+) -> tuple[bytes, int]:
+    output = into if into is not None else _Output()
+    if stream is not None:
+        while chunk := await stream.read(65536):
+            output.add(chunk)
+    return output.result()
+
+
+def _kill(process: asyncio.subprocess.Process) -> None:
+    if process.returncode is None:
+        with contextlib.suppress(ProcessLookupError):
+            process.kill()
 
 
 class AttachedProcess:
@@ -134,21 +161,40 @@ class DockerCli:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        if stdin is not None and process.stdin is not None:
-            process.stdin.write(stdin)
-            with contextlib.suppress(BrokenPipeError, ConnectionResetError):
-                await process.stdin.drain()
-            process.stdin.close()
-        readers = asyncio.gather(_read(process.stdout), _read(process.stderr))
+        out_buffer, err_buffer = _Output(), _Output()
+        readers = asyncio.gather(
+            _read(process.stdout, out_buffer), _read(process.stderr, err_buffer)
+        )
         code: int | None
         try:
-            code = await asyncio.wait_for(process.wait(), timeout_s)
+            if stdin is not None and process.stdin is not None:
+                process.stdin.write(stdin)
+                with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+                    await process.stdin.drain()
+                process.stdin.close()
+            try:
+                code = await asyncio.wait_for(process.wait(), timeout_s)
+            except TimeoutError:
+                _kill(process)
+                await process.wait()
+                code = None
+        except BaseException:
+            # Cancelled: the caller gave up (a destroy that stopped waiting for this command, a
+            # request that went away). The docker process must not outlive it.
+            _kill(process)
+            readers.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await readers  # the readers end at once; nothing is left pending
+            raise
+        try:
+            await asyncio.wait_for(readers, DRAIN_TIMEOUT_S)
         except TimeoutError:
-            with contextlib.suppress(ProcessLookupError):
-                process.kill()
-            await process.wait()
-            code = None
-        (out, out_total), (err, err_total) = await readers
+            log.warning(
+                "docker %s: output still open %.0fs after it ended; kept what was read",
+                args[0] if args else "",
+                DRAIN_TIMEOUT_S,
+            )
+        (out, out_total), (err, err_total) = out_buffer.result(), err_buffer.result()
         return Completed(
             code,
             out,

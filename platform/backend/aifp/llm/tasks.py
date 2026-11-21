@@ -107,11 +107,14 @@ async def credential_test(job: Job, ctx: JobContext) -> None:
         raise PermanentJobError(str(exc)) from exc
     try:
         base_url = row.base_url
+        checked = None
         if base_url is not None:
-            await check_endpoint(
+            checked = await check_endpoint(
                 base_url, allow_private=row.is_internal_endpoint and allow_private_urls
             )
-        outcome = await probe(kind=row.provider_kind, api_key=api_key, base_url=base_url)
+        outcome = await probe(
+            kind=row.provider_kind, api_key=api_key, base_url=base_url, checked=checked
+        )
     except UrlRejectedError as exc:
         outcome = ProbeOutcome("unreachable", "endpoint_rejected", exc.message)
     finally:
