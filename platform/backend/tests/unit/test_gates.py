@@ -15,7 +15,7 @@ from aifp.adapters.base import parse_junit
 from aifp.adapters.fastapi import FastAPIAdapter
 from aifp.adapters.react_vite import ReactViteAdapter
 from aifp.core.settings import Environment, Settings
-from aifp.gates.runner import GateOutcome, _measure, _merged
+from aifp.gates.runner import GateOutcome, _measure, _merged, _tail_blocker
 from aifp.sandbox.client import LocalProcessSandbox, create_sandbox_client
 
 JUNIT = """<?xml version="1.0" encoding="utf-8"?>
@@ -389,3 +389,32 @@ def test_node_adapters_plan_prisma_and_knex_migrations(tmp_path: Path) -> None:
     assert prisma is not None
     assert prisma.up == ["npx", "--no-install", "prisma", "migrate", "deploy"]
     assert (prisma.tool, prisma.down_one, prisma.sqlite) == ("prisma", None, False)
+
+
+def test_a_failed_install_is_summarised_by_its_error_not_composers_usage() -> None:
+    """Composer ends a failed command with its usage synopsis; the summary is the error above."""
+    output = "\n".join(
+        [
+            "Installing dependencies from lock file (including require-dev)",
+            "    Failed to download doctrine/inflector from dist: curl error 56 while downloading"
+            " https://api.github.com/repos/doctrine/inflector/zipball/46351b6: CONNECT tunnel failed,"
+            " response 403",
+            "    Now trying to download from source",
+            "In GitDownloader.php line 82:",
+            "  fatal: unable to access 'https://github.com/doctrine/inflector.git/': CONNECT tunnel"
+            " failed, response 403",
+            "install [--prefer-source] [--prefer-dist] [--prefer-install PREFER-INSTALL] [--dry-run]"
+            " [--download-only] [--dev] [--no-suggest] [--no-dev] [--no-autoloader] [--no-progress]",
+        ]
+    )
+    blocker = _tail_blocker("install", output)
+    assert blocker["summary"].startswith("fatal: unable to access")
+    assert "response 403" in blocker["summary"]
+    assert "install [--prefer-source]" in blocker["excerpt"]  # the whole tail stays in the excerpt
+
+
+def test_a_summary_falls_back_to_the_last_line_when_none_names_a_problem() -> None:
+    assert _tail_blocker("build", "step 1\nstep 2\nexit 2\n")["summary"] == "exit 2"
+    assert _tail_blocker("build", "   \n")["summary"] == "build"
+    pytest_tail = "tests/test_a.py::test_x FAILED\n1 failed, 3 passed in 0.52s"
+    assert _tail_blocker("unit_tests", pytest_tail)["summary"] == "1 failed, 3 passed in 0.52s"

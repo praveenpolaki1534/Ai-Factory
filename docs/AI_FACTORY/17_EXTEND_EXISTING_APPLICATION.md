@@ -231,7 +231,7 @@ Every feature can still be developed without any integration.
 
 **Not in this slice:** the knowledge base (E2), UI and business-logic analysis (E3), feature stories and sprints, diff checks, push to the source repository (E4), and integrations (E5).
 
-`0038_extend_mode` follows `0037_org_plugins` since `platform/main` was merged into the branch.
+`0038_extend_mode` follows `0038_audit_anchors` (it keeps its revision id) since `platform/main` was merged into the branch.
 
 ## 10. E2 status (2026-11-21, branch `platform/extend-app`)
 

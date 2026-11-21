@@ -10,9 +10,11 @@ checklist). They are untrusted input that would become instructions to an agent,
 2. **Activated by a person** (``org:manage_settings``), as a separate step. A version with
    warnings needs them acknowledged. Activating retires the version that was active for the same
    ``(role, name)``; one can also be retired outright. Every step is audited.
-3. **Given to the role's agents** in the organization (:func:`active_for`): each active playbook
-   is an L2 context item after the platform's L1 playbook, which states the platform rules take
-   precedence. The context builder keeps it within L2's budget and records it if dropped.
+3. **Given to the role's agents** in the organization (:func:`active_for`,
+   :func:`context_items`): each active playbook is an L2 context item after the platform's L1
+   playbook, which states the platform rules take precedence. The context builder keeps it within
+   L2's budget and records it if dropped. The ``orchestrator`` role's playbooks reach the planner
+   and run triage (P10 slice 11), the other roles' the agent runtime.
 
 Versions are never edited: a change is a new version, scanned again.
 """
@@ -29,6 +31,7 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from aifp.context.builder import ContextItem
 from aifp.core.errors import ProblemCode, conflict, field_error, not_found, problem
 from aifp.core.ids import uuid7
 from aifp.iam import audit
@@ -265,6 +268,20 @@ async def active_for(session: AsyncSession, org_id: UUID, role: str) -> list[Org
         {"o": org_id, "r": role},
     )
     return [_row(r) for r in rows]
+
+
+def context_items(playbooks: list[OrgPlaybook]) -> list[ContextItem]:
+    """The active playbooks as L2 context items, kept ahead of most project memory."""
+    return [
+        ContextItem.of(
+            "L2",
+            f"org_playbook:{p.name}",
+            context_text(p),
+            source_ref=f"org_playbook/{p.id}@v{p.version}",
+            priority=0.95,
+        )
+        for p in playbooks
+    ]
 
 
 def context_text(playbook: OrgPlaybook) -> str:

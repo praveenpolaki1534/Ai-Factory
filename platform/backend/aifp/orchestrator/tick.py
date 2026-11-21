@@ -282,6 +282,9 @@ async def _pause(
     return True
 
 
+DELETION_CANCELS = frozenset({"project_deleted", "organization_deleted"})
+
+
 async def _project_status(session: AsyncSession, run: ExecutionRun) -> None:
     """08 §A4: keep ``projects.status`` in step with the run. A test run only observes the
     code: the project stays what its last build made it."""
@@ -308,6 +311,16 @@ async def _project_status(session: AsyncSession, run: ExecutionRun) -> None:
         await session.execute(
             text("UPDATE projects SET status = :s, paused_from_status = NULL WHERE id = :p"),
             {"s": run.status, "p": run.project_id},
+        )
+    elif run.status == R.CANCELLED and run.cancel_reason in DELETION_CANCELS:
+        # 05 §11: a run the deletion cancelled leaves the project paused, so once restored it
+        # shows what was interrupted (the run can be continued) rather than looking finished.
+        await session.execute(
+            text(
+                "UPDATE projects SET paused_from_status = COALESCE(:phase, 'planning'), "
+                "status = 'paused' WHERE id = :p"
+            ),
+            {"p": run.project_id, "phase": run.phase},
         )
     elif run.status == R.CANCELLED:
         await session.execute(

@@ -349,6 +349,18 @@ async def restore_project(
         project.slug = await _unique_project_slug(session, project.organization_id, project.name)
     project.deleted_at = None
     await session.flush()
+    # 05 §11: a project whose deletion cancelled its run comes back paused. The orchestrator
+    # does this when the cancel completes; this covers a cancel recorded before it did.
+    paused = await session.scalar(
+        text(
+            "UPDATE projects p SET paused_from_status = COALESCE(r.phase, 'planning'), "
+            "status = 'paused' FROM (SELECT phase, status, cancel_reason FROM execution_runs "
+            "WHERE project_id = :p AND kind <> 'test' ORDER BY run_no DESC LIMIT 1) r "
+            "WHERE p.id = :p AND p.status <> 'paused' AND r.status = 'cancelled' "
+            "AND r.cancel_reason = 'project_deleted' RETURNING p.id"
+        ),
+        {"p": project.id},
+    )
     await audit.record(
         session,
         action="project.restore",
@@ -358,6 +370,7 @@ async def restore_project(
         project_id=project.id,
         target_type="project",
         target_id=project.id,
+        details={"paused": paused is not None},
     )
     await session.refresh(project)
     return access

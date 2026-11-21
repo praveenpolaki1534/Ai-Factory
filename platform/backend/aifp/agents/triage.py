@@ -2,7 +2,8 @@
 
 The tick enqueues ``run_triage`` (:func:`aifp.orchestrator.replan.observe`). The job:
 
-1. Context: L1 the orchestrator playbook, L2/L3 project memory, L5 the triage brief (the request,
+1. Context: L1 the orchestrator playbook, L2/L3 project memory and the organization's own
+   ``orchestrator`` playbooks (FR-PLG-05), L5 the triage brief (the request,
    every task with its status, attempts, dependencies and last error, and the re-plan rules).
 2. One structured-output call answering a :class:`~aifp.orchestrator.replan.TriageReport`. It is
    routed like planning (``generate_task_graph``): a re-plan diff is planner output (04 §4.1).
@@ -26,6 +27,7 @@ from pydantic import ValidationError
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from aifp.agents import org_playbooks
 from aifp.agents.planner import PROVIDER_SCHEMA as PLAN_SCHEMA
 from aifp.agents.planner import rules_text
 from aifp.agents.playbooks import PlaybookLoader
@@ -242,8 +244,10 @@ class Triager:
                     MemoryKind.KNOWN_ISSUE,
                 ),
             )
+            org_rules = await org_playbooks.active_for(session, org, "orchestrator")
         project = {"name": row.name, "mode": row.mode}
-        return run, project, graph, pending, [memory_item(e) for e in entries]
+        items = [memory_item(e) for e in entries] + org_playbooks.context_items(org_rules)
+        return run, project, graph, pending, items
 
     async def triage(
         self, org: UUID, run_id: UUID, round_no: int

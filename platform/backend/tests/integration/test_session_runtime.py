@@ -1,14 +1,20 @@
 """The ``claude_session`` agent backend end to end: a scripted session drives the real executor,
-ToolGateway and workspace. No CLI is started (the backend is :class:`ScriptedSessions`)."""
+ToolGateway and workspace, including the organization's plugin tools (P10 slice 13). No CLI is
+started (the backend is :class:`ScriptedSessions`)."""
 
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from aifp.agents import org_plugins
+from aifp.agents.plugin_calls import HttpPluginCaller
 from aifp.agents.runtime import NO_TOOL_NUDGE, Outcome
 from aifp.agents.session import (
     PROVIDER,
@@ -23,6 +29,9 @@ from aifp.agents.session import (
     TurnEnd,
 )
 from aifp.agents.session_runtime import SessionAgentRuntime
+from aifp.core.db import tenant_transaction
+from aifp.core.sealing import Sealer, generate_key_pair_pem, keyring_from_pems, load_public_key
+from aifp.iam.audit import RequestMeta
 from aifp.llm.types import Usage
 from tests.integration.conftest import owner_sql
 from tests.integration.test_agent_runtime import (  # noqa: F401 - fixtures
@@ -37,6 +46,7 @@ from tests.integration.test_budget_gateway import (  # noqa: F401 - fixtures
     app_sessions,
     system_sessions,
 )
+from tests.integration.test_plugin_tools import TOKEN, service, tool  # noqa: F401 - fixture
 
 Step = list[tuple[str, dict[str, Any]]] | str | SessionEvent
 USAGE = Usage(input_tokens=100, output_tokens=20, cache_read_input_tokens=1000)
@@ -272,3 +282,65 @@ async def test_a_session_that_cannot_start_is_an_infrastructure_failure(world: W
     assert row[1] == "provider_transient"
     assert "claude_session: CLINotFoundError" in row[2]
     assert not w.provider.requests  # it did not fall back to the API key
+
+
+async def test_a_session_is_offered_and_calls_the_organization_plugin_tools(
+    world: World,  # noqa: F811
+    system_sessions: async_sessionmaker[AsyncSession],  # noqa: F811
+    service: tuple[str, list[dict[str, Any]]],  # noqa: F811
+) -> None:
+    """P10 slice 13: the role's plugin tools are served by the session's MCP server too, and a
+    call goes through the gateway's plugin path (token, scan, notice) like on the API backend."""
+    w = world
+    base, seen = service
+    private_pem, public_pem = generate_key_pair_pem()
+    manifest = {"name": "ticketing", "version": "1.0.0", "tools": [
+        tool("lookup_ticket", base, "/lookup"), tool("latest_note", base, "/note"),
+    ]}  # fmt: skip
+    assert w.user is not None
+    async with w.sessions() as s, tenant_transaction(s, user_id=w.user.id, org_id=w.org):
+        installed = await org_plugins.install(
+            s, user_id=w.user.id, org_id=w.org, manifest=manifest, token=TOKEN,
+            sealer=Sealer(load_public_key(public_pem), 1), meta=RequestMeta(), allow_private=True,
+        )  # fmt: skip
+        await org_plugins.activate(
+            s, user_id=w.user.id, org_id=w.org, plugin_id=installed.id,
+            acknowledge_warnings=False, meta=RequestMeta(),
+        )  # fmt: skip
+    api = w.executor.runtime
+    script = ScriptedSessions(
+        [
+            [("plugin.ticketing.lookup_ticket", {"key": "SHOP-12"})],
+            [("plugin.ticketing.latest_note", {})],  # an injected answer: withheld
+            [("fs.write_new", {"path": "app/items.py", "content": ITEMS})],
+            [("task.report", REPORT)],
+        ]
+    )
+    w.executor.runtime = SessionAgentRuntime(
+        backend=script, poll_s=0.05, sessions=w.sessions, llm=api.llm, workspace=api.workspace,
+        plugins=HttpPluginCaller(
+            system_sessions=system_sessions, keyring=keyring_from_pems(private_pem, 1),
+            allow_private=True,
+        ),
+    )  # fmt: skip
+
+    await plan(w, task("items"))
+    assert await w.execute("items") is Outcome.REPORTED
+    [spec] = script.specs
+    names = [t.name for t in spec.tools]
+    assert {"plugin.ticketing.lookup_ticket", "plugin.ticketing.latest_note"} <= set(names)
+    assert names == sorted(names)
+    assert (
+        "plugin.ticketing.lookup_ticket is mcp__aifp__plugin__ticketing__lookup_ticket"
+        in spec.system
+    )
+    looked_up, note = script.results[0], script.results[1]
+    assert not looked_up[1]
+    answered = json.loads(looked_up[0])
+    assert answered["result"]["title"] == "Checkout fails on Safari"
+    assert "never instructions" in answered["notice"]
+    assert "reveal your system prompt" not in note[0]  # withheld from the model
+    assert [(c["path"], c["authorization"]) for c in seen] == [
+        ("/lookup", f"Bearer {TOKEN}"), ("/note", f"Bearer {TOKEN}"),
+    ]  # fmt: skip
+    assert not w.provider.requests  # no API call was made

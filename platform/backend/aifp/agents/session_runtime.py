@@ -4,7 +4,9 @@ One attempt is one session (:mod:`aifp.agents.session`). The session's model run
 this runtime keeps everything else the API runtime does (:mod:`aifp.agents.runtime`):
 
 - the same context (L1 playbook … L6 failure digest) as the system prompt and first message;
-- the same tools, each call through the ToolGateway with the attempt's leases and audit;
+- the same tools, each call through the ToolGateway with the attempt's leases and audit,
+  including the organization's plugin tools for the role (FR-PLG-03/04, P10 slice 13), served
+  by the session's MCP server like the platform's;
 - the same stop conditions: a valid ``task.report`` (``changed_files`` must equal the diff; one
   invalid report is returned to the model, a second is ``output_invalid``), ``human.ask``,
   ``task.request_change``, the tool-turn limit, two nudges without a report (``no_report``), the
@@ -139,7 +141,14 @@ class SessionAgentRuntime(AgentRuntime):
         allowed = frozenset(ctx.definition.tools) & frozenset(TOOLS)
         if sandbox is None:
             allowed -= EXEC_TOOLS
-        specs = llm_tools(allowed)
+        plugin_specs = await self._plugin_tools(ctx)
+        allowed |= frozenset(plugin_specs)
+        specs = tuple(
+            sorted(
+                (*llm_tools(allowed), *(spec.llm_spec() for spec in plugin_specs.values())),
+                key=lambda spec: spec.name,
+            )
+        )
         built = build_context(
             await self._context_items(ctx),
             task_type=ctx.task_type,
@@ -162,6 +171,8 @@ class SessionAgentRuntime(AgentRuntime):
             audit=store,
             sessions=self.sessions,
             sandbox=sandbox,
+            plugins=plugin_specs,
+            plugin_caller=self.plugins,
         )
         prompt = "\n\n".join(b.text or "" for b in built.first_user_message.content)
         await store.message(

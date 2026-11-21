@@ -568,6 +568,62 @@ async def test_reaper_removes_expired_and_unknown_containers() -> None:
     assert isinstance(UUID(str(kept.sandbox_id)), UUID)
 
 
+async def test_reaper_keeps_a_sandbox_created_while_it_lists_containers() -> None:
+    """A create that lands while the reaper lists the containers (seconds on a busy host) has
+    its container listed as not running yet; it is this runner's, not an orphan."""
+    engine = FakeEngine()
+    manager = SandboxManager(engine, settings())
+    late = CreateSandbox.model_validate(spec(ttl_s=3600))
+
+    async def listing_during_a_create() -> list[Container]:
+        await manager.create(late)  # recorded, then its container started
+        return [Container(name, False, {}) for name in engine.created]  # still starting
+
+    engine.containers = listing_during_a_create  # type: ignore[method-assign]
+    assert await manager.reap() == []
+    assert f"aifp-sbx-{late.sandbox_id}" in engine.created
+    assert manager.get(late.sandbox_id).status == "ready"
+
+
+async def test_reaper_keeps_a_database_its_sandbox_has_not_recorded_yet() -> None:
+    """The database container starts before its sandbox records it: listed as not running in
+    between, it is still the sandbox's."""
+    engine = FakeEngine()
+    manager = SandboxManager(engine, settings())
+    request = CreateSandbox.model_validate(spec(ttl_s=3600))
+    await manager.create(request)
+    database = f"aifp-db-{request.sandbox_id}"
+    engine.created[database] = []  # started; the sandbox has no database recorded yet
+    assert manager.get(request.sandbox_id).database is None
+
+    async def listing() -> list[Container]:
+        return [Container(name, name != database, {}) for name in engine.created]
+
+    engine.containers = listing  # type: ignore[method-assign]
+    assert await manager.reap() == []
+    assert database in engine.created
+
+
+async def test_making_room_keeps_a_sandbox_that_became_ready_during_the_listing() -> None:
+    """At capacity the containers are listed to find gone ones; a sandbox that finished
+    starting during the listing was listed as not running yet, and is not gone."""
+    engine = FakeEngine()
+    manager = SandboxManager(engine, settings())
+    request = CreateSandbox.model_validate(spec(ttl_s=3600))
+    await manager.create(request)
+    sandbox = manager.get(request.sandbox_id)
+    sandbox.status = "provisioning"  # its container is still starting
+
+    async def listing_while_it_starts() -> list[Container]:
+        sandbox.status = "ready"  # the start finished meanwhile
+        return [Container(name, False, {}) for name in engine.created]  # listed as "created"
+
+    engine.containers = listing_while_it_starts  # type: ignore[method-assign]
+    await manager._make_room(capacity=1)
+    assert sandbox.status == "ready"
+    assert sandbox.name in engine.created
+
+
 async def test_egress_is_attached_for_one_exec_only() -> None:
     engine = FakeEngine()
     manager = SandboxManager(engine, settings(egress_network="aifp-egress"))

@@ -563,6 +563,12 @@ Distribution rule (least privilege): **api**: session secret, master *public* ke
 
 Bucket settings: block public access, versioning **on** (originals are write-once by key convention; versioning protects against bugs), default server-side encryption, access logging to a separate bucket.
 
+**Audit anchors (09 SC-43, P10 slice 9):** the worker writes one file a day under `objects/00000000-0000-0000-0000-000000000000/00000000-0000-0000-0000-000000000000/audit-anchors/`. The platform never overwrites or deletes them.
+- **Lock them:** put that prefix under object retention (S3 Object Lock in compliance mode, or MinIO bucket retention), at least 30 days.
+- **Separate the people:** whoever holds the database owner role should not also hold credentials that can lift the retention.
+
+Without both, the anchors detect a rewrite only by someone who has the database but not the bucket.
+
 ### 10.3 Workspaces
 
 The workspace git repository is the **only copy** of generated code until export, so it is backed up explicitly:

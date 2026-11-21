@@ -5,7 +5,9 @@ its active run is asked to cancel (``cancel_reason = 'project_deleted'``; the or
 its tasks and sandboxes and releases its leases as for any cancel) and its preview is stopped
 (``stop_reason = 'project_deleted'``). ``create_run`` refuses a deleted project, so nothing (a
 readiness round, a resumed run) starts a new one during the restore window. A restored project
-does not resume the cancelled run; a person starts a new one.
+does not resume the cancelled run: it comes back ``paused`` (the orchestrator sets it when the
+deletion's cancel completes, ``tick._project_status``), and a person continues that run or starts
+a new one.
 
 A deleted project can be restored for ``RESTORE_WINDOW`` (7 days, 13 §2.5). After that it is
 purged, so nothing of it stays behind:

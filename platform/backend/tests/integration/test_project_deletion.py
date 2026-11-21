@@ -1,6 +1,7 @@
 """Deleting a project stops what it has going (05 §11 step 1, P9 slice 3): its active run is asked
 to cancel and its preview is stopped in the deleting transaction; no run starts on a deleted
-project, whoever asks; a restored project takes new runs again. Real PostgreSQL through the API."""
+project, whoever asks; the deletion's cancel leaves the project paused, so a restored project
+comes back paused (P10 slice 10), and takes new runs again. Real PostgreSQL through the API."""
 
 from __future__ import annotations
 
@@ -79,12 +80,32 @@ async def test_deleting_a_project_stops_its_run_and_preview(world: World) -> Non
         await start_run(w)
     assert refused.value.problem.status == 404
 
-    # Restored, it takes a new run once the cancelled one has ended.
-    restored = await owner(w).post(f"{base(w)}/restore")
-    assert restored.status_code == 200, restored.text
-    await owner_sql(
+    # The orchestrator completes the cancel; the deletion's cancel leaves the project paused.
+    await w.tick()
+    [state] = await owner_sql(
         w.owner_url,
-        "UPDATE execution_runs SET status = 'cancelled', completed_at = now() WHERE id = :r",
+        "SELECT r.status AS run_status, p.status, p.paused_from_status FROM execution_runs r "
+        "JOIN projects p ON p.id = r.project_id WHERE r.id = :r",
         {"r": w.run_id},
     )
+    assert (state.run_status, state.status) == ("cancelled", "paused")
+    assert state.paused_from_status is not None
+
+    # A cancel that completed before the project was paused (shown finished) is paused at restore.
+    await owner_sql(
+        w.owner_url,
+        "UPDATE projects SET status = 'created', paused_from_status = NULL WHERE id = :p",
+        {"p": w.project},
+    )
+    restored = await owner(w).post(f"{base(w)}/restore")
+    assert restored.status_code == 200, restored.text
+    assert restored.json()["status"] == "paused"
+    [entry] = await owner_sql(
+        w.owner_url,
+        "SELECT details FROM audit_logs WHERE action = 'project.restore' AND target_id = :p",
+        {"p": str(w.project)},
+    )
+    assert entry.details["paused"] is True
+
+    # Restored, it takes a new run, which the project follows again.
     await start_run(w)

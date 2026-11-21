@@ -1400,7 +1400,7 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
 - **Status (2026-11-20), slice 3 of P9, "deleting a project stops what it has going" (E9.8, 05 §11 step 1):**
   - **Done:** `DELETE /projects/{id}` now, in the same transaction, asks the active run to cancel (`project_deleted`) and stops the preview (`project_deleted`, cleanup job queued); `create_run` refuses a deleted project with `404`, so no run starts during the restore window, including the platform's own (readiness, resume).
   - **Tests:** deleting a project with a running run and a ready preview cancels the one and stops the other, with their events and the preview cleanup job; a run the platform starts on the deleted project is refused; after a restore and the old run's end, a new run starts.
-  - **Not done:** a restored project coming back `paused` (it keeps the status the cancelled run left); env secrets to clear (none are stored yet); organization deletion; object lifecycle rules; archiving.
+  - **Not done:** a restored project coming back `paused` (done in P10 slice 10); env secrets to clear (none are stored yet); organization deletion; object lifecycle rules; archiving.
 - **Status (2026-11-20), slice 4 of P9, "configuration export and import" (E9.3, FR-DEL-06, 13 §2.5):**
   - **Done:** `GET /projects/{id}/configuration` (`project:export`) returns one JSON file with the project's fields and known settings, its unified requirements (keys, parents, wording, priority, status, release; no implementation status, evidence or source references) and its brand (name, tagline, theme, colours, highlights, logo in base64). `POST /projects/import` makes a new project from such a file in one transaction: the project and budget chain, the requirements with their keys and parents, and the brand through the brand service's own checks. `aifp/orchestrator/configuration.py`; `openapi.json` and the frontend schema regenerated.
   - **Tests:** a project with settings (including the readiness loop's and one the file does not carry), three requirements (one a child) and a brand with a logo exports the expected file; a viewer cannot export; the import makes a project that exports the same file (requirements reset to `not_implemented`, the logo intact); a missing parent, an unknown theme, an SVG logo with a script, an unknown setting or another version each answer `422` and create nothing; both directions are audited.
@@ -1492,7 +1492,7 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
 
     The tenancy, agent runtime, project memory and migration tests pass.
   - **Not done:**
-    - the planner and triage roles, which render their playbook directly;
+    - the planner and triage roles, which render their playbook directly (done in slice 11);
     - the screen;
     - custom tools by plugin manifest (FR-PLG-03) and the MCP client (FR-PLG-04).
 - **Status (2026-11-21), slice 4 of P10, "installing a plugin" (E10.7, FR-PLG-03, first half):**
@@ -1524,7 +1524,7 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
 
     The agent runtime, tool, session runtime, playbook, plugin and tenancy tests pass.
   - **Not done:**
-    - the `claude_session` runtime and the planner/triage roles;
+    - the `claude_session` runtime (done in slice 13) and the planner/triage roles;
     - connect-time pinning against DNS rebinding (done in slice 7);
     - the MCP client (FR-PLG-04);
     - the screens.
@@ -1576,6 +1576,63 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
 
     With the plain client swapped back in, the adapter test fails (the second lookup). The provider, budget gateway, plugin and MCP integration tests pass (23).
   - **Not done:** OpenAI, Gemini and compatible adapters (later P2 adapters) will need the same factory when they are added.
+- **Status (2026-11-21), slice 9 of P10, "audit chain anchors outside the database" (09 SC-43; P8 slice 12's open point):**
+  - **Done:** the daily integrity task (`aifp/orchestrator/integrity.py`) has a third check, `audit_anchors` (migration `0038` widens the `kind` constraint). It runs when the worker has an object store.
+    - It checks the chains against the heads anchored on today and the last 7 days, then writes today's anchor (`aifp/iam/audit_anchors.py`).
+    - The anchor is every chain's head (`seq`, `hash`) at `objects/{nil}/{nil}/audit-anchors/{day}.json`, written once and never overwritten.
+    - Findings: `anchor_mismatch`, `chain_missing`, `truncated`, `entry_missing` and `anchor_unreadable`. Entries retention has removed are counted as `pruned` (checked against the base when they are the base), and days without an anchor are counted.
+    - The worker builds the task with its object store (`integrity_task`).
+  - **Tests:** `test_audit_anchors.py` runs on real PostgreSQL and the local object store. It checks that:
+    - without a store the anchors are skipped; with one, the first run writes today's anchor;
+    - a day later the grown chain passes against yesterday's anchor, a new anchor is written, and a second run leaves it untouched;
+    - an owner who edits an entry and recomputes every hash and the head passes the hash chain check but is `anchor_mismatch` against both anchors;
+    - a chain cut back to an earlier entry is `truncated`, and an invalid anchor is `anchor_unreadable`.
+
+    The integrity, audit chain, retention and organization deletion tests pass, and so do the migration head and worker unit tests.
+  - **Not done:**
+    - write-once retention on the bucket and separate credentials (the operator's step, 12 §10.2), without which someone holding both the database and the bucket is not detected;
+    - a rewrite made since the newest anchor is found only by the next day's check;
+    - the `audit-verify` CLI does not read anchors (done in slice 12);
+    - the screen.
+  - **Deploy:** migration `0038`, then a worker restart.
+- **Status (2026-11-21), slice 10 of P10, "a restored project comes back paused" (05 §11 step 2; P9 slice 3's open point):**
+  - **Done:**
+    - The orchestrator, when it completes a cancel caused by a deletion (`project_deleted`, `organization_deleted`), leaves the project `paused` with `paused_from_status` the run's phase (`tick._project_status`), instead of `completed`/`created`.
+    - `restore_project` pauses a project whose latest build run the deletion cancelled, when the cancel completed before that rule, and records `paused` in the `project.restore` audit entry.
+    - The restored project shows what was interrupted. The run can be continued or a new one started, and either moves the status on.
+  - **Tests:** `test_project_deletion.py` now runs the orchestrator tick after the deletion: the run is `cancelled` and the project `paused`. A project shown as finished is paused at restore (`200` with `paused`, audited), and a new run starts.
+
+    The organization deletion, orchestrator (14) and purge tests pass.
+  - **Not done:** an organization restore does not pause projects whose cancel completed before this rule (the orchestrator pauses the rest); the screens.
+- **Status (2026-11-21), slice 11 of P10, "the planner and triage follow the organization's playbooks" (FR-PLG-05):**
+  - **Done:** an organization could write playbooks for the `orchestrator` role, but the planner and run triage never read them.
+    - Both now add the active `orchestrator` playbooks as L2 context items after their L1 playbook (`org_playbooks.context_items`, shared with the agent runtime).
+    - The platform rules still take precedence, and L1 stays the same bytes for every organization.
+  - **Tests:** `test_org_playbooks.py` activates an `orchestrator` playbook and a `backend_dev` one.
+    - The real planner's request carries the first after the orchestrator's L1 playbook, and not the second.
+    - So does the triage of a failed task.
+
+    The planner (8), triage (6) and agent runtime (3) tests pass.
+  - **Not done:** per-project playbooks; the screen. (The `claude_session` runtime already had them: it builds its prompt from the same context items.)
+- **Status (2026-11-21), slice 12 of P10, "`audit-verify --anchors`" (09 SC-43):**
+  - **Done:** `python -m aifp.manage audit-verify --anchors` also checks the chains against the object store anchors of today and the last 7 days (`audit_anchors.verify`).
+    - It prints one more JSON line with the summary and the problems, and exits 1 when there is one.
+    - It is read-only, like the rest of the command: no audit row and no anchor written.
+  - **Tests:** `test_audit_anchors.py` runs the command twice. While the chains match, it reports both anchors, no problems and exit 0. After the rewrite, the hash chain line shows no breaks while the anchor line shows `anchor_mismatch`, and the exit is 1.
+- **Status (2026-11-21), slice 13 of P10, "plugin tools on the `claude_session` backend" (FR-PLG-03/04):**
+  - **Done:** the session runtime offered only the platform's tools, so on `AIFP_AGENT_BACKEND=claude_session` an organization's plugins were never available.
+    - It now looks up the role's plugin tools as the API runtime does (`AgentRuntime._plugin_tools`, shared) and serves them from the session's MCP server, in name order with the platform's, named in the tool note (`mcp__aifp__plugin__<plugin>__<tool>`).
+    - Calls go through the gateway's plugin path: token, schema, scan, notice, size limit.
+    - The organization's playbooks already reached the session (the same context items).
+  - **Tests:** `test_session_runtime.py` installs and activates a plugin, then runs a scripted session.
+    - Its spec lists the plugin tools in order, and the tool note names them.
+    - The lookup reaches the local service with the token and comes back as data with the notice. The injected answer is withheld.
+    - The task reports and no API call is made.
+
+    The session runtime (7), plugin, MCP and agent runtime tests pass.
+  - **Tool name length (checked the same day):** a model tool name may be up to 128 characters (`^[a-zA-Z0-9_-]{1,128}$`, platform docs "Define tools").
+    - The manifest's patterns allow plugin names of 31 characters, declared tools of 41 and MCP tools of 40. The longest name is then 82 characters on the API backend (`plugin__…`) and 93 in a session (`mcp__aifp__plugin__…`), so no limit is passed.
+    - `tests/unit/test_plugin_tool_names.py` computes those lengths from the patterns, so it fails if a pattern grows past the limit.
 
 ## 5. Milestones
 

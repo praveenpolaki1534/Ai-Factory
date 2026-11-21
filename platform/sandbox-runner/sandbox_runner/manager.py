@@ -471,10 +471,19 @@ class SandboxManager:
         a command that ends switches its egress off, and a create once waited here on a
         command whose last step waited for this lock, until the runner was restarted."""
         self._room_checked = time.monotonic()
+        # Only a sandbox that was ready before the containers are listed can be judged by the
+        # list. One that became ready during it (the listing takes seconds on a busy host) was
+        # listed while its container was still starting, "created" and not running: it was
+        # taken for gone and removed just as its first command started.
+        ready_before = {sid for sid, s in self.sandboxes.items() if s.status == "ready"}
         with contextlib.suppress(EngineError):
             running = {c.name for c in await self.engine.containers() if c.running}
             for sandbox_id, sandbox in list(self.sandboxes.items()):
-                if sandbox.status == "ready" and sandbox.name not in running:
+                if (
+                    sandbox_id in ready_before
+                    and sandbox.status == "ready"
+                    and sandbox.name not in running
+                ):
                     log.warning("sandbox %s: its container is gone", sandbox_id)
                     with contextlib.suppress(EngineError):
                         await self.destroy(sandbox_id, wait=False)
@@ -1013,12 +1022,23 @@ class SandboxManager:
                 with contextlib.suppress(EngineError):
                     await self.destroy(sandbox_id)
                     removed.append(sandbox.name)
-        live = [s for s in self.sandboxes.values() if s.status != "destroyed"]
-        known = {s.name for s in live} | {
-            s.database.container for s in live if s.database is not None
-        }
         with contextlib.suppress(EngineError):
-            for container in await self.engine.containers():
+            # The containers first, then what this runner knows. A sandbox is recorded before
+            # its container starts, so every container in the list is either known by then or
+            # not this runner's. Read the other way round, a sandbox created while the list was
+            # being made (seconds on a busy host) was missing from what was known, and its
+            # container, still starting, was listed as not running: it was removed as an orphan
+            # and the build lost its sandbox ("its container is gone"), installs and all.
+            containers = await self.engine.containers()
+            live = [s for s in self.sandboxes.values() if s.status != "destroyed"]
+            # A sandbox's database is known by its name: the database container starts before
+            # the sandbox records it (``_start_database``).
+            known = (
+                {s.name for s in live}
+                | {database_container(s.spec.sandbox_id) for s in live}
+                | {s.database.container for s in live if s.database is not None}
+            )
+            for container in containers:
                 expires = container.labels.get("aifp.expires_at", "0")
                 expired = not expires.isdigit() or int(expires) <= now
                 if container.name not in known and (expired or not container.running):
