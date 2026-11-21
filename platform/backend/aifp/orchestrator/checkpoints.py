@@ -13,7 +13,10 @@ one becomes ``superseded`` with ``by`` naming that checkpoint, and its known iss
 (:func:`supersede`): the run's summary no longer shows an old failure the build has since
 fixed. Only in a plan with a ``final`` checkpoint, which alone decides such a run.
 
-- **The tick** (:func:`advance`) enqueues a ``gate_run`` job for a due checkpoint, turns a finished
+- **The tick** (:func:`advance`) enqueues a ``gate_run`` job for a due checkpoint, one at a time
+  per run in the plan's order (every checkpoint validates the run's one worktree: run at once,
+  six sprint checkpoints shared its sandboxes and its files, and each one's end destroyed the
+  others' sandboxes, while the host ran six copies of the same tests), turns a finished
   debugging task back into ``pending`` (or ``failed`` when the debugging task did not complete),
   and decides the run: a run whose final checkpoint has gates completes only after it ``passed``
   (08 §B6); any ``failed`` checkpoint fails the run with ``mandatory_gate_failed``.
@@ -153,6 +156,8 @@ async def advance(
             status="failed", reason=f"the gate job stopped: {job.describe()}"
         )
         changed = True
+    # One checkpoint's gates at a time: the others that are due wait their turn as pending.
+    busy = any(s.get("status") == "running" for s in states.values())
     for checkpoint in checkpoints:
         name = checkpoint["name"]
         state = states.setdefault(name, {"status": "pending", "cycle": 0})
@@ -181,7 +186,8 @@ async def advance(
             else:
                 after = [by_key[k] for k in checkpoint.get("after", []) if k in by_key]
                 due = bool(after) and all(t.status in SATISFIED_TASK for t in after)
-            if due:
+            if due and not busy:
+                busy = True
                 await queue.enqueue(
                     session,
                     job_type=CHECKPOINT_JOB,

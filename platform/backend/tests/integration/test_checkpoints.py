@@ -512,3 +512,50 @@ async def test_a_checkpoint_whose_gates_hit_infrastructure_errors_comes_back_unt
     assert final["status"] == "passed"
     await w.tick()
     assert (await run_row(w)).status == "completed"
+
+
+async def test_a_runs_checkpoints_validate_its_worktree_one_at_a_time(
+    world: World,  # noqa: F811
+) -> None:
+    """P8: six sprint checkpoints due together validated the run's one worktree at once; they
+    shared its sandboxes and files, and each one's end destroyed the others' sandboxes ("404 no
+    such sandbox" on every delivery). One checkpoint's gates run at a time, in the plan's
+    order."""
+    w = world
+    graph = {
+        "schema_version": 1,
+        "tasks": [task("service", owned_paths=["app/**", "tests/**"], gates=[])],
+        "checkpoints": [
+            {"name": "sprint-1", "after": ["service"], "gates": ["unit_tests"]},
+            {"name": "sprint-2", "after": ["service"], "gates": ["unit_tests"]},
+            {"name": "final", "after": ["service"], "gates": ["unit_tests"]},
+        ],
+    }
+    async with w.sessions() as s, tenant_transaction(s, user_id=None, org_id=w.org):
+        run = await service.get_run(s, w.project, w.run_id, lock=True)
+        await service.insert_plan(s, run, validate(graph))
+    await w.tick()
+    w.provider.turns = turns(201)
+    assert await w.execute("service") is Outcome.REPORTED
+
+    async def queued() -> list[str]:
+        rows = await owner_sql(
+            w.owner_url, "SELECT dedupe_key FROM jobs WHERE job_type = 'gate_run' ORDER BY id"
+        )
+        return [str(r[0]).split(":", 1)[1] for r in rows]
+
+    await w.tick()
+    states = (await run_row(w)).summary["checkpoints"]
+    assert (states["sprint-1"]["status"], states["sprint-2"]["status"]) == ("running", "pending")
+    assert await queued() == ["sprint-1:0"]
+    await w.tick()
+    assert await queued() == ["sprint-1:0"]  # still one at a time
+    assert (await run_checkpoint(w, AllPass(), "sprint-1"))["status"] == "passed"  # type: ignore[arg-type]
+    await w.tick()
+    assert await queued() == ["sprint-1:0", "sprint-2:0"]
+    assert (await run_checkpoint(w, AllPass(), "sprint-2"))["status"] == "passed"  # type: ignore[arg-type]
+    await w.tick()
+    assert await queued() == ["sprint-1:0", "sprint-2:0", "final:0"]
+    assert (await run_checkpoint(w, AllPass(), "final"))["status"] == "passed"  # type: ignore[arg-type]
+    await w.tick()
+    assert (await run_row(w)).status == "completed"
