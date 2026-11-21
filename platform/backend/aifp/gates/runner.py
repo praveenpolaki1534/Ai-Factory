@@ -779,12 +779,32 @@ def _worker_noted(app: _WebApp, outcome: GateOutcome) -> GateOutcome:
     return outcome
 
 
+# A line that says what went wrong. The last line of a failed command is not always one:
+# Composer (like every Symfony Console tool) ends with the command's usage synopsis, so a failed
+# install was reported as "install [--prefer-source] [--prefer-dist] ..." instead of its error.
+_PROBLEM_LINE = re.compile(
+    r"error|fail|exception|denied|refused|could not|cannot|can't|not found|fatal|timed out"
+    r"|\bERR!|\b[45]\d\d\b",
+    re.IGNORECASE,
+)
+_USAGE_LINE = re.compile(r"^\s*[\w:-]+ (\[-[^\]]+\] ?){3,}")  # `install [--a] [--b] [--c] ...`
+
+
+def _problem_summary(lines: list[str]) -> str | None:
+    """The last line, among the last 40, that names a problem; ``None`` when none does."""
+    for line in reversed(lines[-40:]):
+        if _PROBLEM_LINE.search(line) and not _USAGE_LINE.match(line):
+            return line.strip()
+    return None
+
+
 def _tail_blocker(gate: str, output: str) -> dict[str, Any]:
     lines = [line for line in output.strip().splitlines() if line.strip()]
+    summary = _problem_summary(lines) or (lines[-1] if lines else gate)
     return {
         "id": f"{gate}-1",
         "severity": "error",
-        "summary": (lines[-1] if lines else gate)[:300],
+        "summary": summary[:300],
         "excerpt": "\n".join(lines[-20:])[-2000:],
     }
 
