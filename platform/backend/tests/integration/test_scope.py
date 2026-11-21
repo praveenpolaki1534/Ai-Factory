@@ -334,3 +334,67 @@ async def test_a_large_proposal_gets_phases_of_a_sensible_size(
     }
     assert [m["release"] for m in proposed["modules"]] == [1, 1, 3]
     assert len(proposed["items"]) == 35  # no feature lost or split
+
+
+async def test_the_ranked_essentials_start_selected_with_their_fields(
+    users: Users,
+    app_sessions: async_sessionmaker[AsyncSession],  # noqa: F811
+) -> None:
+    """A person who approves the default gets the PRD plus the few essentials the analyst
+    ranked, in their module's first phase; the other standard and extra features are offered."""
+    user, project = await org_with_project(users, "scope-essentials@product.test")
+    base = f"/api/v1/projects/{project}/scope"
+    body = (await user.post(f"{base}/propose")).json()
+
+    def feature(title: str, tier: str, size: str, essential: int, **extra: Any) -> dict[str, Any]:
+        return {
+            "module": "patients", "title": title, "story": f"As a receptionist, I want {title}.",
+            "description": f"{title}.", "roles": ["Receptionist"], "acceptance": [f"{title} works"],
+            "tier": tier, "priority": "should", "size": size, "rationale": "Clinics need it",
+            "sources": [], "release": 3 if tier != "prd" else 1, "essential": essential,
+            "fields": [], **extra,
+        }  # fmt: skip
+
+    answer = {
+        "domain": "Clinic appointments",
+        "summary": "Appointments for a clinic.",
+        "roles": [{"name": "Receptionist", "description": "books"}],
+        "modules": [{"key": "patients", "name": "Patients", "purpose": "records", "release": 1}],
+        "essentials": [{"module": "patients", "title": "Patient search", "why": "found fast"}],
+        "features": [
+            feature(
+                "Register a patient", "prd", "M", 0,
+                fields=["Full name (text, required)", "Mobile number (phone, required, +91)"],
+            ),
+            feature("Patient search", "standard", "S", 1),
+            feature("Activity history", "standard", "S", 2),
+            feature("Bulk SMS", "standard", "L", 3),  # too large to start selected
+            feature("CSV import", "standard", "M", 0),
+            feature("AI triage", "extra", "L", 0),
+        ],
+    }  # fmt: skip
+    async with app_sessions() as s, tenant_transaction(s, user_id=None, org_id=user.org_id):
+        await scope.store(
+            s,
+            organization_id=user.org_id,
+            project_id=project,
+            scope_id=UUID(body["id"]),
+            proposal=parse(json.dumps(answer), {}),
+            cost_usd=0.1,
+        )
+    proposed = (await user.get(base)).json()
+    assert [(i["title"], i["selected"], i["release_no"]) for i in proposed["items"]] == [
+        ("Register a patient", True, 1),
+        ("Patient search", True, 1),
+        ("Activity history", True, 1),
+        ("Bulk SMS", False, 3),
+        ("CSV import", False, 3),
+        ("AI triage", False, 3),
+    ]
+    by_title = {i["title"]: i for i in proposed["items"]}
+    assert by_title["Patient search"]["rationale"] == "Recommended essential 1: Clinics need it"
+    assert by_title["Register a patient"]["description"] == (
+        "Register a patient.\n\nFields: Full name (text, required); "
+        "Mobile number (phone, required, +91)"
+    )
+    assert proposed["releases"] == {"1": {"features": 3, "tasks": 4, "cost_usd": 4.5}}
