@@ -13,6 +13,8 @@ export interface TabItem {
 /**
  * Views of one page ("Details", "Lines", "History"). Arrow keys move between tabs; give each
  * panel `<TabPanel id={`${idBase}-${key}`}>` to link them for screen readers.
+ * `orientation="vertical"`: a settings side navigation on wide screens (tabs in a row on a
+ * phone), with the up and down arrows.
  */
 export function Tabs({
   tabs,
@@ -20,6 +22,8 @@ export function Tabs({
   onChange,
   label,
   idBase,
+  orientation = 'horizontal',
+  className,
 }: {
   tabs: TabItem[];
   value: string;
@@ -27,12 +31,17 @@ export function Tabs({
   /** Names the tab list for screen readers ("Invoice sections"). */
   label?: string;
   idBase?: string;
+  orientation?: 'horizontal' | 'vertical';
+  className?: string;
 }) {
   const list = useRef<HTMLDivElement>(null);
+  const vertical = orientation === 'vertical';
 
   function onKeyDown(event: KeyboardEvent) {
     const at = tabs.findIndex((tab) => tab.key === value);
-    const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
+    const next = vertical ? ['ArrowDown', 'ArrowRight'] : ['ArrowRight'];
+    const previous = vertical ? ['ArrowUp', 'ArrowLeft'] : ['ArrowLeft'];
+    const step = next.includes(event.key) ? 1 : previous.includes(event.key) ? -1 : 0;
     const index = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : step ? (at + step + tabs.length) % tabs.length : -1;
     if (index < 0) return;
     event.preventDefault();
@@ -41,7 +50,14 @@ export function Tabs({
   }
 
   return (
-    <div className="tabs" role="tablist" aria-label={label} ref={list} onKeyDown={onKeyDown}>
+    <div
+      className={clsx('tabs', vertical && 'tabs-vertical', className)}
+      role="tablist"
+      aria-label={label}
+      aria-orientation={vertical ? 'vertical' : undefined}
+      ref={list}
+      onKeyDown={onKeyDown}
+    >
       {tabs.map(({ key, label: text, icon: Icon, count }) => {
         const selected = key === value;
         return (
@@ -66,9 +82,9 @@ export function Tabs({
   );
 }
 
-export function TabPanel({ id, tabId, children }: { id?: string; tabId?: string; children: ReactNode }) {
+export function TabPanel({ id, tabId, className, children }: { id?: string; tabId?: string; className?: string; children: ReactNode }) {
   return (
-    <div role="tabpanel" id={id} aria-labelledby={tabId} tabIndex={0}>
+    <div role="tabpanel" id={id} aria-labelledby={tabId} tabIndex={0} className={className}>
       {children}
     </div>
   );
