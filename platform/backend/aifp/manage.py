@@ -4,9 +4,12 @@
 - ``platform-admin EMAIL``: grant platform-admin rights (``--revoke`` removes them).
 - ``false-pass-audit [--since ISO]``: every recorded ``pass`` without its evidence (SM-07,
   :mod:`aifp.gates.audit`), one JSON line each and the count; exit 1 when there is one (for CI).
-- ``audit-verify``: check every audit hash chain (09 SC-43, :mod:`aifp.iam.audit_chain`): one
-  JSON line per chain (entries, anonymised, breaks) and the total; exit 1 when a chain is broken.
-  Read-only: it writes no audit row.
+- ``audit-verify [--anchors]``: check every audit hash chain (09 SC-43,
+  :mod:`aifp.iam.audit_chain`): one JSON line per chain (entries, anonymised, breaks) and the
+  total; exit 1 when a chain is broken. With ``--anchors``, the chains are also checked against
+  the anchors of the last days in the object store (:mod:`aifp.iam.audit_anchors`): one more line
+  with the summary and the problems, exit 1 when there is one. Read-only: it writes no audit row
+  and no anchor.
 - ``golden-build [--organization SLUG_OR_ID]``: start the golden build now
   (:mod:`aifp.orchestrator.golden`), whatever the hour and whether or not it is enabled, after
   recording how earlier golden runs ended; prints the result as JSON, exit 1 when the build could
@@ -26,17 +29,17 @@ import argparse
 import asyncio
 import json
 import sys
-from datetime import datetime
+from datetime import UTC, datetime
 
 from sqlalchemy import func, select
 
 from aifp.agents.definitions import seed_agent_definitions
 from aifp.core.db import create_engine, create_sessionmaker
 from aifp.core.logging import configure_logging, get_logger
-from aifp.core.objectstore import create_object_store
+from aifp.core.objectstore import ObjectStore, create_object_store
 from aifp.core.settings import Settings
 from aifp.gates.audit import false_pass_count, false_passes
-from aifp.iam import audit, audit_chain
+from aifp.iam import audit, audit_anchors, audit_chain
 from aifp.iam.audit import RequestMeta
 from aifp.iam.models import User
 from aifp.llm.seed.loader import apply_seed
@@ -117,12 +120,19 @@ async def _false_pass_audit(settings: Settings, since: datetime | None) -> int:
     return 1 if count else 0
 
 
-async def _audit_verify(settings: Settings) -> int:
+async def _audit_verify(
+    settings: Settings, *, anchors: bool = False, store: ObjectStore | None = None
+) -> int:
     assert settings.database_system_url is not None
     engine = create_engine(settings.database_system_url, pool_size=1, max_overflow=0)
+    anchored = None
     try:
         async with create_sessionmaker(engine)() as session, session.begin():
             reports = await audit_chain.verify_all(session)
+            if anchors:
+                anchored = await audit_anchors.verify(
+                    session, store or create_object_store(settings), today=datetime.now(UTC).date()
+                )
     finally:
         await engine.dispose()
     broken = 0
@@ -139,6 +149,10 @@ async def _audit_verify(settings: Settings) -> int:
         }
         sys.stdout.write(json.dumps(line) + "\n")
     sys.stdout.write(json.dumps({"chains": len(reports), "breaks": broken}) + "\n")
+    if anchored is not None:
+        line = {"anchors": anchored.summary(), "problems": anchored.findings}
+        sys.stdout.write(json.dumps(line) + "\n")
+        broken += len(anchored.findings)
     return 1 if broken else 0
 
 
@@ -192,7 +206,12 @@ def main(argv: list[str] | None = None) -> int:
         "false-pass-audit", help="list recorded passes without their evidence (SM-07)"
     )
     audit_cmd.add_argument("--since", type=datetime.fromisoformat, default=None)
-    commands.add_parser("audit-verify", help="check the audit log's hash chains (SC-43)")
+    verify_cmd = commands.add_parser(
+        "audit-verify", help="check the audit log's hash chains (SC-43)"
+    )
+    verify_cmd.add_argument(
+        "--anchors", action="store_true", help="also check them against the object store anchors"
+    )
     golden_cmd = commands.add_parser("golden-build", help="start the nightly golden build now")
     golden_cmd.add_argument("--organization", default=None, help="its slug or id")
     args = parser.parse_args(argv)
@@ -207,7 +226,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "false-pass-audit":
         return asyncio.run(_false_pass_audit(settings, args.since))
     if args.command == "audit-verify":
-        return asyncio.run(_audit_verify(settings))
+        return asyncio.run(_audit_verify(settings, anchors=args.anchors))
     if args.command == "golden-build":
         return asyncio.run(_golden_build(settings, args.organization))
     return asyncio.run(_platform_admin(settings, args.email, revoke=args.revoke))

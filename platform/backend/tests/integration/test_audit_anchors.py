@@ -8,25 +8,30 @@ against the anchors of the last days:
 - a chain rewritten as a whole together with its head (every hash recomputed, as a database
   owner could) still passes the hash chain check, but not the anchors (``anchor_mismatch``);
 - a chain cut back to an earlier entry is ``truncated``; an anchor that is not valid JSON is
-  ``anchor_unreadable``; a run without an object store skips the anchors.
+  ``anchor_unreadable``; a run without an object store skips the anchors;
+- ``python -m aifp.manage audit-verify --anchors`` reports the same, read-only (P10 slice 12).
 
 Real PostgreSQL and the local object store.
 """
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import pytest
+from pydantic import SecretStr
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from aifp import manage
 from aifp.core.objectstore import LocalObjectStore
 from aifp.iam import audit, audit_anchors, audit_chain
 from aifp.iam.audit import RequestMeta
 from aifp.orchestrator import integrity
-from tests.integration.conftest import owner_sql
+from tests.integration.conftest import make_settings, owner_sql
 from tests.integration.test_agent_runtime import (  # noqa: F401 - fixtures
     World,
     workspace,
@@ -82,8 +87,12 @@ async def test_a_chain_rewritten_with_its_head_is_found_by_the_anchors(
     world: World,  # noqa: F811
     system_sessions: async_sessionmaker[AsyncSession],  # noqa: F811
     tmp_path: Path,
+    db_urls: tuple[str, str],
+    system_url: str,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     w = world
+    settings = make_settings(db_urls[0], database_system_url=SecretStr(system_url))
     store = LocalObjectStore(tmp_path / "objects")
     today = datetime.now(UTC).date()
     yesterday = today - timedelta(days=1)
@@ -119,6 +128,13 @@ async def test_a_chain_rewritten_with_its_head_is_found_by_the_anchors(
     assert checked.summary["chains_checked"] >= 1
     assert checked.summary["days_without_anchor"] == audit_anchors.LOOKBACK_DAYS - 1
     assert checked.summary["written"] == today.isoformat()
+    # The operator's command agrees, and writes nothing.
+    capsys.readouterr()
+    assert await manage._audit_verify(settings, anchors=True, store=store) == 0
+    last = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert last["anchors"]["anchors"] == [today.isoformat(), yesterday.isoformat()]
+    assert last["problems"] == []
+
     # Never overwritten: the next run leaves today's anchor as it is.
     before = today_path.read_bytes()
     again = await anchors(system_sessions, store)
@@ -144,6 +160,11 @@ async def test_a_chain_rewritten_with_its_head_is_found_by_the_anchors(
     assert mismatched == {
         (yesterday.isoformat(), "anchor_mismatch"), (today.isoformat(), "anchor_mismatch")
     }  # fmt: skip
+    capsys.readouterr()
+    assert await manage._audit_verify(settings, anchors=True, store=store) == 1
+    out = capsys.readouterr().out.splitlines()
+    assert json.loads(out[-2])["breaks"] == 0  # the hash chains alone see nothing
+    assert {p["problem"] for p in json.loads(out[-1])["problems"]} == {"anchor_mismatch"}
 
     # The chain cut back to yesterday's anchored entry: today's anchor names an entry beyond it.
     await as_owner(

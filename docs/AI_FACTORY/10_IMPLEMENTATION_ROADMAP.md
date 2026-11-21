@@ -1592,7 +1592,7 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
   - **Not done:**
     - write-once retention on the bucket and separate credentials (the operator's step, 12 §10.2), without which someone holding both the database and the bucket is not detected;
     - a rewrite made since the newest anchor is found only by the next day's check;
-    - the `audit-verify` CLI does not read anchors;
+    - the `audit-verify` CLI does not read anchors (done in slice 12);
     - the screen.
   - **Deploy:** migration `0038`, then a worker restart.
 - **Status (2026-11-21), slice 10 of P10, "a restored project comes back paused" (05 §11 step 2; P9 slice 3's open point):**
@@ -1614,6 +1614,11 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
 
     The planner (8), triage (6) and agent runtime (3) tests pass.
   - **Not done:** the `claude_session` runtime; per-project playbooks; the screen.
+- **Status (2026-11-21), slice 12 of P10, "`audit-verify --anchors`" (09 SC-43):**
+  - **Done:** `python -m aifp.manage audit-verify --anchors` also checks the chains against the object store anchors of today and the last 7 days (`audit_anchors.verify`).
+    - It prints one more JSON line with the summary and the problems, and exits 1 when there is one.
+    - It is read-only, like the rest of the command: no audit row and no anchor written.
+  - **Tests:** `test_audit_anchors.py` runs the command twice. While the chains match, it reports both anchors, no problems and exit 0. After the rewrite, the hash chain line shows no breaks while the anchor line shows `anchor_mismatch`, and the exit is 1.
 
 ## 5. Milestones
 

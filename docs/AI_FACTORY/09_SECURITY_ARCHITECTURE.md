@@ -691,7 +691,7 @@ Approvals expire after 7 days and then count as rejected (08 §A9; `approvals.ex
   - `chain_missing`, `truncated` or `entry_missing`: the anchored chain or entry is gone;
   - `anchor_unreadable`: an anchor that is not valid.
 
-  Anchored entries retention has removed since are counted as pruned, and days without an anchor are counted.
+  Anchored entries retention has removed since are counted as pruned, and days without an anchor are counted. An operator runs the same check by hand, read-only, with `python -m aifp.manage audit-verify --anchors` (P10 slice 12).
 
   What it does not cover:
   - a rewrite made since the newest anchor, until the next day's check;
