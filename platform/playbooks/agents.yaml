@@ -86,7 +86,11 @@ agents:
     # v10: a designer's workflow (requirements, personas, journeys, IA, screen specs in
     # docs/design/), a design review with an explicit checklist that fixes or requests changes,
     # and the kit's full design system (FormGrid, controls at shared heights, restraint).
-    version: 10
+    # v11: a domain pattern (standards/domains.md: signature screen, layout archetype) justified by
+    # the personas, every entity's fields with type, format and validation, the visual language
+    # (illustrations, icons, charts, micro-interactions, real delight), the product standard
+    # (standards/product.md) named per screen and checked in the design review.
+    version: 11
     name: UI/UX Designer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -112,7 +116,11 @@ agents:
     # v13: kit components only (no raw controls, the lint and a unit test refuse them), every
     # form on Form/FormSection/FormGrid/Field, screens from docs/design specs, real interactions
     # and every state, an avoid list and the design review checklist before reporting.
-    version: 13
+    # v14: the product standard (standards/product.md: search, filters, bulk, undo, skeletons,
+    # empty states, command menu, export, formats) and the domain's signature screen from the spec;
+    # every field the spec lists; the kit's typed controls; the role card no longer repeats the
+    # standards (prompt budget: IMPLEMENTATION-GUIDE fits instead of IMPLEMENT-TASK).
+    version: 14
     name: Frontend Developer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -144,7 +152,8 @@ agents:
     # v7: the project's chosen UI style guide is in context (standards/styles/<key>.md)
     # v8: accessible name = visible text (frontend standard)
     # v9: frontend standard: design-system components only, memoisation and long lists
-    version: 9
+    # v10: frontend standard: the kit's typed controls, server-side search/filter/sort, Intl formats
+    version: 10
     name: Integrator
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -161,7 +170,8 @@ agents:
     # v6: shared lists refetch when their screen opens (frontend standard)
     # v7: accessible name = visible text (frontend standard)
     # v8: frontend standard: design-system components only, memoisation and long lists
-    version: 8
+    # v9: frontend standard: the kit's typed controls, server-side search/filter/sort, Intl formats
+    version: 9
     name: Migration Engineer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -196,7 +206,9 @@ agents:
     # v6: a locator naming what the screen does not show is the test's fault (exact names); a
     # fix that changes a model adds its migration onto the single head.
     # v7: a screen fix keeps the design system (kit components, FormGrid, no raw controls)
-    version: 7
+    # v8: the frontend standard names the kit's typed controls (never native inputs) and server-side
+    # search, filter and sort; formats through Intl.
+    version: 8
     name: Debugger
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
