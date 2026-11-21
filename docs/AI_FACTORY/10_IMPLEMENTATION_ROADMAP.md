@@ -1309,7 +1309,7 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
       - an export replayed with its `Location`;
       - expiry, and another user's same key.
     - It fails against the previous endpoints. The export, version, purge and organization-deletion tests pass.
-  - **Not done:** the key on `/repository`; killing a real api process (its death is one of the two cases above); the sandbox runner; a real Postgres server restart. `sandbox_orphans` and the golden schedule still share lock `0008`, so one of them occasionally skips a turn when another worker holds it.
+  - **Not done:** the key on `/repository`; killing a real api process (its death is one of the two cases above); the sandbox runner; a real Postgres server restart. `sandbox_orphans` and the golden schedule still share lock `0008`, so one of them occasionally skips a turn when another worker holds it (fixed in P10 slice 18).
 - **Status (2026-11-21), slice 11 of P8, "upload fuzzing" (11 §11, 09 SC-26):**
   - **Done:** property-based fuzzing of every document parser with `hypothesis` (`tests/unit/test_fuzz_documents.py`):
     - text extraction of arbitrary and format-shaped text, OpenAPI of any shape, and self-referencing YAML;
@@ -1697,6 +1697,9 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
 
     One run passed (about 4 minutes, mostly three api starts).
   - **Not done:** a real PostgreSQL server restart (the shared local cluster is never restarted by a test); a request without an `Idempotency-Key` retried by hand is done again, which is what the key is for.
+- **Status (2026-11-21), slice 18 of P10, "every maintenance task has its own lock":**
+  - **Done:** the nightly golden build's schedule (`aifp/orchestrator/golden.py`) and the sandbox orphan cleanup both took advisory lock `0x41494650_0008`, so whichever came second skipped its turn whenever another worker held the lock. The schedule now has `0x41494650_000D`.
+  - **Tests:** `tests/unit/test_maintenance_locks.py` builds the worker and checks that its maintenance tasks and its own reaper and partition locks never share a key. It fails with the old value (`0x414946500008` twice). The golden schedule tests pass.
 
 ## 5. Milestones
 
