@@ -579,6 +579,7 @@ async def test_a_gate_that_passed_on_the_commit_is_not_run_again_at_the_next_che
         "checkpoints": [
             {"name": "sprint-1", "after": ["service"], "gates": ["unit_tests"]},
             {"name": "sprint-2", "after": ["service"], "gates": ["unit_tests", "backend_start"]},
+            {"name": "final", "after": ["service"], "gates": ["unit_tests", "backend_start"]},
         ],
     }
     async with w.sessions() as s, tenant_transaction(s, user_id=None, org_id=w.org):
@@ -620,3 +621,8 @@ async def test_a_gate_that_passed_on_the_commit_is_not_run_again_at_the_next_che
         ("sprint-2", "backend_start", False),
     ]
     assert len({r[3] for r in rows}) == 1  # all on the same commit
+    await w.tick()
+    assert (await run_checkpoint(w, runner, "final"))["status"] == "passed"
+    assert ran == ["unit_tests", "backend_start"]  # the final checkpoint reused both
+    # The fake gates cited commands that were never recorded: not evidence for the audit.
+    await owner_sql(w.owner_url, "DELETE FROM quality_gate_results")

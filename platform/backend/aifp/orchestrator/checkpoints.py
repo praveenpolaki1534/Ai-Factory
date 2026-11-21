@@ -160,8 +160,11 @@ async def advance(
             status="failed", reason=f"the gate job stopped: {job.describe()}"
         )
         changed = True
-    # One checkpoint's gates at a time: the others that are due wait their turn as pending.
-    busy = any(s.get("status") == "running" for s in states.values())
+    # One checkpoint's gates at a time: the others that are due wait their turn as pending. A
+    # plan without a final checkpoint does not wait for its checkpoints to end the run, so its
+    # due checkpoints all start at once, as before.
+    has_final = any(c["name"] == "final" for c in checkpoints)
+    busy = has_final and any(s.get("status") == "running" for s in states.values())
     for checkpoint in checkpoints:
         name = checkpoint["name"]
         state = states.setdefault(name, {"status": "pending", "cycle": 0})
@@ -191,7 +194,7 @@ async def advance(
                 after = [by_key[k] for k in checkpoint.get("after", []) if k in by_key]
                 due = bool(after) and all(t.status in SATISFIED_TASK for t in after)
             if due and not busy:
-                busy = True
+                busy = has_final
                 await queue.enqueue(
                     session,
                     job_type=CHECKPOINT_JOB,
@@ -206,7 +209,6 @@ async def advance(
                 await emit_run(session, run, "gate.started", checkpoint=name, cycle=state["cycle"])
     if changed:
         _save(run, states)
-    has_final = any(c["name"] == "final" for c in checkpoints)
     # A checkpoint before the final one (a sprint's) that stays failing does not stop the build:
     # the final checkpoint checks everything again, with its own debugging cycles. Without a
     # final checkpoint, any failed one decides.

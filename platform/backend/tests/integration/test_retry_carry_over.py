@@ -246,10 +246,11 @@ async def test_work_done_before_a_provider_blip_is_kept_for_the_retry(
 
     w.provider.turns = [
         [("fs.write_new", {"path": "app/items.py", "content": "TOTAL = 1\n"})],
-        blip,
+        *[blip] * 60,  # every route and retry the gateway tries
     ]
-    assert await w.execute("items") is Outcome.INFRA
+    outcome = await w.execute("items")
     items = await w.task("items")
+    assert outcome is Outcome.INFRA, items.last_error
     assert (items.status, items.attempt_count, items.infra_retry_count) == ("retrying", 0, 1)
     [[commit]] = await owner_sql(w.owner_url, "SELECT attempt_commit FROM agent_executions")
     assert commit is not None
