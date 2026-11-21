@@ -48,6 +48,7 @@ from aifp.agents import scope as agent_scope
 from aifp.agents import scope_requests
 from aifp.agents import triage as agent_triage
 from aifp.agents.playbooks import PlaybookLoader
+from aifp.agents.plugin_calls import HttpPluginCaller
 from aifp.agents.session import ClaudeCodeBackend
 from aifp.agents.session_gateway import SessionGateway
 from aifp.agents.session_status import check as session_account_check
@@ -347,6 +348,12 @@ def build_worker(
         # An export's delivery/ folder: the demo and readiness review of its version.
         "delivery_sources": orchestrator_delivery.gather,
     }
+    # Organization plugin tools (FR-PLG-03): the caller unseals endpoint tokens with the keyring.
+    services["plugins"] = HttpPluginCaller(
+        system_sessions=system_sessions,
+        keyring=keyring,
+        allow_private=settings.allow_private_plugin_urls,
+    )
     sandbox = create_sandbox_client(settings.sandbox_backend, settings)
     if sandbox is not None and not sandbox.isolated:
         log.warning("worker.sandbox_unisolated", backend=settings.sandbox_backend)

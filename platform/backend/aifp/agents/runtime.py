@@ -46,7 +46,7 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from aifp.agents import codecontext, org_playbooks
+from aifp.agents import codecontext, org_playbooks, plugin_calls
 from aifp.agents.definitions import AgentDef
 from aifp.agents.guards import LoopGuard
 from aifp.agents.history import Fit, HistoryManager, clear
@@ -85,6 +85,7 @@ from aifp.sandbox.service import SandboxService
 from aifp.scorecard import assess, selfcheck
 from aifp.tools.exec_tools import ExecAccess
 from aifp.tools.gateway import LeaseHolder, ToolCall, ToolContext, ToolGateway, ToolResult
+from aifp.tools.plugin_tools import PluginCaller, PluginToolSpec
 from aifp.tools.specs import EXEC_TOOLS, TOOLS, llm_tools
 from aifp.workspace.service import WorkspaceError, WorkspaceService, Worktree
 
@@ -313,6 +314,7 @@ class AgentRuntime:
         playbooks: PlaybookLoader | None = None,
         sandboxes: SandboxService | None = None,
         object_store: ObjectStore | None = None,
+        plugins: PluginCaller | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.clock = clock  # the attempt wall clock's time source (tests move it)
@@ -323,6 +325,7 @@ class AgentRuntime:
         self.playbooks = playbooks or PlaybookLoader()
         self.sandboxes = sandboxes
         self.object_store = object_store
+        self.plugins = plugins  # the organization's plugin tools (FR-PLG-03), when the worker has
 
     def _exec_access(self, ctx: AttemptContext) -> ExecAccess | None:
         """exec.* only on an isolated sandbox (08 §C12); never on the local development backend.
@@ -519,7 +522,25 @@ class AgentRuntime:
         allowed = frozenset(ctx.definition.tools) & frozenset(TOOLS)
         if sandbox is None:
             allowed -= EXEC_TOOLS  # not even described to the model (09 SC-39)
-        specs = llm_tools(allowed)
+        # The organization's plugin tools for this role (FR-PLG-03): offered next to the
+        # platform's, sorted by name with them so the cached prefix stays stable.
+        plugin_specs: dict[str, PluginToolSpec] = {}
+        if self.plugins is not None:
+            async with (
+                self.sessions() as session,
+                tenant_transaction(session, user_id=None, org_id=ctx.organization_id),
+            ):
+                found = await plugin_calls.tools_for(
+                    session, ctx.organization_id, ctx.definition.role
+                )
+            plugin_specs = {spec.name: spec for spec in found}
+            allowed |= frozenset(plugin_specs)
+        specs = tuple(
+            sorted(
+                (*llm_tools(allowed), *(spec.llm_spec() for spec in plugin_specs.values())),
+                key=lambda spec: spec.name,
+            )
+        )
         items = await self._context_items(ctx)
         built = build_context(
             items,
@@ -550,6 +571,8 @@ class AgentRuntime:
             audit=store,
             sessions=self.sessions,
             sandbox=sandbox,
+            plugins=plugin_specs,
+            plugin_caller=self.plugins,
         )
         await store.message(
             "system",
