@@ -20,3 +20,9 @@
 .gallery-stack > .alert {
   justify-self: stretch;
 }
+.gallery-stretch {
+  justify-items: stretch;
+}
+.gallery-popover {
+  width: 260px;
+}
