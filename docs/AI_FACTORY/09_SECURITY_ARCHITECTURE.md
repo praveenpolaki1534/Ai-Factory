@@ -462,6 +462,14 @@ v1 implementation: in-process token buckets per `api` instance for request rates
 3. Resolve A/AAAA. Reject if **any** address is in: `0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16 (incl. 169.254.169.254), 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/4, 240.0.0.0/4, ::/128, ::1/128, fc00::/7, fe80::/10, ::ffff:0:0/96 (mapped private)`.
 4. The proxy re-applies the private-destination deny at connect time, which defeats DNS rebinding (SC-32).
 
+**Plugin endpoints (FR-PLG-03, P10 slices 4-5).** An organization's plugin tools call the https endpoints its manifest declares, from the worker.
+
+- **Where calls go:** the same rules as model provider endpoints (`aifp.core.netguard`), applied when the plugin is installed and again before every call. Private destinations are refused unless the platform sets `AIFP_ALLOW_PRIVATE_PLUGIN_URLS`.
+- **Tokens** are sealed like provider keys.
+- **What goes out:** an agent's tool input leaves the platform for that organization's endpoint. The organization's admin chose the endpoint and activated the plugin, and every call is in the attempt's tool audit.
+- **What comes back** is untrusted: scanned, withheld when it is an injection, credentials hidden, size-capped.
+- **DNS rebinding** between the check and the connect is not yet defeated for these calls, as for provider endpoints (no connect-time pinning).
+
 **SC-30 Clone execution [P5]**
 - The clone runs **inside a `git-import` sandbox** (SC-28 flags), attached to the project network plus the egress proxy's dedicated git port, which allows only the validated host. It never runs in `worker`.
 - Git options:

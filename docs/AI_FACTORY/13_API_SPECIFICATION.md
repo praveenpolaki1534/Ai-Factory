@@ -422,7 +422,7 @@ Implementation notes (P10 slice 4, FR-PLG-03; `aifp/agents/org_plugins.py`):
 - **`PluginOut`** = `{id, name, version, manifest, sha256, hosts, status, scan, has_token, token_fingerprint, tools, created_by, created_at, activated_by, activated_at, retired_at}`.
 - **Versions:** activating one retires the plugin's active version, and versions are never edited.
 - **Audit:** `org.plugin_install`, `org.plugin_activate` and `org.plugin_retire`.
-- **Calling the tools from agents** comes in the next slice.
+- **Calling the tools from agents** (P10 slice 5, 04 §8.7): the role's agents are offered them as `plugin.<plugin>.<tool>`. Each call POSTs `{tool, input, context}` to the endpoint with the token, after validating the input and checking the endpoint again. The answer is scanned and withheld from the model when the scan finds an injection.
 
 ### 2.3 Personal API tokens [P1]
 

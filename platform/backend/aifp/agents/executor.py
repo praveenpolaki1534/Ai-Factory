@@ -1805,6 +1805,7 @@ async def task_execute(job: Job, ctx: JobContext) -> None:
             "playbooks": playbooks,
             "sandboxes": ctx.services.get("sandboxes"),
             "object_store": ctx.services.get("object_store"),
+            "plugins": ctx.services.get("plugins"),  # organization plugin tools (FR-PLG-03)
         }
         backend: SessionBackend | None = ctx.services.get("session_backend")
         if backend is not None:
