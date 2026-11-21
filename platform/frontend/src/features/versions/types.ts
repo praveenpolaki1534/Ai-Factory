@@ -125,3 +125,8 @@ const RULE_LABEL: Partial<Record<string, string>> = {
 export function ruleLabel(rule: string): string {
   return RULE_LABEL[rule] ?? rule.replaceAll("_", " ");
 }
+
+/** Whether a source ZIP's rebuild check has not finished yet (the list keeps asking). */
+export function rebuildPending(rebuild: ExportJobDetail["rebuild"]): boolean {
+  return rebuild?.status === "queued" || rebuild?.status === "running";
+}
