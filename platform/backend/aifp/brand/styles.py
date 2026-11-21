@@ -1096,8 +1096,8 @@ body {
   /* The pickers, lists, chips, calendars and drop zones */
   --option-radius: 0px;
   --option-active-bg: var(--color-primary-soft);
-  --option-selected-bg: var(--color-text);
-  --option-selected-text: var(--color-surface);
+  --option-selected-bg: color-mix(in srgb, var(--color-text) 10%, var(--color-surface));
+  --option-selected-text: var(--color-text);
   --chip-radius: 0px;
   --chip-bg: var(--color-surface);
   --calendar-day-radius: 0px;
@@ -1480,8 +1480,8 @@ body {
   --ill-stroke: var(--color-text);
   --ill-stroke-width: 2px;
   /* The pickers, lists, chips, calendars and drop zones */
-  --option-selected-bg: var(--color-primary);
-  --option-selected-text: var(--color-on-primary);
+  --option-selected-bg: color-mix(in srgb, var(--color-primary) 14%, var(--color-surface));
+  --option-selected-text: var(--color-primary);
   --chip-radius: var(--radius-full);
   --chip-bg: color-mix(in srgb, var(--color-accent) 18%, var(--color-surface));
   --calendar-day-radius: var(--radius-full);

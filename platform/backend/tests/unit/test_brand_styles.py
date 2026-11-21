@@ -207,6 +207,15 @@ def test_text_on_a_coloured_block_is_a_pair_the_themes_keep_readable(
 
 
 @pytest.mark.parametrize("style", STYLED, ids=lambda s: s.key)
+def test_a_chosen_option_stays_readable_in_any_list(style: styles.Style) -> None:
+    # The lists colour a chosen option's text even when it is not highlighted (no background):
+    # it must read on the popover's surface, so never the surface or on-primary colour.
+    for _, body in _selectors(styles.parse(styles.css(style))):
+        for value in re.findall(r"--option-selected-text:\s*([^;]+)", body):
+            assert value.strip() in {"var(--color-primary)", "var(--color-text)"}, value
+
+
+@pytest.mark.parametrize("style", STYLED, ids=lambda s: s.key)
 def test_every_style_keeps_visible_borders_on_controls(style: styles.Style) -> None:
     # Controls keep a boundary of at least 3:1 (WCAG 1.4.11): a style may only make it stronger.
     for _, body in _selectors(styles.parse(styles.css(style))):
