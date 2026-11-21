@@ -479,7 +479,25 @@ textarea.input:read-only:not(:disabled) {
   display: block;
 }
 .password-input {
-  padding-right: 44px;
+  padding-right: 88px;
+}
+/* The switch says what it does ("Show" / "Hide"), so its name never repeats "password". */
+.password-toggle {
+  grid-auto-flow: column;
+  gap: 6px;
+  width: auto;
+  padding: 0 10px;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+.password-toggle:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: -2px;
+}
+.password-caps {
+  color: color-mix(in srgb, var(--color-warning) 72%, var(--color-text));
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
 }
 .strength {
   display: grid;

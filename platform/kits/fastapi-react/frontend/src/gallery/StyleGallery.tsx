@@ -52,7 +52,7 @@ import {
 } from '@/components';
 
 import { ControlsGallery } from './ControlsGallery';
-import { GalleryAuth, GalleryDashboard } from './GalleryViews';
+import { GalleryAuth, GalleryDashboard, GalleryPaymentForm } from './GalleryViews';
 
 /** The gallery's pages (?view=): every component, or one full page to check a style against. */
 export type GalleryView = 'components' | 'auth' | 'signup' | 'dashboard' | 'form' | 'table';
@@ -297,6 +297,7 @@ function GalleryShell({ dialogOpen, view }: { dialogOpen: boolean; view: Gallery
                   />
                 </CardBody>
               </Card>
+              <GalleryPaymentForm />
             </>
           ) : null}
           {view === 'table' ? (

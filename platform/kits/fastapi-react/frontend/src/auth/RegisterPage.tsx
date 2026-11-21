@@ -3,11 +3,10 @@ import { Link, Navigate, useNavigate } from 'react-router-dom';
 
 import { ApiError } from '@/api/client';
 import { APP_NAME } from '@/app/config';
-import { Alert, Button, Field, Form, Input } from '@/components';
+import { Alert, Button, Field, Form, Input, PasswordInput } from '@/components';
 
 import { useAuth } from './AuthContext';
 import { AuthLayout } from './AuthLayout';
-import { PasswordInput } from './PasswordInput';
 
 const MIN_PASSWORD = 8;
 
@@ -63,6 +62,8 @@ export function RegisterPage() {
         >
           <PasswordInput
             controlSize="lg"
+            showStrength
+            minLength={MIN_PASSWORD}
             autoComplete="new-password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}

@@ -423,8 +423,9 @@ describe('number and password inputs', () => {
     render(<NewPassword />);
     const input = screen.getByLabelText('New password');
     expect(input).toHaveAttribute('type', 'password');
-    await userEvent.click(screen.getByRole('button', { name: 'Show password' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Show' }));
     expect(input).toHaveAttribute('type', 'text');
+    expect(screen.getByRole('button', { name: 'Hide' })).toHaveAttribute('aria-controls', input.id);
     await userEvent.type(input, 'Tr0ub4dor&3-horse');
     expect(screen.getByText('Strong')).toBeInTheDocument();
     expect(passwordStrength('password123').label).toBe('Weak');

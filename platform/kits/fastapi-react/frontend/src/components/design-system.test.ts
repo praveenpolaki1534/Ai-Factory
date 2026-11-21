@@ -27,13 +27,6 @@ function legacyInputs(text: string): string[] {
   return [...text.matchAll(/<Input\b[\s\S]*?\/>/g)].map((element) => LEGACY_TYPES.exec(element[0])?.[1]).filter((type): type is string => Boolean(type));
 }
 
-// The sign-in and sign-up pages (src/auth) are restyled with their own owner; they move to
-// PasswordInput then. Nothing else may be listed here.
-const LEGACY_ALLOWED: Record<string, string[]> = {
-  'src/auth/LoginPage.tsx': ['password'],
-  'src/auth/RegisterPage.tsx': ['password'],
-};
-
 const screens = Object.fromEntries(Object.entries(sources).filter(([path]) => path.endsWith('.tsx')));
 const sheets = Object.fromEntries(
   Object.entries(sources).filter(([path]) => path.endsWith('.css') && !path.startsWith('../styles/')),
@@ -53,9 +46,7 @@ describe('screens use the design system', () => {
     // DatePicker, DateRangePicker, MonthPicker, TimePicker, FileDropzone, FileInput, NumberInput,
     // PasswordInput: the native ones look different in every browser and cannot be styled.
     const found = Object.entries(screens).flatMap(([path, text]) =>
-      legacyInputs(code(text))
-        .filter((type) => !(LEGACY_ALLOWED[path.replace('../', 'src/')] ?? []).includes(type))
-        .map((type) => `${path.replace('../', 'src/')}: <Input type="${type}">`),
+      legacyInputs(code(text)).map((type) => `${path.replace('../', 'src/')}: <Input type="${type}">`),
     );
     expect(found).toEqual([]);
   });

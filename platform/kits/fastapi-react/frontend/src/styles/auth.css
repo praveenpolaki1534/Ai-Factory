@@ -229,29 +229,6 @@
   stroke-dasharray: 6 8;
 }
 
-/* Show / Hide in the password field, inside the input's right edge. */
-.password-field {
-  position: relative;
-  display: block;
-}
-.password-field .input {
-  padding-right: 92px;
-}
-.password-toggle.btn {
-  position: absolute;
-  top: 50%;
-  right: var(--space-1);
-  translate: 0 -50%;
-  color: var(--color-text-muted);
-}
-.password-caps {
-  display: block;
-  margin-top: var(--field-gap);
-  color: color-mix(in srgb, var(--color-warning) 72%, var(--color-text));
-  font-size: var(--text-sm);
-  font-weight: var(--weight-medium);
-}
-
 /* The preview's mini dashboard (src/auth/AppPreview.tsx) */
 .mini-window {
   display: grid;

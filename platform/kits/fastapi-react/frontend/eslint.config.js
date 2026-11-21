@@ -55,11 +55,6 @@ export default tseslint.config(
       'no-restricted-syntax': ['error', NO_RAW_HTML, NO_RAW_CONTROLS, ...NO_PICKER_INPUTS, ...NO_PASSWORD_INPUTS],
     },
   },
-  // The sign-in pages move to PasswordInput with their own restyle (see design-system.test.ts).
-  {
-    files: ['src/auth/LoginPage.tsx', 'src/auth/RegisterPage.tsx'],
-    rules: { 'no-restricted-syntax': ['error', NO_RAW_HTML, NO_RAW_CONTROLS, ...NO_PICKER_INPUTS] },
-  },
   // The design system itself draws the native controls; tests may render bare markup.
   {
     files: ['src/components/**/*.tsx', '**/*.test.tsx', 'src/test/**'],

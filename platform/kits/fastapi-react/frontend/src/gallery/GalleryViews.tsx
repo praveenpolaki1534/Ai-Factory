@@ -4,8 +4,32 @@ import { Area, AreaChart, Bar, BarChart, CartesianGrid, ResponsiveContainer, Too
 
 import { APP_NAME } from '@/app/config';
 import { AuthLayout } from '@/auth/AuthLayout';
-import { PasswordInput } from '@/auth/PasswordInput';
-import { Avatar, Badge, Button, Card, CardBody, CardHeader, Field, Form, Input, PageHeader, StatCard } from '@/components';
+import {
+  Avatar,
+  Badge,
+  Button,
+  Card,
+  CardBody,
+  CardHeader,
+  Combobox,
+  DatePicker,
+  DateRangePicker,
+  Field,
+  FileDropzone,
+  Form,
+  FormGrid,
+  FormSection,
+  Input,
+  MultiSelect,
+  NumberInput,
+  PageHeader,
+  PasswordInput,
+  Select,
+  StatCard,
+  TimePicker,
+  type DateRange,
+  type SelectOption,
+} from '@/components';
 import { CHART_AXIS, CHART_COLORS, CHART_GRID, CHART_TOOLTIP } from '@/styles/charts';
 
 /*
@@ -176,5 +200,78 @@ export function GalleryDashboard() {
         </ul>
       </Card>
     </>
+  );
+}
+
+const TERMS: SelectOption[] = [
+  { value: 'now', label: 'Due on receipt', description: 'Payment expected today' },
+  { value: '15', label: 'Net 15', description: 'Within 15 days' },
+  { value: '30', label: 'Net 30', description: 'Within 30 days' },
+  { value: '45', label: 'Net 45', description: 'Within 45 days' },
+];
+
+const LABELS: SelectOption[] = [
+  { value: 'export', label: 'Export', color: 'var(--color-info)' },
+  { value: 'urgent', label: 'Urgent', color: 'var(--color-danger)' },
+  { value: 'recurring', label: 'Recurring', color: 'var(--color-success)' },
+  { value: 'b2b', label: 'B2B', color: 'var(--color-warning)' },
+];
+
+const CARRIERS = ['Blue Dart', 'Delhivery', 'DTDC', 'Ecom Express', 'India Post', 'Shadowfax', 'XpressBees'];
+
+/** The design system's pickers in a real form: terms, labels, carrier, dates, amounts, files. */
+export function GalleryPaymentForm() {
+  const [terms, setTerms] = useState('30');
+  const [labels, setLabels] = useState<string[]>(['export', 'urgent']);
+  const [carrier, setCarrier] = useState<string | null>('Delhivery');
+  const [due, setDue] = useState('2026-12-21');
+  const [deliveryWindow, setDeliveryWindow] = useState<DateRange | null>({ from: '2026-11-24', to: '2026-11-28' });
+  const [slot, setSlot] = useState('10:30');
+  const [amount, setAmount] = useState<number | null>(48200);
+  const [discount, setDiscount] = useState<number | null>(5);
+  const [files, setFiles] = useState<File[]>([]);
+  return (
+    <Card>
+      <CardHeader title="Payment and delivery" description="Selects, pickers, numbers and a drop zone on the same grid." />
+      <CardBody>
+        <Form onSubmit={(event: FormEvent) => event.preventDefault()}>
+          <FormSection title="Payment" description="When and how much the buyer pays.">
+            <FormGrid columns={3}>
+              <Field label="Payment terms">
+                <Select value={terms} options={TERMS} onValueChange={setTerms} />
+              </Field>
+              <Field label="Due date">
+                <DatePicker value={due} onChange={setDue} />
+              </Field>
+              <Field label="Amount" required>
+                <NumberInput prefix="₹" precision={2} min={0} value={amount} onChange={setAmount} />
+              </Field>
+              <Field label="Discount">
+                <NumberInput suffix="%" min={0} max={100} value={discount} onChange={setDiscount} />
+              </Field>
+              <Field label="Labels" span={2}>
+                <MultiSelect value={labels} options={LABELS} onChange={setLabels} placeholder="Add labels" />
+              </Field>
+            </FormGrid>
+          </FormSection>
+          <FormSection title="Delivery" description="Who carries it and when it arrives.">
+            <FormGrid columns={3}>
+              <Field label="Carrier">
+                <Combobox value={carrier} onChange={setCarrier} options={CARRIERS.map((c) => ({ value: c, label: c }))} placeholder="Search carriers" />
+              </Field>
+              <Field label="Delivery window">
+                <DateRangePicker value={deliveryWindow} onChange={setDeliveryWindow} />
+              </Field>
+              <Field label="Pick-up time">
+                <TimePicker value={slot} onChange={setSlot} min="08:00" max="20:00" />
+              </Field>
+              <Field label="Proof of delivery" span="full" hint="Photos or a PDF, up to 5 MB each.">
+                <FileDropzone accept="image/*,.pdf" maxSize={5 * 1024 * 1024} multiple maxFiles={3} value={files} onChange={setFiles} />
+              </Field>
+            </FormGrid>
+          </FormSection>
+        </Form>
+      </CardBody>
+    </Card>
   );
 }

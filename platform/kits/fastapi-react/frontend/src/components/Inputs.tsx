@@ -319,14 +319,18 @@ export interface PasswordInputProps extends Omit<InputProps, 'type'> {
 }
 
 /**
- * A password with a show/hide button (the text stays private by default), and optionally a
- * strength meter for a new password. Pair `autoComplete="new-password"` or "current-password".
+ * A password with a Show / Hide switch (the text stays private by default), a Caps Lock
+ * warning, and optionally a strength meter for a new password. Pair `autoComplete=
+ * "new-password"` or "current-password". The switch's name never says "password", so the field
+ * stays the only element labelled Password (tests and browsers find the field by its label).
  */
 export const PasswordInput = forwardRef<HTMLInputElement, PasswordInputProps>(function PasswordInput(
-  { showStrength, minLength = 8, className, value, defaultValue, onChange, disabled, ...rest },
+  { showStrength, minLength = 8, className, value, defaultValue, onChange, onKeyDown, onKeyUp, disabled, ...rest },
   ref,
 ) {
   const [visible, setVisible] = useState(false);
+  const [caps, setCaps] = useState(false);
+  const checkCaps = (event: KeyboardEvent<HTMLInputElement>) => setCaps(event.getModifierState?.('CapsLock') ?? false);
   const [own, setOwn] = useState(String(defaultValue ?? ''));
   const text = value !== undefined ? String(value) : own;
   const meterId = useId();
@@ -350,18 +354,35 @@ export const PasswordInput = forwardRef<HTMLInputElement, PasswordInputProps>(fu
             if (value === undefined) setOwn(event.target.value);
             onChange?.(event);
           }}
+          onKeyDown={(event) => {
+            checkCaps(event);
+            onKeyDown?.(event);
+          }}
+          onKeyUp={(event) => {
+            checkCaps(event);
+            onKeyUp?.(event);
+          }}
+          onBlur={(event) => {
+            setCaps(false);
+            rest.onBlur?.(event);
+          }}
         />
         <button
           type="button"
           className="password-toggle"
-          aria-label={visible ? 'Hide password' : 'Show password'}
-          aria-pressed={visible}
+          aria-controls={rest.id}
           disabled={disabled}
           onClick={() => setVisible(!visible)}
         >
           {visible ? <EyeOff size={16} aria-hidden /> : <Eye size={16} aria-hidden />}
+          <span>{visible ? 'Hide' : 'Show'}</span>
         </button>
       </span>
+      {caps ? (
+        <span className="password-caps" role="status">
+          Caps Lock is on
+        </span>
+      ) : null}
       {strength ? (
         <span className={clsx('strength', `strength-${strength.score}`)} id={meterId} aria-live="polite">
           <span className="strength-bars" aria-hidden>

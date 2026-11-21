@@ -3,11 +3,10 @@ import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 
 import { ApiError } from '@/api/client';
 import { APP_NAME } from '@/app/config';
-import { Alert, Button, Field, Form, Input } from '@/components';
+import { Alert, Button, Field, Form, Input, PasswordInput } from '@/components';
 
 import { useAuth } from './AuthContext';
 import { AuthLayout } from './AuthLayout';
-import { PasswordInput } from './PasswordInput';
 
 // The frame is shared with the sign-up page; importing it from here keeps older code working.
 export { AuthLayout } from './AuthLayout';
