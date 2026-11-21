@@ -1,10 +1,18 @@
 """Extraction of PDF, DOCX and XLSX documents (03 §8.1 step 3, E4.1).
 
 Parsers of untrusted binary formats can hang, exhaust memory or crash the interpreter, so they
-never run inside the worker. :func:`extract_isolated` starts a child process
-(``python -I -m aifp.documents.binary <kind>``), gives it the bytes on stdin, reads the chunks as
-JSON from stdout, and kills it at the time limit. The child gets a minimal environment: no
-platform secrets.
+never run inside the worker. :func:`extract_isolated` runs the parser apart from it (09 SC-26):
+
+- **a child process** (the default): ``python -I -m aifp.documents.binary <kind>`` gets the bytes
+  on stdin and answers JSON on stdout, killed at the time limit, with a minimal environment (no
+  platform secrets);
+- **or a parser sandbox** (``AIFP_DOCUMENT_PARSER=sandbox``, P10 slice 15): a
+  :class:`ParserRunner` (the worker's, :mod:`aifp.sandbox.parser`) runs the same module in the
+  ``aifp/parser`` image through the sandbox-runner, with no network, a read-only root and never
+  root (09 SC-28), the document and the answer as files.
+
+Either way the parser limits itself where the platform can (Linux, :func:`limit_resources`):
+``RLIMIT_CPU`` 60 s, ``RLIMIT_AS`` 1 GiB, ``RLIMIT_FSIZE`` 256 MiB, besides the 120 s wall clock.
 
 - **PDF** (``pypdf``): text per page, split into paragraphs; each chunk carries its page.
   Encrypted files that an empty password does not open are refused. Pages without a text layer
@@ -22,13 +30,16 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import importlib
 import io
 import json
 import os
 import sys
 from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Any
+from pathlib import Path
+from typing import Any, Protocol
+from uuid import UUID
 
 from aifp.documents.extract import MAX_CHARS, MAX_CHUNKS, Chunk, Kind, markdown, plain
 
@@ -44,6 +55,9 @@ MAX_COLUMNS = 200
 MAX_OUTPUT_CHARS = 8_000_000
 SHEET_ROWS_PER_CHUNK = 50
 TIMEOUT_S = 120.0
+CPU_LIMIT_S = 60
+MEMORY_LIMIT_BYTES = 1024 * 1024 * 1024
+FILE_LIMIT_BYTES = 256 * 1024 * 1024
 _CHILD_ENV = ("PATH", "SYSTEMROOT", "TEMP", "TMP", "LANG", "LC_ALL")
 
 
@@ -261,23 +275,81 @@ def parse(kind: str, data: bytes) -> dict[str, Any]:
         }
 
 
+def limit_resources() -> bool:
+    """09 SC-26's limits on this process, where the platform has them (not on Windows). Returns
+    whether they were set."""
+    try:
+        resource: Any = importlib.import_module("resource")  # POSIX only
+    except ImportError:
+        return False
+    for limit, value in (
+        (resource.RLIMIT_CPU, CPU_LIMIT_S),
+        (resource.RLIMIT_AS, MEMORY_LIMIT_BYTES),
+        (resource.RLIMIT_FSIZE, FILE_LIMIT_BYTES),
+    ):
+        _, hard = resource.getrlimit(limit)
+        capped = value if hard == resource.RLIM_INFINITY else min(value, hard)
+        resource.setrlimit(limit, (capped, capped))
+    return True
+
+
 def main(argv: list[str]) -> int:
-    """The child process: bytes on stdin, JSON on stdout."""
+    """The parser: ``<kind>`` with the bytes on stdin and JSON on stdout, or
+    ``<kind> --in FILE --out FILE`` (the parser sandbox, whose commands have no stdin and whose
+    output the runner caps at 1 MiB)."""
     kind = argv[1] if len(argv) > 1 else ""
     if kind not in _PARSERS:
         return 2
-    result = parse(kind, sys.stdin.buffer.read())
-    sys.stdout.buffer.write(json.dumps(result).encode("utf-8"))
+    files = dict(zip(argv[2::2], argv[3::2], strict=False))
+    if argv[2:] and set(files) != {"--in", "--out"}:
+        return 2
+    limit_resources()
+    data = Path(files["--in"]).read_bytes() if files else sys.stdin.buffer.read()
+    answer = json.dumps(parse(kind, data)).encode("utf-8")
+    if files:
+        Path(files["--out"]).write_bytes(answer)
+    else:
+        sys.stdout.buffer.write(answer)
     return 0
+
+
+class ParserRunner(Protocol):
+    """Runs the parser somewhere other than the worker (the parser sandbox): returns its JSON
+    answer, or raises :class:`BinaryExtractError` (or a transient error the job retries)."""
+
+    async def run(
+        self, kind: str, data: bytes, *, org_id: UUID, project_id: UUID, timeout_s: float
+    ) -> bytes: ...
 
 
 # --- the worker's side ---------------------------------------------------------------------------
 
 
-async def extract_isolated(media_type: str, data: bytes, timeout_s: float = TIMEOUT_S) -> Extracted:
+async def extract_isolated(
+    media_type: str,
+    data: bytes,
+    timeout_s: float = TIMEOUT_S,
+    *,
+    runner: ParserRunner | None = None,
+    org_id: UUID | None = None,
+    project_id: UUID | None = None,
+) -> Extracted:
     kind = KINDS.get(media_type)
     if kind is None:
         raise BinaryExtractError("unsupported", f"no extractor for {media_type}")
+    if runner is not None:
+        if org_id is None or project_id is None:
+            msg = "the parser sandbox needs the document's organization and project"
+            raise ValueError(msg)
+        out = await runner.run(
+            kind, data, org_id=org_id, project_id=project_id, timeout_s=timeout_s
+        )
+    else:
+        out = await _in_child(kind, data, timeout_s)
+    return decode(out)
+
+
+async def _in_child(kind: str, data: bytes, timeout_s: float) -> bytes:
     env = {k: v for k, v in os.environ.items() if k in _CHILD_ENV}
     env["PYTHONIOENCODING"] = "utf-8"
     process = await asyncio.create_subprocess_exec(
@@ -302,6 +374,11 @@ async def extract_isolated(media_type: str, data: bytes, timeout_s: float = TIME
         ) from None
     if process.returncode != 0 or not out:
         raise BinaryExtractError("extraction_failed", "the extractor ended unexpectedly")
+    return out
+
+
+def decode(out: bytes) -> Extracted:
+    """The parser's JSON answer as chunks, or its error."""
     try:
         result = json.loads(out)
     except ValueError as exc:

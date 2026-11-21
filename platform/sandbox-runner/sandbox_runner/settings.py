@@ -31,6 +31,8 @@ DEFAULT_IMAGES = {
     "jdk21": "aifp/sbx-jdk21:latest",  # Spring Boot with Maven (P5 slice 12)
     # Screenshots of a sandbox's pages, in a companion that shares its network (P6 UI slice 2).
     "playwright": "aifp/sbx-playwright:latest",
+    # Untrusted PDF, DOCX and XLSX documents are parsed here (09 SC-26, P10 slice 15).
+    "parser": "aifp/parser:latest",
 }
 DEFAULT_ENV_KEYS = (
     # ASP.NET Core's environment (its connection strings pass by prefix, see filter_env).

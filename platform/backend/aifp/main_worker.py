@@ -104,6 +104,7 @@ from aifp.requirements import structured as structured_requirements
 from aifp.requirements import unify as unify_requirements
 from aifp.sandbox.client import SandboxClient, create_sandbox_client
 from aifp.sandbox.health import SandboxHealth
+from aifp.sandbox.parser import SandboxedParser
 from aifp.sandbox.service import SandboxService, close_orphans
 from aifp.scorecard import service as scorecard_service
 from aifp.sources import service as source_service
@@ -395,6 +396,12 @@ def build_worker(
     sandbox = create_sandbox_client(settings.sandbox_backend, settings)
     if sandbox is not None and not sandbox.isolated:
         log.warning("worker.sandbox_unisolated", backend=settings.sandbox_backend)
+    if settings.document_parser == "sandbox":
+        # 09 SC-26: documents are parsed in the aifp/parser image, never in the worker.
+        if sandbox is None or not sandbox.isolated:
+            msg = "AIFP_DOCUMENT_PARSER=sandbox needs the sandbox-runner"
+            raise RuntimeError(msg)
+        services["document_parser"] = SandboxedParser(sandbox, Path(settings.workspace_root))
     sandboxes = (
         SandboxService(
             app_sessions,

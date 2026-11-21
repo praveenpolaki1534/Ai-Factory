@@ -1321,7 +1321,7 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - **CSV chunks over the 4 000-character limit,** from a long row or a long header repeated with a long row.
     - **A damaged PDF whose `LimitReachedError` escaped the parser,** so the child died and the user saw "ended unexpectedly". The parser now catches pypdf's base error, and the child reports any parser exception as `corrupt`.
   - **Tests:** the default profile (120 examples each) runs in the unit suite, about a minute; `AIFP_FUZZ_PROFILE=nightly` (4 000 each) passes too. The existing extraction and sniffing tests pass. The pinned tests fail against the previous code, the YAML one by hanging.
-  - **Not done:** `atheris` coverage-guided fuzzing; a nightly CI job that sets the profile (CI is the platform session's); the parser sandbox image (SC-26 [P8]).
+  - **Not done:** `atheris` coverage-guided fuzzing; a nightly CI job that sets the profile (CI is the platform session's); the parser sandbox image (SC-26 [P8]; done in P10 slice 15).
 - **Status (2026-11-21), slice 12 of P8, "the audit hash chain" (09 SC-43, T-D3):**
   - **Done:** migration `0032` chains the audit log, one chain per organization plus one for entries without an organization.
     - An insert trigger gives each entry `chain_seq`, `prev_hash` and `hash = sha256(prev_hash || content)`, through `audit_chain_heads`. Its head row lock links concurrent writers in commit order, and `aifp_app` cannot touch the heads.
@@ -1658,6 +1658,27 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - killing the API mid-request;
     - a runner restarted under another id, or without one, still leaves running containers to their expiry;
     - the dev compose's id is fixed, so a second compose stack on the same engine must set its own.
+- **Status (2026-11-21), slice 15 of P10, "the parser sandbox" (09 SC-26 [P8]):**
+  - **Done:** untrusted PDF, DOCX and XLSX can be parsed in a sandbox instead of the worker.
+    - **The image:** `aifp/parser` (`platform/sandbox-images/parser`, built with the backend as context) holds only `aifp.documents.binary`, the segmenter it uses and the pinned parsers (pypdf, python-docx, openpyxl, PyYAML). It runs as uid 10001.
+    - **The runner** knows it as the image key `parser`.
+    - **The worker:** with `AIFP_DOCUMENT_PARSER=sandbox` (new, needs `AIFP_SANDBOX_BACKEND=runner`; the default stays `process`), `aifp/sandbox/parser.py` writes the document into a directory of its own in the project workspace and runs `python -I -m aifp.documents.binary <kind> --in input.bin --out result.json` there.
+      - The answer is a file: the runner keeps only 1 MiB of a command's output, and an extraction may be 8 MB.
+      - It reads the answer and releases the sandbox and the directory whatever happened.
+      - Out of time is `extraction_timeout`; no answer is `extraction_failed`; an unreachable runner retries the job.
+    - **The ingest job** passes the worker's parser (`services["document_parser"]`); `binary.extract_isolated` takes a `ParserRunner`, so the documents layer does not import the sandbox one.
+    - **SC-26's [P1] limits** (`RLIMIT_CPU` 60 s, `RLIMIT_AS` 1 GiB, `RLIMIT_FSIZE` 256 MiB) were never applied; the parser now sets them on itself where `resource` exists (Linux, and in the sandbox).
+  - **Tests:**
+    - `tests/integration/test_parser_sandbox.py` (`docker`) runs a real runner and the image:
+      - a PDF, a DOCX and an XLSX come back as exactly the chunks, pages and character counts of the child process;
+      - damaged and password-protected files are refused the same way (`corrupt`, `encrypted`);
+      - no parse directory and no container stay.
+    - Unit tests: the file mode, a `ParserRunner` in place of the child process (and the organization and project it needs), and the setting refusing to start without the runner.
+    - The extraction, fuzz, settings, ingest, documents and runner suites pass.
+  - **Not done:**
+    - building and pinning the image in CI and the release manifest (CI is the platform session's);
+    - a time-out case through the sandbox, which needs a document slow enough to parse;
+    - Windows hosts' child process still has only the wall-clock limit.
 
 ## 5. Milestones
 

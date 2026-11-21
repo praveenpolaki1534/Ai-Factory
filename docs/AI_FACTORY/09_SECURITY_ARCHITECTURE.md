@@ -447,6 +447,10 @@ v1 implementation: in-process token buckets per `api` instance for request rates
 - Images: Pillow with `Image.MAX_IMAGE_PIXELS = 50_000_000`. EXIF is stripped before images are sent to providers.
 - **[P1]** Every parser runs in a subprocess with `RLIMIT_CPU=60 s`, `RLIMIT_AS=1 GiB`, `RLIMIT_FSIZE=256 MiB` and a wall-clock timeout of 120 s.
 - **[P8]** Parsers move into a dedicated no-network parser sandbox image (`aifp/parser`) run via `sandbox-runner` with the SC-28 flags.
+  - **Built (P10 slice 15):** with `AIFP_DOCUMENT_PARSER=sandbox` the worker runs `aifp.documents.binary` in the `aifp/parser` image (`platform/sandbox-images/parser`, built from the backend's three parser modules and the pinned parsing libraries) through the runner (`aifp/sandbox/parser.py`).
+    - The document goes into a directory of its own in the project workspace, the only thing the sandbox mounts, and the answer comes back as a file. The directory and the sandbox go after each parse.
+    - The setting refuses to start without the runner. The default stays `process`.
+  - **The [P1] limits are now applied** by the parser itself wherever `resource` exists, so in the child process on Linux and inside the parser sandbox: `RLIMIT_CPU` 60 s, `RLIMIT_AS` 1 GiB, `RLIMIT_FSIZE` 256 MiB. Before, only the 120 s wall clock was enforced. Windows development hosts still have only the wall clock.
 - **Fuzzed (P8 slice 11, 11 §11).** `tests/unit/test_fuzz_documents.py` found and fixed three faults:
   - YAML aliases that expand without end, a "billion laughs", hung text extraction. A parsed JSON/YAML document over 200 000 nodes once aliases are followed, or with a cycle, is now kept as text and not rendered.
   - A CSV header or row could make a chunk longer than the 4 000-character limit.
