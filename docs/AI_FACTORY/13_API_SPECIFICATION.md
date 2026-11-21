@@ -423,6 +423,12 @@ Implementation notes (P10 slice 4, FR-PLG-03; `aifp/agents/org_plugins.py`):
 - **Versions:** activating one retires the plugin's active version, and versions are never edited.
 - **Audit:** `org.plugin_install`, `org.plugin_activate` and `org.plugin_retire`.
 - **Calling the tools from agents** (P10 slice 5, 04 §8.7): the role's agents are offered them as `plugin.<plugin>.<tool>`. Each call POSTs `{tool, input, context}` to the endpoint with the token, after validating the input and checking the endpoint again. The answer is scanned and withheld from the model when the scan finds an injection.
+- **A remote MCP server** (P10 slice 6, FR-PLG-04): a manifest may have `mcp: {url, roles, tools?, timeout_s, max_result_bytes}` instead of, or next to, `tools`.
+  - **At install** the server's tools are discovered over streamable HTTP with the token. They are cut to the `tools` allowlist when given, and each is validated like a declared tool: a name of letters, digits, `_` or `-`, and a valid object schema. At most 20 are kept.
+  - **The snapshot** is stored as `manifest.mcp.discovered` and scanned with the rest. Agents are only offered the snapshot.
+  - **Refused at install:** an allowlisted tool the server lacks (`unknown_tool`) and a server that does not answer (`mcp_unavailable`).
+  - **A call** is an MCP `tools/call` with the token. Its text and structured content are the result, and an MCP tool error is `plugin_error`.
+  - **Not supported:** local (`stdio`) servers.
 
 ### 2.3 Personal API tokens [P1]
 

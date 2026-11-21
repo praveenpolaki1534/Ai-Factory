@@ -1528,6 +1528,20 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - connect-time pinning against DNS rebinding;
     - the MCP client (FR-PLG-04);
     - the screens.
+- **Status (2026-11-21), slice 6 of P10, "the MCP client" (E10.7, FR-PLG-04):**
+  - **Done:** a plugin may name a remote MCP server (streamable HTTP) with an allowlist of its tools.
+    - At install the platform discovers the server's tools with the sealed token, keeps a validated, scanned snapshot of the allowed ones, and agents are offered only that snapshot.
+    - A call is an MCP `tools/call` through the same gateway path as any plugin tool: permission, schema, scan, credential hiding, size limit.
+    - `aifp/agents/mcp_client.py` uses the MCP SDK (2.3), now declared as a dependency.
+  - **Tests:** the acceptance test runs a real MCP server with four tools, and the plugin allowlists two. It checks that:
+    - an allowlisted tool the server lacks, and an unreachable server, are refused at install;
+    - without the allowlist, the server's injected tool description blocks the version;
+    - the snapshot holds the two tools and the server gets the bearer token;
+    - the agent calls the lookup and reads its answer, and a call without its required key never reaches the server;
+    - a tool outside the snapshot is `permission_denied`, and an MCP tool error is `plugin_error`.
+
+    The plugin, agent runtime and tenancy tests pass.
+  - **Not done:** local (`stdio`) MCP servers such as Playwright, which need the sandbox runner; refreshing a snapshot (install a new version); the screens.
 
 ## 5. Milestones
 

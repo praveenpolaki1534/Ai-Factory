@@ -624,6 +624,10 @@ An organization's active plugins (13 §2.2b) add tools named `plugin.<plugin>.<t
 - **The call:** the caller checks the endpoint again by the outbound rules (`plugin_endpoint_rejected`) and unseals its token with the system role. It POSTs `{tool, input, context: {organization_id, project_id, task_id, run_no, role}}` with `Authorization: Bearer`, the tool's timeout, no redirects, and the answer read up to 256 KiB.
 - **Failures** are typed tool errors: `plugin_unavailable`, `plugin_error` (with the status) and `plugin_bad_response`.
 - **Not yet:** the `claude_session` backend's runtime, which offers only its own session tools; the planner and triage roles.
+- **MCP servers (FR-PLG-04, P10 slice 6):** a plugin may name a remote MCP server (`aifp/agents/mcp_client.py`, the MCP SDK's streamable HTTP client).
+  - Its tools are discovered once, when the plugin is installed, and agents are offered that scanned snapshot only. A tool the server adds later is never offered, and a tool left out of the allowlist is not callable (`permission_denied`).
+  - A call opens an MCP session with the plugin's token, sends `tools/call` within the tool's timeout, and returns the text and structured content. Images and other content kinds are named but not passed on.
+  - The gateway's steps are the same as for any plugin tool: schema check, scan and withholding, credential hiding, size limit.
 
 ## 9. Communication
 
