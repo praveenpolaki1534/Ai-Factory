@@ -1,4 +1,5 @@
 import {
+  BookText,
   Cpu,
   KeyRound,
   KeySquare,
@@ -50,6 +51,12 @@ const SECTIONS: { to: string; title: string; detail: string; icon: LucideIcon }[
     title: "Organization budget",
     detail: "The ceiling on AI spend across all projects, and what happens when it is reached.",
     icon: Wallet,
+  },
+  {
+    to: "/settings/playbooks",
+    title: "Playbooks",
+    detail: "Your own instructions for an agent role, checked for prompt injection first.",
+    icon: BookText,
   },
   {
     to: "/settings/tokens",

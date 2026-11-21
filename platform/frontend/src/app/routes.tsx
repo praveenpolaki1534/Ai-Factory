@@ -141,6 +141,10 @@ export const routes: RouteObject[] = [
         lazy: page(() => import("@/features/budgets/OrgBudgetPage"), "OrgBudgetPage"),
       },
       {
+        path: "settings/playbooks",
+        lazy: page(() => import("@/features/playbooks/PlaybooksPage"), "PlaybooksPage"),
+      },
+      {
         path: "admin/routing",
         lazy: page(() => import("@/features/routing/PlatformRoutingPage"), "PlatformRoutingPage"),
       },
