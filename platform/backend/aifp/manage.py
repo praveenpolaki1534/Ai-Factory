@@ -4,6 +4,9 @@
 - ``platform-admin EMAIL``: grant platform-admin rights (``--revoke`` removes them).
 - ``false-pass-audit [--since ISO]``: every recorded ``pass`` without its evidence (SM-07,
   :mod:`aifp.gates.audit`), one JSON line each and the count; exit 1 when there is one (for CI).
+- ``audit-verify``: check every audit hash chain (09 SC-43, :mod:`aifp.iam.audit_chain`): one
+  JSON line per chain (entries, anonymised, breaks) and the total; exit 1 when a chain is broken.
+  Read-only: it writes no audit row.
 - ``golden-build [--organization SLUG_OR_ID]``: start the golden build now
   (:mod:`aifp.orchestrator.golden`), whatever the hour and whether or not it is enabled, after
   recording how earlier golden runs ended; prints the result as JSON, exit 1 when the build could
@@ -33,7 +36,7 @@ from aifp.core.logging import configure_logging, get_logger
 from aifp.core.objectstore import create_object_store
 from aifp.core.settings import Settings
 from aifp.gates.audit import false_pass_count, false_passes
-from aifp.iam import audit
+from aifp.iam import audit, audit_chain
 from aifp.iam.audit import RequestMeta
 from aifp.iam.models import User
 from aifp.llm.seed.loader import apply_seed
@@ -114,6 +117,31 @@ async def _false_pass_audit(settings: Settings, since: datetime | None) -> int:
     return 1 if count else 0
 
 
+async def _audit_verify(settings: Settings) -> int:
+    assert settings.database_system_url is not None
+    engine = create_engine(settings.database_system_url, pool_size=1, max_overflow=0)
+    try:
+        async with create_sessionmaker(engine)() as session, session.begin():
+            reports = await audit_chain.verify_all(session)
+    finally:
+        await engine.dispose()
+    broken = 0
+    for report in reports:
+        broken += len(report.breaks)
+        line = {
+            "chain_key": str(report.chain_key),
+            "entries": report.entries,
+            "anonymised": report.anonymised,
+            "breaks": [
+                {"chain_seq": b.chain_seq, "problem": b.problem, "detail": b.detail}
+                for b in report.breaks
+            ],
+        }
+        sys.stdout.write(json.dumps(line) + "\n")
+    sys.stdout.write(json.dumps({"chains": len(reports), "breaks": broken}) + "\n")
+    return 1 if broken else 0
+
+
 async def _golden_build(settings: Settings, organization: str | None) -> int:
     assert settings.database_system_url is not None
     value = organization or settings.golden_build_organization
@@ -164,6 +192,7 @@ def main(argv: list[str] | None = None) -> int:
         "false-pass-audit", help="list recorded passes without their evidence (SM-07)"
     )
     audit_cmd.add_argument("--since", type=datetime.fromisoformat, default=None)
+    commands.add_parser("audit-verify", help="check the audit log's hash chains (SC-43)")
     golden_cmd = commands.add_parser("golden-build", help="start the nightly golden build now")
     golden_cmd.add_argument("--organization", default=None, help="its slug or id")
     args = parser.parse_args(argv)
@@ -177,6 +206,8 @@ def main(argv: list[str] | None = None) -> int:
         return asyncio.run(_seed(settings))
     if args.command == "false-pass-audit":
         return asyncio.run(_false_pass_audit(settings, args.since))
+    if args.command == "audit-verify":
+        return asyncio.run(_audit_verify(settings))
     if args.command == "golden-build":
         return asyncio.run(_golden_build(settings, args.organization))
     return asyncio.run(_platform_admin(settings, args.email, revoke=args.revoke))

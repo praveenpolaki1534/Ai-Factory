@@ -58,6 +58,7 @@ _TRUNCATE = (
     "organizations",
     "jobs",
     "audit_logs",
+    "audit_chain_heads",
     "idempotency_keys",
     "model_providers",
     "maintenance_watermarks",

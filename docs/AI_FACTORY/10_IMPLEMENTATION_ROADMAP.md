@@ -1322,6 +1322,21 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - **A damaged PDF whose `LimitReachedError` escaped the parser,** so the child died and the user saw "ended unexpectedly". The parser now catches pypdf's base error, and the child reports any parser exception as `corrupt`.
   - **Tests:** the default profile (120 examples each) runs in the unit suite, about a minute; `AIFP_FUZZ_PROFILE=nightly` (4 000 each) passes too. The existing extraction and sniffing tests pass. The pinned tests fail against the previous code, the YAML one by hanging.
   - **Not done:** `atheris` coverage-guided fuzzing; a nightly CI job that sets the profile (CI is the platform session's); the parser sandbox image (SC-26 [P8]).
+- **Status (2026-11-21), slice 12 of P8, "the audit hash chain" (09 SC-43, T-D3):**
+  - **Done:** migration `0032` chains the audit log, one chain per organization plus one for entries without an organization.
+    - An insert trigger gives each entry `chain_seq`, `prev_hash` and `hash = sha256(prev_hash || content)`, through `audit_chain_heads`. Its head row lock links concurrent writers in commit order, and `aifp_app` cannot touch the heads.
+    - The content hashed is a canonical array of the columns, time as epoch microseconds.
+    - Existing entries are chained by the migration. The anonymising update may not change the chain.
+    - `python -m aifp.manage audit-verify` reports numbers missing, broken links, altered content (not for anonymised entries, whose links still are) and a head that does not name the last entry.
+    - The organization purge records the purged chain's head in `org.purge`.
+  - **Tests:**
+    - Activity through the API and 20 concurrent writers in one organization chain without gaps, and every chain verifies.
+    - Owner-level tampering is found where it was done: an edited entry (`altered` at that entry, intact again when put back), a deleted entry (`missing` and `broken_link` after it), and a deleted last entry (`head_mismatch`). Another organization's chain stays intact.
+    - An anonymised entry verifies by its links, and the anonymising update cannot change the chain.
+    - The app role is refused on the heads.
+    - Entries written under migration 0031 are chained by the upgrade.
+    - The organization-deletion test checks the purge's anchor. The regression suite passes.
+  - **Not done:** anchoring chain heads outside the database (an owner who rewrites a chain and its head together is not detected); a scheduled verification job; the retention deletion and export that would need a chain start.
 
 ---
 

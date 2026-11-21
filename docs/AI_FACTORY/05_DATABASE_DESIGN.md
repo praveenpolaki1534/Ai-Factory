@@ -2048,6 +2048,23 @@ REVOKE UPDATE, DELETE, TRUNCATE ON audit_logs FROM aifp_app;
 
 **One exception to append-only (migration `0031`, P9 slice 9).** The organization purge (§11 step 4) anonymises the organization's entries in place. The trigger lets an `UPDATE` through only in a transaction that set `aifp.audit_anonymise = 'on'`, only when `organization_id`, `ip` and `user_agent` become NULL, and only when every other column except `details` is unchanged. `aifp_app` still has no `UPDATE` on the table, so in practice only the purge job (`aifp_system`) can do it. Deletes stay blocked.
 
+**Hash chain (migration `0032`, P8 slice 12; 09 SC-43).** Every entry is linked to the one before it in its chain:
+- **Columns:**
+  - `chain_key`: the organization's id, or the nil UUID for entries without one. It is kept when the entry is anonymised.
+  - `chain_seq`: 1, 2, 3, … within the chain.
+  - `prev_hash`, and `hash = sha256(prev_hash || audit_entry_content(entry))`.
+- **Content hashed:** `audit_entry_content` is a canonical JSON array of the columns. The time goes in as epoch microseconds, so no time zone enters it.
+- **Linking:** a `SECURITY DEFINER` insert trigger links each entry through `audit_chain_heads (chain_key, seq, hash)`. It locks the chain's head row until the writing transaction ends, so concurrent writers link in commit order; `aifp_app` has no access to the heads.
+- **Unique index:** `(chain_key, chain_seq)`.
+- **Anonymising:** the update may not change the chain columns.
+- **Existing entries** were chained by the migration in id order per chain.
+- **Checking:** `python -m aifp.manage audit-verify` (`aifp/iam/audit_chain.py`) reports, per chain:
+  - numbers missing;
+  - broken links;
+  - altered content (not checked for anonymised entries, whose links still are);
+  - a head that does not name the last entry.
+- **The purge's anchor:** the organization purge records the purged chain's head in `org.purge` (`audit_chain: {seq, hash}`), in the nil chain.
+
 **Audited actions (minimum set; the full event list is in 09):** `auth.login`, `auth.login_failed`, `auth.logout`, `auth.password_reset`, `user.update`, `org.create`, `org.update`, `org.member.add|update|remove`, `org.invite.create|accept`, `api_token.create|revoke`, `project.create|update|delete|restore|purge`, `project.member.add|update|remove`, `env_secret.create|replace|delete`, `document.upload|delete|download|quarantined|released`, `source.import`, `source.credential_remembered|cleared`, `run.start|cancel|pause|resume`, `task.retry|skip`, `approval.approve|reject`, `question.answer`, `provider.create|update|delete`, `credential.create|rotate|delete|test`, `model_config.create|update|verify_pricing`, `routing_policy.update`, `budget.update`, `checkpoint.create|restore`, `preview.start|stop`, `terminal.open|close`, `export.create|download|blocked`, `admin.*` (every platform-admin action), and every `aifp_system` cross-tenant operation except the routine claim/reap loop. Authorisation denials on sensitive endpoints are logged with `outcome = 'denied'`.
 
 ## 10. Backup and restore

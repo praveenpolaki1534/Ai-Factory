@@ -56,7 +56,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from aifp.core.logging import get_logger
 from aifp.core.objectstore import ObjectStore
-from aifp.iam import audit
+from aifp.iam import audit, audit_chain
 from aifp.iam.audit import RequestMeta
 from aifp.iam.models import Organization
 from aifp.iam.policy import OrgPermission, ProjectRole
@@ -433,9 +433,13 @@ async def purge_organization(
             ),
             {"org": str(org)},
         )
+        # Where its audit chain ended, kept in the nil chain: the anonymised entries can still
+        # be checked against it (09 SC-43).
+        chain = await audit_chain.head_of(s, org)
         await s.execute(text("DELETE FROM organizations WHERE id = :o"), {"o": org})
         details: dict[str, Any] = {
             **totals,
+            "audit_chain": chain,
             "audit_anonymised": anonymised,
             "jobs_dropped": int(dropped.rowcount or 0),  # type: ignore[attr-defined]
             "invitations_dropped": int(invitations.rowcount or 0),  # type: ignore[attr-defined]

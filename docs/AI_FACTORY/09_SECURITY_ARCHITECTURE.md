@@ -662,6 +662,15 @@ Approvals expire after 7 days and then count as rejected (08 §A9; `approvals.ex
 **SC-43 Audit log [P1, hash chain P8]**
 - Table `audit_logs` (05). Fields: `id`, `organization_id`, `actor_type` (`user|api_token|system|agent`), `actor_id`, `action`, `target_type`, `target_id`, `ip`, `user_agent`, `request_id`, `metadata jsonb` (redacted, never secrets), `prev_hash`, `hash` (P8), `created_at`.
 - `aifp_app` has INSERT and SELECT only (no UPDATE/DELETE). Retention 1 year (configurable), then exported to the object store and deleted by an owner-role job.
+- **Hash chain (built, P8 slice 12; 05 §9).** One chain per organization plus one for entries without an organization. The database links every entry, so no code path can skip it. `python -m aifp.manage audit-verify` finds:
+  - an entry deleted, inserted or reordered;
+  - one edited;
+  - entries deleted from the end.
+
+  What it does not cover:
+  - an attacker with owner rights who rewrites a chain and its head consistently. Anchoring heads outside the database, for example in the daily export, is not built;
+  - anonymised entries, whose links are still checked but not their content;
+  - retention deletion, which is not built, so the chain start for deleted entries is not handled yet.
 - Event catalogue:
 
 | Domain | Actions |

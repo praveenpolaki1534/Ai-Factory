@@ -201,6 +201,8 @@ async def test_an_organization_is_deleted_restored_and_purged(
     assert purge.details["projects"] == 2
     assert purge.details["objects"] == 2
     assert purge.details["audit_anonymised"] == len(entries)
+    # Where its audit chain ended (09 SC-43): every anonymised entry, still verifiable.
+    assert purge.details["audit_chain"]["seq"] == len(entries)
     assert purge.details["invitations_dropped"] == 1
     invites = "SELECT count(*) FROM user_tokens WHERE payload->>'organization_id' = :o"
     assert await count(w, invites, {"o": str(w.org)}) == 0
