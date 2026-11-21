@@ -1400,7 +1400,7 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
 - **Status (2026-11-20), slice 3 of P9, "deleting a project stops what it has going" (E9.8, 05 §11 step 1):**
   - **Done:** `DELETE /projects/{id}` now, in the same transaction, asks the active run to cancel (`project_deleted`) and stops the preview (`project_deleted`, cleanup job queued); `create_run` refuses a deleted project with `404`, so no run starts during the restore window, including the platform's own (readiness, resume).
   - **Tests:** deleting a project with a running run and a ready preview cancels the one and stops the other, with their events and the preview cleanup job; a run the platform starts on the deleted project is refused; after a restore and the old run's end, a new run starts.
-  - **Not done:** a restored project coming back `paused` (it keeps the status the cancelled run left); env secrets to clear (none are stored yet); organization deletion; object lifecycle rules; archiving.
+  - **Not done:** a restored project coming back `paused` (done in P10 slice 10); env secrets to clear (none are stored yet); organization deletion; object lifecycle rules; archiving.
 - **Status (2026-11-20), slice 4 of P9, "configuration export and import" (E9.3, FR-DEL-06, 13 §2.5):**
   - **Done:** `GET /projects/{id}/configuration` (`project:export`) returns one JSON file with the project's fields and known settings, its unified requirements (keys, parents, wording, priority, status, release; no implementation status, evidence or source references) and its brand (name, tagline, theme, colours, highlights, logo in base64). `POST /projects/import` makes a new project from such a file in one transaction: the project and budget chain, the requirements with their keys and parents, and the brand through the brand service's own checks. `aifp/orchestrator/configuration.py`; `openapi.json` and the frontend schema regenerated.
   - **Tests:** a project with settings (including the readiness loop's and one the file does not carry), three requirements (one a child) and a brand with a logo exports the expected file; a viewer cannot export; the import makes a project that exports the same file (requirements reset to `not_implemented`, the logo intact); a missing parent, an unknown theme, an SVG logo with a script, an unknown setting or another version each answer `422` and create nothing; both directions are audited.
@@ -1595,6 +1595,15 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - the `audit-verify` CLI does not read anchors;
     - the screen.
   - **Deploy:** migration `0038`, then a worker restart.
+- **Status (2026-11-21), slice 10 of P10, "a restored project comes back paused" (05 §11 step 2; P9 slice 3's open point):**
+  - **Done:**
+    - The orchestrator, when it completes a cancel caused by a deletion (`project_deleted`, `organization_deleted`), leaves the project `paused` with `paused_from_status` the run's phase (`tick._project_status`), instead of `completed`/`created`.
+    - `restore_project` pauses a project whose latest build run the deletion cancelled, when the cancel completed before that rule, and records `paused` in the `project.restore` audit entry.
+    - The restored project shows what was interrupted. The run can be continued or a new one started, and either moves the status on.
+  - **Tests:** `test_project_deletion.py` now runs the orchestrator tick after the deletion: the run is `cancelled` and the project `paused`. A project shown as finished is paused at restore (`200` with `paused`, audited), and a new run starts.
+
+    The organization deletion, orchestrator (14) and purge tests pass.
+  - **Not done:** an organization restore does not pause projects whose cancel completed before this rule (the orchestrator pauses the rest); the screens.
 
 ## 5. Milestones
 
