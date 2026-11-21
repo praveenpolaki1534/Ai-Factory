@@ -10,9 +10,10 @@ from __future__ import annotations
 
 import logging
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -43,10 +44,16 @@ class AccountDeactivated(Exception):
     """The token is good, but its account has been deactivated."""
 
 
-def issue(db: Session, user: User, family_id: uuid.UUID | None = None) -> str:
+Client = tuple[str | None, str | None]  # the browser's (address, user agent)
+
+
+def issue(
+    db: Session, user: User, family_id: uuid.UUID | None = None, *, client: Client = (None, None)
+) -> str:
     """A new refresh token for ``user``: in a new family (a sign-in), or in ``family_id`` (the
-    family of the token it replaces). Added to ``db`` for the caller to commit. The token itself is
-    returned for the cookie and kept nowhere else."""
+    family of the token it replaces). ``client`` is the browser it goes to, shown in the sessions
+    list. Added to ``db`` for the caller to commit. The token itself is returned for the cookie
+    and kept nowhere else."""
     now = utcnow()
     # The person's expired tokens can never be used again: they go, so the table stays small.
     db.execute(
@@ -61,12 +68,14 @@ def issue(db: Session, user: User, family_id: uuid.UUID | None = None) -> str:
             token_hash=hash_refresh_token(token),
             family_id=family_id or uuid.uuid4(),
             expires_at=now + timedelta(days=settings.REFRESH_TOKEN_DAYS),
+            ip_address=client[0],
+            user_agent=client[1],
         )
     )
     return token
 
 
-def rotate(db: Session, token: str | None) -> tuple[User, str]:
+def rotate(db: Session, token: str | None, *, client: Client = (None, None)) -> tuple[User, str]:
     """Spend ``token`` for its successor, and commit: ``(its user, the new token)``. Raises
     :class:`RefreshRefused`, :class:`RefreshRaced`, or :class:`AccountDeactivated` (after
     revoking the family)."""
@@ -96,7 +105,7 @@ def rotate(db: Session, token: str | None) -> tuple[User, str]:
     if claimed is None:  # spent between the read and the update: by its sibling request
         db.rollback()
         raise RefreshRaced
-    successor = issue(db, user, found.family_id)
+    successor = issue(db, user, found.family_id, client=client)
     db.commit()
     return user, successor
 
@@ -115,22 +124,100 @@ def _just_rotated(db: Session, found: RefreshToken, now: datetime) -> bool:
     return live is not None
 
 
-def revoke(db: Session, token: str | None) -> None:
-    """Signing out: revoke the family of ``token`` (nothing to do for an unknown one); commits."""
+def revoke(db: Session, token: str | None) -> uuid.UUID | None:
+    """Signing out: revoke the family of ``token`` (nothing to do for an unknown one); commits.
+    Returns the id of the user whose session it was, or None."""
     found = _find(db, token)
-    if found is not None:
-        _revoke_family(db, found.family_id, utcnow())
-        db.commit()
+    if found is None:
+        return None
+    _revoke_family(db, found.family_id, utcnow())
+    db.commit()
+    return found.user_id
 
 
-def revoke_others(db: Session, user: User, keep: str | None) -> None:
+def revoke_others(db: Session, user: User, keep: str | None) -> int:
     """Revoke every session of ``user`` but the family of ``keep`` (the token of the browser that
-    asks, when it sent one), in the caller's transaction: a password change."""
+    asks, when it sent one), in the caller's transaction: a password change, or "sign out of the
+    other sessions". Returns how many sessions ended."""
     stmt = update(RefreshToken).where(RefreshToken.user_id == user.id, RefreshToken.revoked_at.is_(None))
     kept = _find(db, keep)
     if kept is not None and kept.user_id == user.id:
         stmt = stmt.where(RefreshToken.family_id != kept.family_id)
-    db.execute(stmt.values(revoked_at=utcnow()))
+    ended = db.execute(stmt.values(revoked_at=utcnow()).returning(RefreshToken.family_id)).scalars()
+    return len(set(ended))
+
+
+@dataclass(frozen=True, slots=True)
+class OpenSession:
+    """One signed-in browser: a family that still has a live token."""
+
+    id: uuid.UUID  # the family
+    started_at: datetime  # the sign-in
+    last_active_at: datetime  # the latest refresh (a reload, a new tab, an expired access token)
+    expires_at: datetime
+    ip_address: str | None
+    user_agent: str | None
+    current: bool  # the browser that asks
+
+
+def sessions(db: Session, user: User, current: str | None) -> list[OpenSession]:
+    """The open sessions of ``user``, the most recently active first. ``current`` is the refresh
+    token of the browser that asks: its session is marked."""
+    now = utcnow()
+    live = db.scalars(
+        select(RefreshToken)
+        .where(
+            RefreshToken.user_id == user.id,
+            RefreshToken.revoked_at.is_(None),
+            RefreshToken.expires_at > now,
+        )
+        .order_by(RefreshToken.created_at.desc(), RefreshToken.id)
+    ).all()
+    if not live:
+        return []
+    families = {token.family_id for token in live}
+    started = {
+        family: when
+        for family, when in db.execute(
+            select(RefreshToken.family_id, func.min(RefreshToken.created_at))
+            .where(RefreshToken.family_id.in_(families))
+            .group_by(RefreshToken.family_id)
+        )
+    }
+    mine = _find(db, current)
+    out: list[OpenSession] = []
+    for token in live:  # newest first: a family's first live token is its latest
+        if any(session.id == token.family_id for session in out):
+            continue
+        last = as_utc(token.created_at) or now
+        out.append(
+            OpenSession(
+                id=token.family_id,
+                started_at=as_utc(started.get(token.family_id)) or last,
+                last_active_at=last,
+                expires_at=as_utc(token.expires_at) or now,
+                ip_address=token.ip_address,
+                user_agent=token.user_agent,
+                current=mine is not None and mine.family_id == token.family_id,
+            )
+        )
+    return out
+
+
+def revoke_session(db: Session, user: User, family_id: uuid.UUID) -> bool:
+    """End one session of ``user``, in the caller's transaction. False when it is not theirs or is
+    already over."""
+    ended = db.execute(
+        update(RefreshToken)
+        .where(
+            RefreshToken.user_id == user.id,
+            RefreshToken.family_id == family_id,
+            RefreshToken.revoked_at.is_(None),
+        )
+        .values(revoked_at=utcnow())
+        .returning(RefreshToken.id)
+    ).first()
+    return ended is not None
 
 
 def _find(db: Session, token: str | None) -> RefreshToken | None:

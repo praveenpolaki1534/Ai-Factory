@@ -32,13 +32,20 @@ provides: |
   - app/core/security.py (bcrypt passwords, JWT access tokens) and app/core/deps.py
     (get_db, get_current_user, require_roles("admin", ...)); the roles are in app/core/roles.py.
   - modules auth (POST /api/v1/auth/login, /auth/register, /auth/refresh, /auth/logout, GET and
-    PATCH /auth/me, POST /auth/change-password) and users (admin user management: list with search
-    and paging, create, update role and status, deactivate). The access token stays in the web
+    PATCH /auth/me, POST /auth/change-password, GET /auth/sessions, DELETE /auth/sessions/{id},
+    POST /auth/sessions/revoke-others), users (admin user management: list with search and
+    paging, create, update role and status, deactivate), account (the own account: GET /account,
+    PATCH /account/profile with display name, job title, phone in E.164, IANA time zone, locale,
+    date and number format; PATCH /account/preferences with theme, density and email topics from
+    app/modules/account/notifications.py, checked with `wants_email(user, topic)` before sending;
+    PUT/DELETE /account/avatar; GET /account/activity) and audit (`record(db, user, "x.y",
+    request=request, detail={...})` adds an audit_events row in the caller's transaction; the
+    account's Activity tab lists them). The access token stays in the web
     app's memory (frontend/src/api/client.ts, never localStorage); a refresh token in an HttpOnly
     SameSite=Strict cookie restores it, rotated at every use with reuse detection
     (app/modules/auth/service.py). An admin is created at startup from ADMIN_EMAIL and
     ADMIN_PASSWORD.
-  - Alembic in migrations/ (0001 users, 0002 jobs, 0003 refresh tokens); tests/conftest.py gives an in-memory SQLite
+  - Alembic in migrations/ (0001 users, 0002 jobs, 0003 refresh tokens, 0004 account); tests/conftest.py gives an in-memory SQLite
     database, a `client`, `make_user(role=...)` and `auth_headers(user)` fixtures, and registers
     the `req` marker.
   - Production building blocks in app/core (use them; never reimplement them):

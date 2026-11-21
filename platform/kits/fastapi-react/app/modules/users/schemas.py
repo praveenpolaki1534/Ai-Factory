@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime
 from typing import Annotated
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, EmailStr, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, EmailStr, Field, computed_field
 
 from app.core.roles import ROLES
 from app.core.security import MAX_PASSWORD_BYTES
@@ -33,6 +33,14 @@ Role = Annotated[str, AfterValidator(check_role)]
 Name = Annotated[str, Field(min_length=1, max_length=200)]
 
 
+AVATAR_ROUTE = "/api/v1/account/avatars/"
+
+
+def avatar_url(key: str | None) -> str | None:
+    """Where the profile picture stored at ``key`` (avatars/<user>/<file>) is served, or None."""
+    return AVATAR_ROUTE + key.removeprefix("avatars/") if key else None
+
+
 class UserOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -43,6 +51,14 @@ class UserOut(BaseModel):
     is_active: bool
     created_at: datetime
     last_login_at: datetime | None = None
+    # How the person is shown: the display name when they gave one, and their picture.
+    display_name: str | None = None
+    avatar_key: str | None = Field(default=None, exclude=True)
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def avatar_url(self) -> str | None:
+        return avatar_url(self.avatar_key)
 
 
 class UserCreate(BaseModel):
