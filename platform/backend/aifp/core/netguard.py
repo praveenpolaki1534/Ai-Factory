@@ -10,8 +10,8 @@ Rules (SC-29, adapted for provider endpoints by SC-42):
 
 Validation happens when a URL is saved and again right before each call. A call made by an HTTP
 library resolves the name once more, so a rebinding DNS server could still answer differently in
-between; connect-time enforcement arrives with the LLM gateway transport (P2) and, for sandboxes,
-the egress proxy (SC-32).
+between. Plugin calls connect only to the checked addresses (:mod:`aifp.core.pinned_http`); model
+provider base URLs are not pinned yet, and sandboxes go through the egress proxy (SC-32).
 """
 
 from __future__ import annotations

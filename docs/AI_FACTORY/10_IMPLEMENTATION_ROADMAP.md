@@ -1525,7 +1525,7 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     The agent runtime, tool, session runtime, playbook, plugin and tenancy tests pass.
   - **Not done:**
     - the `claude_session` runtime and the planner/triage roles;
-    - connect-time pinning against DNS rebinding;
+    - connect-time pinning against DNS rebinding (done in slice 7);
     - the MCP client (FR-PLG-04);
     - the screens.
 - **Status (2026-11-21), slice 6 of P10, "the MCP client" (E10.7, FR-PLG-04):**
@@ -1542,6 +1542,21 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
 
     The plugin, agent runtime and tenancy tests pass.
   - **Not done:** local (`stdio`) MCP servers such as Playwright, which need the sandbox runner; refreshing a snapshot (install a new version); the screens.
+- **Status (2026-11-21), slice 7 of P10, "connect-time pinning" (09 SC-29, plugin endpoints):**
+  - **Done:** plugin calls connect only to the addresses the endpoint check returned, so a DNS server that answers differently the second time (rebinding) is never asked again.
+    - `aifp/core/pinned_http.py` gives `httpx` (plugin HTTP tools) and `httpx2` (the MCP SDK) a transport whose network backend connects to the checked addresses in order.
+    - The request keeps its URL, so the `Host` header, TLS SNI and certificate verification use the host name.
+    - A connection to another host is refused, and so is a blocked address unless private destinations are allowed. No environment proxy is used.
+    - Used by the plugin caller, MCP discovery at install, and MCP calls.
+  - **Tests:** `tests/unit/test_pinned_http.py` uses host names that cannot be resolved (every lookup fails and is recorded), with real local servers. It checks that:
+    - HTTP through both transports reaches the checked address with the host name in `Host`, and DNS is never asked;
+    - another host, and loopback for an endpoint not allowed to be private, are refused;
+    - with a test CA, a certificate for the host name is accepted at the pinned address and one for another name is refused;
+    - a plugin call resolves the host once and is answered;
+    - MCP discovery and a call go through the pin.
+
+    With the plain transport swapped back in, the plugin call test fails (the second lookup). The plugin and MCP integration tests pass.
+  - **Not done:** model provider base URLs (the cached SDK client resolves again); Git import and sandbox egress already go through the proxy.
 
 ## 5. Milestones
 
