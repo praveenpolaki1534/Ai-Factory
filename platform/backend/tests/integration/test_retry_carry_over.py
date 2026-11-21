@@ -12,7 +12,7 @@ from typing import Any
 from aifp.agents.runtime import Outcome
 from aifp.core.db import tenant_transaction
 from aifp.gates.runner import GateOutcome, GateRunner
-from aifp.llm.types import LLMRequest
+from aifp.llm.types import LLMError, LLMRequest
 from aifp.orchestrator import tasktime
 from tests.integration.conftest import owner_sql
 from tests.integration.test_agent_runtime import (  # noqa: F401 - fixtures
@@ -229,3 +229,40 @@ async def test_an_hour_of_infrastructure_trouble_in_a_row_fails_the_task_with_wh
     assert items.last_error["infra_retries"] == 12
     assert "infrastructure trouble for" in items.last_error["message"]
     assert "the sandbox host is at capacity" in items.last_error["message"]
+
+
+async def test_work_done_before_a_provider_blip_is_kept_for_the_retry(
+    world: World,  # noqa: F811
+) -> None:
+    """P8: a short DNS blip ("Can't reach the API server (ENOTFOUND)") ended four attempts as
+    provider trouble; their agents' work was thrown away. It is infrastructure: the attempt is
+    not counted, and what the agent wrote is committed so the retry starts from it."""
+    w = world
+    w.executor.gates = Gates(["pass"])  # type: ignore[assignment]
+    await plan(w, task("items", gates=["unit_tests"]))
+
+    def blip(_req: LLMRequest) -> list[tuple[str, dict[str, Any]]]:
+        raise LLMError("Can't reach the API server: check your internet or DNS (ENOTFOUND)")
+
+    w.provider.turns = [
+        [("fs.write_new", {"path": "app/items.py", "content": "TOTAL = 1\n"})],
+        blip,
+    ]
+    assert await w.execute("items") is Outcome.INFRA
+    items = await w.task("items")
+    assert (items.status, items.attempt_count, items.infra_retry_count) == ("retrying", 0, 1)
+    [[commit]] = await owner_sql(w.owner_url, "SELECT attempt_commit FROM agent_executions")
+    assert commit is not None
+
+    await retry_now(w, "items")
+    seen: list[str] = []
+
+    def look(req: LLMRequest) -> list[tuple[str, dict[str, Any]]]:
+        seen.append(everything(req))
+        return [("fs.write_new", {"path": "app/total.py", "content": "TOTAL = 2\n"})]
+
+    w.provider.turns = [look, report("app/items.py", "app/total.py")]
+    assert await w.execute("items") is Outcome.REPORTED
+    assert "are already in your worktree" in seen[0]
+    tree = w.executor.workspace.run_worktree(w.org, w.project, 1)
+    assert (tree / "app" / "items.py").read_text() == "TOTAL = 1\n"

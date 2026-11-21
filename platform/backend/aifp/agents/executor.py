@@ -1060,6 +1060,10 @@ class TaskExecutor:
         elif result.outcome in {Outcome.CALL_LIMIT, Outcome.ROLE_LIMIT, Outcome.PROVIDER_QUOTA}:
             await self._run_limit(org, ctx, result)
         elif result.outcome in {Outcome.INFRA, Outcome.BUDGET_DENIED}:
+            # Infrastructure (a provider or network blip, 08 §A8): the agent's work so far is
+            # committed on the attempt branch, so the retry starts from it (carry-over) instead
+            # of doing it again.
+            kept = await self._keep_work(ctx, worktree)
             await self._outcome(
                 org,
                 ctx.task_id,
@@ -1067,12 +1071,34 @@ class TaskExecutor:
                     "infra", error_class=result.error_class, error={"message": result.error_message}
                 ),
             )
+            log.info(
+                "executor.attempt_done", task=ctx.task_key, role=role, outcome=result.outcome.value
+            )
+            return kept
         elif result.outcome is Outcome.FAILED:
             await self._failed(org, ctx, result)
         log.info(
             "executor.attempt_done", task=ctx.task_key, role=role, outcome=result.outcome.value
         )
         return None
+
+    async def _keep_work(self, ctx: AttemptContext, worktree: Worktree) -> str | None:
+        """Commit what the attempt changed (its attempt commit; None when nothing changed or
+        the task owns no paths). Never fails the outcome."""
+        if not ctx.owned_paths:
+            return None
+        try:
+            return await self.workspace.commit_attempt(
+                worktree,
+                role=ctx.definition.role,
+                title=ctx.title,
+                task_id=ctx.task_id,
+                attempt=ctx.attempt_no,
+                agent_execution_id=ctx.execution_id,
+            )
+        except Exception as exc:  # keeping the work is best effort
+            log.warning("executor.work_not_kept", task=ctx.task_key, error=type(exc).__name__)
+            return None
 
     async def _review(
         self, org: UUID, ctx: AttemptContext, result: AttemptResult, worktree: Worktree
