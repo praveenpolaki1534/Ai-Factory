@@ -371,12 +371,7 @@ async def _fair_share(
     """This run's fair share of the organization's running tasks (P8,
     :func:`~aifp.orchestrator.scheduler.fair_shares`): the other running runs want what runs and
     what is ready to start (at most their own limit); this one as much as it may run. The runs
-    with fewer tasks running, then the older ones, are first in line for an odd slot. Under the
-    organization's dispatch lock, so that two runs' ticks never decide on the same free slot."""
-    await session.execute(
-        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
-        {"key": f"aifp:dispatch:{run.organization_id}"},
-    )
+    with fewer tasks running, then the older ones, are first in line for an odd slot."""
     demands: dict[UUID, int] = {run.id: mine}
     line: list[tuple[int, datetime, UUID]] = [(running, run.started_at or now, run.id)]
     for row in await session.execute(
@@ -394,7 +389,12 @@ async def _capacity(
     """Free slots: the project and organization limits (08 §A6.2), the run's own
     ``options.max_parallel_tasks`` (13 §2.9; one active run per project, so the project's running
     tasks are this run's), and the run's fair share of the organization's slots when other runs
-    want them too (:func:`_fair_share`)."""
+    want them too (:func:`_fair_share`). Counted under the organization's dispatch lock, so that
+    two runs' ticks never decide on the same free slot."""
+    await session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+        {"key": f"aifp:dispatch:{run.organization_id}"},
+    )
     per_project = _run_limit(run.params, limits)
     running_project = await session.scalar(
         select(func.count())
