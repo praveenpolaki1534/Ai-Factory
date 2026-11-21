@@ -24,7 +24,7 @@ from aifp.orchestrator.models import ExecutionRun, ExecutionTask, FileLease
 from aifp.orchestrator.plan import validate
 from aifp.orchestrator.replan import TriageReport
 from aifp.orchestrator.service import AttemptOutcome
-from aifp.orchestrator.tick import TickResult, tick
+from aifp.orchestrator.tick import Limits, TickResult, tick
 from tests.integration.conftest import ApiUser, Users, add_org_member, owner_sql
 
 X = TypeVar("X")
@@ -636,3 +636,53 @@ async def test_time_spent_suspended_does_not_count_towards_the_wall_clock(
     assert over.status == "failed"
     assert (await ctx.get_run(run.id)).failure_reason == "wall_clock_exceeded"
 
+
+async def test_a_dispatch_hold_keeps_ready_tasks_ready_and_says_why(
+    users: Users, sessions: async_sessionmaker[AsyncSession], db_urls: tuple[str, str]
+) -> None:
+    """P8 resilience: while the sandboxes cannot take more work, nothing new starts (an attempt
+    would only burn on infrastructure errors); the run stays running and shows why."""
+    ctx = await setup(users, sessions, "hold@orch.test")
+    run = await ctx.run()
+    await ctx.tick(run.id, T0)
+    await ctx.plan(run.id, graph(task("api"), task("docs", owned_paths=["docs/**"])))
+    held = await ctx.tx(lambda s: tick(s, run.id, now=T0, hold="waiting for sandbox capacity"))
+    assert (held.status, held.active, held.dispatched) == ("running", True, ())
+    assert await ctx.statuses(run.id) == {"api": "ready", "docs": "ready"}
+    summary = (await ctx.get_run(run.id)).summary
+    assert summary["dispatch_hold"] == {
+        "reason": "waiting for sandbox capacity",
+        "since": T0.isoformat(),
+    }
+    # Still held a minute later: the same reason keeps its first time, no new event.
+    later = T0 + timedelta(minutes=1)
+    await ctx.tx(lambda s: tick(s, run.id, now=later, hold="waiting for sandbox capacity"))
+    assert (await ctx.get_run(run.id)).summary["dispatch_hold"]["since"] == T0.isoformat()
+
+    resumed = await ctx.tick(run.id, T0 + timedelta(minutes=2))
+    assert len(resumed.dispatched) == 2
+    assert "dispatch_hold" not in (await ctx.get_run(run.id)).summary
+    events = await owner_sql(
+        db_urls[1],
+        "SELECT type FROM run_events WHERE run_id = :r AND type LIKE 'run.dispatch_%' ORDER BY id",
+        {"r": run.id},
+    )
+    assert [e[0] for e in events] == ["run.dispatch_held", "run.dispatch_resumed"]
+
+
+async def test_new_attempts_are_capped_by_the_sandbox_hosts_free_slots(
+    users: Users, sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    """P8: the attempts' sandboxes alone filled the host and every checkpoint gate got a 429;
+    an attempt starts only while the host has room left for it (its capacity less the
+    sandboxes kept for gates and previews, less every organization's running attempts)."""
+    ctx = await setup(users, sessions, "host@orch.test")
+    run = await ctx.run()
+    await ctx.tick(run.id, T0)
+    await ctx.plan(run.id, graph(*(task(f"t{i}", owned_paths=[f"m{i}/**"]) for i in range(4))))
+    one = await ctx.tx(lambda s: tick(s, run.id, now=T0, limits=Limits(free_on_host=1)))
+    assert len(one.dispatched) == 1
+    none = await ctx.tx(lambda s: tick(s, run.id, now=T0, limits=Limits(free_on_host=0)))
+    assert none.dispatched == ()
+    rest = await ctx.tick(run.id, T0 + timedelta(seconds=1))  # no host limit known
+    assert len(rest.dispatched) == 3

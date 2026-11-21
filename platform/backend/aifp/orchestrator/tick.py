@@ -26,6 +26,12 @@ its model calls (07 §7.7, :mod:`aifp.orchestrator.guards`) is ``paused`` with `
 ready tasks of a role that used its tokens for the run (07 §7.2) are held back, and while one is
 ready nothing starts and the run is ``paused`` with ``role_token_limit``.
 
+**Dispatch hold** (P8 resilience): while the sandboxes cannot take more work (the runner does
+not answer, or creates wait for its capacity: :mod:`aifp.sandbox.health`), the orchestrator
+passes the reason as ``hold`` and nothing new starts; ready tasks stay ready and the run shows
+the reason and since when in ``summary.dispatch_hold`` (events ``run.dispatch_held`` and
+``run.dispatch_resumed``). The run is not suspended: it starts again by itself.
+
 A run without a plan stays ``running`` in phase ``planning``; the tick enqueues the planner job
 (``run_plan``, deduplicated) for planning kinds. A ``plan`` run completes once its plan is stored.
 
@@ -93,6 +99,7 @@ WALL_CLOCK_REASON = "wall_clock_exceeded"
 # Once every planned task is over, the checkpoints' gates and debugging cycles may run this many
 # times the wall clock in all (see over_wall_clock).
 CHECKPOINT_WALL_CLOCK_FACTOR = 2
+DISPATCH_HOLD = "dispatch_hold"  # run.summary: why nothing new starts now, and since when
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,6 +108,9 @@ class Limits:
 
     running_per_project: int = 4
     running_per_org: int = 8
+    # Task attempts the sandbox host can still take, across every organization (P8: its
+    # capacity less the sandboxes kept for checkpoint gates and previews); None: no host limit.
+    free_on_host: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -349,11 +359,13 @@ async def _capacity(session: AsyncSession, run: ExecutionRun, limits: Limits) ->
             ExecutionTask.status == T.RUNNING.value,
         )
     )
+    host = limits.free_on_host if limits.free_on_host is not None else per_project
     return max(
         0,
         min(
             per_project - int(running_project or 0),
             limits.running_per_org - int(running_org or 0),
+            host,
         ),
     )
 
@@ -386,7 +398,9 @@ async def tick(
     now: datetime | None = None,
     limits: Limits | None = None,
     conditions: ConditionContext | None = None,
+    hold: str | None = None,
 ) -> TickResult:
+    """``hold``: why new task attempts must wait now (:mod:`aifp.sandbox.health`), or None."""
     now = now or _utcnow()
     limits = limits or Limits()
     run = await session.scalar(
@@ -501,7 +515,7 @@ async def tick(
         now=now,
         free_slots=await _capacity(session, run, limits),
         active_leases=tuple((row[0], row[1]) for row in leases),
-        dispatch_allowed=denial is None and not limited,
+        dispatch_allowed=denial is None and not limited and hold is None,
         conditions=conditions or ConditionContext(mode=run.kind),
         held_back=held,
     )
@@ -532,6 +546,8 @@ async def tick(
         return TickResult(run.status, active=False, changed=len(decision.changes))
     for task_id in decision.dispatch:
         await _dispatch(session, run, by_id[task_id], now)
+    waiting = any(s is T.READY for s in decision.statuses.values())
+    await _note_hold(session, run, hold if waiting else None, now)
 
     counts: dict[str, int] = {}
     for task in tasks:
@@ -575,6 +591,24 @@ async def tick(
         dispatched=decision.dispatch,
         changed=len(decision.changes),
     )
+
+
+async def _note_hold(
+    session: AsyncSession, run: ExecutionRun, reason: str | None, now: datetime
+) -> None:
+    """Show why ready tasks do not start (``summary.dispatch_hold``), or that they do again."""
+    current = (run.summary or {}).get(DISPATCH_HOLD)
+    if reason is None:
+        if current is not None:
+            run.summary = {k: v for k, v in (run.summary or {}).items() if k != DISPATCH_HOLD}
+            await emit_run(session, run, "run.dispatch_resumed", held=current)
+        return
+    if isinstance(current, dict) and current.get("reason") == reason:
+        return
+    since = current.get("since") if isinstance(current, dict) else None
+    held = {"reason": reason, "since": since or now.isoformat()}
+    run.summary = {**(run.summary or {}), DISPATCH_HOLD: held}
+    await emit_run(session, run, "run.dispatch_held", **held)
 
 
 async def _dispatch(

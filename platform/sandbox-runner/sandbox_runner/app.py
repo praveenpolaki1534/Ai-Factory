@@ -191,8 +191,8 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
 
     @app.exception_handler(Capacity)
     async def _capacity(_: Request, exc: Capacity) -> Response:
-        response = _problem(429, "capacity_exhausted", str(exc), retry_after_s=15)
-        response.headers["Retry-After"] = "15"
+        response = _problem(429, "capacity_exhausted", str(exc), retry_after_s=exc.retry_after_s)
+        response.headers["Retry-After"] = str(exc.retry_after_s)
         return response
 
     @app.exception_handler(EngineError)

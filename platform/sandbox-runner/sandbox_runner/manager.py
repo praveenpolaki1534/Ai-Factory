@@ -79,6 +79,7 @@ IDLE_EVICT_S = 20 * 60  # at capacity, a sandbox unused this long gives way to a
 ROOM_CHECK_S = 10.0  # at capacity, the containers are listed (gone, idle) at most this often
 DEFAULT_MAX_ACTIVE = 10  # admitted sandboxes when neither the setting nor the memory says
 WAITER_GRACE_S = 30.0  # a create in line keeps its place this long after its last try
+ADMISSION_RETRY_AFTER_S = 2  # the Retry-After of a create that waited in line
 CACHE_INIT_S = 60  # handing a new cache volume to the sandbox user (one chown)
 ExecStatus = Literal["running", "exited", "timed_out", "killed", "lost"]
 # Runs the command as a session and group leader under `timeout`, recording its pid.
@@ -102,7 +103,11 @@ class Conflict(Exception):  # noqa: N818 - maps to 409
 
 
 class Capacity(Exception):  # noqa: N818 - maps to 429
-    pass
+    """No room now; ask again after ``retry_after_s`` (the 429's Retry-After)."""
+
+    def __init__(self, message: str, retry_after_s: int = 15) -> None:
+        super().__init__(message)
+        self.retry_after_s = retry_after_s
 
 
 @dataclass
@@ -300,9 +305,14 @@ class SandboxManager:
                 live, waiting = self._live(), len(self._waiting)
             left = deadline - time.monotonic()
             if left <= 0:
+                if self.settings.sandbox_admission_wait_s <= 0:
+                    # No line (admission does not wait): a refused create keeps no place.
+                    self._waiting.pop(spec.sandbox_id, None)
+                # The create waited in line already and keeps its place: ask again soon.
                 raise Capacity(
                     f"the sandbox host is at capacity ({live} of {capacity} sandboxes live, "
-                    f"{waiting} waiting)"
+                    f"{waiting} waiting)",
+                    retry_after_s=ADMISSION_RETRY_AFTER_S,
                 )
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(freed.wait(), left)
@@ -449,7 +459,7 @@ class SandboxManager:
             return existing
         running = sum(1 for e in sandbox.execs.values() if e.status == "running")
         if running >= self.settings.sandbox_max_execs:
-            raise Capacity("too many commands are running in this sandbox")
+            raise Capacity("too many commands are running in this sandbox", retry_after_s=5)
         if request.egress_profile is not None:
             if self.settings.egress_network is None:
                 raise ValueError("egress is not configured on this runner")

@@ -100,6 +100,7 @@ from aifp.preview import service as preview_service
 from aifp.requirements import structured as structured_requirements
 from aifp.requirements import unify as unify_requirements
 from aifp.sandbox.client import SandboxClient, create_sandbox_client
+from aifp.sandbox.health import SandboxHealth
 from aifp.sandbox.service import SandboxService, close_orphans
 from aifp.scorecard import service as scorecard_service
 from aifp.sources import service as source_service
@@ -344,6 +345,11 @@ def build_worker(
     )
     # Gates and agent exec.* share one service; agents get exec.* only when it is isolated.
     services["sandboxes"] = sandboxes
+    # Whether new task attempts must wait for the sandboxes, and how many the host can carry
+    # (the orchestrators ask before each tick, aifp.orchestrator.jobs).
+    services["sandbox_health"] = SandboxHealth(
+        sandbox, sandboxes, reserved=settings.sandbox_reserved_slots
+    )
     services["gates"] = GateRunner(
         app_sessions,
         sandboxes,

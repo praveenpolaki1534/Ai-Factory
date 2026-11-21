@@ -5,6 +5,7 @@ record of the process still uses them."""
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 from collections.abc import AsyncIterator
@@ -142,13 +143,13 @@ async def test_a_create_at_capacity_asks_again_with_the_same_id(
     sandbox = client(runner, tmp_path)
     runner.full = 3
     waits: list[int] = []
-    original = sandbox._call
+    original = sandbox._request
 
     async def watching(*args: Any, **kwargs: Any) -> dict[str, Any]:
         waits.append(sandbox.health.capacity_waiting)
         return await original(*args, **kwargs)
 
-    sandbox._call = watching  # type: ignore[method-assign]
+    sandbox._request = watching  # type: ignore[method-assign]
     assert (await sandbox.exec(workdir, ["true"])).status == "exited"
     ids = created(runner)
     assert len(ids) == 4
@@ -158,7 +159,7 @@ async def test_a_create_at_capacity_asks_again_with_the_same_id(
     assert sandbox.health.capacity_since is None
 
     # Past the wait bound: unavailable (infrastructure), never a verdict.
-    sandbox._call = original  # type: ignore[method-assign]
+    sandbox._request = original  # type: ignore[method-assign]
     sandbox.capacity_wait_s = 0
     runner.full = 5
     with pytest.raises(RunnerCapacityError, match="capacity_exhausted"):
@@ -403,3 +404,55 @@ async def test_a_command_in_a_lost_sandbox_ends_its_evidence_row(
     with pytest.raises(SandboxLostError):
         await service.exec(ref, ["pytest"], origin="gate")
     assert ended == ["lost"]
+
+
+async def test_a_429_is_honoured_with_its_retry_after(
+    tmp_path: Path, workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ten builds' gates failed at once on "sandbox-runner answered 429" (910 of 1,330 results
+    in three hours): a request the runner cannot take yet is asked again after its
+    Retry-After, jittered and capped, instead."""
+
+    pauses: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        pauses.append(seconds)
+
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    busy = {"exec": 2}
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        path = request.url.raw_path.decode()
+        body = json.loads(request.content) if request.content else {}
+        if path == "/v1/sandboxes":
+            return httpx.Response(201, json={"sandbox_id": body["sandbox_id"]})
+        if path.endswith("/exec") and busy["exec"] > 0:
+            busy["exec"] -= 1
+            detail = "too many commands are running in this sandbox"
+            return httpx.Response(
+                429,
+                json={"code": "capacity_exhausted", "detail": detail, "retry_after_s": 5},
+                headers={"Retry-After": "5"},
+            )
+        if path.endswith("/exec"):
+            return httpx.Response(202, json={"exec_id": body["exec_id"], "status": "running"})
+        return httpx.Response(200, json={"status": "exited", "exit_code": 0})
+
+    sandbox = RunnerSandbox(
+        "http://runner:8100",
+        key_id="worker",
+        secret=SECRET,
+        workspace_root=tmp_path,
+        transport=httpx.MockTransport(answer),
+    )
+    assert (await sandbox.exec(workdir, ["pytest"])).status == "exited"
+    assert len(pauses) == 2
+    assert all(4.0 <= p <= 6.0 for p in pauses)  # Retry-After 5 s, +/-20%
+    # A long Retry-After is capped; a 429 that is not about capacity is not asked again.
+    sandbox.capacity_pause_s = 1.0
+    busy["exec"] = 1
+    pauses.clear()
+    await sandbox.exec(workdir, ["pytest"])
+    assert pauses
+    assert pauses[0] <= 1.2
+    await sandbox.aclose()
