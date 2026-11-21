@@ -11,6 +11,8 @@
 5. Otherwise build a :class:`~aifp.orchestrator.scheduler.Snapshot` under the project's lease lock
    (``pg_advisory_xact_lock``), apply :func:`~aifp.orchestrator.scheduler.decide`, take file leases
    and enqueue one ``task_execute`` job per dispatched attempt (dedupe ``task_id:attempt_no``).
+   The free slots include the run's fair share of the organization's running tasks when other
+   runs want them too (P8, :func:`_fair_share`, under the organization's dispatch lock).
 6. Checkpoints (:mod:`aifp.orchestrator.checkpoints`): enqueue due checkpoint gates and settle
    debugging cycles. Finish the run when every task is terminal: ``completed`` when all mandatory
    tasks completed or were skipped and, if the plan gates its final checkpoint, that checkpoint
@@ -73,6 +75,7 @@ from aifp.orchestrator.scheduler import (
     Snapshot,
     TaskNode,
     decide,
+    fair_shares,
 )
 from aifp.orchestrator.service import (
     ANALYZE_JOB,
@@ -338,14 +341,61 @@ async def _advance_phase(
     await _project_status(session, run)
 
 
-async def _capacity(session: AsyncSession, run: ExecutionRun, limits: Limits) -> int:
-    """Free slots: the project and organization limits (08 §A6.2), and the run's own
-    ``options.max_parallel_tasks`` (13 §2.9; one active run per project, so the project's running
-    tasks are this run's)."""
+def _run_limit(params: dict[str, Any] | None, limits: Limits) -> int:
+    """The running tasks a run may have: the project limit, or the run's own lower
+    ``options.max_parallel_tasks`` (13 §2.9)."""
     per_project = limits.running_per_project
-    wanted = ((run.params or {}).get("options") or {}).get("max_parallel_tasks")
+    wanted = ((params or {}).get("options") or {}).get("max_parallel_tasks")
     if isinstance(wanted, int) and wanted > 0:
         per_project = min(per_project, wanted)
+    return per_project
+
+
+_DEMANDS = text(
+    """
+    SELECT t.run_id, r.started_at, r.params,
+           count(*) FILTER (WHERE t.status = 'running') AS running,
+           count(*) FILTER (WHERE t.status = 'ready'
+                            OR (t.status = 'retrying' AND t.retry_at <= :now)) AS ready
+    FROM execution_tasks t JOIN execution_runs r ON r.id = t.run_id
+    WHERE t.organization_id = :org AND r.status = 'running' AND r.id <> :run
+      AND t.status IN ('running', 'ready', 'retrying')
+    GROUP BY t.run_id, r.started_at, r.params
+    """
+)
+
+
+async def _fair_share(
+    session: AsyncSession, run: ExecutionRun, limits: Limits, mine: int, running: int, now: datetime
+) -> int:
+    """This run's fair share of the organization's running tasks (P8,
+    :func:`~aifp.orchestrator.scheduler.fair_shares`): the other running runs want what runs and
+    what is ready to start (at most their own limit); this one as much as it may run. The runs
+    with fewer tasks running, then the older ones, are first in line for an odd slot. Under the
+    organization's dispatch lock, so that two runs' ticks never decide on the same free slot."""
+    await session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+        {"key": f"aifp:dispatch:{run.organization_id}"},
+    )
+    demands: dict[UUID, int] = {run.id: mine}
+    line: list[tuple[int, datetime, UUID]] = [(running, run.started_at or now, run.id)]
+    for row in await session.execute(
+        _DEMANDS, {"org": run.organization_id, "run": run.id, "now": now}
+    ):
+        demands[row.run_id] = min(int(row.running) + int(row.ready), _run_limit(row.params, limits))
+        line.append((int(row.running), row.started_at or now, row.run_id))
+    order = [run_id for *_, run_id in sorted(line, key=lambda item: (item[0], item[1]))]
+    return fair_shares(limits.running_per_org, demands, order)[run.id]
+
+
+async def _capacity(
+    session: AsyncSession, run: ExecutionRun, limits: Limits, now: datetime | None = None
+) -> int:
+    """Free slots: the project and organization limits (08 §A6.2), the run's own
+    ``options.max_parallel_tasks`` (13 §2.9; one active run per project, so the project's running
+    tasks are this run's), and the run's fair share of the organization's slots when other runs
+    want them too (:func:`_fair_share`)."""
+    per_project = _run_limit(run.params, limits)
     running_project = await session.scalar(
         select(func.count())
         .select_from(ExecutionTask)
@@ -360,12 +410,16 @@ async def _capacity(session: AsyncSession, run: ExecutionRun, limits: Limits) ->
         )
     )
     host = limits.free_on_host if limits.free_on_host is not None else per_project
+    share = await _fair_share(
+        session, run, limits, per_project, int(running_project or 0), now or _utcnow()
+    )
     return max(
         0,
         min(
             per_project - int(running_project or 0),
             limits.running_per_org - int(running_org or 0),
             host,
+            share - int(running_project or 0),
         ),
     )
 
@@ -513,7 +567,7 @@ async def tick(
         },
         edges=tuple(DepEdge(row[0], row[1], cast(EdgeKind, row[2])) for row in edges),
         now=now,
-        free_slots=await _capacity(session, run, limits),
+        free_slots=await _capacity(session, run, limits, now),
         active_leases=tuple((row[0], row[1]) for row in leases),
         dispatch_allowed=denial is None and not limited and hold is None,
         conditions=conditions or ConditionContext(mode=run.kind),

@@ -686,3 +686,40 @@ async def test_new_attempts_are_capped_by_the_sandbox_hosts_free_slots(
     assert none.dispatched == ()
     rest = await ctx.tick(run.id, T0 + timedelta(seconds=1))  # no host limit known
     assert len(rest.dispatched) == 3
+
+
+async def test_runs_of_an_organization_share_its_slots_fairly(
+    users: Users, sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    """P8: the first run to tick took every slot of the organization, and took each freed one
+    back, while the runs started after it waited. The slots are shared max-min fair."""
+    big = await setup(users, sessions, "fair@orch.test", "Big")
+    small = await project_ctx(big.user, sessions, "Small")
+    limits = Limits(running_per_project=4, running_per_org=6)
+    six = graph(*(task(f"t{i}", owned_paths=[f"m{i}/**"]) for i in range(6)))
+    runs = []
+    for ctx in (big, small):
+        run = await ctx.run()
+        await ctx.tick(run.id, T0)
+        await ctx.plan(run.id, six)
+        # Held: the tasks become ready, nothing starts yet.
+        await ctx.tx(lambda s, r=run.id: tick(s, r, now=T0, hold="held"))  # type: ignore[misc]
+        runs.append(run)
+    first = await big.tx(lambda s: tick(s, runs[0].id, now=T0, limits=limits))
+    # Its fair share: the other run wants slots too (its tasks are ready).
+    assert len(first.dispatched) == 3
+    second = await small.tx(lambda s: tick(s, runs[1].id, now=T0, limits=limits))
+    assert len(second.dispatched) == 3
+    # A task of the big run ends: the slot goes to its own next task only while it is not
+    # above its share; the shares are equal here, so it takes it back.
+    done = next(k for k, v in (await big.statuses(runs[0].id)).items() if v == "running")
+    await big.outcome(runs[0].id, done, DONE, T0 + timedelta(seconds=1))
+    again = await big.tx(
+        lambda s: tick(s, runs[0].id, now=T0 + timedelta(seconds=2), limits=limits)
+    )
+    assert len(again.dispatched) == 1
+    # The small run cannot exceed its share while the big one wants as many.
+    more = await small.tx(
+        lambda s: tick(s, runs[1].id, now=T0 + timedelta(seconds=2), limits=limits)
+    )
+    assert more.dispatched == ()
