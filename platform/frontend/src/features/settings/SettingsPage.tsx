@@ -1,5 +1,6 @@
 import {
   Cpu,
+  KanbanSquare,
   KeyRound,
   KeySquare,
   type LucideIcon,
@@ -50,6 +51,12 @@ const SECTIONS: { to: string; title: string; detail: string; icon: LucideIcon }[
     title: "Organization budget",
     detail: "The ceiling on AI spend across all projects, and what happens when it is reached.",
     icon: Wallet,
+  },
+  {
+    to: "/settings/integrations",
+    title: "Integrations",
+    detail: "Connect Jira, Azure DevOps, Linear, Trello or GitHub Projects for work items.",
+    icon: KanbanSquare,
   },
   {
     to: "/settings/tokens",

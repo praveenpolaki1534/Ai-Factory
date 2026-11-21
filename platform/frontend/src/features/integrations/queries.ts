@@ -1,0 +1,228 @@
+/**
+ * Project-management integrations (17 §6, 13 §2.17b): an organization connects Jira Cloud, Azure
+ * DevOps, Linear, Trello or GitHub Projects with a token that is sealed and never shown again; a
+ * project binds one of their projects or boards, pulls its items as requirements, and builds
+ * features from them while their status follows the run. Provider calls happen only in the
+ * worker, so the page polls while a check or a pull is going on.
+ */
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+
+import { canTry, type Operation, useEndpoint } from "@/api/capabilities";
+import type { Run } from "@/api/contract";
+import { api, call, type Schemas } from "@/api/http";
+import { newIdempotencyKey, projectPath, request } from "@/api/request";
+
+export type Connection = Schemas["ConnectionOut"];
+export type ConnectionRequest = Schemas["ConnectionIn"];
+export type Binding = Schemas["BindingOut"];
+export type ExternalItem = Schemas["ExternalItemOut"];
+export type SyncEvent = Schemas["SyncEventOut"];
+export type ProviderId = ConnectionRequest["provider"];
+export type PlatformState = "planned" | "in_progress" | "in_review" | "done";
+
+export const CONNECTIONS_OP = "GET /api/v1/orgs/{org_id}/integrations" satisfies Operation;
+export const BINDING_OP = "GET /api/v1/projects/{project_id}/integration" satisfies Operation;
+
+export interface ProviderInfo {
+  id: ProviderId;
+  label: string;
+  /** The URL field, for providers with one per account. */
+  url?: { label: string; placeholder: string };
+  /** The user-name field, for providers that need one with the token. */
+  username?: { label: string; placeholder: string };
+  token: string;
+}
+
+export const PROVIDERS: ProviderInfo[] = [
+  {
+    id: "jira",
+    label: "Jira Cloud",
+    url: { label: "Site URL", placeholder: "https://your-site.atlassian.net" },
+    username: { label: "Account e-mail", placeholder: "you@company.com" },
+    token: "An API token from id.atlassian.com → Security → API tokens.",
+  },
+  {
+    id: "azure_devops",
+    label: "Azure DevOps",
+    url: { label: "Organization URL", placeholder: "https://dev.azure.com/your-organization" },
+    token: "A personal access token with Work Items (read and write).",
+  },
+  {
+    id: "linear",
+    label: "Linear",
+    token: "A personal API key from Linear → Settings → Security & access.",
+  },
+  {
+    id: "trello",
+    label: "Trello",
+    username: { label: "API key", placeholder: "Your Power-Up's API key" },
+    token: "A token generated for that API key.",
+  },
+  {
+    id: "github_projects",
+    label: "GitHub Projects",
+    token: "A personal access token with the project and repo scopes.",
+  },
+];
+
+export function providerLabel(id: string): string {
+  return PROVIDERS.find((p) => p.id === id)?.label ?? id;
+}
+
+export const PLATFORM_STATES: { id: PlatformState; label: string; detail: string }[] = [
+  { id: "planned", label: "Planned", detail: "not used yet" },
+  { id: "in_progress", label: "In progress", detail: "when a feature run starts" },
+  { id: "in_review", label: "In review", detail: "when the run completes" },
+  { id: "done", label: "Done", detail: "not used yet: you close the item after merging" },
+];
+
+const keys = {
+  connections: (orgId: string) => ["org", orgId, "integrations"] as const,
+  binding: (projectId: string) => ["project", projectId, "integration"] as const,
+  items: (projectId: string) => ["project", projectId, "integration", "items"] as const,
+  history: (projectId: string) => ["project", projectId, "integration", "history"] as const,
+};
+
+export function useConnections(orgId: string) {
+  const available = useEndpoint(CONNECTIONS_OP);
+  const query = useQuery({
+    queryKey: keys.connections(orgId),
+    queryFn: ({ signal }) =>
+      call(
+        api.GET("/api/v1/orgs/{org_id}/integrations", {
+          params: { path: { org_id: orgId } },
+          signal,
+        }),
+      ),
+    enabled: canTry(available) && orgId !== "",
+    // The worker checks a new connection within seconds.
+    refetchInterval: (q) =>
+      (q.state.data?.items ?? []).some((c) => c.status === "checking") ? 3000 : false,
+  });
+  return { available, query };
+}
+
+export function useConnectionActions(orgId: string) {
+  const client = useQueryClient();
+  const refresh = () => void client.invalidateQueries({ queryKey: keys.connections(orgId) });
+  const path = { params: { path: { org_id: orgId } } };
+  return {
+    create: useMutation({
+      mutationFn: (body: ConnectionRequest) =>
+        call(api.POST("/api/v1/orgs/{org_id}/integrations", { ...path, body })),
+      onSuccess: refresh,
+    }),
+    check: useMutation({
+      mutationFn: (connectionId: string) =>
+        call(
+          api.POST("/api/v1/orgs/{org_id}/integrations/{connection_id}/check", {
+            params: { path: { org_id: orgId, connection_id: connectionId } },
+          }),
+        ),
+      onSuccess: refresh,
+    }),
+    remove: useMutation({
+      mutationFn: (connectionId: string) =>
+        request<null>(
+          "DELETE",
+          `/api/v1/orgs/${encodeURIComponent(orgId)}/integrations/${encodeURIComponent(connectionId)}`,
+        ),
+      onSuccess: refresh,
+    }),
+  };
+}
+
+/** The project's binding, followed while its first pull has not happened yet. */
+export function useBinding(projectId: string, pulling: boolean) {
+  const available = useEndpoint(BINDING_OP);
+  const query = useQuery({
+    queryKey: keys.binding(projectId),
+    queryFn: ({ signal }) =>
+      call(
+        api.GET("/api/v1/projects/{project_id}/integration", {
+          params: { path: { project_id: projectId } },
+          signal,
+        }),
+      ),
+    enabled: canTry(available) && projectId !== "",
+    refetchInterval: (q) =>
+      pulling || (q.state.data?.bound && !q.state.data.last_pulled_at) ? 3000 : false,
+  });
+  return { available, query };
+}
+
+export function useItems(projectId: string, enabled: boolean, pulling: boolean) {
+  return useQuery({
+    queryKey: keys.items(projectId),
+    queryFn: ({ signal }) =>
+      call(
+        api.GET("/api/v1/projects/{project_id}/integration/items", {
+          params: { path: { project_id: projectId } },
+          signal,
+        }),
+      ),
+    enabled: enabled && projectId !== "",
+    refetchInterval: pulling ? 3000 : false,
+  });
+}
+
+export function useHistory(projectId: string, enabled: boolean, pulling: boolean) {
+  return useQuery({
+    queryKey: keys.history(projectId),
+    queryFn: ({ signal }) =>
+      call(
+        api.GET("/api/v1/projects/{project_id}/integration/history", {
+          params: { path: { project_id: projectId } },
+          signal,
+        }),
+      ),
+    enabled: enabled && projectId !== "",
+    refetchInterval: pulling ? 3000 : false,
+  });
+}
+
+export function useBindingActions(projectId: string) {
+  const client = useQueryClient();
+  const refresh = () =>
+    void client.invalidateQueries({ queryKey: ["project", projectId, "integration"] });
+  const path = { params: { path: { project_id: projectId } } };
+  return {
+    bind: useMutation({
+      mutationFn: (body: Schemas["BindingIn"]) =>
+        call(api.PUT("/api/v1/projects/{project_id}/integration", { ...path, body })),
+      onSuccess: (binding) => {
+        client.setQueryData(keys.binding(projectId), binding);
+        refresh();
+      },
+    }),
+    unbind: useMutation({
+      mutationFn: () => request<null>("DELETE", projectPath(projectId, "/integration")),
+      onSuccess: refresh,
+    }),
+    pull: useMutation({
+      mutationFn: () =>
+        call(api.POST("/api/v1/projects/{project_id}/integration/pull", { ...path })),
+      onSuccess: refresh,
+    }),
+    build: useMutation({
+      mutationFn: (items: ExternalItem[]) =>
+        request<Run>("POST", projectPath(projectId, "/features"), {
+          idempotencyKey: newIdempotencyKey(),
+          body: {
+            description: featureDescription(items),
+            external_item_ids: items.map((i) => i.id),
+            regression: { suites: ["unit"] },
+          },
+        }),
+      onSuccess: () => {
+        void client.invalidateQueries({ queryKey: ["project", projectId] });
+      },
+    }),
+  };
+}
+
+/** What a feature built from pulled items asks for: their keys and titles, one per line. */
+export function featureDescription(items: ExternalItem[]): string {
+  const lines = items.map((i) => `- ${i.key}: ${i.title}`);
+  return [`Build ${items.length === 1 ? "this item" : "these items"}:`, ...lines].join("\n");
+}

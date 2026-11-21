@@ -905,7 +905,7 @@ All return `202 Run`, require `proj:editor` and `Idempotency-Key`, and share the
 
 Implementation notes (P4 slice 25):
 - **Served:** `POST /features`; `POST /migrate`, `GET /migrations`, `GET /migrations/{migration_job_id}` and `GET /migrations/{migration_job_id}/app-model` (P6 slice 2); `GET /migrations/{migration_job_id}/golden-cases` (P6 slice 3); `GET /migrations/{migration_job_id}/report` and `GET /migrations/{migration_job_id}/reports/{report_id}` (P6 slice 4); `POST /modernize` (P6 slice 5). `GET /migration/support-matrix` is not served yet.
-- **Body:** `description` (required), `document_ids`, `constraints` (up to 20), `regression.suites` (`unit`, `api`, `integration`; default `["unit"]`), `regression.require_baseline_pass` (17 §5.2). When it is unset it follows the project: true for an `extend` project, false otherwise. With a baseline, the run records the untouched code's gates and tests before planning, exactly as a modernize run does. Its plan's test gates run as `regression_tests`, the final checkpoint runs the gates the untouched code passed plus `regression_tests`, and the plan approval carries `details.feature: {constraints, baseline, stories}`. (Until E1 of 17, `true` answered `422`.)
+- **Body:** `description` (required), `document_ids`, `constraints` (up to 20), `regression.suites` (`unit`, `api`, `integration`; default `["unit"]`), `regression.require_baseline_pass` (17 §5.2). When it is unset it follows the project: true for an `extend` project, false otherwise. With a baseline, the run records the untouched code's gates and tests before planning, exactly as a modernize run does. Its plan's test gates run as `regression_tests`, the final checkpoint runs the gates the untouched code passed plus `regression_tests`, and the plan approval carries `details.feature: {constraints, baseline, stories}`. (Until E1 of 17, `true` answered `422`.) `external_item_ids` (at most 20, E5 of 17) names items pulled from the project's bound project-management tool (§2.17b): each must be pulled into the binding and not held, else `422`. They are stored as `params.external_items`, their requirements are the run's stories, and their status follows the run.
 - **Precondition:** the project has a checkpoint: a validated build or an imported repository. Otherwise `409 invalid_state_transition` ("import its repository or ZIP first" on an extend project).
 - **Run parameters:** `{prompt, document_ids, constraints, regression: {suites, baseline?}, base_version_id}`; `baseline: true` only when the run records one.
 - **Plan:** the planner's graph must contain an `impact_analysis` task that every implementation task depends on (rule V10). The final checkpoint's gates always include the regression suites.
@@ -982,6 +982,26 @@ Feature delivery (E4, [17 §5.3–5.4](17_EXTEND_EXISTING_APPLICATION.md#53-exte
 | GET | `/projects/{project_id}/runs/{run_id}/push` | `project:view`. `{status: none \| queued \| pushing \| pushed \| failed, branch, repository, commit, compare_url, error, include_context, requested_at, finished_at}` (`run.summary.push`). `compare_url` opens a pull or merge request on GitHub, GitLab or Bitbucket; `404` for an unknown run |
 
 The `source_push` job (queue `ingestion`) applies the diff from the platform's baseline commit to the run's final checkpoint onto the imported upstream commit, in an import sandbox, as one commit on the new branch. An existing branch is refused (`failed`: "a branch of that name already exists"), and nothing is force-pushed. The token is deleted from the job once used. The event `project.source_pushed` carries `run_id`, `status`, `branch`, `commit` and `error`; the audit entry `source.push` carries the repository and branch only.
+
+### 2.17b Project-management integrations [17 E5]
+
+Jira Cloud, Azure DevOps, Linear, Trello and GitHub Projects ([17 §6](17_EXTEND_EXISTING_APPLICATION.md#6-project-management-integrations-e5)). The api validates input, seals tokens and queues worker jobs; only the worker calls a provider.
+
+| Method | Path | Role | Description |
+|---|---|---|---|
+| GET | `/orgs/{org_id}/integrations` | org:view | `{items: [Connection]}`. A Connection is `{id, provider, name, base_url, username, status: checking \| connected \| failed, error, account, resources: [{id, name, key, kind}], token_fingerprint, created_by, created_at, checked_at}`; the token is never returned |
+| POST | `/orgs/{org_id}/integrations` | org:manage_settings | `{provider: jira \| azure_devops \| linear \| trello \| github_projects, name?, base_url?, username?, token}` → `201` Connection, `status: checking`. `base_url` is required for Jira (the site) and Azure DevOps (the organization); `username` for Jira (the account e-mail) and Trello (the API key). The token is sealed (purpose `integration_token`), and `integration_check` is queued |
+| POST | `/orgs/{org_id}/integrations/{connection_id}/check` | org:manage_settings | Check again and refresh the resources |
+| DELETE | `/orgs/{org_id}/integrations/{connection_id}` | org:manage_settings | `204`. Its bindings and pulled items go; the requirements stay |
+| GET | `/projects/{project_id}/integration` | proj:viewer | `{bound, id, connection_id, provider, connection_name, connection_status, resource_id, resource_name, states: [{id, name, category}], status_map, last_pulled_at, items}` (`{bound: false}` without a binding) |
+| PUT | `/projects/{project_id}/integration` | project:manage_sources | `{connection_id, resource_id, status_map?}`. Binding to a new resource queues a pull, and `status_map` maps `planned`, `in_progress`, `in_review` and `done` to a state id or null. `409` when the connection is not connected; `422` for a resource it does not reach or an unknown state |
+| DELETE | `/projects/{project_id}/integration` | project:manage_sources | `204` |
+| POST | `/projects/{project_id}/integration/pull` | project:manage_sources | `202 {queued}`: `integration_pull` (deduplicated per project) |
+| GET | `/projects/{project_id}/integration/items` | proj:viewer | `{items: [{id, key, url, item_type, title, status, quarantined, scan, requirement_id, req_key, last_run_id, updated_at}]}` |
+| GET | `/projects/{project_id}/integration/history` | proj:viewer | `{items: [{id, action: pull \| transition \| comment, outcome: ok \| failed \| skipped, external_item_id, item_key, run_id, state, detail, error, created_at}]}`, newest first, at most 100 |
+
+- **Jobs** (queue `ingestion`). `integration_check` sets `connected` or `failed`. `integration_pull` emits `project.integration_pulled` (`outcome`, counts). `integration_status` (`{run_id, event: started | completed | failed}`) is queued when a feature run with `external_items` is created and when it completes or fails.
+- **Audit.** `integration.connected`, `integration.checked`, `integration.removed`, `integration.bound`, `integration.unbound` and `integration.pull_requested` carry no token.
 
 ### 2.18 Preview [P4 basic, P7 complete]
 

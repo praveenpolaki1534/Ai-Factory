@@ -1,6 +1,6 @@
 # 17 · Extend Existing Application (Mode D)
 
-> **Status:** E1–E4 built on `platform/extend-app`; E5 planned · **Owner:** platform · **Last updated:** 2026-11-21
+> **Status:** E1–E5 built on `platform/extend-app` · **Owner:** platform · **Last updated:** 2026-11-21
 > **Applies to:** `platform/` · Requirements prefix `FR-EXT-nn`
 
 AI Factory's fourth capability. The user imports an application they already run (an HRMS, LMS, CRM, ERP, …) from a Git repository or a ZIP. The platform understands it, then builds new features **inside** it: in its architecture, with its components, in its look, without disturbing what already works. It never builds a separate application beside it and never rewrites what works.
@@ -161,26 +161,47 @@ The request itself is the approval. It is an explicit action by a maintainer wit
 
 ## 6. Project-management integrations (E5)
 
-**Providers.** Jira Cloud (REST v3), Azure DevOps (REST 7.1, work items and WIQL), Linear (GraphQL), Trello (REST), GitHub Projects v2 (GraphQL).
+**Providers** (`aifp/integrations/providers.py`), each with the user's own token, sent only in a header:
 
-**Model.**
-- `integration_connections`: organization, provider, the account, sealed credential (envelope encryption, `purpose = integration`), scopes, status, the user who connected it.
-- `integration_bindings`: a project bound to a provider project or board (and its sprint).
-- `external_items`: the provider item (key, URL, type, title, status, revision) mapped one to one to a platform requirement, run or task. A unique `(connection, external_id)` key means a re-sync never duplicates.
-- `integration_sync_events`: append-only history of every pull and push, with the outcome.
+| Provider | API | Credential | Resource |
+|---|---|---|---|
+| Jira Cloud | REST v3 | the account e-mail and an API token, on the site URL | a project |
+| Azure DevOps | REST 7.1 (WIQL, work items) | a personal access token, on the organization URL | a project |
+| Linear | GraphQL | a personal API key | a team |
+| Trello | REST | an API key and a token | a board |
+| GitHub Projects v2 | GraphQL | a personal access token (`project` and `repo` scopes) | a project of the user or one of their organizations |
 
-**Flow.** Connect, list accessible projects and boards, bind one, pull epics, stories, tasks and acceptance criteria into requirements (external keys kept), plan and build as in §5, push status transitions (configured mapping: *planned*, *in progress*, *in review*, *done*) and a comment linking the run, change report and preview.
+**Model** (migration `0040_integrations`):
+- `integration_connections` (organization-scoped):
+  - the provider, its URL where it has one, and the user name where it needs one;
+  - the token, sealed like a provider key (`token_*` columns): the api seals it and cannot read it back;
+  - the status (`checking`, `connected`, `failed` with the reason), the account, and the resources it reaches, as the worker last read them.
+- `integration_bindings`: one per project. It holds one resource of a connection, the provider's workflow states, and the mapping of the platform's four states (planned, in progress, in review, done) onto them.
+- `external_items`: each pulled item (key, URL, type, title, status, revision, scan verdict), one to one with a requirement. `UNIQUE (project_id, connection_id, external_id)`, so pulling again never duplicates.
+- `integration_sync_events`: append-only history of every pull and every status update or comment sent back. `aifp_app` may only insert and read it.
+
+**Flow.**
+1. **Connect** (Settings → Integrations, `org:manage_settings`). The token is sealed, and the `integration_check` job reads the account and what it can reach.
+2. **Bind** (the project's **Work Items** page, `project:manage_sources`). Choose one of the connection's projects or boards. Binding queues the first pull.
+3. **Pull** (`integration_pull`). It reads the resource's states and, on the first pull, guesses the state mapping from their categories and names; the person can change it. It reads up to 500 items, newest first.
+   - Each item is scanned for prompt injection. A critical finding holds the item: it gets no requirement and cannot be built.
+   - Every other item becomes a requirement: a user story for a story, otherwise a functional requirement. Its description keeps the item's key and link, and its acceptance criteria become child requirements.
+   - Criteria come from Azure DevOps' acceptance-criteria field, a Trello checklist named for them, or a description's "Acceptance criteria" section (bullets, checkboxes, numbered items or Given/When/Then lines). Jira's document format and Azure DevOps' HTML are read as text.
+   - A changed item updates its requirement and adds new criteria. Nothing is deleted.
+4. **Build.** Selected items start a feature run (`POST /features` with `external_item_ids`, at most 20). Its stories are the items' requirements and criteria, with no model call (§5.1 step 4), on any project, not only an extend project.
+5. **Status back** (`integration_status`):
+   - When the run starts, each item moves to the state mapped to *in progress*. When it completes, to the one mapped to *in review*. Each move gets a comment linking the run's page.
+   - A failed run gets a comment only. *Planned* and *done* are not used: a person closes the item after merging the pull request.
+   - Each move or comment is one provider call and one history row. A retry skips what already succeeded.
 
 **Security.**
-- Calls run in the worker through the egress allowlist, per provider host.
+- Only the worker unseals a token, through `aifp_system`, filtered by the job's organization.
+- Every call goes through the outbound rules: https, a DNS name, no private, loopback or reserved address, pinned to the checked addresses. Redirects are not followed and answers are capped at 8 MiB.
+- Tokens are never shown again, logged, audited, put in prompts or given to sandboxes. Error messages carry the provider's status, never its body.
 - The user's own credential is used, so provider permissions apply as they are.
-- Tokens are never shown again, logged, put in prompts, or given to sandboxes.
-- Platform RBAC: `proj:editor` to bind and sync, `org:admin` to connect.
-- Pulled text is untrusted data (09).
+- Pulled text is untrusted (09) and is scanned before it reaches a requirement.
 
 Every feature can still be developed without any integration.
-
----
 
 ## 7. Requirements
 
@@ -197,7 +218,7 @@ Every feature can still be developed without any integration.
 | FR-EXT-09 | Feature planning: requirements, stories, acceptance criteria, tasks, dependencies, complexity, sprints | E4 (sprints later) | A feature run's stories appear on the Requirements page, in the planner's brief and in the plan approval |
 | FR-EXT-10 | Changed files within the impact set plus new files; exceptions justified | E4 | Automated diff check in the final gates |
 | FR-EXT-11 | Delivery summary; ZIP; push to a branch of the source repository | E4 | The pushed branch is the imported upstream commit plus one commit with exactly the run's change since the import |
-| FR-EXT-12 | Connect Jira, Azure DevOps, Linear, Trello and GitHub Projects securely; pick a project or board | E5 | Credentials sealed; absent from logs, prompts, exports |
+| FR-EXT-12 | Connect Jira, Azure DevOps, Linear, Trello and GitHub Projects securely; pick a project or board | E5 | Credentials sealed; absent from jobs, audit, logs and prompts |
 | FR-EXT-13 | Read epics, stories, tasks and criteria as requirements with external IDs | E5 | Re-sync creates no duplicates |
 | FR-EXT-14 | Push status and links back; keep a sync history | E5 | Each transition is one provider update and one history row |
 | FR-EXT-15 | Everything works without an integration | E1 | — |
@@ -210,7 +231,7 @@ Every feature can still be developed without any integration.
 | **E2** | Knowledge base and stack-independent discovery; ZIP exclusions; Knowledge page | FR-EXT-05, 06 |
 | **E3** | Business logic and UI analysis in depth (workflows, roles, component props and uses, frontend-to-API map); what changed between versions and refresh on delivery; how a plan fits, on the approval | FR-EXT-03, 07, 08 |
 | **E4** | Feature stories and acceptance criteria; the extend-rules gate; the delivery sections of the change report; push to a new branch of the source repository | FR-EXT-04, 09 (without sprints), 10, 11 |
-| E5 | Project-management integrations | FR-EXT-12, 13, 14 |
+| **E5** | Project-management integrations: connect, bind, pull as requirements, build from items, status and comments back with a history | FR-EXT-12, 13, 14 |
 
 ## 9. E1 status (2026-11-21, branch `platform/extend-app`)
 
@@ -334,6 +355,51 @@ Every feature can still be developed without any integration.
 - **A design-consistency review by the `uiux` role.** The gate's hard-coded colour warning is the deterministic part; a model review is left for later.
 - **A branch picker at import.** The import takes the branch typed in. Listing remote branches needs a sandbox call before the import starts.
 - **Rebasing a pushed branch onto newer upstream commits.** The branch is based on the imported commit; the provider's pull request shows any conflicts.
+
+## 13. E5 status (2026-11-21, branch `platform/extend-app`)
+
+**Done**
+- `aifp/integrations`, a layer beside `sources` and `knowledge`:
+  - `providers` (five clients behind one interface);
+  - `http` (calls through the outbound rules);
+  - `text` (Jira's document format, HTML and acceptance criteria as text);
+  - `service` (the api side);
+  - `jobs` (the worker side).
+- Migration `0040_integrations`, with the four tables of §6.
+- The api (13 §2.17b): `/orgs/{org_id}/integrations` and `/projects/{project_id}/integration` (plus `/pull`, `/items`, `/history`), and `external_item_ids` on `POST /features`.
+- The worker jobs `integration_check`, `integration_pull` and `integration_status`. The last is queued when a feature run built from items is started and when it ends (`orchestrator/tick.py`).
+- Feature stories from pulled items, without the analyst, on any project's feature run.
+- Web UI:
+  - **Settings → Integrations**: connections, a write-only token, the check's outcome, check again, remove;
+  - **Work Items** in the project sidebar: bind, state mapping, pull, items with held ones marked, build selected items as a feature, history.
+
+**Evidence**
+- `tests/unit/test_integrations.py`: each of the five clients against a stand-in provider (an httpx mock transport). It checks:
+  - the requests each client sends, with the token only in the `Authorization` header and never in a URL;
+  - accounts, resources, states with their categories, and items with types, statuses, parents and acceptance criteria;
+  - paging, transitions and comments;
+  - identifiers that would inject into JQL or a path, which are refused;
+  - failures said without the token or body (401, 429 retryable, a redirect not followed, GraphQL errors, non-JSON answers);
+  - a provider host resolving to a private address, which is refused;
+  - the text helpers and the default state mapping.
+- `tests/integration/test_integrations.py`, a stand-in Jira Cloud with real PostgreSQL, sealing and jobs:
+  - an editor cannot connect; bad input gets `422`; the token is in no job, audit entry or row;
+  - the check lists the project, and an editor binds it (an unknown resource gets `422`);
+  - the pull makes a story with two criteria and a functional requirement, and holds an item with an instruction override;
+  - pulling again updates the changed story (version 2, one new criterion) and duplicates nothing;
+  - building the held item gets `422`; building the story records it in the run's params, and its stories come from it without a model call;
+  - starting the run moves the issue to In Progress with a comment, and running the job again sends nothing;
+  - completing the run through the orchestrator's finish queues the move to In Review, and the history has four rows;
+  - the history is append-only and the token column unreadable for `aifp_app`;
+  - removing the connection unbinds the project and keeps its requirements.
+- `Integrations.test.tsx`: connecting with a write-only token, the fields each tool needs, a failed check, members only looking. It also covers binding, building selected items (a held one cannot be chosen), the mapping and history in the tool's words, viewers, no connected tool, and a refused binding.
+
+**Not in this slice:**
+- **OAuth sign-in with each provider.** It needs an app registered by the organization with each provider. Tokens work with every provider today.
+- **Provider webhooks.** Pulls are on request (Pull now, and on binding); changes made in the tool appear on the next pull.
+- **Moving items to *done*,** which a person does after merging. *Planned* is not sent either, since items are already planned in the tool.
+- **Jira Data Center and Azure DevOps Server** on private networks: the outbound rules allow only public addresses.
+- **Pushing the platform's own requirements to the tool as new items.**
 
 ---
 Related: [02 PRD](02_PRODUCT_REQUIREMENTS.md) · [13 API §2.17](13_API_SPECIFICATION.md#217-features-modernization-migration-p6) · [14 Project Context](14_PROJECT_CONTEXT_MANAGEMENT.md) · [15 Migration Engine, Part B](15_MIGRATION_ENGINE.md) · [09 Security](09_SECURITY_ARCHITECTURE.md)

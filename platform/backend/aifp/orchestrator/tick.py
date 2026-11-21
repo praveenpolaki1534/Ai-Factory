@@ -53,6 +53,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from aifp.core.ids import uuid7
+from aifp.integrations import service as integrations
 from aifp.jobs import queue
 from aifp.migration import change_report
 from aifp.migration import progress as migration_progress
@@ -197,6 +198,14 @@ async def _finish(
             payload={"run_id": str(run.id)},
             organization_id=run.organization_id,
             dedupe_key=f"change-report:{run.id}",
+        )
+    if (run.params or {}).get("external_items") and status in {R.COMPLETED, R.FAILED}:
+        # 17 §6: the run's pulled items move to "in review" (or just get a comment on failure).
+        await integrations.queue_status(
+            session,
+            organization_id=run.organization_id,
+            run_id=run.id,
+            event="completed" if status == R.COMPLETED else "failed",
         )
     # 04 §10.8: a delivered version is scored, and fixed up to the readiness target.
     await readiness.after_run(session, run)

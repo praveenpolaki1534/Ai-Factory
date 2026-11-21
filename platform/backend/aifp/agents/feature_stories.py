@@ -12,6 +12,10 @@
 
 Stories that cannot be written (no gateway, a provider error, a request with nothing to extract)
 never stop the feature: the run records why and plans from the request as before.
+
+A feature built from items pulled from a project-management tool (``params.external_items``, 17
+§6; any project's feature) already has its stories: the items' requirements and their criteria
+are listed as they are, with no model call.
 """
 
 from __future__ import annotations
@@ -46,7 +50,8 @@ async def prepare(ctx: JobContext, org: UUID, run_id: UUID) -> dict[str, Any] | 
         run = await session.scalar(select(ExecutionRun).where(ExecutionRun.id == run_id))
         if run is None or run.status in TERMINAL_RUN or run.plan_version != 0:
             return None
-        if run.kind != "feature" or not (run.params or {}).get("extend"):
+        external = list((run.params or {}).get("external_items") or [])
+        if run.kind != "feature" or not (external or (run.params or {}).get("extend")):
             return None
         if (run.summary or {}).get("stories"):
             return None
@@ -62,6 +67,11 @@ async def prepare(ctx: JobContext, org: UUID, run_id: UUID) -> dict[str, Any] | 
                 current.summary = {**(current.summary or {}), "stories": outcome}
         return outcome
 
+    if external:
+        ids = [UUID(str(i["requirement_id"])) for i in external if i.get("requirement_id")]
+        async with sessions() as session, tenant_transaction(session, user_id=None, org_id=org):
+            listed = await stories_by_ids(session, ids)
+        return await record({"status": "ready", "source": "integration", "items": listed})
     if not prompt or store is None or gateway is None:
         why = "no request" if not prompt else "this worker has no model gateway or store"
         return await record({"status": "unavailable", "reason": why, "items": []})
@@ -109,6 +119,26 @@ async def stories_of(session: Any, document_id: UUID) -> list[dict[str, Any]]:
             {"d": document_id, "n": MAX_STORIES},
         )
     ).all()
+    return await _with_criteria(session, rows)
+
+
+async def stories_by_ids(session: Any, ids: list[UUID]) -> list[dict[str, Any]]:
+    """Requirements by id (pulled items' requirements), with their acceptance criteria."""
+    if not ids:
+        return []
+    rows = (
+        await session.execute(
+            text(
+                "SELECT id, req_key, kind, title, priority FROM project_requirements "
+                "WHERE id = ANY(CAST(:ids AS uuid[])) ORDER BY req_key LIMIT :n"
+            ),
+            {"ids": [str(i) for i in ids], "n": MAX_STORIES},
+        )
+    ).all()
+    return await _with_criteria(session, rows)
+
+
+async def _with_criteria(session: Any, rows: Any) -> list[dict[str, Any]]:
     if not rows:
         return []
     criteria = (

@@ -72,6 +72,7 @@ from aifp.gates import webaudit
 from aifp.gates.runner import GateRunner
 from aifp.iam import audit_retention, idempotency
 from aifp.indexing import jobs as indexing_jobs
+from aifp.integrations import jobs as integration_jobs
 from aifp.jobs.queue import JOB_WAKEUP_CHANNEL, JOB_WAKEUP_KEY
 from aifp.jobs.worker import (
     Handler,
@@ -132,6 +133,7 @@ HANDLERS: dict[str, Handler] = {
     **preview_service.HANDLERS,  # preview_start, preview_restart, preview_stop (08 Part D)
     **source_service.HANDLERS,  # source_import (13 §2.8: an uploaded ZIP becomes the baseline)
     **source_push.HANDLERS,  # source_push: a delivered feature to a branch of its repository
+    **integration_jobs.HANDLERS,  # integration_check, _pull, _status (17 §6)
     **workspace_remote.HANDLERS,  # workspace_read (13 §2.15: the api's file reads)
     **agent_migration.HANDLERS,  # migration_report: a completed migration's report (15 §12)
     **agent_modernize.HANDLERS,  # change_report: a modernize or feature run's (15 §20)

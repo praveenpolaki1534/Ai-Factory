@@ -59,6 +59,7 @@ from aifp.core.errors import ProblemCode, conflict, field_error
 from aifp.core.objectstore import ObjectStore, ObjectStoreError
 from aifp.iam import audit
 from aifp.iam.policy import ProjectPermission
+from aifp.integrations import service as integrations
 from aifp.llm import budget as budget_manager
 from aifp.orchestrator import approvals, budgets, guards, readiness, service
 from aifp.orchestrator import estimate as cost_estimate
@@ -347,6 +348,12 @@ class FeatureIn(RequestModel):
         default_factory=list, max_length=20
     )
     regression: RegressionIn = Field(default_factory=RegressionIn)
+    external_item_ids: list[UUID] = Field(
+        default_factory=list,
+        max_length=20,
+        description="Items pulled from the project's bound project-management tool that this "
+        "feature builds (17 §6): their stories plan it, and their status follows the run",
+    )
 
 
 class FrameworkUpgradeIn(RequestModel):
@@ -1005,6 +1012,10 @@ async def start_feature(
             # Held to the extend rules at its final checkpoint (17 §5.3, extend_rules).
             params["extend"] = True
         params["base_version_id"] = str(checkpoint)
+        if body.external_item_ids:
+            params["external_items"] = await integrations.items_for_feature(
+                db, project_id, body.external_item_ids
+            )
         run = await service.create_run(
             db,
             organization_id=access.project.organization_id,
@@ -1014,6 +1025,11 @@ async def start_feature(
             requested_by=principal.user_id,
             idempotency_key=idempotency_key,
         )
+        if (run.params or {}).get("external_items"):
+            # 17 §6: the items move to "in progress" and get a comment linking the run.
+            await integrations.queue_status(
+                db, organization_id=run.organization_id, run_id=run.id, event="started"
+            )
         return await _out(db, run)
 
 

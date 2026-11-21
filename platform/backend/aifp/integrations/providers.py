@@ -1,0 +1,795 @@
+"""The five project-management providers behind one interface (17 §6, FR-EXT-12..14; E5).
+
+Each client authenticates with the user's own token (sent only in a header) and does six things:
+who the token belongs to (:meth:`account`), what it can reach (:meth:`resources`: Jira and Azure
+DevOps projects, Linear teams, Trello boards, GitHub projects), a resource's workflow states
+(:meth:`states`), its items (:meth:`items`, at most :data:`MAX_ITEMS`), and, for an item, moving it
+to a state (:meth:`transition`) and commenting on it (:meth:`comment`).
+
+- Jira Cloud: REST v3, basic auth with the account e-mail and an API token.
+- Azure DevOps: REST 7.1 (WIQL, work items), basic auth with a personal access token.
+- Linear: GraphQL with a personal API key.
+- Trello: REST with an API key and a token in the ``Authorization`` header.
+- GitHub Projects v2: GraphQL with a personal access token (``project`` and ``repo`` scopes).
+"""
+
+from __future__ import annotations
+
+import base64
+import html
+import re
+from dataclasses import dataclass, field
+from typing import Any, ClassVar, Protocol
+from urllib.parse import quote, urlsplit
+
+import httpx
+
+from aifp.core.netguard import Resolver, system_resolver
+from aifp.integrations.http import Http, ProviderError
+from aifp.integrations.text import (
+    MAX_DESCRIPTION,
+    adf_text,
+    clip,
+    criteria,
+    html_text,
+    unique_criteria,
+)
+
+PROVIDERS = ("jira", "azure_devops", "linear", "trello", "github_projects")
+LABELS = {
+    "jira": "Jira Cloud",
+    "azure_devops": "Azure DevOps",
+    "linear": "Linear",
+    "trello": "Trello",
+    "github_projects": "GitHub Projects",
+}
+FIXED_URLS = {
+    "linear": "https://api.linear.app/graphql",
+    "trello": "https://api.trello.com/1",
+    "github_projects": "https://api.github.com/graphql",
+}
+NEEDS_USERNAME = {"jira": "the account's e-mail address", "trello": "the Trello API key"}
+MAX_ITEMS = 500
+MAX_RESOURCES = 200
+PLATFORM_STATES = ("planned", "in_progress", "in_review", "done")
+
+_SAFE_ID = re.compile(r"^[A-Za-z0-9_.:=+/\-]{1,200}$")
+
+
+@dataclass(frozen=True, slots=True)
+class Credential:
+    provider: str
+    base_url: str | None
+    username: str | None
+    token: str
+
+
+@dataclass(frozen=True, slots=True)
+class Account:
+    id: str
+    name: str
+
+
+@dataclass(frozen=True, slots=True)
+class Resource:
+    id: str
+    name: str
+    key: str | None = None
+    kind: str = "project"
+
+    def as_json(self) -> dict[str, Any]:
+        return {"id": self.id, "name": self.name, "key": self.key, "kind": self.kind}
+
+
+@dataclass(frozen=True, slots=True)
+class State:
+    id: str
+    name: str
+    category: str | None = None  # todo | in_progress | in_review | done | other
+    extra: dict[str, Any] = field(default_factory=dict)
+
+    def as_json(self) -> dict[str, Any]:
+        return {"id": self.id, "name": self.name, "category": self.category, "extra": self.extra}
+
+    @classmethod
+    def of(cls, data: dict[str, Any]) -> State:
+        return cls(
+            str(data["id"]), str(data["name"]), data.get("category"), dict(data.get("extra") or {})
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class Item:
+    external_id: str
+    key: str
+    url: str | None
+    item_type: str  # epic | story | task | bug | issue | card | item
+    title: str
+    description: str
+    criteria: list[str]
+    status: str | None
+    parent_external_id: str | None
+    revision: str | None
+    extra: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class ItemRef:
+    """What a status update or comment needs of a stored item."""
+
+    external_id: str
+    key: str
+    extra: dict[str, Any] = field(default_factory=dict)
+
+
+class Client(Protocol):
+    provider: str
+
+    async def account(self) -> Account: ...
+    async def resources(self) -> list[Resource]: ...
+    async def states(self, resource_id: str) -> list[State]: ...
+    async def items(self, resource_id: str, limit: int = MAX_ITEMS) -> list[Item]: ...
+    async def transition(self, resource_id: str, item: ItemRef, state: State) -> None: ...
+    async def comment(self, resource_id: str, item: ItemRef, text: str, link: str) -> None: ...
+
+
+def _safe(value: str, what: str) -> str:
+    if not _SAFE_ID.fullmatch(value):
+        raise ProviderError(f"the {what} {value[:40]!r} is not a valid identifier")
+    return value
+
+
+def _title(value: Any) -> str:
+    return clip(str(value or "").replace("\n", " "), 300) or "(untitled)"
+
+
+def _description(value: str) -> str:
+    return clip(value, MAX_DESCRIPTION)
+
+
+def _category(name: str) -> str:
+    lower = name.lower()
+    if any(w in lower for w in ("review", "test", "qa", "verify", "resolved")):
+        return "in_review"
+    if any(w in lower for w in ("progress", "doing", "active", "started", "committed")):
+        return "in_progress"
+    if any(w in lower for w in ("done", "closed", "complete", "shipped", "released")):
+        return "done"
+    if any(w in lower for w in ("to do", "todo", "backlog", "new", "open", "planned", "proposed")):
+        return "todo"
+    return "other"
+
+
+def default_status_map(states: list[State]) -> dict[str, str | None]:
+    """The provider state each platform state goes to, guessed from the states' categories and
+    names; the person may change it."""
+    wanted = {"planned": "todo", "in_progress": "in_progress", "in_review": "in_review",
+              "done": "done"}  # fmt: skip
+    mapping: dict[str, str | None] = {}
+    for platform, category in wanted.items():
+        match = next((s for s in states if s.category == category), None)
+        if match is None:
+            match = next((s for s in states if _category(s.name) == category), None)
+        mapping[platform] = match.id if match else None
+    return mapping
+
+
+def normalize_base_url(provider: str, base_url: str | None) -> str:
+    """The base URL a connection calls; refuses what cannot be one (the worker checks the host
+    again before every call)."""
+    if provider in FIXED_URLS:
+        return FIXED_URLS[provider]
+    value = (base_url or "").strip().rstrip("/")
+    parts = urlsplit(value)
+    if parts.scheme != "https" or not parts.hostname or parts.query or parts.fragment:
+        what = (
+            "site URL (https://<site>.atlassian.net)"
+            if provider == "jira"
+            else ("organization URL (https://dev.azure.com/<organization>)")
+        )
+        raise ValueError(f"Give the {what}")
+    if parts.username or parts.password:
+        raise ValueError("Credentials must not be part of the URL")
+    if provider == "jira":
+        return f"https://{parts.hostname}"
+    path = parts.path.strip("/")
+    if parts.hostname == "dev.azure.com":
+        organization = path.split("/")[0] if path else ""
+        if not organization:
+            raise ValueError("Give the organization URL (https://dev.azure.com/<organization>)")
+        return f"https://dev.azure.com/{organization}"
+    return f"https://{parts.hostname}" + (f"/{path}" if path else "")
+
+
+# --- Jira Cloud ------------------------------------------------------------------------------
+
+
+def _jira_type(name: str) -> str:
+    lower = name.lower()
+    if lower == "epic":
+        return "epic"
+    if lower in {"story", "user story"}:
+        return "story"
+    if lower == "bug":
+        return "bug"
+    if lower in {"task", "sub-task", "subtask"}:
+        return "task"
+    return "item"
+
+
+class Jira:
+    provider = "jira"
+    FIELDS = ("summary", "description", "issuetype", "status", "parent", "updated")
+
+    def __init__(self, credential: Credential, http: Http) -> None:
+        self.site = (credential.base_url or "").rstrip("/")
+        self.http = http
+
+    @staticmethod
+    def headers(credential: Credential) -> dict[str, str]:
+        pair = f"{credential.username or ''}:{credential.token}".encode()
+        return {"Authorization": "Basic " + base64.b64encode(pair).decode()}
+
+    async def account(self) -> Account:
+        me = await self.http.call("GET", "rest/api/3/myself") or {}
+        return Account(
+            str(me.get("accountId") or ""),
+            str(me.get("displayName") or me.get("emailAddress") or "Jira account"),
+        )
+
+    async def resources(self) -> list[Resource]:
+        out: list[Resource] = []
+        start = 0
+        while len(out) < MAX_RESOURCES:
+            page = await self.http.call(
+                "GET", "rest/api/3/project/search", params={"startAt": start, "maxResults": 50}
+            )
+            values = (page or {}).get("values") or []
+            out += [
+                Resource(str(p["id"]), str(p.get("name") or p.get("key")), p.get("key"))
+                for p in values
+                if p.get("id")
+            ]
+            if (page or {}).get("isLast", True) or not values:
+                break
+            start += len(values)
+        return out[:MAX_RESOURCES]
+
+    async def states(self, resource_id: str) -> list[State]:
+        answer = await self.http.call(
+            "GET", f"rest/api/3/project/{quote(_safe(resource_id, 'project'))}/statuses"
+        )
+        found: dict[str, State] = {}
+        for issue_type in answer or []:
+            for status in issue_type.get("statuses") or []:
+                key = str((status.get("statusCategory") or {}).get("key") or "")
+                category = {"new": "todo", "indeterminate": "in_progress", "done": "done"}.get(key)
+                name = str(status.get("name") or "")
+                if _category(name) == "in_review":
+                    category = "in_review"
+                found.setdefault(str(status["id"]), State(str(status["id"]), name, category))
+        return list(found.values())
+
+    async def items(self, resource_id: str, limit: int = MAX_ITEMS) -> list[Item]:
+        body: dict[str, Any] = {
+            "jql": f"project = {_safe(resource_id, 'project')} ORDER BY updated DESC",
+            "fields": list(self.FIELDS),
+            "maxResults": 100,
+        }
+        out: list[Item] = []
+        while len(out) < limit:
+            page = await self.http.call("POST", "rest/api/3/search/jql", json_body=body) or {}
+            out += [self._item(issue) for issue in page.get("issues") or []]
+            token = page.get("nextPageToken")
+            if page.get("isLast", True) or not token:
+                break
+            body["nextPageToken"] = token
+        return out[:limit]
+
+    def _item(self, issue: dict[str, Any]) -> Item:
+        fields = issue.get("fields") or {}
+        description = adf_text(fields.get("description"))
+        key = str(issue.get("key") or issue.get("id"))
+        return Item(
+            external_id=str(issue["id"]),
+            key=key,
+            url=f"{self.site}/browse/{key}",
+            item_type=_jira_type(str((fields.get("issuetype") or {}).get("name") or "")),
+            title=_title(fields.get("summary")),
+            description=_description(description),
+            criteria=criteria(description),
+            status=(fields.get("status") or {}).get("name"),
+            parent_external_id=str((fields.get("parent") or {}).get("id") or "") or None,
+            revision=fields.get("updated"),
+        )
+
+    async def transition(self, resource_id: str, item: ItemRef, state: State) -> None:
+        path = f"rest/api/3/issue/{quote(_safe(item.key, 'issue key'))}/transitions"
+        answer = await self.http.call("GET", path) or {}
+        options = answer.get("transitions") or []
+        chosen = next((t for t in options if str((t.get("to") or {}).get("id")) == state.id), None)
+        if chosen is None:
+            chosen = next(
+                (t for t in options
+                 if str((t.get("to") or {}).get("name") or "").lower() == state.name.lower()),
+                None,
+            )  # fmt: skip
+        if chosen is None:
+            raise ProviderError(f"no transition of {item.key} leads to {state.name}")
+        await self.http.call("POST", path, json_body={"transition": {"id": str(chosen["id"])}})
+
+    async def comment(self, resource_id: str, item: ItemRef, text: str, link: str) -> None:
+        paragraph = [
+            {"type": "text", "text": f"{text} "},
+            {"type": "text", "text": link, "marks": [{"type": "link", "attrs": {"href": link}}]},
+        ]
+        await self.http.call(
+            "POST",
+            f"rest/api/3/issue/{quote(_safe(item.key, 'issue key'))}/comment",
+            json_body={"body": {"type": "doc", "version": 1,
+                                "content": [{"type": "paragraph", "content": paragraph}]}},
+        )  # fmt: skip
+
+
+# --- Azure DevOps ----------------------------------------------------------------------------
+
+_ADO_TYPES = {
+    "epic": "epic", "feature": "epic", "user story": "story", "product backlog item": "story",
+    "requirement": "story", "bug": "bug", "issue": "bug", "task": "task",
+}  # fmt: skip
+_ADO_SKIPPED = ("Test Case", "Test Plan", "Test Suite", "Shared Steps", "Shared Parameter",
+                "Code Review Request", "Code Review Response", "Feedback Request",
+                "Feedback Response")  # fmt: skip
+
+
+class AzureDevOps:
+    provider = "azure_devops"
+    API: ClassVar[dict[str, str]] = {"api-version": "7.1"}
+    FIELDS = ("System.Id", "System.Title", "System.Description", "System.WorkItemType",
+              "System.State", "System.Parent", "System.ChangedDate",
+              "Microsoft.VSTS.Common.AcceptanceCriteria")  # fmt: skip
+
+    def __init__(self, credential: Credential, http: Http) -> None:
+        self.organization_url = (credential.base_url or "").rstrip("/")
+        self.http = http
+
+    @staticmethod
+    def headers(credential: Credential) -> dict[str, str]:
+        return {
+            "Authorization": "Basic " + base64.b64encode(f":{credential.token}".encode()).decode()
+        }
+
+    async def account(self) -> Account:
+        data = await self.http.call(
+            "GET", "_apis/connectionData", params={"api-version": "7.1-preview.1"}
+        ) or {}  # fmt: skip
+        user = data.get("authenticatedUser") or {}
+        return Account(
+            str(user.get("id") or ""),
+            str(user.get("providerDisplayName") or user.get("customDisplayName") or "Azure DevOps"),
+        )
+
+    async def resources(self) -> list[Resource]:
+        data = await self.http.call(
+            "GET", "_apis/projects", params={**self.API, "$top": MAX_RESOURCES}
+        ) or {}  # fmt: skip
+        return [
+            Resource(str(p["id"]), str(p.get("name") or p["id"]))
+            for p in data.get("value") or []
+            if p.get("id")
+        ]
+
+    async def states(self, resource_id: str) -> list[State]:
+        project = quote(_safe(resource_id, "project"))
+        data = await self.http.call("GET", f"{project}/_apis/wit/workitemtypes", params=self.API)
+        found: dict[str, State] = {}
+        categories = {"proposed": "todo", "inprogress": "in_progress", "resolved": "in_review",
+                      "completed": "done"}  # fmt: skip
+        for kind in (data or {}).get("value") or []:
+            if kind.get("name") in _ADO_SKIPPED:
+                continue
+            for state in kind.get("states") or []:
+                name = str(state.get("name") or "")
+                category = categories.get(str(state.get("category") or "").lower(), "other")
+                if name and name.lower() != "removed":
+                    found.setdefault(name.lower(), State(name, name, category))
+        return list(found.values())
+
+    async def items(self, resource_id: str, limit: int = MAX_ITEMS) -> list[Item]:
+        project = quote(_safe(resource_id, "project"))
+        skipped = ", ".join(f"'{t}'" for t in _ADO_SKIPPED)
+        query = (  # WIQL to the provider, from constants only
+            "SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project "  # noqa: S608
+            f"AND [System.State] <> 'Removed' AND [System.WorkItemType] NOT IN ({skipped}) "
+            "ORDER BY [System.ChangedDate] DESC"
+        )
+        found = await self.http.call(
+            "POST", f"{project}/_apis/wit/wiql", params={**self.API, "$top": limit},
+            json_body={"query": query},
+        ) or {}  # fmt: skip
+        ids = [int(w["id"]) for w in found.get("workItems") or [] if w.get("id")][:limit]
+        out: list[Item] = []
+        for start in range(0, len(ids), 200):
+            batch = await self.http.call(
+                "POST", f"{project}/_apis/wit/workitemsbatch", params=self.API,
+                json_body={"ids": ids[start:start + 200], "fields": list(self.FIELDS)},
+            ) or {}  # fmt: skip
+            out += [self._item(w) for w in batch.get("value") or []]
+        return out
+
+    def _item(self, work_item: dict[str, Any]) -> Item:
+        fields = work_item.get("fields") or {}
+        description = html_text(fields.get("System.Description"))
+        accepted = html_text(fields.get("Microsoft.VSTS.Common.AcceptanceCriteria"))
+        listed = [line[2:] if line.startswith("- ") else line for line in accepted.splitlines()]
+        found = unique_criteria([line for line in listed if line.strip()]) or criteria(description)
+        number = str(work_item.get("id"))
+        parent = fields.get("System.Parent")
+        return Item(
+            external_id=number,
+            key=f"#{number}",
+            url=f"{self.organization_url}/_workitems/edit/{number}",
+            item_type=_ADO_TYPES.get(str(fields.get("System.WorkItemType") or "").lower(), "item"),
+            title=_title(fields.get("System.Title")),
+            description=_description(description),
+            criteria=found,
+            status=fields.get("System.State"),
+            parent_external_id=str(parent) if parent else None,
+            revision=str(work_item.get("rev") or fields.get("System.ChangedDate") or "") or None,
+        )
+
+    async def transition(self, resource_id: str, item: ItemRef, state: State) -> None:
+        await self.http.call(
+            "PATCH",
+            f"_apis/wit/workitems/{quote(_safe(item.external_id, 'work item'))}",
+            params=self.API,
+            json_body=[{"op": "add", "path": "/fields/System.State", "value": state.name}],
+            content_type="application/json-patch+json",
+        )
+
+    async def comment(self, resource_id: str, item: ItemRef, text: str, link: str) -> None:
+        project = quote(_safe(resource_id, "project"))
+        target = quote(_safe(item.external_id, "work item"))
+        body = f'{html.escape(text)} <a href="{html.escape(link)}">{html.escape(link)}</a>'
+        await self.http.call(
+            "POST", f"{project}/_apis/wit/workItems/{target}/comments",
+            params={"api-version": "7.1-preview.4"}, json_body={"text": body},
+        )  # fmt: skip
+
+
+# --- Linear ----------------------------------------------------------------------------------
+
+
+class Linear:
+    provider = "linear"
+    ISSUES = """
+      query Issues($team: ID!, $after: String) {
+        issues(first: 100, after: $after, filter: {team: {id: {eq: $team}}}) {
+          nodes { id identifier title description url updatedAt state { id name } parent { id } }
+          pageInfo { hasNextPage endCursor }
+        }
+      }"""
+
+    def __init__(self, credential: Credential, http: Http) -> None:
+        self.http = http
+
+    @staticmethod
+    def headers(credential: Credential) -> dict[str, str]:
+        return {"Authorization": credential.token}
+
+    async def account(self) -> Account:
+        data = await self.http.graphql("query { viewer { id name email } }")
+        viewer = data.get("viewer") or {}
+        return Account(str(viewer.get("id") or ""), str(viewer.get("name") or viewer.get("email")))
+
+    async def resources(self) -> list[Resource]:
+        data = await self.http.graphql("query { teams(first: 100) { nodes { id key name } } }")
+        return [Resource(str(t["id"]), str(t.get("name") or t.get("key")), t.get("key"), "team")
+                for t in (data.get("teams") or {}).get("nodes") or []]  # fmt: skip
+
+    async def states(self, resource_id: str) -> list[State]:
+        data = await self.http.graphql(
+            "query States($team: String!) { "
+            "team(id: $team) { states { nodes { id name type } } } }",
+            {"team": resource_id},
+        )
+        kinds = {"backlog": "todo", "unstarted": "todo", "started": "in_progress",
+                 "completed": "done", "canceled": "other"}  # fmt: skip
+        out: list[State] = []
+        for s in ((data.get("team") or {}).get("states") or {}).get("nodes") or []:
+            name = str(s.get("name") or "")
+            category = kinds.get(str(s.get("type") or ""), "other")
+            if category == "in_progress" and _category(name) == "in_review":
+                category = "in_review"
+            out.append(State(str(s["id"]), name, category))
+        return out
+
+    async def items(self, resource_id: str, limit: int = MAX_ITEMS) -> list[Item]:
+        out: list[Item] = []
+        after: str | None = None
+        while len(out) < limit:
+            data = await self.http.graphql(self.ISSUES, {"team": resource_id, "after": after})
+            page = data.get("issues") or {}
+            for issue in page.get("nodes") or []:
+                description = str(issue.get("description") or "")
+                out.append(
+                    Item(
+                        external_id=str(issue["id"]),
+                        key=str(issue.get("identifier") or issue["id"]),
+                        url=issue.get("url"),
+                        item_type="issue",
+                        title=_title(issue.get("title")),
+                        description=_description(description),
+                        criteria=criteria(description),
+                        status=(issue.get("state") or {}).get("name"),
+                        parent_external_id=(issue.get("parent") or {}).get("id"),
+                        revision=issue.get("updatedAt"),
+                    )
+                )
+            info = page.get("pageInfo") or {}
+            if not info.get("hasNextPage"):
+                break
+            after = info.get("endCursor")
+        return out[:limit]
+
+    async def transition(self, resource_id: str, item: ItemRef, state: State) -> None:
+        data = await self.http.graphql(
+            "mutation Move($id: String!, $state: String!) { "
+            "issueUpdate(id: $id, input: {stateId: $state}) { success } }",
+            {"id": item.external_id, "state": state.id},
+        )
+        if not (data.get("issueUpdate") or {}).get("success"):
+            raise ProviderError(f"Linear did not move {item.key} to {state.name}")
+
+    async def comment(self, resource_id: str, item: ItemRef, text: str, link: str) -> None:
+        data = await self.http.graphql(
+            "mutation Comment($id: String!, $body: String!) { "
+            "commentCreate(input: {issueId: $id, body: $body}) { success } }",
+            {"id": item.external_id, "body": f"{text} [{link}]({link})"},
+        )
+        if not (data.get("commentCreate") or {}).get("success"):
+            raise ProviderError(f"Linear did not take the comment on {item.key}")
+
+
+# --- Trello ----------------------------------------------------------------------------------
+
+_TRELLO_ID = re.compile(r"^[0-9a-fA-F]{24}$")
+
+
+def _trello_id(value: str, what: str) -> str:
+    if not _TRELLO_ID.fullmatch(value):
+        raise ProviderError(f"the {what} {value[:40]!r} is not a Trello id")
+    return value
+
+
+class Trello:
+    provider = "trello"
+
+    def __init__(self, credential: Credential, http: Http) -> None:
+        self.http = http
+
+    @staticmethod
+    def headers(credential: Credential) -> dict[str, str]:
+        key = (credential.username or "").replace('"', "")
+        token = credential.token.replace('"', "")
+        return {"Authorization": f'OAuth oauth_consumer_key="{key}", oauth_token="{token}"'}
+
+    async def account(self) -> Account:
+        me = await self.http.call(
+            "GET", "members/me", params={"fields": "id,fullName,username"}
+        ) or {}  # fmt: skip
+        return Account(str(me.get("id") or ""), str(me.get("fullName") or me.get("username")))
+
+    async def resources(self) -> list[Resource]:
+        boards = await self.http.call(
+            "GET", "members/me/boards", params={"filter": "open", "fields": "id,name"}
+        ) or []  # fmt: skip
+        return [Resource(str(b["id"]), str(b.get("name") or b["id"]), None, "board")
+                for b in boards[:MAX_RESOURCES] if b.get("id")]  # fmt: skip
+
+    async def states(self, resource_id: str) -> list[State]:
+        lists = await self.http.call(
+            "GET", f"boards/{_trello_id(resource_id, 'board')}/lists",
+            params={"filter": "open", "fields": "id,name"},
+        ) or []  # fmt: skip
+        return [State(str(x["id"]), str(x.get("name") or ""), _category(str(x.get("name") or "")))
+                for x in lists if x.get("id")]  # fmt: skip
+
+    async def items(self, resource_id: str, limit: int = MAX_ITEMS) -> list[Item]:
+        board = _trello_id(resource_id, "board")
+        names = {s.id: s.name for s in await self.states(board)}
+        cards = await self.http.call(
+            "GET", f"boards/{board}/cards",
+            params={"fields": "id,idShort,name,desc,idList,shortUrl,dateLastActivity",
+                    "checklists": "all"},
+        ) or []  # fmt: skip
+        out: list[Item] = []
+        for card in cards[:limit]:
+            description = str(card.get("desc") or "")
+            listed = [
+                str(check.get("name") or "")
+                for checklist in card.get("checklists") or []
+                if re.search(r"accept|criteri|definition of done", str(checklist.get("name") or ""),
+                             re.IGNORECASE)
+                for check in checklist.get("checkItems") or []
+            ]  # fmt: skip
+            out.append(
+                Item(
+                    external_id=str(card["id"]),
+                    key=f"#{card.get('idShort') or card['id'][:8]}",
+                    url=card.get("shortUrl"),
+                    item_type="card",
+                    title=_title(card.get("name")),
+                    description=_description(description),
+                    criteria=unique_criteria(listed) or criteria(description),
+                    status=names.get(str(card.get("idList") or "")),
+                    parent_external_id=None,
+                    revision=card.get("dateLastActivity"),
+                )
+            )
+        return out
+
+    async def transition(self, resource_id: str, item: ItemRef, state: State) -> None:
+        await self.http.call(
+            "PUT", f"cards/{_trello_id(item.external_id, 'card')}",
+            json_body={"idList": _trello_id(state.id, "list")},
+        )  # fmt: skip
+
+    async def comment(self, resource_id: str, item: ItemRef, text: str, link: str) -> None:
+        await self.http.call(
+            "POST", f"cards/{_trello_id(item.external_id, 'card')}/actions/comments",
+            json_body={"text": f"{text} {link}"},
+        )  # fmt: skip
+
+
+# --- GitHub Projects v2 ----------------------------------------------------------------------
+
+
+class GitHubProjects:
+    provider = "github_projects"
+    PROJECTS = "nodes { id number title }"
+    ITEMS = """
+      query Items($id: ID!, $after: String) {
+        node(id: $id) { ... on ProjectV2 {
+          items(first: 100, after: $after) {
+            nodes {
+              id updatedAt
+              status: fieldValueByName(name: "Status") {
+                ... on ProjectV2ItemFieldSingleSelectValue { name optionId }
+              }
+              content {
+                __typename
+                ... on Issue { id number title body url repository { nameWithOwner } }
+                ... on DraftIssue { id title body }
+              }
+            }
+            pageInfo { hasNextPage endCursor }
+          }
+        } }
+      }"""
+
+    def __init__(self, credential: Credential, http: Http) -> None:
+        self.http = http
+
+    @staticmethod
+    def headers(credential: Credential) -> dict[str, str]:
+        return {"Authorization": f"Bearer {credential.token}"}
+
+    async def account(self) -> Account:
+        data = await self.http.graphql("query { viewer { id login name } }")
+        viewer = data.get("viewer") or {}
+        return Account(str(viewer.get("id") or ""), str(viewer.get("login") or viewer.get("name")))
+
+    async def resources(self) -> list[Resource]:
+        data = await self.http.graphql(
+            "query { viewer { login projectsV2(first: 50) { " + self.PROJECTS + " } "
+            "organizations(first: 20) { nodes { login projectsV2(first: 50) { "
+            + self.PROJECTS
+            + " } } } } }"
+        )
+        viewer = data.get("viewer") or {}
+        owners = [(viewer.get("login"), viewer.get("projectsV2"))] + [
+            (o.get("login"), o.get("projectsV2"))
+            for o in (viewer.get("organizations") or {}).get("nodes") or []
+            if isinstance(o, dict)
+        ]
+        out: list[Resource] = []
+        for owner, projects in owners:
+            for p in (projects or {}).get("nodes") or []:
+                if isinstance(p, dict) and p.get("id"):
+                    out.append(Resource(str(p["id"]), f"{owner}: {p.get('title')}",
+                                        f"#{p.get('number')}"))  # fmt: skip
+        return out[:MAX_RESOURCES]
+
+    async def states(self, resource_id: str) -> list[State]:
+        data = await self.http.graphql(
+            "query Status($id: ID!) { node(id: $id) { ... on ProjectV2 { "
+            'field(name: "Status") { ... on ProjectV2SingleSelectField { id options { id name } } }'
+            " } } }",
+            {"id": resource_id},
+        )
+        status = (data.get("node") or {}).get("field") or {}
+        return [
+            State(str(o["id"]), str(o.get("name") or ""), _category(str(o.get("name") or "")),
+                  {"field_id": status.get("id")})
+            for o in status.get("options") or [] if o.get("id")
+        ]  # fmt: skip
+
+    async def items(self, resource_id: str, limit: int = MAX_ITEMS) -> list[Item]:
+        out: list[Item] = []
+        after: str | None = None
+        while len(out) < limit:
+            data = await self.http.graphql(self.ITEMS, {"id": resource_id, "after": after})
+            page = (data.get("node") or {}).get("items") or {}
+            for node in page.get("nodes") or []:
+                content = node.get("content") or {}
+                kind = content.get("__typename")
+                if kind not in {"Issue", "DraftIssue"}:
+                    continue  # pull requests are not work to plan
+                body = str(content.get("body") or "")
+                issue = kind == "Issue"
+                repo = (content.get("repository") or {}).get("nameWithOwner")
+                out.append(
+                    Item(
+                        external_id=str(node["id"]),
+                        key=f"{repo}#{content.get('number')}" if issue else "draft",
+                        url=content.get("url"),
+                        item_type="issue" if issue else "item",
+                        title=_title(content.get("title")),
+                        description=_description(body),
+                        criteria=criteria(body),
+                        status=(node.get("status") or {}).get("name"),
+                        parent_external_id=None,
+                        revision=node.get("updatedAt"),
+                        extra={"content_id": content.get("id") if issue else None},
+                    )
+                )
+            info = page.get("pageInfo") or {}
+            if not info.get("hasNextPage"):
+                break
+            after = info.get("endCursor")
+        return out[:limit]
+
+    async def transition(self, resource_id: str, item: ItemRef, state: State) -> None:
+        field_id = state.extra.get("field_id")
+        if not field_id:
+            raise ProviderError("the project has no Status field to move items with")
+        await self.http.graphql(
+            "mutation Move($project: ID!, $item: ID!, $field: ID!, $option: String!) { "
+            "updateProjectV2ItemFieldValue(input: {projectId: $project, itemId: $item, "
+            "fieldId: $field, value: {singleSelectOptionId: $option}}) { projectV2Item { id } } }",
+            {"project": resource_id, "item": item.external_id, "field": field_id,
+             "option": state.id},
+        )  # fmt: skip
+
+    async def comment(self, resource_id: str, item: ItemRef, text: str, link: str) -> None:
+        subject = item.extra.get("content_id")
+        if not subject:
+            raise ProviderError("a draft item cannot take comments")
+        await self.http.graphql(
+            "mutation Comment($subject: ID!, $body: String!) { "
+            "addComment(input: {subjectId: $subject, body: $body}) { clientMutationId } }",
+            {"subject": subject, "body": f"{text} {link}"},
+        )
+
+
+CLIENTS: dict[str, Any] = {
+    "jira": Jira,
+    "azure_devops": AzureDevOps,
+    "linear": Linear,
+    "trello": Trello,
+    "github_projects": GitHubProjects,
+}
+
+
+def client_for(
+    credential: Credential,
+    *,
+    transport: httpx.AsyncBaseTransport | None = None,
+    resolver: Resolver = system_resolver,
+) -> Client:
+    kind = CLIENTS[credential.provider]
+    base = normalize_base_url(credential.provider, credential.base_url)
+    http = Http(base, kind.headers(credential), transport=transport, resolver=resolver)
+    client: Client = kind(credential, http)
+    return client

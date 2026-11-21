@@ -9,6 +9,7 @@ export const PROJECT_VIEWS = [
   "files",
   "analysis",
   "knowledge",
+  "work-items",
   "architecture",
   "scope",
   "brand",
