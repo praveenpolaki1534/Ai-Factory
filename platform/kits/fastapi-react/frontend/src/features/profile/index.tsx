@@ -1,9 +1,13 @@
 import { defineFeature, lazyPage } from '@/app/feature';
 
-const ProfilePage = lazyPage(() => import('./ProfilePage'), 'ProfilePage');
+const AccountPage = lazyPage(() => import('./AccountPage'), 'AccountPage');
 
-// Reached from the user menu in the top bar, so it has no sidebar entry.
+// The account area: reached from the user menu in the top bar and the command menu (Ctrl+K),
+// so it has no sidebar entry. /profile is the Profile tab; the others are /profile/<tab>.
 export default defineFeature({
   key: 'profile',
-  routes: [{ path: '/profile', element: <ProfilePage /> }],
+  routes: [
+    { path: '/profile', element: <AccountPage /> },
+    { path: '/profile/:tab', element: <AccountPage /> },
+  ],
 });

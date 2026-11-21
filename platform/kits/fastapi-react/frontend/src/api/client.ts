@@ -177,6 +177,15 @@ async function request<T>(
   return data as T;
 }
 
+/**
+ * The address of a file the API serves (a profile picture's `avatar_url`, "/api/v1/..."), on the
+ * API's origin when VITE_API_URL points elsewhere. Absolute URLs (S3) are kept as they are.
+ */
+export function apiAssetUrl(path: string | null | undefined): string | null {
+  if (!path) return null;
+  return /^[a-z][a-z0-9+.-]*:/i.test(path) ? path : `${BASE}${path}`;
+}
+
 export const api = {
   get: <T>(path: string, query?: Query) => request<T>('GET', path, undefined, query),
   post: <T = void>(path: string, body?: unknown) => request<T>('POST', path, body),
