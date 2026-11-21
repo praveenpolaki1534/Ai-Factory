@@ -404,6 +404,9 @@ async def purge_organization(
         totals["sandboxes_released"] += int(purged["sandboxes_released"])
         totals["rows"] += sum(purged["rows"].values())
 
+    # Its exported audit entries hold names too (09 SC-43 retention exports).
+    store: ObjectStore = ctx.services["object_store"]
+    totals["audit_exports"] = await store.delete_project(org, audit_chain.NIL)
     anonymised = 0
     while True:
         async with system() as s, s.begin():

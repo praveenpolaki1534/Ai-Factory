@@ -1351,6 +1351,21 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - Only platform admins read the results, and old runs are removed.
     - The registry, migration, job and audit tests pass.
   - **Not done:** sending these findings to an alerting channel (the platform's log pipeline is the channel today); the screen.
+- **Status (2026-11-21), slice 14 of P8, "audit log retention" (09 SC-43):**
+  - **Done:** a worker task (`aifp/iam/audit_retention.py`, every 6 hours) removes audit entries older than `AIFP_AUDIT_RETENTION_DAYS` (365, never below 30), per hash chain and oldest first.
+    - Only a prefix is removed: an entry written late by a long transaction stops the run, so no chain gets a hole.
+    - Entries are exported first as gzip JSON lines with every column and hash, to a key fixed by the range.
+    - They are then deleted in the same transaction, and the chain's head records its new base (migration `0034`). The pruned chain still verifies from its base.
+    - Each removal is recorded as `audit.prune` with the range, the file and its sha256.
+    - The trigger allows the delete only with the retention setting and only for entries older than 30 days.
+    - The organization purge removes a purged organization's exports.
+  - **Tests:**
+    - The retention test prunes old entries before a recent one in two chains, and keeps an old entry written after the recent one.
+    - It checks the base, the export's contents and hashes, and the prune record's digest.
+    - Every chain verifies afterwards, and a second pass removes nothing.
+    - A one-day setting is floored to 30 days, and the trigger refuses a recent delete.
+    - The organization-deletion test checks the purge removes an export. The audit, integrity, migration and job tests pass.
+  - **Not done:** reading an archived range back through the API (the files are in the object store); org-configurable audit retention (the setting is platform-wide).
 
 ---
 

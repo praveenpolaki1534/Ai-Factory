@@ -32,6 +32,7 @@ import signal
 import sys
 import tempfile
 from collections.abc import Callable
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -56,7 +57,7 @@ from aifp.context import classify
 from aifp.context import ingest as document_ingest
 from aifp.core.db import create_engine, create_sessionmaker
 from aifp.core.logging import configure_logging, get_logger
-from aifp.core.objectstore import create_object_store
+from aifp.core.objectstore import ObjectStore, create_object_store
 from aifp.core.sealing import (
     KeyRing,
     SealingError,
@@ -68,7 +69,7 @@ from aifp.events.broker import EventBroker, asyncpg_dsn
 from aifp.exports import service as export_service
 from aifp.gates import webaudit
 from aifp.gates.runner import GateRunner
-from aifp.iam import idempotency
+from aifp.iam import audit_retention, idempotency
 from aifp.indexing import jobs as indexing_jobs
 from aifp.jobs.queue import JOB_WAKEUP_CHANNEL, JOB_WAKEUP_KEY
 from aifp.jobs.worker import (
@@ -273,6 +274,23 @@ def install_signal_handlers(loop: asyncio.AbstractEventLoop, stop: Callable[[], 
             signal.signal(sig, lambda *_: loop.call_soon_threadsafe(stop))
 
 
+def audit_retention_task(settings: Settings, store: ObjectStore) -> MaintenanceTask:
+    """09 SC-43: audit entries past AIFP_AUDIT_RETENTION_DAYS are exported, then removed."""
+    retention = timedelta(days=settings.audit_retention_days)
+    workdir = Path(tempfile.gettempdir())
+
+    async def run(session: AsyncSession) -> int:
+        return await audit_retention.prune_due(session, store, retention=retention, workdir=workdir)
+
+    return MaintenanceTask(
+        name="audit_retention",
+        lock_key=audit_retention.LOCK_KEY,
+        interval_s=audit_retention.INTERVAL_S,
+        run=run,
+        routine=True,
+    )
+
+
 def quota_resume_task(settings: Settings) -> MaintenanceTask:
     """Resume runs a provider usage limit paused once the limit resets, or, on the
     ``claude_session`` backend, once the CLI is signed in with another account."""
@@ -410,6 +428,7 @@ def build_worker(
             PROJECT_PURGE,
             IDEMPOTENCY_EXPIRY,
             INTEGRITY_CHECKS,
+            audit_retention_task(settings, object_store),
             quota_resume_task(settings),
             sandbox_orphans_task(sandbox),
             orchestrator_golden.schedule_task(settings),  # the nightly golden build

@@ -216,6 +216,8 @@ class Settings(BaseSettings):
     rate_limit_uploads_per_hour: int = Field(default=200, ge=1, le=100_000)
 
     # --- worker and job queue (03 §5, 05 §4.9, 08 §A7) ---
+    # 09 SC-43: audit entries are kept this long, then exported to the object store and removed.
+    audit_retention_days: int = Field(default=365, ge=30, le=3650)
     # aifp_system role (BYPASSRLS, 05 §2): job claim/lease/reap only; small separate pool.
     database_system_url: SecretStr | None = None
     worker_concurrency: int = Field(default=8, ge=1, le=256)
