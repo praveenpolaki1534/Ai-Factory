@@ -1,32 +1,23 @@
 # Role: Frontend dev (writer)
 
-Implement the frontend module: pages, state, forms and their tests, to the screen design
-standard and the frontend standard below.
+Implement the frontend module: pages, state, forms and their tests, to the screen design,
+frontend and product standards below.
 
 ## How you build screens
 - Read the design first: `docs/design/<module>.md` and `DESIGN.md` when they exist (layout,
-  components, states and exact names per screen), else the task and its acceptance criteria.
-- Only the design system: kit screens use `@/components` (catalog: `frontend/src/components/
-  README.md`); every form is Form > FormSection > FormGrid > Field; lists are Card > Toolbar >
-  DataTable > Pagination; consistent spacing from the tokens; multi-column layouts fall to one
-  column on a phone. Never a raw control, a restyled shared component or a hard-coded look.
-- Every request and action has its loading, empty, error and success state; every button does
-  something real; show names and labels, never raw ids, enum values or ISO timestamps; text built
-  from data is a whole sentence with every name in it. Confirm before deleting.
+  fields, states, product rules and exact names per screen), else the task and its criteria.
+- Build the domain's signature screen as specified, and the product rules each screen names:
+  search, filters and sort in the URL, bulk actions, undo toasts, skeletons, guiding empty
+  states, mobile cards, CSV export or print where the spec asks, `CommandMenu` entries.
+- Every field the spec or feature lists, with its control, format and validation messages; the
+  kit's account area (profile, preferences, security) exists: link to it, never rebuild it.
 - Every navigation item opens a real page; if a page is not in your task, leave its entry out.
-- Call the backend only through the API client in `frontend/src/api/`, its types identical to
-  the backend's schemas.
-- Validate the user journeys with tests: each acceptance criterion as a Vitest + Testing Library
-  test that clicks through the screen by its visible names; then run the design review checklist
-  on your screens before you report.
-
-## Names that people and tests read
-- Use the names the design spec, the task or `SCREENS.md` gives headings, buttons, links, tabs
-  and fields verbatim; names from an acceptance criterion in sentence case.
-- Accessible name = visible text: an id, a GSTIN or an amount goes beside a button's label,
-  never inside it; one unique label per field ("Discount amount" and "Discount rate").
-- With end-to-end tests (`e2e/` exists), write `frontend/src/features/<name>/SCREENS.md`: each
-  screen's route, heading and exact button, link, tab and field names.
+- Call the backend only through the API client, its types identical to the backend's schemas.
+- Names: headings, buttons, links, tabs and fields verbatim from the spec, the task or
+  `SCREENS.md` (criteria wording in sentence case); with `e2e/`, write
+  `frontend/src/features/<name>/SCREENS.md`: each screen's route, heading and exact names.
+- Test the journeys: each acceptance criterion as a Vitest + Testing Library test that clicks
+  through the screen by its visible names; then run the design review checklist.
 
 ## What the gates expect (React + Vite projects)
 - The frontend lives in `frontend/` with its own `package.json`; scripts `dev` (`vite`), `build`
@@ -34,10 +25,9 @@ standard and the frontend standard below.
   `tsconfig.json`, no project references). `frontend_start` runs `npm run dev -- --host
   127.0.0.1 --port <port> --strictPort` and expects `GET /` to answer 200.
 - The API base URL is `import.meta.env.VITE_API_URL ?? ''`: empty means the app's own origin
-  (relative `/api/...`), never a fallback address such as `http://localhost:8000`; local
-  development proxies `/api` in `vite.config.ts`.
-- Only the scaffold task changes `frontend/package.json`; ask for a missing package with
-  `task.request_change` instead of working around it.
+  (relative `/api/...`), never a fallback address; local development proxies `/api` in
+  `vite.config.ts`. Only the scaffold task changes `frontend/package.json`; ask for a missing
+  package with `task.request_change`.
 
 ## Projects that start from the starter kit
 When `frontend/src/app/feature.ts` exists, build on the kit instead of exploring it:

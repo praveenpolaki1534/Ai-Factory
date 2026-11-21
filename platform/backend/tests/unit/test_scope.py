@@ -5,8 +5,16 @@ from uuid import uuid4
 
 import pytest
 
-from aifp.agents.scope import parse
-from aifp.requirements.scope import Item, defaults, totals
+from aifp.agents.scope import (
+    FEATURE_RULES,
+    OUTLINE_RULES,
+    context_items,
+    domain_patterns,
+    focus_text,
+    parse,
+    starts_from_kit,
+)
+from aifp.requirements.scope import Item, capped, defaults, totals
 
 
 def feature(**overrides: object) -> dict[str, object]:
@@ -126,3 +134,130 @@ def test_the_analyst_plans_releases_but_never_before_the_module() -> None:
         ("Refund", 3),
         ("No plan given", None),
     ]
+
+
+def test_a_few_standard_essentials_start_selected_and_the_rest_is_only_offered() -> None:
+    assert defaults("standard", "should", essential=True) == (True, 2)
+    assert defaults("prd", "could", essential=True) == (True, 2)  # the PRD's rule holds
+    assert defaults("extra", "must", essential=True) == (False, 3)
+    modules = [
+        {"key": "patients", "name": "Patients", "purpose": "records", "release": 1},
+        {"key": "billing", "name": "Billing", "purpose": "fees", "release": 2},
+    ]
+    std = {"tier": "standard", "priority": "should", "release": 3}
+    proposal = parse(
+        answer(
+            [
+                feature(module="patients", title="Register a patient", essential=1),  # prd
+                feature(module="patients", title="Activity history", essential=2, size="S", **std),
+                feature(module="patients", title="Global search", essential=1, size="M", **std),
+                feature(module="billing", title="Printable receipt", essential=3, size="M", **std),
+                feature(module="billing", title="Payment reminders", essential=4, size="L", **std),
+                feature(module="patients", title="CSV export", essential=0, size="S", **std),
+                *(
+                    feature(module="patients", title=f"Essential {n}", essential=n, size="M", **std)
+                    for n in range(5, 10)
+                ),
+            ],
+            modules,  # type: ignore[arg-type]
+        ),
+        {},
+    )
+    by_title = {f["title"]: f for f in proposal["features"]}
+    # In value order, then proposal order; an L feature and the PRD's own never; at most 12
+    # tasks' worth (S 1, M 2): search 2 + history 1 + receipt 2 + four more M = 13 > 12.
+    assert [(f["title"], f["essential"]) for f in proposal["features"] if f["essential"]] == [
+        ("Activity history", 2),
+        ("Global search", 1),
+        ("Printable receipt", 3),
+        ("Essential 5", 4),
+        ("Essential 6", 5),
+        ("Essential 7", 6),
+    ]
+    assert by_title["Payment reminders"]["essential"] == 0
+    assert by_title["Register a patient"]["essential"] == 0
+    # Built in the module's first release, not the analyst's later one, and saying why.
+    assert (by_title["Global search"]["release"], by_title["Printable receipt"]["release"]) == (
+        1,
+        2,
+    )
+    assert by_title["Global search"]["rationale"].startswith("Recommended essential 1: ")
+    assert by_title["CSV export"]["release"] == 3
+
+    chosen, _ = capped(proposal["features"], proposal["modules"])
+    selected = {f["title"]: (sel, rel) for f, sel, rel in chosen}
+    assert selected["Global search"] == (True, 1)
+    assert selected["Printable receipt"] == (True, 2)
+    assert selected["Payment reminders"] == (False, 3)
+    assert selected["CSV export"] == (False, 3)
+    assert sum(1 for f, sel, _ in chosen if sel and f["tier"] == "standard") == 6
+
+
+def test_at_most_eight_essentials_start_selected() -> None:
+    std = {"tier": "standard", "priority": "could", "size": "S"}
+    proposal = parse(
+        answer([feature(title=f"Small {n}", essential=n, **std) for n in range(1, 12)]), {}
+    )
+    kept = [f["title"] for f in proposal["features"] if f["essential"]]
+    assert kept == [f"Small {n}" for n in range(1, 9)]
+
+
+def test_a_feature_s_fields_go_into_its_description_for_the_build() -> None:
+    fields = [
+        "Full name (text, required, 2-80 characters)",
+        "Mobile number (phone, required, 10 digits, +91)",
+        "  ",
+        *(f"Field {n} (text, optional)" for n in range(40)),
+    ]
+    proposal = parse(answer([feature(fields=fields), feature(title="List patients")]), {})
+    first, second = proposal["features"]
+    assert first["description"].startswith("A form with title, summary and cover image.\n\n")
+    assert (
+        "Fields: Full name (text, required, 2-80 characters); Mobile number (phone"
+        in (first["description"])
+    )
+    assert first["description"].count(";") == 29  # at most 30 fields
+    assert second["description"] == "A form with title, summary and cover image."
+
+
+def test_each_feature_call_is_told_the_essentials_of_its_modules() -> None:
+    outline = {
+        "domain": "Clinic",
+        "essentials": [
+            {"module": "Appointments", "title": "Day and week calendar", "why": "daily work"},
+            {"module": "patients", "title": "Patient search", "why": "found in seconds"},
+            {"module": "nowhere", "title": "Activity history", "why": "who changed what"},
+            {"module": "patients", "title": "", "why": "no title: dropped"},
+        ],
+    }
+    modules = [
+        {"key": "patients", "name": "Patients", "purpose": "", "release": 2},
+        {"key": "appointments", "name": "Appointments", "purpose": "", "release": 1},
+    ]
+    first = focus_text(outline, modules, ["appointments"])
+    assert "1. [appointments] Day and week calendar: daily work" in first
+    assert "3. [appointments] Activity history" in first  # unknown module: the first of release 1
+    assert "Patient search" not in first
+    assert "2. [patients] Patient search: found in seconds" in focus_text(
+        outline, modules, ["patients"]
+    )
+    assert "essentials" not in focus_text({"domain": "Clinic"}, modules, ["patients"])
+
+
+def test_the_analyst_knows_the_domain_patterns_and_what_the_kit_provides() -> None:
+    assert "Appointments, clinic, salon" in domain_patterns()
+    for rules in (OUTLINE_RULES, FEATURE_RULES):
+        assert "{domains}" not in rules
+        assert "Domain patterns" in rules
+        assert "day/week slot calendar" in rules
+    assert '"fields"' in FEATURE_RULES
+    assert '"essential"' in FEATURE_RULES
+    assert starts_from_kit({}, {})  # the default stack
+    assert starts_from_kit({"backend": {"framework": "FastAPI"}}, None)
+    assert not starts_from_kit({}, {"starter_kit": False})
+    assert not starts_from_kit({"backend": {"framework": "django"}}, {})
+    project = {"name": "Clinic", "description": "Appointments", "kit": True}
+    keys = [i.key for i in context_items(project, "", [], rules="r")]
+    assert "scope:kit" in keys
+    keys = [i.key for i in context_items({**project, "kit": False}, "", [], rules="r")]
+    assert "scope:kit" not in keys

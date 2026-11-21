@@ -75,13 +75,13 @@ roles:
         sections: ["2.6 Database & Migrations"]
 
   uiux:
-    standards: [frontend, design]
+    standards: [frontend, design, product, domains]
     sources:
       - path: skills/aif-best-practices/SKILL.md
         sections: ["Code Structure"]
 
   frontend_dev:
-    standards: [frontend, design]
+    standards: [frontend, design, product]
     sources: &implementer_sources
       - path: skills/aif-implement/references/IMPLEMENT-TASK.md
       - path: skills/aif-implement/references/IMPLEMENTATION-GUIDE.md

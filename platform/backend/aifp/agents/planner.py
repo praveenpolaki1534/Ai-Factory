@@ -168,7 +168,9 @@ It is React with TypeScript and Vite in `frontend/`, with its own `package.json`
   `frontend/src/features/auth/**`, so screens can be built in parallel. Each description says
   what the screen shows and how: for example a dashboard with stat cards, progress and recent
   activity, or a list as cards with status badges, search, filters and an empty state. Always
-  plan a dashboard or home screen that summarises the data;
+  plan a dashboard or home screen that summarises the data, and give the domain's signature
+  screen (a calendar of appointments, a pipeline board, an itinerary timeline, touch tiles for
+  orders) a task of its own;
 {frontend_integrate}
 {frontend_tests}
 - the backend allows the frontend's origin in its CORS setting.
@@ -235,8 +237,9 @@ FRONTEND_FOUNDATION = """\
   the client sees in every screen. Its description names the product's visual direction (brand
   and accent colours that fit the domain, light and dark theme) and asks for design tokens, the
   layout shell (sidebar with logo and icons, top bar, user menu), the shared components
-  (buttons, cards, stat cards, badges, avatars, form fields, modal, toast, table, skeleton,
-  empty state, page header) and inline SVG illustrations. Every screen task depends on it;"""
+  (buttons, cards, stat cards, badges, avatars, form fields, searchable select, date picker,
+  file drop zone, modal, drawer, toast, table, skeleton, empty state, page header, command
+  menu) and inline SVG illustrations. Every screen task depends on it;"""
 
 # A new application on the default stack starts from the platform's starter kit (V14): the
 # foundation exists before the first model call, so the plan is only the product's features.
@@ -275,8 +278,10 @@ KIT_FRONTEND_FOUNDATION = """\
   `frontend/src/App.tsx`, the layout or the design system;
 - one `screen-design` task (role `uiux`, task_type `design_ui`, no gates) that owns
   `docs/design/**` and writes the screen specs before the screens: `docs/design/DESIGN.md`
-  (personas, journeys, navigation) and `docs/design/<module>.md` (each screen's layout,
-  components, states and exact headings, labels and buttons). It waits only for the design
+  (personas, journeys, the domain pattern with its signature screen, navigation, every
+  entity's fields with type, format and validation) and `docs/design/<module>.md` (each
+  screen's layout, components, states, product rules and exact headings, labels and buttons).
+  It waits only for the design
   stages, so it runs beside the backend tasks; every frontend task depends on it and reads
   `docs/design/**`;"""
 FRONTEND_TESTS = """\
