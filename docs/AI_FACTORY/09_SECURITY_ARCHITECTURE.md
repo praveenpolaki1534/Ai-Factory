@@ -686,8 +686,16 @@ Approvals expire after 7 days and then count as rejected (08 §A9; `approvals.ex
 
   Since P8 slice 13 a worker task verifies every chain once a day. It records the result in `integrity_checks`, logs `integrity.findings` at error level, and platform admins read it at `GET /admin/integrity`.
 
+  Since P10 slice 9 (migration `0038`, `aifp/iam/audit_anchors.py`) the same daily task anchors the chains outside the database. It writes every chain's head (`seq`, `hash`) to the object store at `objects/{nil}/{nil}/audit-anchors/{day}.json`, never overwriting a day's anchor, and checks the chains against the anchors of today and the last 7 days. The check is recorded as the `audit_anchors` kind in `integrity_checks`. Its findings:
+  - `anchor_mismatch`: the anchored entry, or the chain's base after retention, has another hash. Since each hash covers everything before it, this catches a chain rewritten with its head;
+  - `chain_missing`, `truncated` or `entry_missing`: the anchored chain or entry is gone;
+  - `anchor_unreadable`: an anchor that is not valid.
+
+  Anchored entries retention has removed since are counted as pruned, and days without an anchor are counted.
+
   What it does not cover:
-  - an attacker with owner rights who rewrites a chain and its head consistently. Anchoring heads outside the database, for example in the daily export, is not built;
+  - a rewrite made since the newest anchor, until the next day's check;
+  - an attacker who can also replace the anchors. The anchors are only as independent as the object store: the bucket must keep them write-once (S3 Object Lock or MinIO retention on the `audit-anchors/` prefix) with credentials a database owner does not hold (12 §10.2, the operator's step);
   - anonymised entries, whose links are still checked but not their content;
 - **Retention (built, P8 slice 14; migration `0034`, `aifp/iam/audit_retention.py`).** Entries older than `AIFP_AUDIT_RETENTION_DAYS` (365, never below 30) are handled per chain, oldest first:
   - **Only a prefix is removed:** an entry written late by a long transaction stops the run, so no chain gets a hole.

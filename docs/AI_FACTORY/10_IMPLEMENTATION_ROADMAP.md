@@ -1576,6 +1576,25 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
 
     With the plain client swapped back in, the adapter test fails (the second lookup). The provider, budget gateway, plugin and MCP integration tests pass (23).
   - **Not done:** OpenAI, Gemini and compatible adapters (later P2 adapters) will need the same factory when they are added.
+- **Status (2026-11-21), slice 9 of P10, "audit chain anchors outside the database" (09 SC-43; P8 slice 12's open point):**
+  - **Done:** the daily integrity task (`aifp/orchestrator/integrity.py`) has a third check, `audit_anchors` (migration `0038` widens the `kind` constraint). It runs when the worker has an object store.
+    - It checks the chains against the heads anchored on today and the last 7 days, then writes today's anchor (`aifp/iam/audit_anchors.py`).
+    - The anchor is every chain's head (`seq`, `hash`) at `objects/{nil}/{nil}/audit-anchors/{day}.json`, written once and never overwritten.
+    - Findings: `anchor_mismatch`, `chain_missing`, `truncated`, `entry_missing` and `anchor_unreadable`. Entries retention has removed are counted as `pruned` (checked against the base when they are the base), and days without an anchor are counted.
+    - The worker builds the task with its object store (`integrity_task`).
+  - **Tests:** `test_audit_anchors.py` runs on real PostgreSQL and the local object store. It checks that:
+    - without a store the anchors are skipped; with one, the first run writes today's anchor;
+    - a day later the grown chain passes against yesterday's anchor, a new anchor is written, and a second run leaves it untouched;
+    - an owner who edits an entry and recomputes every hash and the head passes the hash chain check but is `anchor_mismatch` against both anchors;
+    - a chain cut back to an earlier entry is `truncated`, and an invalid anchor is `anchor_unreadable`.
+
+    The integrity, audit chain, retention and organization deletion tests pass, and so do the migration head and worker unit tests.
+  - **Not done:**
+    - write-once retention on the bucket and separate credentials (the operator's step, 12 §10.2), without which someone holding both the database and the bucket is not detected;
+    - a rewrite made since the newest anchor is found only by the next day's check;
+    - the `audit-verify` CLI does not read anchors;
+    - the screen.
+  - **Deploy:** migration `0038`, then a worker restart.
 
 ## 5. Milestones
 

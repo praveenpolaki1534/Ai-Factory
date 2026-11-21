@@ -240,14 +240,6 @@ PROJECT_PURGE = MaintenanceTask(
     interval_s=project_lifecycle.INTERVAL_S,
     run=project_lifecycle.queue_due,
 )
-# P8 slice 13: the audit hash chains and the false-pass audit, checked once a day.
-INTEGRITY_CHECKS = MaintenanceTask(
-    name="integrity_checks",
-    lock_key=integrity.LOCK_KEY,
-    interval_s=integrity.INTERVAL_S,
-    run=integrity.run_due,
-    routine=True,
-)
 # 13 §1.7: Idempotency-Key answers are kept 24 hours.
 IDEMPOTENCY_EXPIRY = MaintenanceTask(
     name="idempotency_expiry",
@@ -303,6 +295,22 @@ def install_signal_handlers(loop: asyncio.AbstractEventLoop, stop: Callable[[], 
             loop.add_signal_handler(sig, stop)
         except (NotImplementedError, RuntimeError, ValueError):
             signal.signal(sig, lambda *_: loop.call_soon_threadsafe(stop))
+
+
+def integrity_task(store: ObjectStore) -> MaintenanceTask:
+    """P8 slice 13: the audit hash chains and the false-pass audit, checked once a day; P10
+    slice 9: the chains against their anchors in the object store, and today's anchor."""
+
+    async def run(session: AsyncSession) -> int:
+        return await integrity.run_due(session, store)
+
+    return MaintenanceTask(
+        name="integrity_checks",
+        lock_key=integrity.LOCK_KEY,
+        interval_s=integrity.INTERVAL_S,
+        run=run,
+        routine=True,
+    )
 
 
 def audit_retention_task(settings: Settings, store: ObjectStore) -> MaintenanceTask:
@@ -469,7 +477,7 @@ def build_worker(
             PREVIEW_EXPIRY,
             PROJECT_PURGE,
             IDEMPOTENCY_EXPIRY,
-            INTEGRITY_CHECKS,
+            integrity_task(object_store),
             audit_retention_task(settings, object_store),
             quota_resume_task(settings),
             sandbox_orphans_task(sandbox),
