@@ -8,7 +8,8 @@ on its conventions (modules and screens register themselves, so parallel tasks n
 shared file).
 
 :func:`render` fills the kit's placeholders (``__APP_NAME__`` and the rest, listed in each
-kit's ``kit.yaml``) from :class:`Variables`.
+kit's ``kit.yaml``) from :class:`Variables`. :func:`select` keeps one part of a kit (``PARTS``)
+for an application that takes only that part.
 """
 
 from __future__ import annotations
@@ -34,6 +35,49 @@ DEFAULT_HIGHLIGHTS = (
 )
 MAX_HIGHLIGHTS = 3
 FASTAPI_REACT = "fastapi-react"
+
+
+@dataclass(frozen=True, slots=True)
+class Part:
+    """Some of a kit's files: those under ``include`` (path prefixes), minus ``exclude``."""
+
+    include: tuple[str, ...]
+    exclude: tuple[str, ...]
+
+
+# ``frontend``: the React app's design system for an application whose backend is not the kit's
+# (a migration ports another stack's API to FastAPI): the build setup, the components and their
+# tests, the styles, the sign-in layout and the theme helpers. Left out is what is wired to the
+# kit's own API: its client, the session context and the pages that use it, the account and admin
+# features, the app shell that shows them, the entry point and routes, the test helpers that log
+# in through it, the style gallery and the frontend's own container files.
+PARTS: dict[str, Part] = {
+    "frontend": Part(
+        include=("frontend/",),
+        exclude=(
+            "frontend/src/api/",
+            "frontend/src/auth/AuthContext.tsx",
+            "frontend/src/auth/LoginPage.tsx",
+            "frontend/src/auth/LoginPage.test.tsx",
+            "frontend/src/auth/RegisterPage.tsx",
+            "frontend/src/auth/RequireAuth.tsx",
+            "frontend/src/auth/AuthLayout.test.tsx",
+            "frontend/src/features/",
+            "frontend/src/app/feature.ts",
+            "frontend/src/app/features.ts",
+            "frontend/src/app/features.test.ts",
+            "frontend/src/layout/",
+            "frontend/src/App.tsx",
+            "frontend/src/main.tsx",
+            "frontend/src/test/",
+            "frontend/src/gallery/",
+            "frontend/gallery.html",
+            "frontend/Dockerfile",
+            "frontend/nginx.conf",
+            "frontend/.dockerignore",
+        ),
+    ),
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -186,6 +230,21 @@ def render(kit: Kit, values: Variables) -> dict[str, bytes]:
             content = content.replace(placeholder, value)
         files[relative] = content.encode("utf-8")
     return files
+
+
+def select(files: Mapping[str, bytes], part: str | None) -> dict[str, bytes] | None:
+    """The rendered ``files`` of one part of the kit (all of them when ``part`` is None); None
+    when the platform has no such part."""
+    if part is None:
+        return dict(files)
+    chosen = PARTS.get(part)
+    if chosen is None:
+        return None
+    return {
+        path: data
+        for path, data in files.items()
+        if path.startswith(chosen.include) and not path.startswith(chosen.exclude)
+    }
 
 
 def write(target: Path, files: Mapping[str, bytes]) -> list[str]:
