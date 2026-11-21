@@ -1,6 +1,6 @@
 # 17 · Extend Existing Application (Mode D)
 
-> **Status:** E1–E3 built on `platform/extend-app`; E4–E5 planned · **Owner:** platform · **Last updated:** 2026-11-21
+> **Status:** E1–E4 built on `platform/extend-app`; E5 planned · **Owner:** platform · **Last updated:** 2026-11-21
 > **Applies to:** `platform/` · Requirements prefix `FR-EXT-nn`
 
 AI Factory's fourth capability. The user imports an application they already run (an HRMS, LMS, CRM, ERP, …) from a Git repository or a ZIP. The platform understands it, then builds new features **inside** it: in its architecture, with its components, in its look, without disturbing what already works. It never builds a separate application beside it and never rewrites what works.
@@ -99,11 +99,11 @@ ZIP imports leave out directories that are always regenerated, at any depth: `no
 | 1 Feature request | `POST /projects/{id}/features` with the description, documents and constraints (or, from E5, items read from a connected board) |
 | 2 Application context | The run checks out the project's current commit; from E2, the knowledge base for that commit |
 | 3 Impact analysis | The baseline, then an `impact_analysis` task (role architect) that every implementation task depends on (V10). The plan approval shows the files the plan reaches, their dependents and tests, and the risk (15 §17). From E3 it also shows how the plan fits into the application (`details.fit`): modules changed and places added, endpoints, tables and workflows it works with, roles, components to reuse, where screens join the navigation, and the risky modules it changes |
-| 4 Feature planning | The planner's tasks, with the extend rules (§5.3). From E4: requirements, stories, acceptance criteria and complexity stored with the run |
-| 5 Sprint planning | From E4: the run's tasks in sprints, as for release builds |
+| 4 Feature planning | From E4, the requirements analyst first turns the request into requirements, user stories and acceptance criteria, stored in the project's requirements and listed in `run.summary.stories`. Then the planner writes its tasks, each with its complexity, under the extend rules (§5.3) and the stories |
+| 5 Sprint planning | Not built: a feature run's tasks run in dependency order, without sprints (§12) |
 | 6 Development | The agents, each owning its paths, with gates on every task |
 | 7 Testing | `regression_tests` on tasks and checkpoints; the final checkpoint holds the code to the baseline (§5.2) |
-| 8 Review and delivery | The change report (what, why, files, tests, risks, baseline against after); the preview; a ZIP export. From E4, a pushed branch and a delivery summary |
+| 8 Review and delivery | The change report: what changed and why, the files, tests and risks, the baseline against the result, and, from E4, the extend-rules verdict, the tasks left and how to get the result. Also the preview, a ZIP export and, from E4, a push to a new branch of the source repository (§5.4) |
 
 ### 5.2 Baseline and regression
 
@@ -130,11 +130,34 @@ On an extend project the planner's brief adds `EXTEND_RULES` (`aifp/agents/plann
 - keep API contracts and behaviour backward compatible; never remove or rename what other code uses;
 - no refactoring, reformatting or dependency upgrades the feature does not need.
 
-E4 turns the checkable rules into gates: changed files within the impact set plus new files (FR-MOD-06), no new UI library or styling approach, no edited migration, and a design-consistency review by the `uiux` role.
+From E4 the checkable rules are enforced:
+
+- **The `extend_rules` gate** (`aifp/knowledge/checks.py`) is the last gate of an extend feature run's final checkpoint, never a task's: a task sees only its own part of the change. It reads the run's whole change against the baseline commit (`.ai-factory/` aside) and fails on:
+  - an edited, deleted or renamed migration (the migration directories of Alembic, Django, Laravel, Rails, Flyway, Liquibase, Knex, Prisma and similar tools);
+  - a new UI library or styling approach added to a `package.json` (Material UI, Ant Design, Chakra UI, Tailwind CSS and the other libraries the knowledge base recognizes) that the request does not name;
+  - an endpoint the untouched code served and the result no longer does, compared through the knowledge base's index. When the request asks to remove it, this is a warning instead.
+
+  It warns on major dependency upgrades, and on hard-coded colours in changed styles or components when the application has design tokens. It runs no sandbox command, so it is a judgement gate: evidence-exempt, like `code_review` (migration `0039_extend_rules_gate`).
+- **Changed files stay within the plan**: each task writes only its own paths, and the change report lists every file outside the approved plan's paths with its reason (FR-MOD-06).
 
 ### 5.4 Delivery
 
-Today: the change report (stored as a `change_report` artifact when the run ends), checkpoints and versions, the preview and the ZIP export. E4 adds the delivery summary per feature (implemented features, modified and new files, test results, remaining tasks) and a push of the run's branch to the source repository with a transient token. Pushing is an `external_side_effect` approval.
+The change report is the feature's delivery summary. It is stored as a `change_report` artifact when the run ends and shown under the run in the office. It covers:
+
+- what was asked and the files changed, with their tasks;
+- the gates and tests before and after, against the baseline;
+- the API changes;
+- from E4: the extend-rules verdict, the tasks not completed, and how to get the result (the preview, the ZIP export, and the push when one was made).
+
+Checkpoints and versions, the preview and the ZIP export work as for every run.
+
+**Pushing to the source repository** (E4, `aifp/sources/push.py`, 13 §2.17a) is for an application imported from Git. A project maintainer (`project:approve_deployment`) asks for the push of a completed feature run, naming a new branch (default `ai-factory/feature-<n>`) and giving a token that can write to the repository:
+
+- **The token** is sealed into the push job for the worker, as for the import (09 SC-31). It is deleted from the job once used, and never logged, stored or audited.
+- **The branch** carries every change since the import: the diff from the platform's baseline commit to the run's final checkpoint, `.ai-factory/` left out unless asked for. In a one-off import sandbox (`git.PUSH_SCRIPT`), the upstream commit the import came from is fetched and the change applied to it as one commit by "AI Factory". Only that new branch is pushed. An existing branch is refused, never overwritten, and nothing is force-pushed. The branch therefore merges into the repository like any contributor's branch.
+- **The result** goes in `run.summary.push`: `pushed` with the commit and the provider's pull-request link (GitHub, GitLab, Bitbucket), or `failed` with the reason. The worker also emits `project.source_pushed`.
+
+The request itself is the approval. It is an explicit action by a maintainer with their own token, made after the run's result can be inspected, rather than an `external_side_effect` approval inside the run.
 
 ## 6. Project-management integrations (E5)
 
@@ -166,14 +189,14 @@ Every feature can still be developed without any integration.
 | FR-EXT-01 | `extend` project mode, created from a Git repository (branch, private token used once) or a ZIP | E1 | An extend project is created, imported and listed with `mode=extend` |
 | FR-EXT-02 | Every feature on an extend project records the untouched code's baseline before planning; the changed code passes what the untouched code passed; known failures never block | E1 | `test_extend_runs.py`: baseline recorded, final gates are the baseline's passing gates plus `regression_tests` |
 | FR-EXT-03 | Impact analysis before the first write: modules, components, endpoints, tables, auth checks, navigation | E1 (rules), E3 (report) | Plan rejected without `impact_analysis` (V10); approval shows impact and baseline |
-| FR-EXT-04 | Extend rules: reuse, design system, conventions, migrations, compatibility, no unneeded refactoring | E1 (brief), E4 (gates) | Brief carries the rules; E4: diff checks fail on a new UI library or an edited migration |
+| FR-EXT-04 | Extend rules: reuse, design system, conventions, migrations, compatibility, no unneeded refactoring | E1 (brief), E4 (gates) | Brief carries the rules; E4: the `extend_rules` gate fails on a new UI library, an edited migration or a removed endpoint |
 | FR-EXT-05 | Knowledge base of nine documents per commit, reused across runs, refreshed incrementally | E2 | A second feature on the same commit builds no new knowledge base |
 | FR-EXT-06 | Discovery for any stack the platform can import | E2 | The FastAPI, Express, Laravel, .NET and Spring fixtures each get a complete overview |
 | FR-EXT-07 | Business logic: modules, workflows, roles, entities, rules with source references | E3 | Fixture roles and entities match `fixture.yaml` |
 | FR-EXT-08 | UI understanding: components, tokens, libraries, layouts, navigation, responsive rules | E3 | React fixture component inventory and token list match |
-| FR-EXT-09 | Feature planning: requirements, stories, acceptance criteria, tasks, dependencies, complexity, sprints | E4 | A feature run's stories appear on the Requirements and Sprints pages |
+| FR-EXT-09 | Feature planning: requirements, stories, acceptance criteria, tasks, dependencies, complexity, sprints | E4 (sprints later) | A feature run's stories appear on the Requirements page, in the planner's brief and in the plan approval |
 | FR-EXT-10 | Changed files within the impact set plus new files; exceptions justified | E4 | Automated diff check in the final gates |
-| FR-EXT-11 | Delivery summary; ZIP; push to a branch of the source repository | E4 | The pushed branch's head equals the run's final commit |
+| FR-EXT-11 | Delivery summary; ZIP; push to a branch of the source repository | E4 | The pushed branch is the imported upstream commit plus one commit with exactly the run's change since the import |
 | FR-EXT-12 | Connect Jira, Azure DevOps, Linear, Trello and GitHub Projects securely; pick a project or board | E5 | Credentials sealed; absent from logs, prompts, exports |
 | FR-EXT-13 | Read epics, stories, tasks and criteria as requirements with external IDs | E5 | Re-sync creates no duplicates |
 | FR-EXT-14 | Push status and links back; keep a sync history | E5 | Each transition is one provider update and one history row |
@@ -186,7 +209,7 @@ Every feature can still be developed without any integration.
 | **E1** | The `extend` mode end to end on existing runs: mode, baselined feature runs, extend rules, approval details, creation flow, start dialog | FR-EXT-01, 02, 15; FR-EXT-03 and 04 at the brief level. Tests below |
 | **E2** | Knowledge base and stack-independent discovery; ZIP exclusions; Knowledge page | FR-EXT-05, 06 |
 | **E3** | Business logic and UI analysis in depth (workflows, roles, component props and uses, frontend-to-API map); what changed between versions and refresh on delivery; how a plan fits, on the approval | FR-EXT-03, 07, 08 |
-| E4 | Feature planning artifacts and sprints; diff and design checks; delivery summary; push to the source repository; branch picker at import (both need the same remote access) | FR-EXT-04, 09, 10, 11 |
+| **E4** | Feature stories and acceptance criteria; the extend-rules gate; the delivery sections of the change report; push to a new branch of the source repository | FR-EXT-04, 09 (without sprints), 10, 11 |
 | E5 | Project-management integrations | FR-EXT-12, 13, 14 |
 
 ## 9. E1 status (2026-11-21, branch `platform/extend-app`)
@@ -270,6 +293,47 @@ Every feature can still be developed without any integration.
 - Rebuilding only the documents whose sources changed: a build is whole and takes seconds on the fixtures.
 - Business workflows written as prose by a model.
 - Props for components outside the 60 most reused.
+
+## 12. E4 status (2026-11-21, branch `platform/extend-app`)
+
+**Done**
+- Feature stories (`aifp/agents/feature_stories.py`). An extend feature run's planner job first keeps the request as a project document, ingests it and has the requirements analyst extract it: one structured model call through the gateway. The results are:
+  - requirements, user stories and acceptance criteria in the project's requirements (the Requirements page);
+  - `run.summary.stories`;
+  - a "Stories and acceptance criteria" section in the planner's brief;
+  - `details.feature.stories` on the plan approval.
+
+  Stories that cannot be written never stop the feature: the run records why.
+- The `extend_rules` gate (§5.3): `aifp/knowledge/checks.py`, injected into the gate runner by the worker, since gates cannot import the knowledge layer. It is added last to an extend feature run's final checkpoint. Migration `0039_extend_rules_gate` adds it to the gate-type checks and the evidence exemption.
+- The change report's delivery sections: the extend-rules verdict and the API changes it found, the tasks left, and how to get the result.
+- Push to the source repository (§5.4):
+  - `POST` and `GET /projects/{id}/runs/{run_id}/push` (13 §2.17a);
+  - the `source_push` worker job;
+  - `git.PUSH_SCRIPT` and `git.compare_url`;
+  - in the web UI, **Source repository** under a completed extend feature run in the office, with the branch, token, optional user name and `.ai-factory/` choice, the push's progress, the pushed commit, a pull-request link, or why it failed.
+
+**Evidence**
+- `tests/unit/test_extend_delivery.py`:
+  - the gate's verdicts: a passing change; edited and renamed migrations; new UI libraries; a library the request names; removed endpoints with and without a request to remove them; major upgrades and hard-coded colours;
+  - migration paths;
+  - the gate's place at the final checkpoint only;
+  - the stories in the brief;
+  - the pushed commit message and the pull-request links;
+  - the change report's new sections.
+- `tests/integration/test_extend_runs.py`: the extend feature's request becomes a story with two criteria before the planner runs, in its prompt and on the approval. The final gates end with `extend_rules`. A change dropping `DELETE /api/notes/{id}` on the run branch fails the gate, and the stored result names the endpoint.
+- `tests/integration/test_source_push.py` runs the real push script against a local upstream repository:
+  - who may push (a viewer gets `403`), a run not completed (`409`), a missing token and a bad branch (`422`), one push at a time (`409`);
+  - the token sealed, and absent from jobs, runs and audit;
+  - the upstream gets a new branch with one commit by AI Factory on the imported commit: the application's changes only, without `.ai-factory/`, and `main` untouched;
+  - `summary.push` with the commit and the GitHub compare link, the token deleted from the job, and the event;
+  - pushing to the same branch again fails and leaves it as it was.
+- `PushPanel.test.tsx`: a maintainer's push (token as a password, never kept), a pushed branch with its pull-request link, a failed push and another try, an editor's disabled button, and no panel for ZIP-imported code.
+
+**Not in this slice:**
+- **Sprints for a feature run.** A feature's tasks are few and run in dependency order; sprints remain a release-build feature.
+- **A design-consistency review by the `uiux` role.** The gate's hard-coded colour warning is the deterministic part; a model review is left for later.
+- **A branch picker at import.** The import takes the branch typed in. Listing remote branches needs a sandbox call before the import starts.
+- **Rebasing a pushed branch onto newer upstream commits.** The branch is based on the imported commit; the provider's pull request shows any conflicts.
 
 ---
 Related: [02 PRD](02_PRODUCT_REQUIREMENTS.md) · [13 API §2.17](13_API_SPECIFICATION.md#217-features-modernization-migration-p6) · [14 Project Context](14_PROJECT_CONTEXT_MANAGEMENT.md) · [15 Migration Engine, Part B](15_MIGRATION_ENGINE.md) · [09 Security](09_SECURITY_ARCHITECTURE.md)

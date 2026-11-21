@@ -78,6 +78,7 @@ GATE_TYPES = (
     "runtime",
     "equivalence",
     "visual_parity",
+    "extend_rules",
 )
 # V1: which roles may take each planner-emittable task type. The first role is the routing
 # default (06 §6.4, seed/routing.yaml).

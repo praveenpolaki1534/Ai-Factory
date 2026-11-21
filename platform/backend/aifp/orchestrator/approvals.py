@@ -149,6 +149,8 @@ def plan_details(run: ExecutionRun) -> dict[str, Any]:
         details["feature"] = {
             "constraints": list(run.params.get("constraints") or []),
             "baseline": (run.summary or {}).get("baseline"),
+            # An extend feature's stories and acceptance criteria (17 §5.1 step 4, E4).
+            "stories": list(((run.summary or {}).get("stories") or {}).get("items") or []),
         }
     if run.kind == "feature" and (run.summary or {}).get("fit"):
         # How the plan fits into the application, from its knowledge base (17 §5.1, E3).

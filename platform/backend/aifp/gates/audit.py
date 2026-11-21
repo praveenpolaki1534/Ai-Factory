@@ -38,7 +38,7 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-JUDGEMENT_GATES = frozenset({"requirements_coverage", "code_review", "security"})
+JUDGEMENT_GATES = frozenset({"requirements_coverage", "code_review", "security", "extend_rules"})
 KNOWN_FAILURES_GATES = frozenset({"regression_tests"})
 
 _GATES = """

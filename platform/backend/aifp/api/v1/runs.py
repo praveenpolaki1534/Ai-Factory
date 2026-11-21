@@ -1001,6 +1001,9 @@ async def start_feature(
         params["regression"] = {"suites": list(dict.fromkeys(body.regression.suites))}
         if baseline:
             params["regression"]["baseline"] = True
+        if extend:
+            # Held to the extend rules at its final checkpoint (17 §5.3, extend_rules).
+            params["extend"] = True
         params["base_version_id"] = str(checkpoint)
         run = await service.create_run(
             db,

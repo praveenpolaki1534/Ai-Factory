@@ -31,7 +31,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from aifp.adapters import kits
-from aifp.agents import modernize
+from aifp.agents import feature_stories, modernize
 from aifp.agents.definitions import load_definitions
 from aifp.agents.playbooks import PlaybookLoader
 from aifp.context import memory
@@ -544,10 +544,12 @@ def brief(
     kit: kits.Kit | None = None,
     sprints: Mapping[str, int] | None = None,
     e2e: bool = False,
+    stories: dict[str, Any] | None = None,
 ) -> str:
     """The planner's brief. ``e2e``: the application has the starter kit's end-to-end tests
     (``e2e/README.md``, and an API that serves its built web app), so each sprint's stories get
-    their tests written."""
+    their tests written. ``stories``: an extend feature's stories and acceptance criteria
+    (``run.summary["stories"]``, :mod:`aifp.agents.feature_stories`)."""
     lines = [f"Project: {project['name']} (mode: {project['mode']})"]
     stack = describe_stack(project.get("tech_stack") or {})
     if stack:
@@ -590,6 +592,9 @@ def brief(
                     *modernize.baseline_lines(baseline, ()),
                     "",
                 ]
+            written = feature_stories.brief_text(stories)
+            if written:
+                lines += [written, ""]
         files = codebase or []
         lines += ["Existing files (path, lines):"]
         lines += [
@@ -862,6 +867,7 @@ class Planner:
                         kit=kit[0] if kit else None,
                         sprints=sprints,
                         e2e=e2e,
+                        stories=(run.summary or {}).get("stories"),
                     ),
                     required=True,
                 ),
@@ -1102,6 +1108,8 @@ async def run_plan(job: Job, ctx: JobContext) -> None:
         from aifp.agents import knowledge
 
         await knowledge.prepare_run(ctx, job.organization_id, run_id)
+        # ... and its stories and acceptance criteria, which the planner maps tasks to (E4).
+        await feature_stories.prepare(ctx, job.organization_id, run_id)
     planner: Planner | None = ctx.services.get("planner")
     if planner is None:
         gateway: LLMGateway | None = ctx.services.get("llm_gateway")

@@ -160,6 +160,7 @@ def test_the_plan_approval_of_a_baselined_feature_shows_the_baseline() -> None:
     assert details["feature"] == {
         "constraints": ["Do not change GET /api/employees"],
         "baseline": BASELINE,
+        "stories": [],
     }
     plain = feature_run(WITHOUT_BASELINE, baseline=None)
     plain.plan = {"tasks": [], "checkpoints": [], "notes": []}

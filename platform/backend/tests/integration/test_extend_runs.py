@@ -18,6 +18,7 @@ from aifp.gates.runner import BASELINE_CHECKPOINT, GateRunner
 from aifp.indexing.jobs import INDEX_JOB, index_codebase
 from aifp.jobs.queue import Job
 from aifp.jobs.worker import JobContext
+from aifp.knowledge.checks import ExtendRules
 from aifp.sandbox.client import LocalProcessSandbox
 from aifp.sandbox.service import SandboxService
 from aifp.sources.service import IMPORT_JOB, source_import
@@ -34,6 +35,16 @@ from tests.integration.test_source_analysis import zipped
 
 FIXTURES = Path(__file__).resolve().parents[3] / "fixtures"
 FEATURE = "Add a pinned flag to notes, with an endpoint to pin and unpin a note."
+# E4: the requirements analyst's answer for the feature request, before the planner's.
+STORIES_ANSWER = {
+    "requirements": [
+        {"kind": "user_story", "title": "A writer pins a note",
+         "description": "As a writer I pin a note so it stays on top.", "priority": "must",
+         "sources": [0], "acceptance_criteria": ["Pinned notes are listed first",
+                                                 "Unpinning restores the order"],
+         "ambiguity": ""},
+    ]
+}  # fmt: skip
 
 
 def extend_graph() -> dict[str, Any]:
@@ -71,7 +82,7 @@ async def test_an_extend_project_measures_the_imported_code_then_plans_the_featu
     ctx = JobContext(
         app_sessions=w.sessions,
         services={"planner": w.planner, "workspace": workspace, "gates": gates,
-                  "object_store": store},
+                  "object_store": store, "llm_gateway": w.planner.llm},
     )  # fmt: skip
     url = f"{w.base}/features"
     body = {"description": FEATURE, "constraints": ["Do not change GET /api/notes"]}
@@ -101,7 +112,7 @@ async def test_an_extend_project_measures_the_imported_code_then_plans_the_featu
     assert stored.params["constraints"] == ["Do not change GET /api/notes"]
 
     assert await w.tick(run_id) == "running"
-    w.provider.answers = [json.dumps(extend_graph())]
+    w.provider.answers = [json.dumps(STORIES_ANSWER), json.dumps(extend_graph())]
     await run_plan(
         Job(1, w.user.org_id, "agents", "run_plan", {"run_id": str(run_id)}, 1, 5, 0), ctx
     )
@@ -144,8 +155,24 @@ async def test_an_extend_project_measures_the_imported_code_then_plans_the_featu
     )
     assert ready[0][0]["status"] == "ready"
 
+    # E4: the request became stories with acceptance criteria before the planner ran.
+    stories = (planned.summary or {})["stories"]
+    assert stories["status"] == "ready", stories
+    [story] = stories["items"]
+    assert (story["kind"], story["title"], story["priority"]) == (
+        "user_story",
+        "A writer pins a note",
+        "must",
+    )
+    assert [c["title"] for c in story["criteria"]] == [
+        "Pinned notes are listed first",
+        "Unpinning restores the order",
+    ]
+
     # The planner got the feature, the extend rules, the baseline and the existing files.
-    prompt = request_text(w.provider.requests[0])
+    prompt = request_text(w.provider.requests[1])
+    assert "Stories and acceptance criteria of this feature" in prompt
+    assert f"- {story['key']} (user_story, must): A writer pins a note" in prompt
     # ... and the knowledge base, through project memory.
     assert "An existing backend application the user imported to extend" in prompt
     assert "Knowledge base: .ai-factory/knowledge/" in prompt
@@ -165,7 +192,8 @@ async def test_an_extend_project_measures_the_imported_code_then_plans_the_featu
     assert gates_of["pin-api"] == ["compile", "regression_tests"]
     assert gates_of["pin-tests"] == ["regression_tests"]
     [final] = [c for c in plan["checkpoints"] if c["name"] == "final"]
-    assert final["gates"] == expected["final_gates"]
+    # ... and, as an extend project's feature, to the extend rules (E4).
+    assert final["gates"] == [*expected["final_gates"], "extend_rules"]
 
     # It waits for approval, which shows the baseline and the impact on the existing code.
     assert planned.status == "waiting_approval"
@@ -174,6 +202,7 @@ async def test_an_extend_project_measures_the_imported_code_then_plans_the_featu
     assert (approval["kind"], details["run_kind"]) == ("plan", "feature")
     assert details["feature"]["constraints"] == ["Do not change GET /api/notes"]
     assert details["feature"]["baseline"]["tests"]["passed"] == 5
+    assert [s["title"] for s in details["feature"]["stories"]] == ["A writer pins a note"]
     assert "app/notes.py" in details["impact"]["existing"]
     # E3: how the plan fits into the application, from its knowledge base.
     fitted = details["fit"]
@@ -181,6 +210,38 @@ async def test_an_extend_project_measures_the_imported_code_then_plans_the_featu
     assert fitted["builds_screens"] is False
     assert fitted["reuse"] == []  # no screens: no components to reuse
     assert any(e.endswith("/api/notes/{id}") for e in fitted["endpoints"])
+
+    # E4: the extend rules hold the run's whole change to what the untouched code served. A
+    # change that drops DELETE /api/notes/{id} fails them, and the verdict is stored.
+    notes = branch / "app" / "notes.py"
+    source = notes.read_text("utf-8")
+    notes.write_text(source[: source.index('@router.delete("/api/notes/{id}"')], "utf-8")
+    await workspace.git(branch, "commit", "--quiet", "-am", "Drop deleting notes")
+    _, head, _ = await workspace.git(branch, "rev-parse", "HEAD")
+    checker = GateRunner(w.sessions, None, store=store, extend_rules=ExtendRules(w.sessions, store))
+    [outcome] = await checker.run(
+        organization_id=w.user.org_id,
+        project_id=w.project,
+        run_id=run_id,
+        task_id=None,
+        gates=["extend_rules"],
+        workdir=branch,
+        commit_sha=head.strip(),
+        scope="final",
+    )
+    assert outcome.status == "fail", outcome
+    assert outcome.metrics["removed_endpoints"] == ["DELETE /api/notes/{id}"]
+    assert outcome.metrics["changed_files"] == 1
+    assert "keep existing API contracts backward compatible" in outcome.blockers[0]["summary"]
+    stored_gate = await owner_sql(
+        w.owner_url,
+        "SELECT status, result -> 'metrics' FROM quality_gate_results WHERE run_id = :r "
+        "AND gate_type = 'extend_rules'",
+        {"r": run_id},
+    )
+    assert [(s, m["removed_endpoints"]) for s, m in stored_gate] == [
+        ("fail", ["DELETE /api/notes/{id}"])
+    ]
 
 
 async def test_the_baseline_is_a_choice_outside_extend_projects(world: World) -> None:  # noqa: F811

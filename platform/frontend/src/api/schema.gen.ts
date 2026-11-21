@@ -2664,6 +2664,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/runs/{run_id}/push": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Push */
+        get: operations["get_push_api_v1_projects__project_id__runs__run_id__push_get"];
+        put?: never;
+        /**
+         * Push Run
+         * @description Push a completed feature run's result to a new branch of the source repository
+         *     (``project:approve_deployment``): an action outside the platform, so only on request.
+         */
+        post: operations["push_run_api_v1_projects__project_id__runs__run_id__push_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/runs/{run_id}/resume": {
         parameters: {
             query?: never;
@@ -7541,6 +7563,61 @@ export interface components {
          * @enum {string}
          */
         ProviderStatus: "active" | "disabled" | "error";
+        /**
+         * PushIn
+         * @description A new branch of the repository the application was imported from. ``token`` must be able
+         *     to write to it; it is used for this push only and never stored (09 SC-31).
+         */
+        PushIn: {
+            /**
+             * Branch
+             * @description Default ai-factory/feature-<n>
+             */
+            branch?: string | null;
+            /**
+             * Include Context
+             * @description Push .ai-factory/ (the knowledge base, plans) as well
+             * @default false
+             */
+            include_context: boolean;
+            /**
+             * Token
+             * Format: password
+             */
+            token: string;
+            /** Username */
+            username?: string | null;
+        };
+        /** PushOut */
+        PushOut: {
+            /** Branch */
+            branch?: string | null;
+            /** Commit */
+            commit?: string | null;
+            /**
+             * Compare Url
+             * @description Where the provider opens a pull or merge request
+             */
+            compare_url?: string | null;
+            /** Error */
+            error?: string | null;
+            /** Finished At */
+            finished_at?: string | null;
+            /**
+             * Include Context
+             * @default false
+             */
+            include_context: boolean;
+            /** Repository */
+            repository?: string | null;
+            /** Requested At */
+            requested_at?: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "none" | "queued" | "pushing" | "pushed" | "failed";
+        };
         /** QuestionAnswer */
         QuestionAnswer: {
             /** By Default */
@@ -15617,6 +15694,74 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RunProgressOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_push_api_v1_projects__project_id__runs__run_id__push_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PushOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    push_run_api_v1_projects__project_id__runs__run_id__push_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PushIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PushOut"];
                 };
             };
             /** @description Validation Error */

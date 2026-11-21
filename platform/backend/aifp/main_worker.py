@@ -82,6 +82,7 @@ from aifp.jobs.worker import (
     WorkerConfig,
     heartbeat_age_s,
 )
+from aifp.knowledge import checks as knowledge_checks
 from aifp.knowledge import service as knowledge_service
 from aifp.llm import budget
 from aifp.llm import tasks as llm_tasks
@@ -107,6 +108,7 @@ from aifp.sandbox.client import SandboxClient, create_sandbox_client
 from aifp.sandbox.health import SandboxHealth
 from aifp.sandbox.service import SandboxService, close_orphans
 from aifp.scorecard import service as scorecard_service
+from aifp.sources import push as source_push
 from aifp.sources import service as source_service
 from aifp.workspace import remote as workspace_remote
 from aifp.workspace.service import WorkspaceService
@@ -129,6 +131,7 @@ HANDLERS: dict[str, Handler] = {
     **export_service.HANDLERS,  # export_build (13 §2.23, 09 SC-44)
     **preview_service.HANDLERS,  # preview_start, preview_restart, preview_stop (08 Part D)
     **source_service.HANDLERS,  # source_import (13 §2.8: an uploaded ZIP becomes the baseline)
+    **source_push.HANDLERS,  # source_push: a delivered feature to a branch of its repository
     **workspace_remote.HANDLERS,  # workspace_read (13 §2.15: the api's file reads)
     **agent_migration.HANDLERS,  # migration_report: a completed migration's report (15 §12)
     **agent_modernize.HANDLERS,  # change_report: a modernize or feature run's (15 §20)
@@ -411,6 +414,8 @@ def build_worker(
         sandboxes,
         store=object_store,
         accessibility_blocking=webaudit.blocking_impacts(settings.gate_accessibility_blocking),
+        # An extend project's change held to the extend rules (17 §5.3).
+        extend_rules=knowledge_checks.ExtendRules(app_sessions, object_store),
     )
     if sandboxes is not None:  # previews run in the same sandbox backend as the gates
         services["previews"] = preview_service.PreviewManager(
