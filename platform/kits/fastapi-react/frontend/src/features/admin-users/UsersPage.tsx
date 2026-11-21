@@ -23,6 +23,7 @@ import {
   Modal,
   PageHeader,
   Pagination,
+  PasswordInput,
   SearchField,
   Select,
   Toolbar,
@@ -33,6 +34,8 @@ import {
 import { useCreateUser, useUpdateUser, useUsers, type NewUser } from './api';
 
 const SIZE = 20;
+const ROLE_OPTIONS = ROLES.map((r) => ({ value: r, label: roleLabel(r) }));
+const ROLE_FILTER = [{ value: '', label: 'All roles' }, ...ROLE_OPTIONS];
 const BLANK: NewUser = { email: '', full_name: '', password: '', role: DEFAULT_ROLE };
 
 /** Administrators find, add, change and deactivate the people who use the application. */
@@ -102,14 +105,9 @@ export function UsersPage() {
           aria-label={`Role of ${u.full_name}`}
           value={u.role}
           disabled={u.id === me?.id || update.isPending}
-          onChange={(event) => change(u, { role: event.target.value })}
-        >
-          {ROLES.map((r) => (
-            <option key={r} value={r}>
-              {roleLabel(r)}
-            </option>
-          ))}
-        </Select>
+          options={ROLE_OPTIONS}
+          onValueChange={(next) => change(u, { role: next })}
+        />
       ),
     },
     {
@@ -157,18 +155,12 @@ export function UsersPage() {
           <Select
             aria-label="Filter by role"
             value={role}
-            onChange={(event) => {
-              setRole(event.target.value);
+            options={ROLE_FILTER}
+            onValueChange={(next) => {
+              setRole(next);
               setPage(1);
             }}
-          >
-            <option value="">All roles</option>
-            {ROLES.map((r) => (
-              <option key={r} value={r}>
-                {roleLabel(r)}
-              </option>
-            ))}
-          </Select>
+          />
         </Toolbar>
         {users.isError ? (
           <ErrorState message={(users.error as Error).message} onRetry={() => users.refetch()} />
@@ -217,8 +209,7 @@ export function UsersPage() {
               <Input type="email" value={draft.email} onChange={(e) => setDraft({ ...draft, email: e.target.value })} required />
             </Field>
             <Field label="Password" required hint="At least 8 characters; they can change it later.">
-              <Input
-                type="password"
+              <PasswordInput
                 autoComplete="new-password"
                 value={draft.password}
                 onChange={(e) => setDraft({ ...draft, password: e.target.value })}
@@ -226,13 +217,7 @@ export function UsersPage() {
               />
             </Field>
             <Field label="Role" required>
-              <Select value={draft.role} onChange={(e) => setDraft({ ...draft, role: e.target.value })}>
-                {ROLES.map((r) => (
-                  <option key={r} value={r}>
-                    {roleLabel(r)}
-                  </option>
-                ))}
-              </Select>
+              <Select value={draft.role} options={ROLE_OPTIONS} onValueChange={(next) => setDraft({ ...draft, role: next })} />
             </Field>
           </FormGrid>
         </Form>

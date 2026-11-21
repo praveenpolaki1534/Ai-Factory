@@ -12,6 +12,7 @@ import {
   CardHeader,
   Checkbox,
   DataTable,
+  DatePicker,
   EmptyState,
   ErrorState,
   Field,
@@ -46,6 +47,8 @@ import {
   type Column,
   type Tone,
 } from '@/components';
+
+import { ControlsGallery } from './ControlsGallery';
 
 /*
  * The style gallery: one page with every component of the design system, drawn in the
@@ -108,10 +111,10 @@ function InvoiceForm({ id, actions }: { id?: string; actions?: ReactNode }) {
             <Input defaultValue="INV-0105" />
           </Field>
           <Field label="Invoice date" required>
-            <Input type="date" defaultValue="2026-11-21" />
+            <DatePicker defaultValue="2026-11-21" />
           </Field>
           <Field label="Due date" optional>
-            <Input type="date" />
+            <DatePicker />
           </Field>
           <RadioGroup
             label="Supply type"
@@ -276,6 +279,8 @@ export function StyleGallery({ dialogOpen = false }: { dialogOpen?: boolean }) {
             <DataTable label="Invoices" columns={COLUMNS} rows={INVOICES} rowKey={(row) => row.number} />
             <Pagination page={page} size={4} total={18} onChange={setPage} />
           </Card>
+
+          <ControlsGallery />
 
           <div className="grid grid-2">
             <Section title="Buttons">

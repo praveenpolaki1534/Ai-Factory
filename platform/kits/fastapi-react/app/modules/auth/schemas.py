@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, EmailStr, Field
+import uuid
+from datetime import datetime
+
+from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
 from app.modules.users.schemas import Name, Password, UserOut
 
@@ -35,3 +38,21 @@ class ProfileUpdate(BaseModel):
 class PasswordChange(BaseModel):
     current_password: str = Field(min_length=1, max_length=200)
     new_password: Password
+
+
+class SessionOut(BaseModel):
+    """A signed-in browser (a refresh token family)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    started_at: datetime
+    last_active_at: datetime
+    expires_at: datetime
+    ip_address: str | None = None
+    user_agent: str | None = None
+    current: bool
+
+
+class SessionsRevoked(BaseModel):
+    revoked: int  # how many sessions ended

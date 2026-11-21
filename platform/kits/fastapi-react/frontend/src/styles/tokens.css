@@ -143,6 +143,9 @@
   --duration-slow: 240ms;
   --ease: cubic-bezier(0.2, 0, 0, 1);
 
+  /* Tables */
+  --table-row-height: 56px;
+
   /* Layout */
   --sidebar-width: 248px;
   --topbar-height: 64px;
@@ -180,4 +183,16 @@
   --shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
   --shadow-lg: 0 18px 40px rgba(0, 0, 0, 0.5);
   --focus: 0 0 0 3px rgba(129, 140, 248, 0.45);
+}
+
+/* Compact density (Account > Preferences): smaller controls, rows and gaps for people who want
+   more on the screen. The same alignment and rhythm, one step tighter. */
+:root[data-density='compact'] {
+  --control-h-sm: 28px;
+  --control-h-md: 36px;
+  --control-h-lg: 44px;
+  --table-row-height: 44px;
+  --form-row-gap: 16px;
+  --form-section-gap: var(--space-5);
+  --calendar-day-size: 32px;
 }
