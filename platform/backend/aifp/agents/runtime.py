@@ -386,16 +386,7 @@ class AgentRuntime:
             ):
                 look = await brand_service.look(session, ctx.project_id)
         items += [memory_item(entry) for entry in entries]
-        items += [
-            ContextItem.of(
-                "L2",
-                f"org_playbook:{p.name}",
-                org_playbooks.context_text(p),
-                source_ref=f"org_playbook/{p.id}@v{p.version}",
-                priority=0.95,
-            )
-            for p in org_rules
-        ]
+        items += org_playbooks.context_items(org_rules)
         if note is not None:
             items.append(memory_item(note, priority=0.6))
         if decisions:

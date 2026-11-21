@@ -1492,7 +1492,7 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
 
     The tenancy, agent runtime, project memory and migration tests pass.
   - **Not done:**
-    - the planner and triage roles, which render their playbook directly;
+    - the planner and triage roles, which render their playbook directly (done in slice 11);
     - the screen;
     - custom tools by plugin manifest (FR-PLG-03) and the MCP client (FR-PLG-04).
 - **Status (2026-11-21), slice 4 of P10, "installing a plugin" (E10.7, FR-PLG-03, first half):**
@@ -1604,6 +1604,16 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
 
     The organization deletion, orchestrator (14) and purge tests pass.
   - **Not done:** an organization restore does not pause projects whose cancel completed before this rule (the orchestrator pauses the rest); the screens.
+- **Status (2026-11-21), slice 11 of P10, "the planner and triage follow the organization's playbooks" (FR-PLG-05):**
+  - **Done:** an organization could write playbooks for the `orchestrator` role, but the planner and run triage never read them.
+    - Both now add the active `orchestrator` playbooks as L2 context items after their L1 playbook (`org_playbooks.context_items`, shared with the agent runtime).
+    - The platform rules still take precedence, and L1 stays the same bytes for every organization.
+  - **Tests:** `test_org_playbooks.py` activates an `orchestrator` playbook and a `backend_dev` one.
+    - The real planner's request carries the first after the orchestrator's L1 playbook, and not the second.
+    - So does the triage of a failed task.
+
+    The planner (8), triage (6) and agent runtime (3) tests pass.
+  - **Not done:** the `claude_session` runtime; per-project playbooks; the screen.
 
 ## 5. Milestones
 

@@ -2,8 +2,9 @@
 
 The ``run_plan`` job runs while a planning run has no plan (the tick enqueues it):
 
-1. Context: L1 is the orchestrator playbook, L2/L3 the project memory, L5 the planning brief
-   (the request, the project's documents, the P3 scope and the graph rules).
+1. Context: L1 is the orchestrator playbook, L2/L3 the project memory and the organization's
+   own ``orchestrator`` playbooks (FR-PLG-05), L5 the planning brief (the request, the project's
+   documents, the P3 scope and the graph rules).
 2. One structured-output call (task type ``generate_task_graph``, 04 §7.4): the model answers
    with the task graph as JSON. The provider schema keeps types, enums and required fields; the
    full rules (04 §10.2-10.3) are checked by :func:`aifp.orchestrator.plan.validate`.
@@ -31,7 +32,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from aifp.adapters import kits
-from aifp.agents import modernize
+from aifp.agents import modernize, org_playbooks
 from aifp.agents.definitions import load_definitions
 from aifp.agents.playbooks import PlaybookLoader
 from aifp.context import memory
@@ -734,6 +735,7 @@ class Planner:
                     MemoryKind.DECISION,
                 ),
             )
+            org_rules = await org_playbooks.active_for(session, org, "orchestrator")
             codebase: list[dict[str, Any]] = []
             if run.kind in IMPACT_KINDS:
                 # The project's most recent code index: what exists, without any file content.
@@ -783,7 +785,7 @@ class Planner:
             run,
             project,
             documents,
-            [memory_item(e) for e in entries],
+            [memory_item(e) for e in entries] + org_playbooks.context_items(org_rules),
             codebase,
             planned,
             kit,
