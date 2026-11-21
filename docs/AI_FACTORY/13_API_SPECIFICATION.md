@@ -1174,8 +1174,15 @@ Implementation notes (P6 slice 6): a modernize or feature run that completes or 
 | GET | `/admin/usage` | platform | Cross-org usage and cost |
 | GET | `/admin/orgs/deleted` | platform | Deleted organizations still inside their 30-day window (P9) |
 | POST | `/admin/orgs/{org_id}/restore` | platform | Undo an organization's deletion inside its window (P9) |
+| GET | `/admin/integrity` | platform | The latest scheduled integrity checks: audit hash chains and the false-pass audit (P8) |
 
 **Implementation notes (P9 slice 9).** `GET /admin/orgs/deleted` → `{items: [{id, name, slug, deleted_at, restorable_until}]}`, most recently deleted first. `POST /admin/orgs/{org_id}/restore` → `{id, name, slug}`; `409` when the organization is not deleted, `404` when it does not exist or its 30 days have passed (the purge may have begun). It gets a new slug if another organization took its slug meanwhile. Members, projects and settings come back as they were; runs cancelled by the deletion stay cancelled. Audited as `admin.org_restore`.
+
+**Implementation notes (P8 slice 13).** `GET /admin/integrity` → `{items: [{kind, status, summary, findings, started_at, finished_at}]}`, the latest run of each check.
+- `kind`: `audit_chain` (every audit hash chain verified) or `false_passes` (the SM-07 audit over the last two days).
+- `status`: `ok`, `findings` or `error`.
+- `findings`: the first 100; `summary.findings_total` counts them all.
+- Empty until the worker has run them. The worker runs each check once a day and keeps 90 days of runs.
 
 **Implementation notes (P2 slice 2).**
 - Implemented: `GET /admin/models`, `PATCH /admin/models/{id}`, `POST /admin/models/{id}/verify-pricing` (same shapes as §2.22), `GET` and `PUT /admin/routing-policy` (`{id, version, seeded, rules, updated_at, updated_by}`; `rules` is the full platform rule set including the §6.4 `table`).

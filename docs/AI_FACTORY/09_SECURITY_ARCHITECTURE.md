@@ -667,6 +667,8 @@ Approvals expire after 7 days and then count as rejected (08 §A9; `approvals.ex
   - one edited;
   - entries deleted from the end.
 
+  Since P8 slice 13 a worker task verifies every chain once a day. It records the result in `integrity_checks`, logs `integrity.findings` at error level, and platform admins read it at `GET /admin/integrity`.
+
   What it does not cover:
   - an attacker with owner rights who rewrites a chain and its head consistently. Anchoring heads outside the database, for example in the daily export, is not built;
   - anonymised entries, whose links are still checked but not their content;

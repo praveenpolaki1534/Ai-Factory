@@ -89,9 +89,9 @@ from aifp.orchestrator import checkpoints as orchestrator_checkpoints
 from aifp.orchestrator import delivery as orchestrator_delivery
 from aifp.orchestrator import golden as orchestrator_golden
 from aifp.orchestrator import guards as orchestrator_guards
+from aifp.orchestrator import integrity, quota_resume
 from aifp.orchestrator import jobs as orchestrator_jobs
 from aifp.orchestrator import lifecycle as project_lifecycle
-from aifp.orchestrator import quota_resume
 from aifp.orchestrator import readiness as orchestrator_readiness
 from aifp.orchestrator import rebuild as export_rebuild
 from aifp.orchestrator import versions as project_versions
@@ -207,6 +207,14 @@ PROJECT_PURGE = MaintenanceTask(
     lock_key=project_lifecycle.LOCK_KEY,
     interval_s=project_lifecycle.INTERVAL_S,
     run=project_lifecycle.queue_due,
+)
+# P8 slice 13: the audit hash chains and the false-pass audit, checked once a day.
+INTEGRITY_CHECKS = MaintenanceTask(
+    name="integrity_checks",
+    lock_key=integrity.LOCK_KEY,
+    interval_s=integrity.INTERVAL_S,
+    run=integrity.run_due,
+    routine=True,
 )
 # 13 §1.7: Idempotency-Key answers are kept 24 hours.
 IDEMPOTENCY_EXPIRY = MaintenanceTask(
@@ -401,6 +409,7 @@ def build_worker(
             PREVIEW_EXPIRY,
             PROJECT_PURGE,
             IDEMPOTENCY_EXPIRY,
+            INTEGRITY_CHECKS,
             quota_resume_task(settings),
             sandbox_orphans_task(sandbox),
             orchestrator_golden.schedule_task(settings),  # the nightly golden build

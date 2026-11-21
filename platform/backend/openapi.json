@@ -7120,6 +7120,65 @@
         "title": "ImproveTestingIn",
         "type": "object"
       },
+      "IntegrityCheckOut": {
+        "properties": {
+          "findings": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Findings",
+            "type": "array"
+          },
+          "finished_at": {
+            "title": "Finished At",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "started_at": {
+            "title": "Started At",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "summary": {
+            "additionalProperties": true,
+            "title": "Summary",
+            "type": "object"
+          }
+        },
+        "required": [
+          "kind",
+          "status",
+          "summary",
+          "findings",
+          "started_at",
+          "finished_at"
+        ],
+        "title": "IntegrityCheckOut",
+        "type": "object"
+      },
+      "IntegrityOut": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/IntegrityCheckOut"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "IntegrityOut",
+        "type": "object"
+      },
       "InvitationIn": {
         "additionalProperties": false,
         "properties": {
@@ -18983,6 +19042,28 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/v1/admin/integrity": {
+      "get": {
+        "description": "The latest run of each scheduled integrity check: the audit hash chains and the\nfalse-pass audit (``aifp.orchestrator.integrity``). Empty until the worker has run them.",
+        "operationId": "get_integrity_api_v1_admin_integrity_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntegrityOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Integrity",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
     "/api/v1/admin/models": {
       "get": {
         "operationId": "list_platform_models_api_v1_admin_models_get",

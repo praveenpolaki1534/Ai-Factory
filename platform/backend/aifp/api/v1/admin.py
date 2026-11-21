@@ -1,9 +1,10 @@
 """/api/v1/admin: platform administration, registry and routing slice (13 §2.26).
 
 Platform admins (``users.is_platform_admin``, re-read on each request) manage the platform
-registry rows and the platform default routing policy, and restore deleted organizations inside
-their window (05 §11 step 4). Browser sessions only: API tokens never
-carry platform-admin rights. Same shapes as the organization routes (13 §2.22).
+registry rows and the platform default routing policy, restore deleted organizations inside
+their window (05 §11 step 4), and read the scheduled integrity checks (P8 slice 13). Browser
+sessions only: API tokens never carry platform-admin rights. Same shapes as the organization
+routes (13 §2.22).
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Header, Response
 from pydantic import BaseModel
+from sqlalchemy import text
 
 from aifp.api.deps import DbDep, MetaDep, SessionPrincipalDep
 from aifp.api.etag import etag_for
@@ -174,3 +176,43 @@ async def restore_org(
             db, user_id=principal.user_id, org_id=org_id, meta=meta
         )
         return RestoredOrgOut(id=org.id, name=org.name, slug=org.slug)
+
+
+class IntegrityCheckOut(BaseModel):
+    kind: str
+    status: str  # ok | findings | error
+    summary: dict[str, Any]
+    findings: list[dict[str, Any]]
+    started_at: Timestamp
+    finished_at: Timestamp
+
+
+class IntegrityOut(BaseModel):
+    items: list[IntegrityCheckOut]
+
+
+@router.get("/integrity", response_model=IntegrityOut)
+async def get_integrity(db: DbDep, principal: SessionPrincipalDep) -> IntegrityOut:
+    """The latest run of each scheduled integrity check: the audit hash chains and the
+    false-pass audit (``aifp.orchestrator.integrity``). Empty until the worker has run them."""
+    async with tenant_transaction(db, user_id=principal.user_id):
+        await registry.require_platform_admin(db, principal.user_id)
+        rows = await db.execute(
+            text(
+                "SELECT DISTINCT ON (kind) kind, status, summary, findings, started_at, "
+                "finished_at FROM integrity_checks ORDER BY kind, finished_at DESC"
+            )
+        )
+        return IntegrityOut(
+            items=[
+                IntegrityCheckOut(
+                    kind=r.kind,
+                    status=r.status,
+                    summary=dict(r.summary),
+                    findings=list(r.findings),
+                    started_at=r.started_at,
+                    finished_at=r.finished_at,
+                )
+                for r in rows
+            ]
+        )

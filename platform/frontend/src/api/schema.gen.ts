@@ -4,6 +4,27 @@
  */
 
 export interface paths {
+    "/api/v1/admin/integrity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Integrity
+         * @description The latest run of each scheduled integrity check: the audit hash chains and the
+         *     false-pass audit (``aifp.orchestrator.integrity``). Empty until the worker has run them.
+         */
+        get: operations["get_integrity_api_v1_admin_integrity_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/models": {
         parameters: {
             query?: never;
@@ -5561,6 +5582,30 @@ export interface components {
             /** Target Line Coverage Pct */
             target_line_coverage_pct?: number | null;
         };
+        /** IntegrityCheckOut */
+        IntegrityCheckOut: {
+            /** Findings */
+            findings: {
+                [key: string]: unknown;
+            }[];
+            /** Finished At */
+            finished_at: string;
+            /** Kind */
+            kind: string;
+            /** Started At */
+            started_at: string;
+            /** Status */
+            status: string;
+            /** Summary */
+            summary: {
+                [key: string]: unknown;
+            };
+        };
+        /** IntegrityOut */
+        IntegrityOut: {
+            /** Items */
+            items: components["schemas"]["IntegrityCheckOut"][];
+        };
         /** InvitationIn */
         InvitationIn: {
             /** Email */
@@ -9427,6 +9472,26 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    get_integrity_api_v1_admin_integrity_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntegrityOut"];
+                };
+            };
+        };
+    };
     list_platform_models_api_v1_admin_models_get: {
         parameters: {
             query?: never;

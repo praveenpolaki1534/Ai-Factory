@@ -1337,6 +1337,20 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - Entries written under migration 0031 are chained by the upgrade.
     - The organization-deletion test checks the purge's anchor. The regression suite passes.
   - **Not done:** anchoring chain heads outside the database (an owner who rewrites a chain and its head together is not detected); a scheduled verification job; the retention deletion and export that would need a chain start.
+- **Status (2026-11-21), slice 13 of P8, "integrity checks on a deployed platform" (09 SC-43, SM-07):**
+  - **Done:** a worker maintenance task (`aifp/orchestrator/integrity.py`, hourly look, daily run) verifies every audit hash chain and runs the false-pass audit over the last two days' gate results.
+    - Each run is recorded in `integrity_checks` (migration `0033`): status `ok`, `findings` or `error`, a summary and the first 100 findings.
+    - Findings and errors are logged at error level (`integrity.findings`, `integrity.error`).
+    - A check that fails to run is recorded as `error` without stopping the other.
+    - A restarted worker does not repeat a check run in the last day, and runs older than 90 days are removed.
+    - Platform admins read the latest of each at `GET /admin/integrity`. `openapi.json` and the frontend schema regenerated.
+  - **Tests:**
+    - The first run finds the chains intact and a forged pass.
+    - It does not run again until a day has passed.
+    - A tampered chain entry is found (`altered`, one broken chain), and a false-pass audit that cannot run is recorded as `error` while the chain check still runs.
+    - Only platform admins read the results, and old runs are removed.
+    - The registry, migration, job and audit tests pass.
+  - **Not done:** sending these findings to an alerting channel (the platform's log pipeline is the channel today); the screen.
 
 ---
 
