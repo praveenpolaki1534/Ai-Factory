@@ -14,6 +14,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from aifp.core.db import tenant_transaction
+from aifp.core.netguard import CheckedUrl
 from aifp.core.sealing import KeyRing, UnsealError, aad, generate_key_pair_pem, load_private_key
 from aifp.jobs.worker import Worker
 from aifp.llm import service
@@ -42,8 +43,13 @@ class FakeProbe:
     def __init__(self) -> None:
         self.calls: list[tuple[str, str, str | None]] = []
 
-    async def __call__(self, *, kind: str, api_key: str, base_url: str | None) -> ProbeOutcome:
+    async def __call__(
+        self, *, kind: str, api_key: str, base_url: str | None, checked: CheckedUrl | None = None
+    ) -> ProbeOutcome:
         self.calls.append((kind, api_key, base_url))
+        if base_url is not None:  # the worker passes the check's answer, for pinning
+            assert checked is not None
+            assert checked.url == base_url.rstrip("/")
         if api_key.endswith("GOOD"):
             return ProbeOutcome("valid", http_status=200, latency_ms=12)
         if api_key.endswith("BAD"):

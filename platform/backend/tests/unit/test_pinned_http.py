@@ -37,7 +37,7 @@ from aifp.core.netguard import CheckedUrl
 from aifp.core.pinned_http import pinned_transport, pinned_transport_v2
 from aifp.tools.plugin_tools import PluginCallContext, PluginCallError, PluginToolSpec
 
-UNRESOLVABLE = {"plugin.test", "mcp.test", "other.test"}
+UNRESOLVABLE = {"plugin.test", "mcp.test", "other.test", "llm.test"}
 
 
 @pytest.fixture(autouse=True)

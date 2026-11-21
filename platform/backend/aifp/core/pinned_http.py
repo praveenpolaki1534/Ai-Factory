@@ -13,7 +13,10 @@ addresses the check returned.
 - No proxy from the environment is used (a proxy would resolve the host itself).
 
 :func:`pinned_transport` is for ``httpx`` (plugin HTTP tools); :func:`pinned_transport_v2` for
-``httpx2``, which the MCP SDK uses (:mod:`aifp.agents.mcp_client`).
+``httpx2``, which the MCP SDK (:mod:`aifp.agents.mcp_client`) and the Anthropic SDK (custom model
+provider base URLs, :mod:`aifp.llm.providers`, :mod:`aifp.llm.probe`) use.
+
+``allow_private`` defaults to what the check allowed (``CheckedUrl.private_allowed``).
 """
 
 from __future__ import annotations
@@ -124,27 +127,50 @@ class _PinnedBackendV2(httpcore2.AsyncNetworkBackend):
         await self.inner.sleep(seconds)
 
 
+MAX_CONNECTIONS = 100  # httpx's own defaults
+MAX_KEEPALIVE = 20
+KEEPALIVE_EXPIRY_S = 5.0
+
+
 def pinned_transport(
-    checked: CheckedUrl, *, allow_private: bool, ssl_context: ssl.SSLContext | None = None
+    checked: CheckedUrl,
+    *,
+    allow_private: bool | None = None,
+    ssl_context: ssl.SSLContext | None = None,
+    max_connections: int = MAX_CONNECTIONS,
+    max_keepalive: int = MAX_KEEPALIVE,
 ) -> httpx.AsyncHTTPTransport:
     """An ``httpx`` transport that connects only to ``checked``'s addresses."""
+    private = checked.private_allowed if allow_private is None else allow_private
     context = ssl_context or httpx.create_ssl_context(trust_env=False)
     transport = httpx.AsyncHTTPTransport(verify=context, trust_env=False)
     transport._pool = httpcore.AsyncConnectionPool(  # its network backend is the point
         ssl_context=context,
-        network_backend=_PinnedBackend(checked, allow_private=allow_private),
+        max_connections=max_connections,
+        max_keepalive_connections=max_keepalive,
+        keepalive_expiry=KEEPALIVE_EXPIRY_S,
+        network_backend=_PinnedBackend(checked, allow_private=private),
     )
     return transport
 
 
 def pinned_transport_v2(
-    checked: CheckedUrl, *, allow_private: bool, ssl_context: ssl.SSLContext | None = None
+    checked: CheckedUrl,
+    *,
+    allow_private: bool | None = None,
+    ssl_context: ssl.SSLContext | None = None,
+    max_connections: int = MAX_CONNECTIONS,
+    max_keepalive: int = MAX_KEEPALIVE,
 ) -> httpx2.AsyncHTTPTransport:
-    """The same for ``httpx2`` (the MCP SDK's client)."""
+    """The same for ``httpx2`` (the MCP and Anthropic SDKs' client)."""
+    private = checked.private_allowed if allow_private is None else allow_private
     context = ssl_context or httpx2.create_ssl_context(trust_env=False)
     transport = httpx2.AsyncHTTPTransport(verify=context, trust_env=False)
     transport._pool = httpcore2.AsyncConnectionPool(  # its network backend is the point
         ssl_context=context,
-        network_backend=_PinnedBackendV2(checked, allow_private=allow_private),
+        max_connections=max_connections,
+        max_keepalive_connections=max_keepalive,
+        keepalive_expiry=KEEPALIVE_EXPIRY_S,
+        network_backend=_PinnedBackendV2(checked, allow_private=private),
     )
     return transport

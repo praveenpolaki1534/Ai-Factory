@@ -33,6 +33,8 @@ from typing import TYPE_CHECKING, Any, NoReturn
 import anthropic
 
 from aifp.core.logging import redact_text
+from aifp.core.netguard import CheckedUrl
+from aifp.core.pinned_http import pinned_transport_v2
 from aifp.llm.provider import (
     CONSERVATIVE,
     BlockStop,
@@ -69,6 +71,9 @@ if TYPE_CHECKING:
     HttpClientFactory = Callable[[], httpx2.AsyncClient]
 
 ANTHROPIC = "anthropic"
+# The SDK's own connection limits (``anthropic._constants.DEFAULT_CONNECTION_LIMITS``).
+SDK_MAX_CONNECTIONS = 1000
+SDK_MAX_KEEPALIVE = 100
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 # Thinking blocks are bound to the conversation that produced them: a continuation or retry
 # whose system prompt or earlier turns differ (a retry note, a newer playbook) replays blocks the
@@ -239,6 +244,23 @@ def _stop_reason(value: str | None) -> StopReason:
         return StopReason(value or "other")
     except ValueError:
         return StopReason.OTHER
+
+
+def pinned_client_factory(checked: CheckedUrl) -> HttpClientFactory:
+    """The SDK's HTTP client, connecting only to a checked custom base URL's addresses.
+
+    The SDK's own defaults (timeouts, redirects) are kept; its connection limits move to the
+    pinned transport (09 SC-29, :mod:`aifp.core.pinned_http`).
+    """
+
+    def factory() -> httpx2.AsyncClient:
+        return anthropic.DefaultAsyncHttpxClient(
+            transport=pinned_transport_v2(
+                checked, max_connections=SDK_MAX_CONNECTIONS, max_keepalive=SDK_MAX_KEEPALIVE
+            )
+        )
+
+    return factory
 
 
 class AnthropicProvider:

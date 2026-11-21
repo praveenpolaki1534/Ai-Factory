@@ -1556,7 +1556,26 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - MCP discovery and a call go through the pin.
 
     With the plain transport swapped back in, the plugin call test fails (the second lookup). The plugin and MCP integration tests pass.
-  - **Not done:** model provider base URLs (the cached SDK client resolves again); Git import and sandbox egress already go through the proxy.
+  - **Not done:** model provider base URLs (done in slice 8); Git import and sandbox egress already go through the proxy.
+- **Status (2026-11-21), slice 8 of P10, "pinned model provider endpoints" (09 SC-29/SC-42, §7.13):**
+  - **Done:** a custom model provider base URL is reached only at the addresses its check returned.
+    - The provider adapter and the credential connection test use the Anthropic SDK's client with a pinned transport (`pinned_client_factory`; the SDK's timeouts are kept and its connection limits move to the transport).
+    - `CheckedUrl` records whether the check allowed private destinations, and the pin defaults to that.
+    - A cached adapter (per credential version and base URL) re-checks its URL every 5 minutes (`PIN_TTL_S`):
+      - the same addresses keep it;
+      - new ones build an adapter pinned to them, and the replaced one is closed after 15 minutes;
+      - a refused answer takes the target out (`ProviderUnavailable`, so the call moves along the fallback chain).
+
+      Before, a cached adapter was never re-checked, and editing a base URL took effect only on the next key rotation.
+  - **Tests:** `tests/unit/test_provider_pinning.py` uses an unresolvable host and a local server standing in for the Models API.
+    - The connection test is answered at the checked address, with the host name in `Host`.
+    - A cached adapter's call reaches it with the key, and DNS is never asked.
+    - Within the TTL there is no lookup. After it, the same answer keeps the adapter and a new one replaces it.
+    - A failed lookup is `ProviderUnavailable` and empties the cache.
+    - Replaced adapters are closed after 15 minutes.
+
+    With the plain client swapped back in, the adapter test fails (the second lookup). The provider, budget gateway, plugin and MCP integration tests pass (23).
+  - **Not done:** OpenAI, Gemini and compatible adapters (later P2 adapters) will need the same factory when they are added.
 
 ## 5. Milestones
 
