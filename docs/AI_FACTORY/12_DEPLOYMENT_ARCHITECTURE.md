@@ -502,6 +502,8 @@ Settings are loaded with `pydantic-settings` (backend, sandbox-runner) and a zod
 | `AIFP_ORG_STORAGE_QUOTA_GB` / `AIFP_PROJECT_DOCUMENTS_QUOTA_GB` | `5` / `2` | api | SC-21; 13 §1.10 per-project document limit |
 | `AIFP_RATE_LIMIT_UPLOADS_PER_HOUR` | `200` | api | Files per project per hour (13 §1.9) |
 | `AIFP_GIT_ALLOWED_HOSTS` / `AIFP_GIT_MAX_REPO_MB` / `AIFP_GIT_CLONE_DEPTH` / `AIFP_GIT_CLONE_TIMEOUT_S` | `github.com,gitlab.com,bitbucket.org` / `2048` / `50` / `600` | worker | SC-29/30 |
+| `AIFP_OAUTH_JIRA_CLIENT_ID` / `..._AZURE_DEVOPS_...` / `..._LINEAR_...` / `..._GITHUB_...` (each with `_CLIENT_SECRET`) | empty | api (id), worker (id, secret) | Signing in to project-management tools (17 §6, E7). The app's redirect URI is `<AIFP_APP_BASE_URL>/api/v1/integrations/oauth/callback`; a tool without one is connected with a token |
+| `AIFP_TRELLO_API_KEY` | empty | api | Trello's authorization page returns a token for this key to the browser (17 §6, E7) |
 | `AIFP_RATE_LIMIT_LOGIN_PER_MIN` / `AIFP_RATE_LIMIT_API_PER_MIN` / `AIFP_MAX_CONCURRENT_RUNS_PER_ORG` | `10` / `600` / `3` | api, worker | SC-21 |
 | `AIFP_KILL_SWITCH_RUNS` | `false` | worker | 09 §9 containment |
 | `AIFP_METRICS_ENABLED` | `true` | all | `/metrics` on the internal port |

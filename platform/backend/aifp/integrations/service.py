@@ -26,14 +26,22 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from aifp.core.errors import ProblemCode, conflict, field_error, not_found, problem
+from aifp.core.errors import (
+    ProblemCode,
+    ProblemError,
+    conflict,
+    field_error,
+    not_found,
+    problem,
+)
 from aifp.core.ids import uuid7
 from aifp.core.sealing import Sealer, aad
+from aifp.core.settings import Settings
 from aifp.iam import audit
 from aifp.iam.audit import RequestMeta
 from aifp.iam.policy import OrgPermission, ProjectPermission
 from aifp.iam.service import require_org
-from aifp.integrations import providers
+from aifp.integrations import oauth, providers
 from aifp.jobs.queue import enqueue
 from aifp.projects.service import ProjectAccess, require
 
@@ -69,11 +77,13 @@ class Connection:
     created_by: UUID | None
     created_at: datetime
     checked_at: datetime | None
+    auth_kind: str
+    token_expires_at: datetime | None
 
 
 _CONNECTION = (
     "id, provider, name, base_url, username, status, error, account, resources, "
-    "token_fingerprint, created_by, created_at, checked_at"
+    "token_fingerprint, created_by, created_at, checked_at, auth_kind, token_expires_at"
 )
 
 
@@ -522,3 +532,211 @@ async def queue_status(
         dedupe_key=f"integration-status:{run_id}:{event}",
         max_attempts=5,
     )
+
+
+# --- signing in with OAuth (E7) -------------------------------------------------------------
+
+OAUTH_JOB = "integration_oauth"
+CODE_PURPOSE = "integration_oauth_code"
+REFRESH_PURPOSE = "integration_refresh_token"
+
+
+def code_aad(org_id: UUID, state_id: UUID) -> bytes:
+    return aad(
+        organization_id=org_id,
+        table="integration_oauth_states",
+        record_id=state_id,
+        purpose=CODE_PURPOSE,
+    )
+
+
+def refresh_aad(org_id: UUID, connection_id: UUID) -> bytes:
+    return aad(
+        organization_id=org_id,
+        table="integration_connections",
+        record_id=connection_id,
+        purpose=REFRESH_PURPOSE,
+    )
+
+
+def sign_in_options(settings: Settings) -> list[dict[str, Any]]:
+    """The tools this platform signs in to, and how: OAuth for the apps it has, Trello's
+    authorization page when it has a Trello API key."""
+    out: list[dict[str, Any]] = [
+        {
+            "provider": p,
+            "label": providers.LABELS[p],
+            "kind": "oauth",
+            "base_url": "required" if p == "azure_devops" else "optional" if p == "jira" else None,
+            "authorize_url": None,
+            "api_key": None,
+        }
+        for p in oauth.configured(settings)
+    ]
+    trello = oauth.trello_authorize_url(settings)
+    if trello:
+        out.append(
+            {
+                "provider": "trello",
+                "label": providers.LABELS["trello"],
+                "kind": "trello",
+                "base_url": None,
+                "authorize_url": trello,
+                "api_key": (settings.trello_api_key or "").strip(),
+            }
+        )
+    return out
+
+
+async def start_oauth(
+    session: AsyncSession,
+    *,
+    user_id: UUID,
+    org_id: UUID,
+    provider: str,
+    name: str | None,
+    base_url: str | None,
+    settings: Settings,
+    meta: RequestMeta,
+) -> tuple[UUID, str]:
+    """A sign-in under way: its id and the tool's consent URL to send the person to."""
+    await require_org(session, user_id, org_id, OrgPermission.MANAGE_SETTINGS)
+    client = oauth.client_id(settings, provider) if provider in oauth.APPS else None
+    if client is None:
+        raise field_error(
+            "provider",
+            "This platform has no sign-in app for that tool: use a token",
+            "invalid_value",
+        )
+    url: str | None = None
+    if provider == "azure_devops" or (provider == "jira" and (base_url or "").strip()):
+        try:
+            url = providers.normalize_base_url(provider, base_url)
+        except ValueError as exc:
+            raise field_error("base_url", str(exc), "invalid_value") from exc
+    state_id = uuid7()
+    secret, hashed = oauth.new_state()
+    verifier = oauth.new_verifier()
+    await session.execute(
+        text(
+            "INSERT INTO integration_oauth_states (id, organization_id, user_id, provider, name, "
+            "base_url, state_hash, code_verifier, status, expires_at) VALUES (:id, :o, :u, :p, "
+            ":name, :url, :hash, :verifier, 'started', now() + make_interval(secs => :ttl))"
+        ),
+        {"id": state_id, "o": org_id, "u": user_id, "p": provider,
+         "name": (name or "").strip()[:100] or None, "url": url, "hash": hashed,
+         "verifier": verifier, "ttl": oauth.STATE_TTL.total_seconds()},
+    )  # fmt: skip
+    await audit.record(
+        session,
+        action="integration.sign_in_started",
+        meta=meta,
+        actor_id=user_id,
+        organization_id=org_id,
+        target_type="integration_oauth_state",
+        target_id=state_id,
+        details={"provider": provider, "base_url": url},
+    )
+    authorize = oauth.authorize_url(
+        provider,
+        client=client,
+        redirect=oauth.redirect_uri(settings),
+        state=f"{org_id}.{state_id}.{secret}",
+        verifier=verifier,
+    )
+    return state_id, authorize
+
+
+async def finish_oauth(
+    session: AsyncSession,
+    *,
+    user_id: UUID,
+    state: str,
+    code: str | None,
+    error: str | None,
+    sealer: Sealer | None,
+    meta: RequestMeta,
+) -> UUID | None:
+    """The tool sent the person back: check the state (theirs, unused, not expired), seal the
+    code and queue its exchange. Returns the sign-in's id, or None for a state that is not one."""
+    parts = state.split(".")
+    if len(parts) != 3:
+        return None
+    try:
+        org_id, state_id = UUID(parts[0]), UUID(parts[1])
+        await require_org(session, user_id, org_id, OrgPermission.MANAGE_SETTINGS)
+    except (ValueError, ProblemError):
+        return None
+    row = (
+        await session.execute(
+            text(
+                "SELECT id FROM integration_oauth_states WHERE id = :id AND user_id = :u "
+                "AND state_hash = :hash AND status = 'started' AND expires_at > now() FOR UPDATE"
+            ),
+            {"id": state_id, "u": user_id, "hash": oauth.state_hash(parts[2])},
+        )
+    ).one_or_none()
+    if row is None:
+        return None
+    if error or not code:
+        await session.execute(
+            text(
+                "UPDATE integration_oauth_states SET status = 'failed', error = :e WHERE id = :id"
+            ),
+            {"id": state_id, "e": "The sign-in was cancelled or refused at the tool"},
+        )
+        return state_id
+    if sealer is None:
+        await session.execute(
+            text(
+                "UPDATE integration_oauth_states SET status = 'failed', error = :e WHERE id = :id"
+            ),
+            {"id": state_id, "e": "This platform has not configured credential sealing"},
+        )
+        return state_id
+    sealed = sealer.seal(code, code_aad(org_id, state_id))
+    await session.execute(
+        text(
+            "UPDATE integration_oauth_states SET status = 'exchanging', code_ciphertext = :ct, "
+            "code_nonce = :nonce, code_wrapped_dek = :dek, code_kek_id = :kek WHERE id = :id"
+        ),
+        {"id": state_id, "ct": sealed.ciphertext, "nonce": sealed.nonce,
+         "dek": sealed.wrapped_dek, "kek": sealed.kek_id},
+    )  # fmt: skip
+    await enqueue(
+        session,
+        job_type=OAUTH_JOB,
+        payload={"state_id": str(state_id)},
+        organization_id=org_id,
+        queue=QUEUE,
+        dedupe_key=f"integration-oauth:{state_id}",
+        max_attempts=3,
+    )
+    await audit.record(
+        session,
+        action="integration.sign_in_returned",
+        meta=meta,
+        actor_id=user_id,
+        organization_id=org_id,
+        target_type="integration_oauth_state",
+        target_id=state_id,
+    )
+    return state_id
+
+
+async def oauth_status(
+    session: AsyncSession, *, user_id: UUID, org_id: UUID, state_id: UUID
+) -> dict[str, Any]:
+    await require_org(session, user_id, org_id, OrgPermission.MANAGE_SETTINGS)
+    row = (
+        await session.execute(
+            text(
+                "SELECT id, provider, status, error, connection_id, created_at FROM "
+                "integration_oauth_states WHERE id = :id"
+            ),
+            {"id": state_id},
+        )
+    ).one_or_none()
+    if row is None:
+        raise not_found()
+    return dict(row._mapping)

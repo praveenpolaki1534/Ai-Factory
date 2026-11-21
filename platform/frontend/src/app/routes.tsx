@@ -145,6 +145,10 @@ export const routes: RouteObject[] = [
         lazy: page(() => import("@/features/integrations/IntegrationsPage"), "IntegrationsPage"),
       },
       {
+        path: "settings/integrations/trello",
+        lazy: page(() => import("@/features/integrations/TrelloReturnPage"), "TrelloReturnPage"),
+      },
+      {
         path: "settings/routing",
         lazy: page(() => import("@/features/routing/RoutingPage"), "RoutingPage"),
       },

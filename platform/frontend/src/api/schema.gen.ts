@@ -403,6 +403,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/integrations/sign-in": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Sign In Options
+         * @description The tools this platform signs in to (E7); the others take a token.
+         */
+        get: operations["sign_in_options_api_v1_integrations_sign_in_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/invitations/accept": {
         parameters: {
             query?: never;
@@ -592,6 +612,43 @@ export interface paths {
         put?: never;
         /** Create Connection */
         post: operations["create_connection_api_v1_orgs__org_id__integrations_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/orgs/{org_id}/integrations/oauth": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start Sign In
+         * @description ``org:manage_settings``: a sign-in under way; the browser goes to ``authorize_url``.
+         */
+        post: operations["start_sign_in_api_v1_orgs__org_id__integrations_oauth_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/orgs/{org_id}/integrations/oauth/{state_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Sign In */
+        get: operations["get_sign_in_api_v1_orgs__org_id__integrations_oauth__state_id__get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -4702,6 +4759,12 @@ export interface components {
             account: {
                 [key: string]: unknown;
             };
+            /**
+             * Auth Kind
+             * @default token
+             * @enum {string}
+             */
+            auth_kind: "token" | "oauth";
             /** Base Url */
             base_url: string | null;
             /** Checked At */
@@ -4734,6 +4797,8 @@ export interface components {
              * @enum {string}
              */
             status: "checking" | "connected" | "failed";
+            /** Token Expires At */
+            token_expires_at?: string | null;
             /** Token Fingerprint */
             token_fingerprint: string;
             /** Username */
@@ -6093,6 +6158,33 @@ export interface components {
         ImproveTestingIn: {
             /** Target Line Coverage Pct */
             target_line_coverage_pct?: number | null;
+        };
+        /** IntegrationSignInOut */
+        IntegrationSignInOut: {
+            /** Connection Id */
+            connection_id: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Error */
+            error: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Provider
+             * @enum {string}
+             */
+            provider: "jira" | "azure_devops" | "linear" | "trello" | "github_projects";
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "started" | "exchanging" | "connected" | "failed";
         };
         /** IntegrityCheckOut */
         IntegrityCheckOut: {
@@ -8999,6 +9091,53 @@ export interface components {
             organizations: components["schemas"]["OrgWithRole"][];
             user: components["schemas"]["UserOut"];
         };
+        /** SignInIn */
+        SignInIn: {
+            /** Base Url */
+            base_url?: string | null;
+            /** Name */
+            name?: string | null;
+            /**
+             * Provider
+             * @enum {string}
+             */
+            provider: "jira" | "azure_devops" | "linear" | "github_projects";
+        };
+        /** SignInOptionListOut */
+        SignInOptionListOut: {
+            /** Items */
+            items: components["schemas"]["SignInOptionOut"][];
+        };
+        /** SignInOptionOut */
+        SignInOptionOut: {
+            /**
+             * Api Key
+             * @description Trello only: the platform's API key for that token
+             */
+            api_key: string | null;
+            /**
+             * Authorize Url
+             * @description Trello only: its authorization page, which returns a token to the browser
+             */
+            authorize_url: string | null;
+            /**
+             * Base Url
+             * @description Whether the sign-in takes the site or organization URL
+             */
+            base_url: ("required" | "optional") | null;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "oauth" | "trello";
+            /** Label */
+            label: string;
+            /**
+             * Provider
+             * @enum {string}
+             */
+            provider: "jira" | "azure_devops" | "linear" | "trello" | "github_projects";
+        };
         /**
          * SignInOut
          * @description The account the app seeds from its own example settings (``.env.example``): placeholder
@@ -9009,6 +9148,16 @@ export interface components {
             email: string;
             /** Password */
             password: string;
+        };
+        /** SignInStartOut */
+        SignInStartOut: {
+            /** Authorize Url */
+            authorize_url: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
         };
         /** SimulateIn */
         SimulateIn: {
@@ -10941,6 +11090,26 @@ export interface operations {
             };
         };
     };
+    sign_in_options_api_v1_integrations_sign_in_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignInOptionListOut"];
+                };
+            };
+        };
+    };
     accept_api_v1_invitations_accept_post: {
         parameters: {
             query?: never;
@@ -11400,6 +11569,73 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ConnectionOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    start_sign_in_api_v1_orgs__org_id__integrations_oauth_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SignInIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignInStartOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_sign_in_api_v1_orgs__org_id__integrations_oauth__state_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org_id: string;
+                state_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntegrationSignInOut"];
                 };
             };
             /** @description Validation Error */

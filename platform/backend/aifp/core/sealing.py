@@ -139,7 +139,9 @@ class Sealer:
 
 
 class KeyRing:
-    """Private KEKs by generation (the ``worker`` side). Unseals; never seals."""
+    """Private KEKs by generation (the ``worker`` side). Unseals; seals only through
+    :meth:`sealer`, for values the worker obtains itself (an OAuth token it receives or
+    refreshes, 17 §6), never one the api handed it."""
 
     def __init__(self, keys: Mapping[int, rsa.RSAPrivateKey]) -> None:
         if not keys:
@@ -150,6 +152,11 @@ class KeyRing:
     @property
     def kek_ids(self) -> frozenset[int]:
         return frozenset(self._keys)
+
+    def sealer(self) -> Sealer:
+        """A sealer for the current (highest) generation, from its public half."""
+        current = max(self._keys)
+        return Sealer(self._keys[current].public_key(), current)
 
     def matches(self, public_key: rsa.RSAPublicKey, kek_id: int) -> bool:
         """True if ``public_key`` belongs to the private key held for ``kek_id``."""

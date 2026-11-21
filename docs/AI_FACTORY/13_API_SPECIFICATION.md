@@ -1001,7 +1001,16 @@ Jira Cloud, Azure DevOps, Linear, Trello and GitHub Projects ([17 §6](17_EXTEND
 | GET | `/projects/{project_id}/integration/items` | proj:viewer | `{items: [{id, key, url, item_type, title, status, quarantined, scan, requirement_id, req_key, last_run_id, updated_at}]}` |
 | GET | `/projects/{project_id}/integration/history` | proj:viewer | `{items: [{id, action: pull \| transition \| comment, outcome: ok \| failed \| skipped, external_item_id, item_key, run_id, state, detail, error, created_at}]}`, newest first, at most 100 |
 
-- **Jobs** (queue `ingestion`). `integration_check` sets `connected` or `failed`. `integration_pull` emits `project.integration_pulled` (`outcome`, counts). `integration_status` (`{run_id, event: started | completed | failed}`) is queued when a feature run with `external_items` is created and when it completes or fails.
+- **Signing in** (E7). The callback is `GET /integrations/oauth/callback`, not part of the contract.
+
+  | Method | Path | Role | Description |
+  |---|---|---|---|
+  | GET | `/integrations/sign-in` | user | `{items: [{provider, label, kind: oauth \| trello, base_url: required \| optional \| null, authorize_url, api_key}]}`: the tools the platform has an app for (Trello: its authorization page and the platform's API key) |
+  | POST | `/orgs/{org_id}/integrations/oauth` | org:manage_settings | `{provider: jira \| azure_devops \| linear \| github_projects, name?, base_url?}` → `201 {id, authorize_url}`. The browser goes to `authorize_url` (PKCE S256, a one-use state of `<org>.<id>.<secret>`, valid 10 minutes). `422` for a tool without an app, or Azure DevOps without its organization URL |
+  | GET | `/orgs/{org_id}/integrations/oauth/{id}` | org:manage_settings | `{id, provider, status: started \| exchanging \| connected \| failed, error, connection_id, created_at}` |
+
+  The callback only accepts the state of a sign-in that the same signed-in person started, that is unused and not expired. It seals the code, queues `integration_oauth` (the worker exchanges it and creates the connection), and redirects to `/settings/integrations?oauth=<id>`. A refusal at the tool redirects there too, with the sign-in failed. A state that is not one redirects to `?oauth_error=invalid`, and a signed-out browser to `?oauth_error=signed_out`. A Connection also has `auth_kind: token | oauth` and `token_expires_at`.
+- **Jobs** (queue `ingestion`). `integration_check` sets `connected` or `failed`; it refreshes a signed-in connection's tokens first when they expire within two minutes. `integration_pull` emits `project.integration_pulled` (`outcome`, counts). `integration_status` (`{run_id, event: started | completed | failed}`) is queued when a feature run with `external_items` is created and when it completes or fails.
 - **Audit.** `integration.connected`, `integration.checked`, `integration.removed`, `integration.bound`, `integration.unbound` and `integration.pull_requested` carry no token.
 
 ### 2.18 Preview [P4 basic, P7 complete]

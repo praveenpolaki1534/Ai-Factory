@@ -62,6 +62,14 @@ class Credential:
     base_url: str | None
     username: str | None
     token: str
+    # An OAuth sign-in (E7): the token is a bearer token, and the API may live elsewhere than
+    # the site (Jira Cloud: api.atlassian.com/ex/jira/<cloud id>).
+    oauth: bool = False
+    api_base: str | None = None
+
+
+def _bearer(credential: Credential) -> dict[str, str]:
+    return {"Authorization": f"Bearer {credential.token}"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -227,6 +235,8 @@ class Jira:
 
     @staticmethod
     def headers(credential: Credential) -> dict[str, str]:
+        if credential.oauth:
+            return _bearer(credential)
         pair = f"{credential.username or ''}:{credential.token}".encode()
         return {"Authorization": "Basic " + base64.b64encode(pair).decode()}
 
@@ -355,6 +365,8 @@ class AzureDevOps:
 
     @staticmethod
     def headers(credential: Credential) -> dict[str, str]:
+        if credential.oauth:
+            return _bearer(credential)
         return {
             "Authorization": "Basic " + base64.b64encode(f":{credential.token}".encode()).decode()
         }
@@ -475,7 +487,8 @@ class Linear:
 
     @staticmethod
     def headers(credential: Credential) -> dict[str, str]:
-        return {"Authorization": credential.token}
+        # A personal API key goes as it is; an OAuth token as a bearer token.
+        return _bearer(credential) if credential.oauth else {"Authorization": credential.token}
 
     async def account(self) -> Account:
         data = await self.http.graphql("query { viewer { id name email } }")
@@ -789,7 +802,7 @@ def client_for(
     resolver: Resolver = system_resolver,
 ) -> Client:
     kind = CLIENTS[credential.provider]
-    base = normalize_base_url(credential.provider, credential.base_url)
+    base = credential.api_base or normalize_base_url(credential.provider, credential.base_url)
     http = Http(base, kind.headers(credential), transport=transport, resolver=resolver)
     client: Client = kind(credential, http)
     return client

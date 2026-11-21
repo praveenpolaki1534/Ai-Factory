@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 from typing import Any
+from urllib.parse import urlencode
 
 import httpx
 
@@ -85,6 +86,7 @@ class Http:
         path: str,
         *,
         json_body: Any = None,
+        form_body: dict[str, str] | None = None,
         params: dict[str, Any] | None = None,
         content_type: str = "application/json",
     ) -> Any:
@@ -97,6 +99,9 @@ class Http:
         if json_body is not None:
             headers["Content-Type"] = content_type
             body = json.dumps(json_body).encode()
+        elif form_body is not None:
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+            body = urlencode(form_body).encode()
         url = f"{self.base_url}/{path.lstrip('/')}" if path else self.base_url
         try:
             async with (

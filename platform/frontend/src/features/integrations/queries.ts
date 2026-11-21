@@ -226,3 +226,61 @@ export function featureDescription(items: ExternalItem[]): string {
   const lines = items.map((i) => `- ${i.key}: ${i.title}`);
   return [`Build ${items.length === 1 ? "this item" : "these items"}:`, ...lines].join("\n");
 }
+
+// --- signing in with OAuth (E7) ---------------------------------------------------------------
+
+export type SignInOption = Schemas["SignInOptionOut"];
+export type SignIn = Schemas["IntegrationSignInOut"];
+export const SIGN_IN_OP = "GET /api/v1/integrations/sign-in" satisfies Operation;
+
+/** The tools this platform signs in to; the others take a token. */
+export function useSignInOptions() {
+  const available = useEndpoint(SIGN_IN_OP);
+  return useQuery({
+    queryKey: ["integrations", "sign-in"],
+    queryFn: ({ signal }) => call(api.GET("/api/v1/integrations/sign-in", { signal })),
+    enabled: canTry(available),
+    staleTime: 5 * 60_000,
+  });
+}
+
+export function useStartSignIn(orgId: string) {
+  return useMutation({
+    mutationFn: (body: Schemas["SignInIn"]) =>
+      call(
+        api.POST("/api/v1/orgs/{org_id}/integrations/oauth", {
+          params: { path: { org_id: orgId } },
+          body,
+        }),
+      ),
+  });
+}
+
+/** A sign-in coming back from the tool, followed until the worker has exchanged its code. */
+export function useSignIn(orgId: string, signInId: string | null) {
+  const client = useQueryClient();
+  return useQuery({
+    // Not under the connections key: invalidating them must not refetch this query again.
+    queryKey: ["integrations", "sign-in", orgId, signInId],
+    queryFn: async ({ signal }) => {
+      const found = await call(
+        api.GET("/api/v1/orgs/{org_id}/integrations/oauth/{state_id}", {
+          params: { path: { org_id: orgId, state_id: signInId ?? "" } },
+          signal,
+        }),
+      );
+      if (found.status === "connected") {
+        void client.invalidateQueries({ queryKey: keys.connections(orgId) });
+      }
+      return found;
+    },
+    enabled: orgId !== "" && signInId !== null,
+    refetchInterval: (q) =>
+      q.state.data?.status === "connected" || q.state.data?.status === "failed" ? false : 2000,
+  });
+}
+
+/** Go to the tool's consent page (a full navigation: the tool sends the person back). */
+export function goTo(url: string): void {
+  window.location.assign(url);
+}

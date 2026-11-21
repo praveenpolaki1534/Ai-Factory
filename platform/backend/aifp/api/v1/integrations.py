@@ -23,13 +23,23 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Request, Response, status
+from fastapi import APIRouter, Depends, Query, Request, Response, status
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field, SecretStr
 
-from aifp.api.deps import DbDep, MetaDep, PrincipalDep
+from aifp.api.deps import (
+    DbDep,
+    MetaDep,
+    PolicyDep,
+    PrincipalDep,
+    SettingsDep,
+    current_principal,
+)
 from aifp.api.v1.schemas import RequestModel
 from aifp.core.db import tenant_transaction
+from aifp.core.errors import ProblemError
 from aifp.iam.policy import ProjectPermission
+from aifp.iam.service import Principal
 from aifp.integrations import service
 from aifp.projects.service import load_access, require
 
@@ -75,6 +85,8 @@ class ConnectionOut(BaseModel):
     created_by: UUID | None
     created_at: datetime
     checked_at: datetime | None
+    auth_kind: Literal["token", "oauth"] = "token"
+    token_expires_at: datetime | None = None
 
 
 class ConnectionListOut(BaseModel):
@@ -294,3 +306,131 @@ async def list_history(project_id: UUID, db: DbDep, principal: PrincipalDep) -> 
         require(access, ProjectPermission.VIEW)
         rows = await service.history(db, project_id)
     return SyncEventListOut(items=[SyncEventOut.model_validate(r) for r in rows])
+
+
+# --- signing in with OAuth (E7) -------------------------------------------------------------
+
+
+class SignInOptionOut(BaseModel):
+    provider: Provider
+    label: str
+    kind: Literal["oauth", "trello"]
+    base_url: Literal["required", "optional"] | None = Field(
+        description="Whether the sign-in takes the site or organization URL"
+    )
+    authorize_url: str | None = Field(
+        description="Trello only: its authorization page, which returns a token to the browser"
+    )
+    api_key: str | None = Field(description="Trello only: the platform's API key for that token")
+
+
+class SignInOptionListOut(BaseModel):
+    items: list[SignInOptionOut]
+
+
+class SignInIn(RequestModel):
+    provider: Literal["jira", "azure_devops", "linear", "github_projects"]
+    name: str | None = Field(default=None, max_length=100)
+    base_url: str | None = Field(default=None, max_length=300)
+
+
+class SignInStartOut(BaseModel):
+    id: UUID
+    authorize_url: str
+
+
+class IntegrationSignInOut(BaseModel):
+    id: UUID
+    provider: Provider
+    status: Literal["started", "exchanging", "connected", "failed"]
+    error: str | None
+    connection_id: UUID | None
+    created_at: datetime
+
+
+@router.get("/integrations/sign-in", response_model=SignInOptionListOut)
+async def sign_in_options(principal: PrincipalDep, settings: SettingsDep) -> SignInOptionListOut:
+    """The tools this platform signs in to (E7); the others take a token."""
+    del principal  # signed-in users only; nothing here depends on who
+    return SignInOptionListOut(
+        items=[SignInOptionOut.model_validate(o) for o in service.sign_in_options(settings)]
+    )
+
+
+@router.post(
+    "/orgs/{org_id}/integrations/oauth",
+    response_model=SignInStartOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def start_sign_in(
+    org_id: UUID,
+    body: SignInIn,
+    db: DbDep,
+    principal: PrincipalDep,
+    settings: SettingsDep,
+    meta: MetaDep,
+) -> SignInStartOut:
+    """``org:manage_settings``: a sign-in under way; the browser goes to ``authorize_url``."""
+    async with tenant_transaction(db, user_id=principal.user_id):
+        state_id, url = await service.start_oauth(
+            db,
+            user_id=principal.user_id,
+            org_id=org_id,
+            provider=body.provider,
+            name=body.name,
+            base_url=body.base_url,
+            settings=settings,
+            meta=meta,
+        )
+    return SignInStartOut(id=state_id, authorize_url=url)
+
+
+@router.get("/orgs/{org_id}/integrations/oauth/{state_id}", response_model=IntegrationSignInOut)
+async def get_sign_in(
+    org_id: UUID, state_id: UUID, db: DbDep, principal: PrincipalDep
+) -> IntegrationSignInOut:
+    async with tenant_transaction(db, user_id=principal.user_id):
+        found = await service.oauth_status(
+            db, user_id=principal.user_id, org_id=org_id, state_id=state_id
+        )
+    return IntegrationSignInOut.model_validate(found)
+
+
+async def _signed_in(
+    request: Request, db: DbDep, settings: SettingsDep, policy: PolicyDep
+) -> Principal | None:
+    try:
+        return await current_principal(request, db, settings, policy)
+    except ProblemError:
+        return None
+
+
+@router.get("/integrations/oauth/callback", include_in_schema=False)
+async def sign_in_callback(
+    request: Request,
+    db: DbDep,
+    settings: SettingsDep,
+    meta: MetaDep,
+    principal: Principal | None = Depends(_signed_in),  # noqa: B008 - FastAPI's way
+    state: str = Query(default="", max_length=400),
+    code: str | None = Query(default=None, max_length=4000),
+    error: str | None = Query(default=None, max_length=200),
+) -> RedirectResponse:
+    """Where the tool sends the person back: the code is sealed for the worker, and the person
+    goes to Settings → Integrations, which follows the sign-in."""
+    page = settings.app_base_url.rstrip("/") + "/settings/integrations"
+    if principal is None:
+        return RedirectResponse(f"{page}?oauth_error=signed_out", status.HTTP_303_SEE_OTHER)
+    async with tenant_transaction(db, user_id=principal.user_id):
+        state_id = await service.finish_oauth(
+            db,
+            user_id=principal.user_id,
+            state=state,
+            code=code,
+            error=error,
+            sealer=request.app.state.sealer,
+            meta=meta,
+        )
+    if state_id is None:
+        return RedirectResponse(f"{page}?oauth_error=invalid", status.HTTP_303_SEE_OTHER)
+    return RedirectResponse(f"{page}?oauth={state_id}", status.HTTP_303_SEE_OTHER)

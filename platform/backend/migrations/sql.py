@@ -61,6 +61,26 @@ def sealed_column_grants(table: str, prefix: str = "") -> str:
         """  # noqa: S608
 
 
+def sealed_columns_grants(table: str, prefixes: tuple[str, ...]) -> str:
+    """:func:`sealed_column_grants` for a table with several sealed values (one prefix each):
+    the payload columns of every prefix stay unreadable for ``aifp_app``/``aifp_readonly``.
+    Calling the one-prefix helper once per prefix would let each call grant back the others'."""
+    hidden = ", ".join(f"'{p}{c}'" for p in prefixes for c in SEALED_UNREADABLE)
+    # Identifiers come from migration code, never from input.
+    return f"""
+        DO $$
+        DECLARE cols text;
+        BEGIN
+          SELECT string_agg(quote_ident(attname), ', ' ORDER BY attnum) INTO cols
+          FROM pg_attribute
+          WHERE attrelid = '{table}'::regclass AND attnum > 0 AND NOT attisdropped
+            AND attname NOT IN ({hidden});
+          EXECUTE 'REVOKE SELECT ON {table} FROM {READ_ROLES_WITHOUT_SEALED}';
+          EXECUTE format('GRANT SELECT (%s) ON {table} TO {READ_ROLES_WITHOUT_SEALED}', cols);
+        END $$;
+        """  # noqa: S608
+
+
 def updated_at_trigger(table: str) -> str:
     return (
         f"CREATE TRIGGER trg_{table}_updated BEFORE UPDATE ON {table} "

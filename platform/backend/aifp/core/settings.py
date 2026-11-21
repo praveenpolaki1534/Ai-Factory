@@ -251,6 +251,22 @@ class Settings(BaseSettings):
     # 5 minutes. Only this long of it in a row fails the task (infra_exhausted) or kills the job.
     infra_give_up_s: int = Field(default=3600, ge=60, le=86_400)
 
+    # --- signing in to project-management tools (17 §6, E7) ---
+    # OAuth apps the organization registered with each tool, with the redirect URI
+    # <app_base_url>/api/v1/integrations/oauth/callback. The api needs only the client id (to
+    # send the person to the tool); only the worker uses the secret (to exchange the code and
+    # refresh tokens). A tool without one is connected with a token as before.
+    oauth_jira_client_id: str | None = None
+    oauth_jira_client_secret: SecretStr | None = None
+    oauth_azure_devops_client_id: str | None = None
+    oauth_azure_devops_client_secret: SecretStr | None = None
+    oauth_linear_client_id: str | None = None
+    oauth_linear_client_secret: SecretStr | None = None
+    oauth_github_client_id: str | None = None
+    oauth_github_client_secret: SecretStr | None = None
+    # Trello has no OAuth 2 app: its sign-in page hands a token to the browser for this API key.
+    trello_api_key: str | None = None
+
     # --- sealed credentials (09 SC-14/SC-17, 12 §8-9) ---
     # RSA-3072+ KEK. The api reads only the public key (seal); only the worker reads private keys
     # (unseal). PEM text, or a path via the *_FILE variant (Docker secrets).

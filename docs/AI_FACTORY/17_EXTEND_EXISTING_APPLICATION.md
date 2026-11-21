@@ -1,6 +1,6 @@
 # 17 · Extend Existing Application (Mode D)
 
-> **Status:** E1–E6 built on `platform/extend-app` · **Owner:** platform · **Last updated:** 2026-11-21
+> **Status:** E1–E7 built on `platform/extend-app` · **Owner:** platform · **Last updated:** 2026-11-21
 > **Applies to:** `platform/` · Requirements prefix `FR-EXT-nn`
 
 AI Factory's fourth capability. The user imports an application they already run (an HRMS, LMS, CRM, ERP, …) from a Git repository or a ZIP. The platform understands it, then builds new features **inside** it: in its architecture, with its components, in its look, without disturbing what already works. It never builds a separate application beside it and never rewrites what works.
@@ -182,7 +182,9 @@ The request itself is the approval. It is an explicit action by a maintainer wit
 - `integration_sync_events`: append-only history of every pull and every status update or comment sent back. `aifp_app` may only insert and read it.
 
 **Flow.**
-1. **Connect** (Settings → Integrations, `org:manage_settings`). The token is sealed, and the `integration_check` job reads the account and what it can reach.
+1. **Connect** (Settings → Integrations, `org:manage_settings`), in either of two ways. The `integration_check` job then reads the account and what it can reach.
+   - **With a token**: the token is sealed.
+   - **By signing in at the tool** (from E7, §15), for Jira Cloud, Azure DevOps, Linear and GitHub where the platform has an OAuth app (`AIFP_OAUTH_<TOOL>_CLIENT_ID` and `..._CLIENT_SECRET`, with the redirect URI `<app>/api/v1/integrations/oauth/callback`). The authorization-code flow uses PKCE and a one-use state. The worker exchanges the code, keeps the access and refresh tokens sealed, and refreshes them before they expire. Trello's authorization page returns a token for the platform's API key (`AIFP_TRELLO_API_KEY`) to the browser, which connects it as a token.
 2. **Bind** (the project's **Work Items** page, `project:manage_sources`). Choose one of the connection's projects or boards. Binding queues the first pull.
 3. **Pull** (`integration_pull`). It reads the resource's states and, on the first pull, guesses the state mapping from their categories and names; the person can change it. It reads up to 500 items, newest first.
    - Each item is scanned for prompt injection. A critical finding holds the item: it gets no requirement and cannot be built.
@@ -234,6 +236,7 @@ Every feature can still be developed without any integration.
 | **E4** | Feature stories and acceptance criteria; the extend-rules gate; the delivery sections of the change report; push to a new branch of the source repository | FR-EXT-04, 09 (without sprints), 10, 11 |
 | **E5** | Project-management integrations: connect, bind, pull as requirements, build from items, status and comments back with a history | FR-EXT-12, 13, 14 |
 | **E6** | What E4 left out: the branch picker at import, a feature in layered sprints, the design review of its screens | FR-EXT-04, 09 (sprints) |
+| **E7** | Signing in to the project-management tools with OAuth (Trello through its authorization page), with refresh | FR-EXT-12 |
 
 ## 9. E1 status (2026-11-21, branch `platform/extend-app`)
 
@@ -434,7 +437,49 @@ E6 covers the three items of the brief that E4 left out: the branch at import, s
 - `tests/integration/test_git_import.py`: the endpoint with a stand-in GitHub, an outsider's `404`, refused URLs, a missing repository, no token in the audit trail, and the rate limit. Without the sandbox-runner, the endpoint is not served.
 - `BranchField.test.tsx` and `Inbox.test.tsx`: listing and picking the default, keeping a typed branch, the refusal message; the named sprints on the approval card.
 
-**Not in this slice:** OAuth for the integrations (it needs the organization's app registrations), provider webhooks, and the other items listed under E5.
+**Not in this slice:** OAuth for the integrations (built in E7, §15), provider webhooks, and the other items listed under E5.
+
+## 15. E7 status (2026-11-21, branch `platform/extend-app`)
+
+E7 adds signing in to the project-management tools, the item E5 left for the organization's app registrations. The flow is built; each tool turns on when its app is configured.
+
+**Done**
+- **OAuth 2 with PKCE** (`aifp/integrations/oauth.py`) for Jira Cloud (Atlassian 3LO), Azure DevOps (Microsoft identity platform), Linear and GitHub (OAuth app), and Trello's authorization page (§6):
+  - the api builds the consent URL with a one-use state, stores only the state's hash, and seals the returned code;
+  - the worker exchanges it with the client secret, finds Jira Cloud's site, and keeps the tokens sealed as a connection (`auth_kind: oauth`);
+  - tokens are refreshed shortly before they expire, under a row lock; a revoked sign-in fails the connection with "sign in again".
+- Migration `0041_integration_oauth` adds the OAuth columns and `integration_oauth_states`. A new `sealed_columns_grants` helper hides several sealed values on one table.
+- The api: `GET /integrations/sign-in`, `POST /orgs/{org_id}/integrations/oauth` and `GET .../oauth/{id}`, and the callback (13 §2.17b).
+- The worker seals the tokens it obtains itself through `KeyRing.sealer()`, the public half of its own key; it still never seals a value the api handed it.
+- Web UI:
+  - **Sign in** on Settings → Integrations, with the site or organization URL where a tool needs one;
+  - the sign-in followed after returning from the tool;
+  - Trello's return page, which takes the token from the URL's fragment and clears it from the address;
+  - connections labelled "Signed in" with their renewal time.
+- Settings: `AIFP_OAUTH_<TOOL>_CLIENT_ID` and `..._CLIENT_SECRET`, and `AIFP_TRELLO_API_KEY` (12 §9).
+
+**Evidence**
+- `tests/unit/test_integration_oauth.py`:
+  - the consent URL (PKCE S256, the state, Atlassian's audience);
+  - what a platform offers, with and without apps;
+  - the code exchange for the four tools (JSON for Atlassian, a form for the others; the secret never in a URL);
+  - GitHub's error-in-200, and refused and revoked grants;
+  - refreshes that keep or rotate the refresh token;
+  - Jira's site chosen among the accessible ones;
+  - signed-in tokens sent as bearer tokens on Jira's API base, and pasted Linear keys still sent as they are.
+- `tests/integration/test_integration_oauth.py`, a stand-in Atlassian:
+  - who may start, and the tools a platform has no app for;
+  - the callback refusing a forged state, another person, a signed-out browser and a second use;
+  - the code sealed and then erased, and the verifier and sealed columns unreadable for `aifp_app`;
+  - the exchange, and the check with a bearer token on `api.atlassian.com/ex/jira/<cloud id>`;
+  - a refresh before expiry, with a new fingerprint;
+  - no token, code or secret in any row, job or audit entry;
+  - a revoked refresh failing the connection, and a person who cancels at the tool.
+- `SignIn.test.tsx`: the consent page with the site, the Trello page, no options without apps (tokens still offered), a sign-in followed to connected, a refused return, Trello's token connected and cleared, and Trello without a token.
+
+**Found and fixed while testing:** the sign-in status query shared the connections' query key prefix. Refreshing the connections once signed in refetched the status forever.
+
+**Not in this slice:** provider webhooks (a pull is still on request), GitHub App installations (an OAuth app's token is used), and Jira Data Center or Azure DevOps Server on private networks.
 
 ---
 Related: [02 PRD](02_PRODUCT_REQUIREMENTS.md) · [13 API §2.17](13_API_SPECIFICATION.md#217-features-modernization-migration-p6) · [14 Project Context](14_PROJECT_CONTEXT_MANAGEMENT.md) · [15 Migration Engine, Part B](15_MIGRATION_ENGINE.md) · [09 Security](09_SECURITY_ARCHITECTURE.md)

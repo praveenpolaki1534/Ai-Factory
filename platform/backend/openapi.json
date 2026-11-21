@@ -3535,6 +3535,15 @@
             "title": "Account",
             "type": "object"
           },
+          "auth_kind": {
+            "default": "token",
+            "enum": [
+              "token",
+              "oauth"
+            ],
+            "title": "Auth Kind",
+            "type": "string"
+          },
           "base_url": {
             "anyOf": [
               {
@@ -3621,6 +3630,18 @@
             ],
             "title": "Status",
             "type": "string"
+          },
+          "token_expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Token Expires At"
           },
           "token_fingerprint": {
             "title": "Token Fingerprint",
@@ -7738,6 +7759,74 @@
           }
         },
         "title": "ImproveTestingIn",
+        "type": "object"
+      },
+      "IntegrationSignInOut": {
+        "properties": {
+          "connection_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Connection Id"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "provider": {
+            "enum": [
+              "jira",
+              "azure_devops",
+              "linear",
+              "trello",
+              "github_projects"
+            ],
+            "title": "Provider",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "started",
+              "exchanging",
+              "connected",
+              "failed"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "provider",
+          "status",
+          "error",
+          "connection_id",
+          "created_at"
+        ],
+        "title": "IntegrationSignInOut",
         "type": "object"
       },
       "IntegrityCheckOut": {
@@ -16878,6 +16967,143 @@
         "title": "SessionOut",
         "type": "object"
       },
+      "SignInIn": {
+        "additionalProperties": false,
+        "properties": {
+          "base_url": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Url"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "provider": {
+            "enum": [
+              "jira",
+              "azure_devops",
+              "linear",
+              "github_projects"
+            ],
+            "title": "Provider",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider"
+        ],
+        "title": "SignInIn",
+        "type": "object"
+      },
+      "SignInOptionListOut": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SignInOptionOut"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "SignInOptionListOut",
+        "type": "object"
+      },
+      "SignInOptionOut": {
+        "properties": {
+          "api_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Trello only: the platform's API key for that token",
+            "title": "Api Key"
+          },
+          "authorize_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Trello only: its authorization page, which returns a token to the browser",
+            "title": "Authorize Url"
+          },
+          "base_url": {
+            "anyOf": [
+              {
+                "enum": [
+                  "required",
+                  "optional"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether the sign-in takes the site or organization URL",
+            "title": "Base Url"
+          },
+          "kind": {
+            "enum": [
+              "oauth",
+              "trello"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "provider": {
+            "enum": [
+              "jira",
+              "azure_devops",
+              "linear",
+              "trello",
+              "github_projects"
+            ],
+            "title": "Provider",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "label",
+          "kind",
+          "base_url",
+          "authorize_url",
+          "api_key"
+        ],
+        "title": "SignInOptionOut",
+        "type": "object"
+      },
       "SignInOut": {
         "description": "The account the app seeds from its own example settings (``.env.example``): placeholder\nvalues of the repository, shown so a person can sign in to the preview.",
         "properties": {
@@ -16895,6 +17121,25 @@
           "password"
         ],
         "title": "SignInOut",
+        "type": "object"
+      },
+      "SignInStartOut": {
+        "properties": {
+          "authorize_url": {
+            "title": "Authorize Url",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "authorize_url"
+        ],
+        "title": "SignInStartOut",
         "type": "object"
       },
       "SimulateIn": {
@@ -21287,6 +21532,28 @@
         ]
       }
     },
+    "/api/v1/integrations/sign-in": {
+      "get": {
+        "description": "The tools this platform signs in to (E7); the others take a token.",
+        "operationId": "sign_in_options_api_v1_integrations_sign_in_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignInOptionListOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Sign In Options",
+        "tags": [
+          "integrations"
+        ]
+      }
+    },
     "/api/v1/invitations/accept": {
       "post": {
         "operationId": "accept_api_v1_invitations_accept_post",
@@ -21975,6 +22242,113 @@
           }
         },
         "summary": "Create Connection",
+        "tags": [
+          "integrations"
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/integrations/oauth": {
+      "post": {
+        "description": "``org:manage_settings``: a sign-in under way; the browser goes to ``authorize_url``.",
+        "operationId": "start_sign_in_api_v1_orgs__org_id__integrations_oauth_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Org Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SignInIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignInStartOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Start Sign In",
+        "tags": [
+          "integrations"
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/integrations/oauth/{state_id}": {
+      "get": {
+        "operationId": "get_sign_in_api_v1_orgs__org_id__integrations_oauth__state_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Org Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "state_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "State Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntegrationSignInOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Sign In",
         "tags": [
           "integrations"
         ]

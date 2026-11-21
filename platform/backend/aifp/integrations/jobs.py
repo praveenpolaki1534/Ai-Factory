@@ -19,6 +19,7 @@ job's organization) and calls the provider (:mod:`aifp.integrations.providers`).
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
@@ -32,10 +33,19 @@ from aifp.core.netguard import system_resolver
 from aifp.core.provider_http import ProviderError
 from aifp.core.sealing import KeyRing, UnsealError
 from aifp.events.service import emit
-from aifp.integrations import providers
+from aifp.integrations import oauth, providers
 from aifp.integrations.providers import Credential, Item, ItemRef, State
-from aifp.integrations.service import CHECK_JOB, PULL_JOB, STATUS_JOB, token_aad
-from aifp.jobs.queue import Job
+from aifp.integrations.service import (
+    CHECK_JOB,
+    OAUTH_JOB,
+    PULL_JOB,
+    QUEUE,
+    STATUS_JOB,
+    code_aad,
+    refresh_aad,
+    token_aad,
+)
+from aifp.jobs.queue import Job, enqueue
 from aifp.jobs.worker import Handler, JobContext, PermanentJobError
 from aifp.requirements import service as requirements
 from aifp.security.injection_scan import scan_text
@@ -62,35 +72,127 @@ def _last(job: Job) -> bool:
     return job.attempts + 1 >= job.max_attempts
 
 
+_CONNECTION_SECRETS = (
+    "SELECT provider, base_url, username, auth_kind, api_base_url, token_expires_at, "
+    "token_ciphertext, token_nonce, token_wrapped_dek, token_kek_id, refresh_ciphertext, "
+    "refresh_nonce, refresh_wrapped_dek, refresh_kek_id FROM integration_connections "
+    "WHERE id = :id AND organization_id = :o"
+)
+
+
+def _unseal(keyring: KeyRing, row: Any, prefix: str, associated: bytes) -> str:
+    return keyring.unseal(
+        ciphertext=bytes(getattr(row, f"{prefix}_ciphertext")),
+        nonce=bytes(getattr(row, f"{prefix}_nonce")),
+        wrapped_dek=bytes(getattr(row, f"{prefix}_wrapped_dek")),
+        kek_id=int(getattr(row, f"{prefix}_kek_id")),
+        associated_data=associated,
+    )
+
+
+def _expiring(row: Any) -> bool:
+    expires = row.token_expires_at
+    return (
+        row.auth_kind == "oauth"
+        and expires is not None
+        and row.refresh_kek_id is not None
+        and expires - datetime.now(UTC) < oauth.REFRESH_MARGIN
+    )
+
+
 async def _credential(ctx: JobContext, org: UUID, connection_id: UUID) -> Credential | str:
-    """The connection's credential, or why it cannot be read."""
+    """The connection's credential, or why it cannot be read. A signed-in connection whose
+    token is about to expire is refreshed first (E7), once even when jobs race: the row is
+    locked while its tokens are replaced."""
     keyring: KeyRing | None = ctx.services.get("keyring")
     if keyring is None or ctx.system_sessions is None:
         return "this worker cannot read sealed tokens (no key ring)"
     async with ctx.system_sessions() as session:
         row = (
-            await session.execute(
-                text(
-                    "SELECT provider, base_url, username, token_ciphertext, token_nonce, "
-                    "token_wrapped_dek, token_kek_id FROM integration_connections "
-                    "WHERE id = :id AND organization_id = :o"
-                ),
-                {"id": connection_id, "o": org},
-            )
+            await session.execute(text(_CONNECTION_SECRETS), {"id": connection_id, "o": org})
         ).one_or_none()
     if row is None:
         return "the connection is gone"
+    if _expiring(row):
+        refreshed = await _refresh(ctx, keyring, org, connection_id)
+        if isinstance(refreshed, str):
+            return refreshed
+        row = refreshed
     try:
-        token = keyring.unseal(
-            ciphertext=bytes(row.token_ciphertext),
-            nonce=bytes(row.token_nonce),
-            wrapped_dek=bytes(row.token_wrapped_dek),
-            kek_id=int(row.token_kek_id),
-            associated_data=token_aad(org, connection_id),
-        )
+        token = _unseal(keyring, row, "token", token_aad(org, connection_id))
     except (UnsealError, ValueError):
         return "the token could not be read; connect again"
-    return Credential(row.provider, row.base_url, row.username, token)
+    return Credential(
+        row.provider,
+        row.base_url,
+        row.username,
+        token,
+        oauth=row.auth_kind == "oauth",
+        api_base=row.api_base_url,
+    )
+
+
+async def _refresh(ctx: JobContext, keyring: KeyRing, org: UUID, connection_id: UUID) -> Any:
+    """Replace a signed-in connection's tokens with fresh ones; the row as it now is, or why
+    not (a revoked sign-in fails the connection: the person signs in again)."""
+    assert ctx.system_sessions is not None
+    settings = ctx.services.get("settings")
+    async with ctx.system_sessions() as session, session.begin():
+        row = (
+            await session.execute(
+                text(_CONNECTION_SECRETS + " FOR UPDATE"), {"id": connection_id, "o": org}
+            )
+        ).one_or_none()
+        if row is None:
+            return "the connection is gone"
+        if not _expiring(row):
+            return row  # another job refreshed it while this one waited
+        client = oauth.client_id(settings, row.provider) if settings else None
+        secret = oauth.client_secret(settings, row.provider) if settings else None
+        if not client or not secret:
+            return f"this worker has no sign-in app for {providers.LABELS[row.provider]}"
+        try:
+            current = _unseal(keyring, row, "refresh", refresh_aad(org, connection_id))
+            tokens = await oauth.refresh(
+                row.provider,
+                client=client,
+                secret=secret,
+                refresh_token=current,
+                transport=ctx.services.get("integration_transport"),
+                resolver=ctx.services.get("integration_resolver") or system_resolver,
+            )
+        except (UnsealError, ValueError):
+            return "the sign-in could not be read; sign in again"
+        except oauth.OAuthError as exc:
+            if exc.revoked:
+                await session.execute(
+                    text(
+                        "UPDATE integration_connections SET status = 'failed', error = :e "
+                        "WHERE id = :id"
+                    ),
+                    {"id": connection_id, "e": "The sign-in expired or was revoked: sign in again"},
+                )
+            return exc.message
+        sealer = keyring.sealer()
+        access = sealer.seal(tokens.access, token_aad(org, connection_id))
+        renewed = sealer.seal(tokens.refresh or current, refresh_aad(org, connection_id))
+        await session.execute(
+            text(
+                "UPDATE integration_connections SET token_ciphertext = :ct, token_nonce = :nonce, "
+                "token_wrapped_dek = :dek, token_kek_id = :kek, token_fingerprint = :fp, "
+                "refresh_ciphertext = :rct, refresh_nonce = :rnonce, refresh_wrapped_dek = :rdek, "
+                "refresh_kek_id = :rkek, token_expires_at = :expires WHERE id = :id"
+            ),
+            {"id": connection_id, "ct": access.ciphertext, "nonce": access.nonce,
+             "dek": access.wrapped_dek, "kek": access.kek_id, "fp": access.fingerprint,
+             "rct": renewed.ciphertext, "rnonce": renewed.nonce, "rdek": renewed.wrapped_dek,
+             "rkek": renewed.kek_id, "expires": tokens.expires_at},
+        )  # fmt: skip
+        fresh = (
+            await session.execute(text(_CONNECTION_SECRETS), {"id": connection_id, "o": org})
+        ).one()
+    log.info("integration.token_refreshed", connection_id=str(connection_id))
+    return fresh
 
 
 def _client(ctx: JobContext, credential: Credential) -> providers.Client:
@@ -489,8 +591,113 @@ async def integration_status(job: Job, ctx: JobContext) -> None:
     log.info("integration.status_sent", run_id=str(run_id), run_event=event, items=len(rows))
 
 
+# --- signing in (E7) ------------------------------------------------------------------------
+
+
+async def integration_oauth(job: Job, ctx: JobContext) -> None:
+    """Exchange a sign-in's code for tokens, keep them sealed as a new connection, and check it
+    like any connection."""
+    org = _org(job)
+    state_id = UUID(str(job.payload["state_id"]))
+    keyring: KeyRing | None = ctx.services.get("keyring")
+    settings = ctx.services.get("settings")
+
+    async def finish(status: str, error: str | None, connection_id: UUID | None = None) -> None:
+        async with ctx.app_sessions() as s, tenant_transaction(s, user_id=None, org_id=org):
+            await s.execute(
+                text(
+                    "UPDATE integration_oauth_states SET status = :status, error = :error, "
+                    "connection_id = :c, code_ciphertext = NULL, code_nonce = NULL, "
+                    "code_wrapped_dek = NULL, code_kek_id = NULL WHERE id = :id"
+                ),
+                {"id": state_id, "status": status, "error": error, "c": connection_id},
+            )
+
+    if keyring is None or ctx.system_sessions is None or settings is None:
+        await finish("failed", "This worker cannot read sealed values (no key ring)")
+        return
+    async with ctx.system_sessions() as session:
+        state = (
+            await session.execute(
+                text(
+                    "SELECT provider, name, base_url, user_id, code_verifier, status, "
+                    "code_ciphertext, code_nonce, code_wrapped_dek, code_kek_id "
+                    "FROM integration_oauth_states WHERE id = :id AND organization_id = :o"
+                ),
+                {"id": state_id, "o": org},
+            )
+        ).one_or_none()
+    if state is None or state.status != "exchanging" or state.code_kek_id is None:
+        return  # gone, or done by an earlier delivery
+    provider = state.provider
+    client = oauth.client_id(settings, provider)
+    secret = oauth.client_secret(settings, provider)
+    if not client or not secret:
+        await finish("failed", f"This platform's worker has no sign-in app for "
+                               f"{providers.LABELS[provider]}")  # fmt: skip
+        return
+    transport = ctx.services.get("integration_transport")
+    resolver = ctx.services.get("integration_resolver") or system_resolver
+    try:
+        code = _unseal(keyring, state, "code", code_aad(org, state_id))
+        tokens = await oauth.exchange(
+            provider, client=client, secret=secret, code=code, verifier=state.code_verifier,
+            redirect=oauth.redirect_uri(settings), transport=transport, resolver=resolver,
+        )  # fmt: skip
+        site, api_base = state.base_url, None
+        if provider == "jira":
+            site, api_base = await oauth.jira_site(
+                tokens.access, state.base_url, transport=transport, resolver=resolver
+            )
+    except (UnsealError, ValueError):
+        await finish("failed", "The sign-in could not be read; sign in again")
+        return
+    except oauth.OAuthError as exc:
+        if exc.retryable and not _last(job):
+            raise
+        await finish("failed", exc.message[:500])
+        return
+    connection_id = uuid7()
+    sealer = keyring.sealer()
+    access = sealer.seal(tokens.access, token_aad(org, connection_id))
+    renewal = (
+        sealer.seal(tokens.refresh, refresh_aad(org, connection_id)) if tokens.refresh else None
+    )
+    async with ctx.app_sessions() as s, tenant_transaction(s, user_id=None, org_id=org):
+        await s.execute(
+            text(
+                "INSERT INTO integration_connections (id, organization_id, provider, name, "
+                "base_url, status, auth_kind, api_base_url, token_expires_at, token_ciphertext, "
+                "token_nonce, token_wrapped_dek, token_kek_id, token_fingerprint, "
+                "refresh_ciphertext, refresh_nonce, refresh_wrapped_dek, refresh_kek_id, "
+                "created_by) VALUES (:id, :o, :provider, :name, :url, 'checking', 'oauth', :api, "
+                ":expires, :ct, :nonce, :dek, :kek, :fp, :rct, :rnonce, :rdek, :rkek, :by)"
+            ),
+            {"id": connection_id, "o": org, "provider": provider,
+             "name": state.name or providers.LABELS[provider], "url": site, "api": api_base,
+             "expires": tokens.expires_at, "ct": access.ciphertext, "nonce": access.nonce,
+             "dek": access.wrapped_dek, "kek": access.kek_id, "fp": access.fingerprint,
+             "rct": renewal.ciphertext if renewal else None,
+             "rnonce": renewal.nonce if renewal else None,
+             "rdek": renewal.wrapped_dek if renewal else None,
+             "rkek": renewal.kek_id if renewal else None, "by": state.user_id},
+        )  # fmt: skip
+        await enqueue(
+            s,
+            job_type=CHECK_JOB,
+            payload={"connection_id": str(connection_id)},
+            organization_id=org,
+            queue=QUEUE,
+            dedupe_key=f"integration-check:{connection_id}",
+            max_attempts=3,
+        )
+    await finish("connected", None, connection_id)
+    log.info("integration.signed_in", provider=provider, connection_id=str(connection_id))
+
+
 HANDLERS: dict[str, Handler] = {
     CHECK_JOB: integration_check,
     PULL_JOB: integration_pull,
     STATUS_JOB: integration_status,
+    OAUTH_JOB: integration_oauth,
 }
