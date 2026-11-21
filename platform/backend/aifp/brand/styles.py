@@ -590,6 +590,10 @@ body {
 .auth[data-layout='collage'] .mini-side {
   background: color-mix(in srgb, var(--sidebar-bg) 88%, transparent);
 }
+:root[data-theme='dark'] .auth[data-layout='collage'] .mini-window {
+  border-color: rgba(255, 255, 255, 0.12);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 30px 60px -20px rgba(0, 0, 0, 0.6);
+}
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   :root {
     --card-bg: color-mix(in srgb, var(--color-surface) 96%, transparent);
@@ -957,6 +961,12 @@ body {
   box-shadow:
     inset -10px -10px 24px rgba(0, 0, 0, 0.3),
     inset 10px 10px 24px rgba(255, 255, 255, 0.05);
+}
+@media (max-width: 1023px) {
+  .auth[data-layout='split'] .auth-backdrop::before,
+  .auth[data-layout='split'] .auth-backdrop::after {
+    display: none;
+  }
 }
 """,
     "brutalism": """
@@ -1713,7 +1723,7 @@ body {
 }
 .auth-art {
   aspect-ratio: 1;
-  padding: 13%;
+  padding: 7%;
   border-radius: 50%;
   background:
     radial-gradient(

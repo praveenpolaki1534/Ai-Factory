@@ -989,30 +989,50 @@
 
 /* ------------------------------------------------------------- phones and tablets */
 @media (max-width: 1023px) {
+  /* The brand panel becomes a band behind the brand and the headline; the card overlaps it. */
+  .auth[data-layout='poster'] {
+    grid-template-areas: 'brand' 'display' 'intro' 'form' 'points' 'foot';
+  }
   .auth[data-layout='split'] .auth-backdrop,
   .auth[data-layout='poster'] .auth-backdrop {
-    bottom: auto;
-    height: 210px;
+    position: relative;
+    inset: auto;
+    grid-column: 1;
+    grid-row: 1 / span 2;
+    margin: calc(-1 * var(--auth-pad-y)) calc(-1 * var(--auth-pad-x)) 0;
     background: var(--gradient-hero);
   }
   .auth[data-layout='poster'] .auth-backdrop {
+    grid-row: 1 / span 3;
     background: var(--color-primary);
   }
-  .auth[data-layout='split'] :is(.auth-brandbar, .auth-intro),
-  .auth[data-layout='poster'] :is(.auth-brandbar, .auth-intro) {
+  .auth[data-layout='split'] :is(.auth-brandbar, .auth-intro) {
     color: var(--color-on-hero);
   }
-  .auth[data-layout='poster'] :is(.auth-brandbar, .auth-intro) {
+  .auth[data-layout='poster'] :is(.auth-brandbar, .auth-display, .auth-intro) {
     color: var(--color-on-primary);
   }
-  .auth[data-layout='split'] .auth-intro,
-  .auth[data-layout='poster'] .auth-intro {
-    min-height: 96px;
+  .auth[data-layout='poster'] .auth-display {
+    display: block;
+    overflow-wrap: anywhere;
+    font-family: var(--font-display);
+    font-size: clamp(44px, 13vw, 72px);
+    font-weight: 800;
+    line-height: 0.9;
+    letter-spacing: -0.045em;
   }
   .auth[data-layout='poster'] .auth-headline {
     font-family: var(--font-accent);
     font-style: italic;
     font-weight: 400;
+  }
+  .auth[data-layout='split'] .auth-intro,
+  .auth[data-layout='poster'] .auth-intro {
+    padding-bottom: 72px;
+  }
+  .auth[data-layout='split'] .auth-main,
+  .auth[data-layout='poster'] .auth-main {
+    margin-top: -56px;
   }
   .auth-headline {
     font-size: clamp(22px, 5.6vw, 28px);
