@@ -797,7 +797,7 @@
   }
   .auth[data-layout='collage'] .mini-layer-front {
     top: 4%;
-    right: 0;
+    right: 4%;
     transform: translate3d(calc(var(--px, 0) * 24px), calc(var(--py, 0) * 18px), 0);
   }
   .auth[data-layout='collage'] .auth-art {

@@ -458,8 +458,8 @@ _LAYERS: dict[str, str] = {
       transparent 70%
     ),
     radial-gradient(
-      50% 50% at 64% 100%,
-      color-mix(in srgb, var(--color-primary) 26%, transparent) 0,
+      46% 46% at 62% 58%,
+      color-mix(in srgb, var(--color-accent) 22%, transparent) 0,
       transparent 70%
     ),
     var(--color-bg);
@@ -541,8 +541,8 @@ _LAYERS: dict[str, str] = {
       transparent 70%
     ),
     radial-gradient(
-      50% 50% at 64% 100%,
-      color-mix(in srgb, var(--color-primary) 18%, transparent) 0,
+      46% 46% at 62% 58%,
+      color-mix(in srgb, var(--color-accent) 16%, transparent) 0,
       transparent 70%
     ),
     var(--color-bg);
@@ -1998,6 +1998,9 @@ a:focus-visible {
     transition: none !important;
     transform: none !important;
     animation: none !important;
+  }
+  .btn {
+    scale: none !important;
   }
 }
 """

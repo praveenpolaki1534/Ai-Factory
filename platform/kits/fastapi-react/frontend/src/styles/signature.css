@@ -47,6 +47,14 @@
   --ill-stroke-width: 0px;
 }
 
+/* Native parts (scrollbars, date and file pickers) follow the appearance. */
+:root {
+  color-scheme: light;
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
+}
+
 /* Icons: one stroke weight per style (lucide draws with stroke-width, CSS wins). */
 .lucide {
   stroke-width: var(--icon-stroke);

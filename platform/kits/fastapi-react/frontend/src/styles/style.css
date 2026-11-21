@@ -117,4 +117,7 @@ a:focus-visible {
     transform: none !important;
     animation: none !important;
   }
+  .btn {
+    scale: none !important;
+  }
 }
