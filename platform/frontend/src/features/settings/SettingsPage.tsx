@@ -15,6 +15,7 @@ import {
 import { Link } from "react-router";
 
 import { ThemeSwitch } from "@/app/shell/TopBar";
+import { DangerZone } from "@/features/settings/DangerZone";
 import { useSession } from "@/features/session/org-context";
 
 const SECTIONS: { to: string; title: string; detail: string; icon: LucideIcon }[] = [
@@ -98,7 +99,7 @@ const PLATFORM_SECTIONS: typeof SECTIONS = [
 ];
 
 export function SettingsPage() {
-  const { me } = useSession();
+  const { me, org } = useSession();
   const sections = me.user.is_platform_admin ? [...SECTIONS, ...PLATFORM_SECTIONS] : SECTIONS;
   return (
     <div className="mx-auto max-w-3xl space-y-8">
@@ -133,6 +134,7 @@ export function SettingsPage() {
           </div>
         </div>
       </section>
+      {org ? <DangerZone org={org} /> : null}
     </div>
   );
 }
