@@ -92,7 +92,9 @@ def rate_limit(
     (the sign-in limits of the settings by default); ``429`` with ``Retry-After`` beyond."""
 
     def check(request: Request) -> None:
-        allowed = limit or settings.AUTH_RATE_LIMIT
+        if settings.RATE_LIMIT_SCALE <= 0:  # 0 turns rate limiting off (local tooling only)
+            return
+        allowed = math.ceil((limit or settings.AUTH_RATE_LIMIT) * settings.RATE_LIMIT_SCALE)
         window = window_s or settings.AUTH_RATE_WINDOW_S
         client = request.client.host if request.client else "unknown"
         try:

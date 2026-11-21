@@ -612,6 +612,19 @@ Truncation is always explicit (a `[truncated: …]` marker with a pointer), neve
 
   Like the other `code.*` tools, it sees the attempt's own uncommitted imports and files.
 
+### 8.7 Plugin tools (FR-PLG-03, P10 slices 4-5)
+
+An organization's active plugins (13 §2.2b) add tools named `plugin.<plugin>.<tool>` to the roles their manifest names.
+
+- **Offering them:** the runtime offers them next to the platform's tools, sorted by name with them, so the cached prefix is stable (`aifp/agents/plugin_calls.tools_for`).
+- **In the gateway** (`aifp/tools/plugin_tools.py`), a plugin tool takes the same authorisation, call limit and audit as any tool. Then:
+  - its input is validated against its own JSON Schema, and an invalid one never leaves the platform (`invalid_input`);
+  - the worker's `HttpPluginCaller` makes the call (below);
+  - the result is untrusted text from outside. It is scanned for injection and withheld from the model when the scan is critical; otherwise it is marked as data, never instructions. Issued credentials in it are hidden, and it is cut to the tool's `max_result_bytes`.
+- **The call:** the caller checks the endpoint again by the outbound rules (`plugin_endpoint_rejected`) and unseals its token with the system role. It POSTs `{tool, input, context: {organization_id, project_id, task_id, run_no, role}}` with `Authorization: Bearer`, the tool's timeout, no redirects, and the answer read up to 256 KiB.
+- **Failures** are typed tool errors: `plugin_unavailable`, `plugin_error` (with the status) and `plugin_bad_response`.
+- **Not yet:** the `claude_session` backend's runtime, which offers only its own session tools; the planner and triage roles.
+
 ## 9. Communication
 
 ### 9.1 Message types (`agent_messages.type`)

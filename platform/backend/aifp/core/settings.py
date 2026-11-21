@@ -245,6 +245,9 @@ class Settings(BaseSettings):
     master_key_previous: SecretStr | None = None
     # Self-hosted model endpoints on private addresses (Ollama, vLLM): opt-in, audited (SC-42).
     allow_private_provider_urls: bool = False
+    # Plugin tool endpoints on private addresses (a self-hosted platform calling its own services;
+    # FR-PLG-03): off by default, so a plugin cannot reach the platform's own network.
+    allow_private_plugin_urls: bool = False
 
     # --- agent backend (aifp.agents.session) ---
     # Where task attempts get their model turns. api: the LLM gateway with the organization's

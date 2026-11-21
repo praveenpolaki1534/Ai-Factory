@@ -399,6 +399,31 @@ Implementation notes (P10 slice 3, FR-PLG-05; 04 §6.5):
 - **Errors on activation:** `422` for a version with warnings and no `acknowledge_warnings`; `409` for a retired version, as a change is a new version.
 - **Audit:** `org.playbook_create`, `org.playbook_activate` and `org.playbook_retire`.
 
+### 2.2b Organization plugins [P10]
+
+| Method | Path | Role | Description |
+|---|---|---|---|
+| GET | `/orgs/{org_id}/plugins` | org:viewer | Every installed version, newest first per plugin |
+| POST | `/orgs/{org_id}/plugins` | org:admin | `{manifest, token?}` → `201`: validated, endpoints checked, texts scanned |
+| POST | `/orgs/{org_id}/plugins/{plugin_id}/activate` | org:admin | `{acknowledge_warnings}`: its tools become available to their roles |
+| POST | `/orgs/{org_id}/plugins/{plugin_id}/retire` | org:admin | Switched off |
+
+Implementation notes (P10 slice 4, FR-PLG-03; `aifp/agents/org_plugins.py`):
+- **The manifest,** modelled on the CLI's `schemas/extension.schema.json`. Unknown keys are refused.
+  - `{name, version, description, tools: [...]}`, with 1 to 20 tools.
+  - Each tool: `{name, description, input_schema, endpoint, roles, timeout_s (1-60, default 15), max_result_bytes (1-64 KiB, default 16 KiB)}`.
+  - An agent calls it `plugin.<plugin>.<tool>`.
+- **Validated before anything is stored** (`422` with the field):
+  - each `input_schema` is a valid JSON Schema (Draft 2020-12) of type `object`, at most 8 KiB;
+  - each role is a platform agent role;
+  - each `endpoint` passes the outbound rules (`aifp.core.netguard`, SC-29): https, a DNS name, no credentials, query or fragment, and no private, loopback or reserved address unless `AIFP_ALLOW_PRIVATE_PLUGIN_URLS`.
+- **Scanned:** every text a model reads (descriptions and schemas) gets a strict injection scan. A critical finding stores the version `blocked`, and activating it is `409`. A version with warnings needs `acknowledge_warnings`.
+- **`token`** is the endpoint's bearer token. It is sealed like a provider key (`token_*` columns, unreadable by the api), and only `has_token` and `token_fingerprint` are returned. Without sealing configured it is `422`.
+- **`PluginOut`** = `{id, name, version, manifest, sha256, hosts, status, scan, has_token, token_fingerprint, tools, created_by, created_at, activated_by, activated_at, retired_at}`.
+- **Versions:** activating one retires the plugin's active version, and versions are never edited.
+- **Audit:** `org.plugin_install`, `org.plugin_activate` and `org.plugin_retire`.
+- **Calling the tools from agents** (P10 slice 5, 04 §8.7): the role's agents are offered them as `plugin.<plugin>.<tool>`. Each call POSTs `{tool, input, context}` to the endpoint with the token, after validating the input and checking the endpoint again. The answer is scanned and withheld from the model when the scan finds an injection.
+
 ### 2.3 Personal API tokens [P1]
 
 | Method | Path | Role | Description |

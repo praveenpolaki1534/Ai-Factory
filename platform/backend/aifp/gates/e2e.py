@@ -40,6 +40,7 @@ TESTS_DIR = "e2e"
 ADMIN_EMAIL = "e2e-admin@example.test"
 # Every story signs in: the sign-in rate limit must never be what fails a test.
 RATE_LIMIT = "100000"
+RATE_LIMIT_SCALE = "1000"
 MAX_BLOCKERS = 10
 MAX_RESULTS_BYTES = 4 * 1024 * 1024
 DEMO_PARTS = ("demos",)

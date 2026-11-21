@@ -1495,6 +1495,39 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - the planner and triage roles, which render their playbook directly;
     - the screen;
     - custom tools by plugin manifest (FR-PLG-03) and the MCP client (FR-PLG-04).
+- **Status (2026-11-21), slice 4 of P10, "installing a plugin" (E10.7, FR-PLG-03, first half):**
+  - **Done:** organization admins install a plugin manifest declaring custom tools (`/orgs/{id}/plugins`, migration `0037`). Each tool has a JSON Schema input, an https endpoint and the roles that get it.
+    - **Validated before anything is stored:** shape, schemas, roles, and endpoints by the outbound rules (https, a public address).
+    - **Scanned:** every text a model reads is scanned strictly, and a critical finding blocks the version.
+    - **The endpoint token** is sealed like a provider key.
+    - **Versions and audit:** versions are activated and retired as for playbooks, and audited.
+    - **Dependency:** `jsonschema` (already a transitive dependency) is now declared.
+  - **Tests:** the plugin test checks that:
+    - six invalid manifests are refused with the field that is wrong: an unknown key, duplicate tools, a non-object input, an unknown role, plain http and a private address;
+    - a token without sealing configured is refused;
+    - an injected description is blocked and cannot be activated;
+    - a member cannot install;
+    - a second version retires the first, every step is audited, and tools are named `plugin.<plugin>.<tool>`.
+  - **Not done (next):** agents calling plugin tools.
+- **Status (2026-11-21), slice 5 of P10, "a plugin used by one role" (E10.7, FR-PLG-03 complete):**
+  - **Done:** the role's agents are offered the active plugins' tools next to the platform's, sorted with them for a stable cache prefix.
+    - **In the gateway** (`aifp/tools/plugin_tools.py`), a plugin tool takes the usual authorisation, limits and audit. Its input is validated against its JSON Schema, and the worker's `HttpPluginCaller` (`aifp/agents/plugin_calls.py`) makes the call.
+    - **The call:** the endpoint is checked again, the sealed token is unsealed with the system role, and the request is a POST with `{tool, input, context}` and a bearer token, with a timeout, no redirects and a 256 KiB answer limit.
+    - **The answer** is scanned and withheld from the model when it is an injection; credentials are hidden and it is size-capped.
+    - **Failures** are typed errors.
+  - **Tests:** the acceptance test puts a real local HTTP service behind a plugin installed with a sealed token. A real agent attempt of `backend_dev` is offered its three tools in name order:
+    - the call reaches the service with the bearer token, the input and the context, and the answer reaches the model marked as data;
+    - an input outside the schema never leaves the platform;
+    - an injected answer is withheld;
+    - a 500 is `plugin_error`;
+    - another role is not offered the tools.
+
+    The agent runtime, tool, session runtime, playbook, plugin and tenancy tests pass.
+  - **Not done:**
+    - the `claude_session` runtime and the planner/triage roles;
+    - connect-time pinning against DNS rebinding;
+    - the MCP client (FR-PLG-04);
+    - the screens.
 
 ## 5. Milestones
 

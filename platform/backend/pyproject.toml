@@ -13,6 +13,7 @@ dependencies = [
     "claude-agent-sdk>=0.2.182",
     "cryptography>=50.0.2",
     "fastapi>=0.162.0",
+    "jsonschema>=4.26.0",
     "openpyxl>=3.1",
     "pydantic>=2.14.2",
     "pydantic-settings>=2.16.2",
@@ -166,4 +167,9 @@ ignore_missing_imports = true
 [[tool.mypy.overrides]]
 # openpyxl ships no type information; it is used only in the document extractor's child process.
 module = ["openpyxl", "openpyxl.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# jsonschema ships no type information; it validates plugin tool schemas and inputs (aifp.agents).
+module = ["jsonschema", "jsonschema.*"]
 ignore_missing_imports = true

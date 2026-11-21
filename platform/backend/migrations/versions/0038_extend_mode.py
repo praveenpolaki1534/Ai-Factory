@@ -6,7 +6,7 @@ like a modernize project; its runs are ``feature`` runs that record the untouche
 before planning (``regression.require_baseline_pass``). No run kind changes.
 
 Revision ID: 0038_extend_mode
-Revises: 0036_org_playbooks
+Revises: 0037_org_plugins
 Create Date: 2026-11-21
 """
 
@@ -17,7 +17,7 @@ from collections.abc import Sequence
 from alembic import op
 
 revision: str = "0038_extend_mode"
-down_revision: str | None = "0036_org_playbooks"
+down_revision: str | None = "0037_org_plugins"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
