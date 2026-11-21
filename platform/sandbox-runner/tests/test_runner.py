@@ -604,6 +604,26 @@ async def test_reaper_keeps_a_database_its_sandbox_has_not_recorded_yet() -> Non
     assert database in engine.created
 
 
+async def test_making_room_keeps_a_sandbox_that_became_ready_during_the_listing() -> None:
+    """At capacity the containers are listed to find gone ones; a sandbox that finished
+    starting during the listing was listed as not running yet, and is not gone."""
+    engine = FakeEngine()
+    manager = SandboxManager(engine, settings())
+    request = CreateSandbox.model_validate(spec(ttl_s=3600))
+    await manager.create(request)
+    sandbox = manager.get(request.sandbox_id)
+    sandbox.status = "provisioning"  # its container is still starting
+
+    async def listing_while_it_starts() -> list[Container]:
+        sandbox.status = "ready"  # the start finished meanwhile
+        return [Container(name, False, {}) for name in engine.created]  # listed as "created"
+
+    engine.containers = listing_while_it_starts  # type: ignore[method-assign]
+    await manager._make_room(capacity=1)
+    assert sandbox.status == "ready"
+    assert sandbox.name in engine.created
+
+
 async def test_egress_is_attached_for_one_exec_only() -> None:
     engine = FakeEngine()
     manager = SandboxManager(engine, settings(egress_network="aifp-egress"))
