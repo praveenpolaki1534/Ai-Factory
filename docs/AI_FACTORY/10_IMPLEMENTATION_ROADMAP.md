@@ -1495,6 +1495,20 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - the planner and triage roles, which render their playbook directly;
     - the screen;
     - custom tools by plugin manifest (FR-PLG-03) and the MCP client (FR-PLG-04).
+- **Status (2026-11-21), slice 4 of P10, "installing a plugin" (E10.7, FR-PLG-03, first half):**
+  - **Done:** organization admins install a plugin manifest declaring custom tools (`/orgs/{id}/plugins`, migration `0037`). Each tool has a JSON Schema input, an https endpoint and the roles that get it.
+    - **Validated before anything is stored:** shape, schemas, roles, and endpoints by the outbound rules (https, a public address).
+    - **Scanned:** every text a model reads is scanned strictly, and a critical finding blocks the version.
+    - **The endpoint token** is sealed like a provider key.
+    - **Versions and audit:** versions are activated and retired as for playbooks, and audited.
+    - **Dependency:** `jsonschema` (already a transitive dependency) is now declared.
+  - **Tests:** the plugin test checks that:
+    - six invalid manifests are refused with the field that is wrong: an unknown key, duplicate tools, a non-object input, an unknown role, plain http and a private address;
+    - a token without sealing configured is refused;
+    - an injected description is blocked and cannot be activated;
+    - a member cannot install;
+    - a second version retires the first, every step is audited, and tools are named `plugin.<plugin>.<tool>`.
+  - **Not done (next):** agents calling plugin tools.
 
 ## 5. Milestones
 

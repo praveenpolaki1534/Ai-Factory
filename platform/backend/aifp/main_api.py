@@ -34,6 +34,7 @@ from aifp.api.v1 import (
     migrations,
     orgs,
     playbooks,
+    plugins,
     preview,
     preview_access,
     projects,
@@ -188,6 +189,7 @@ def create_app(
     v1.include_router(auth.router)
     v1.include_router(orgs.router)
     v1.include_router(playbooks.router)
+    v1.include_router(plugins.router)
     v1.include_router(invitations.router)
     v1.include_router(projects.router)
     v1.include_router(documents.router)

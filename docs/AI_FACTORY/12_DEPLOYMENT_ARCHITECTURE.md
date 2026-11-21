@@ -468,6 +468,7 @@ Settings are loaded with `pydantic-settings` (backend, sandbox-runner) and a zod
 | `AIFP_WORKER_EXPRESS_SLOTS` | `2` | worker | Extra job slots used only by jobs a person is waiting on (`workspace_read`, the api's file reads, 13 §2.15). Agent, gate and ingestion jobs never take them. `0` makes such jobs share the ordinary slots |
 | `AIFP_JOB_LEASE_S` / `AIFP_HEARTBEAT_S` | `60` / `15` | worker | Lease semantics defined in 08 |
 | `AIFP_AUDIT_RETENTION_DAYS` | `365` | worker | Audit entries older than this are exported to the object store and removed (09 SC-43); never below 30 |
+| `AIFP_ALLOW_PRIVATE_PLUGIN_URLS` | `false` | api, worker | Plugin tool endpoints may be on private addresses (a self-hosted platform calling its own services; FR-PLG-03) |
 | `AIFP_GATE_ACCESSIBILITY_BLOCKING` | `["critical"]` | worker | axe-core impacts that fail the `accessibility` gate where it may block (a test run that asks for it); at a build's checkpoints the browser audit only warns. `[]` never blocks (08 §B2) |
 | `AIFP_GOLDEN_BUILD_ENABLED` / `AIFP_GOLDEN_BUILD_HOUR` / `AIFP_GOLDEN_BUILD_ORGANIZATION` | `false` / `2` / empty | worker, `aifp.manage` | The nightly golden build (§11): on or off, the hour it starts in the worker's local time (0-23), and the organization it runs in (slug or id) |
 | `AIFP_SANDBOX_RUNNER_URL` | — | api, worker | e.g. `https://10.0.1.20:8100` |
