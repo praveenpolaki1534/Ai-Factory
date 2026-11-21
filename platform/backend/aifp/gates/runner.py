@@ -314,6 +314,8 @@ class GateOutcome:
     requirement_keys: dict[str, list[str]] = field(default_factory=dict)
     # test runs a gate stored itself (``regression_tests``: one per suite); the first is linked
     test_run_ids: list[UUID] = field(default_factory=list)
+    # the suites a test gate ran one per stack (:func:`_merged`): each is stored as its own run
+    suites: list[GateOutcome] = field(default_factory=list)
 
     @property
     def blocking(self) -> bool:
@@ -655,15 +657,31 @@ def _merged(gate: str, parts: list[GateOutcome]) -> GateOutcome:
         (s for s in ("error", "fail") if any(p.status == s for p in parts)), parts[0].status
     )
     blamed = next((p for p in parts if p.status == worst), parts[0])
+    # A test gate's suites (the backend's and the frontend's) keep their reports: each is stored
+    # as its own test run with its requirement markers. Merged away, a full-stack project's
+    # checkpoint stored no test results at all, and requirement coverage found "tests passed:
+    # 0/0" for every requirement however many marked tests had passed.
+    suites = [p for s in parts for p in (s.suites or [s]) if p.test_exec_id is not None]
+    metrics: dict[str, Any] = {}
+    for part in parts:
+        for key, value in part.metrics.items():
+            if key.startswith("tests_") and isinstance(value, int):
+                metrics[key] = metrics.get(key, 0) + value
+    frameworks = [str(p.metrics["framework"]) for p in parts if p.metrics.get("framework")]
+    if frameworks:
+        metrics["framework"] = "+".join(frameworks)
     return GateOutcome(
         gate,
         worst,
         blockers=[b for p in parts for b in p.blockers],
         exec_ids=[e for p in parts for e in p.exec_ids],
         exit_code=blamed.exit_code,
+        metrics=metrics,
         reason=blamed.reason,
         command=blamed.command,
         duration_ms=sum(p.duration_ms or 0 for p in parts),
+        requirement_keys={k: v for p in parts for k, v in p.requirement_keys.items()},
+        suites=suites,
     )
 
 
@@ -3637,19 +3655,20 @@ class GateRunner:
             self.sessions() as session,
             tenant_transaction(session, user_id=None, org_id=org),
         ):
-            # A gate that stored its own test runs links the first; a test gate stores its one.
+            # A gate that stored its own test runs links the first; a test gate stores its one,
+            # or one per stack when it ran a suite per stack (the first is linked).
             test_run_id = outcome.test_run_ids[0] if outcome.test_run_ids else None
-            if (
-                test_run_id is None
-                and outcome.gate_type in SUITES
-                and outcome.test_exec_id is not None
-            ):
-                test_run_id = await _insert_test_run(
-                    session,
-                    _Bound(org, project, run_id, task_id, commit_sha),
-                    SUITES[outcome.gate_type],
-                    outcome,
-                )
+            if test_run_id is None and outcome.gate_type in SUITES:
+                for suite in outcome.suites or [outcome]:
+                    if suite.test_exec_id is None:
+                        continue
+                    stored = await _insert_test_run(
+                        session,
+                        _Bound(org, project, run_id, task_id, commit_sha),
+                        SUITES[outcome.gate_type],
+                        suite,
+                    )
+                    test_run_id = test_run_id or stored
             await session.execute(
                 text(
                     "INSERT INTO quality_gate_results (id, organization_id, project_id, run_id, "
