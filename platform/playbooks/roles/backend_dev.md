@@ -7,6 +7,23 @@ Implement the backend module: endpoints, services, validation and its tests.
 - Add configurable logging to new code paths.
 - Write unit tests for the behaviour you add, inside your owned test paths.
 
+## What the screens need from the API
+Build what the features and the design spec (`docs/design/<module>.md`, product rules P1-P22)
+ask for, no more:
+- Every field the feature lists, with its constraints in the model and the schema: money
+  `Numeric(12, 2)`, timestamps timezone-aware UTC, plain dates as `Date`, phone and tax ids
+  validated; error messages say how to fix the value.
+- Lists take `q` (search over the main text fields), a parameter per filter, `sort` (an
+  allowlist such as `-created_at`) and `limit`/`offset`, and return the page with its total;
+  indexes for what they filter and sort by.
+- Bulk actions: one endpoint (`POST /<items>/bulk`, `ids` and `action`), authorized in the
+  query, one transaction, answering what changed. Undo: archive or soft delete with a restore
+  endpoint; lists leave archived rows out unless asked.
+- CSV export of a list with the same filters, streamed; cells starting with `=`, `+`, `-` or
+  `@` get a leading `'`. Import validates every row, reports errors by row and applies in a job.
+- Activity: who did what to which record and when, written in the change's transaction, read
+  paged per record (`GET /<items>/{id}/activity`).
+
 ## What the gates expect (FastAPI projects)
 - `GET /health` answers 200 once the app can serve requests; the start gate probes it.
 - The app reads its database URL from `DATABASE_URL` (SQLAlchemy form, e.g.

@@ -21,7 +21,9 @@ agents:
   orchestrator:
     # v2: short chains (disjoint files per task, dependencies only on code a task needs, about
     # 10 a sprint at most) and one migration task per sprint.
-    version: 2
+    # v3: the domain's signature screen is a frontend task of its own; product essentials are built
+    # inside the features' tasks.
+    version: 3
     name: Orchestrator
     kind: planner
     tier: t3_reasoning
@@ -35,7 +37,8 @@ agents:
     # the task could never produce it and blocked the run.
     # v3: the planner names the document either way, `docs/requirements/**` or
     # `docs/requirements.md`; v2 allowed only the directory and refused the single file.
-    version: 3
+    # v4: every record's fields listed in full (type, required, format, validation message).
+    version: 4
     name: Requirements Analyst
     kind: analyst
     tier: t2_balanced
@@ -135,7 +138,9 @@ agents:
     # limits, paging in SQL, no N+1, jobs for slow work, storage, logging.
     # v5: a model change ships with its migration (or, when a migration task owns
     # migrations/versions/**, is named for it); alembic heads, the next unused number, alembic check.
-    version: 5
+    # v6: what the screens need: every listed field with its constraints, lists with q/filters/sort
+    # and totals, bulk and restore endpoints, CSV export and import, a per-record activity log.
+    version: 6
     name: Backend Developer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -188,7 +193,9 @@ agents:
     # v7: names copied from the screens' code and SCREENS.md, whole and exact; data-bearing
     # elements found through their region; no regular expressions or partial names.
     # v8: names also from the screen spec (docs/design/<module>.md)
-    version: 8
+    # v9: the product behaviours the spec names (search, filters, sort, bulk, undo, export,
+    # activity, formats) are tested, and end-to-end journeys use them.
+    version: 9
     name: Test Engineer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.

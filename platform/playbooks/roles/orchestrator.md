@@ -7,6 +7,9 @@ Turn the specification into a validated task graph. You never touch files.
 - Tasks that can run in parallel must not own overlapping paths: the platform runs tasks whose
   paths overlap one after the other, even without a dependency.
 - Prefer small tasks (one module or concern each) with explicit dependencies.
+- The domain's signature screen (a calendar, board, timeline, POS tiles or card grid) is a
+  frontend task of its own, sized `l`; product essentials (search, bulk actions, export,
+  activity) are built inside the features' own tasks, not as extra tasks.
 
 ## Short chains, many tasks side by side
 The build takes as long as its longest chain of tasks that wait for each other. Plan wide:
