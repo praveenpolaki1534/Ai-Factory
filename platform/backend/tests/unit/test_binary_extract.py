@@ -4,6 +4,8 @@ limits, and the refusals (corrupt, encrypted, too slow)."""
 from __future__ import annotations
 
 import io
+from pathlib import Path
+from uuid import UUID, uuid4
 
 import pytest
 from docx import Document
@@ -125,3 +127,41 @@ async def test_refusals(monkeypatch: pytest.MonkeyPatch) -> None:
     assert caught.value.code == "extraction_timeout"
     assert binary.can_extract(PDF)
     assert not binary.can_extract("text/markdown")
+
+
+def test_the_parser_reads_and_writes_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The parser sandbox's command (P10 slice 15): the document and the answer as files, since
+    its commands have no stdin and the runner keeps at most 1 MiB of their output."""
+    monkeypatch.setattr(binary, "limit_resources", lambda: False)  # not on the test process
+    (tmp_path / "input.bin").write_bytes(docx_bytes())
+    out = tmp_path / "result.json"
+    assert binary.main(["binary", "docx", "--in", str(tmp_path / "input.bin"),
+                        "--out", str(out)]) == 0  # fmt: skip
+    assert binary.decode(out.read_bytes()).chunks[0].content.startswith("Sell things online.")
+    assert binary.main(["binary", "docx", "--in", "x"]) == 2  # both files, or neither
+    assert binary.main(["binary", "exe"]) == 2
+
+
+async def test_a_parser_runner_takes_the_place_of_the_child_process() -> None:
+    seen: list[tuple[str, int]] = []
+
+    class Runner:
+        async def run(
+            self, kind: str, data: bytes, *, org_id: UUID, project_id: UUID, timeout_s: float
+        ) -> bytes:
+            seen.append((kind, len(data)))
+            return binary.json.dumps(binary.parse(kind, data)).encode()
+
+    data = xlsx_bytes(rows=3)
+    with pytest.raises(ValueError, match="organization and project"):
+        await extract_isolated(XLSX, data, runner=Runner())
+    result = await extract_isolated(XLSX, data, runner=Runner(), org_id=uuid4(), project_id=uuid4())
+    assert seen == [("xlsx", len(data))]
+    assert result.chunks[0].heading_path == ("Items",)
+
+
+def test_the_sandboxed_parser_needs_the_runner() -> None:
+    from aifp.core.settings import Settings
+
+    with pytest.raises(ValueError, match="AIFP_DOCUMENT_PARSER=sandbox"):
+        Settings(document_parser="sandbox", sandbox_backend="none")  # type: ignore[call-arg]

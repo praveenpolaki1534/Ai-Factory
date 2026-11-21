@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from enum import StrEnum
 from pathlib import Path
+from typing import Annotated
 
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -30,6 +31,8 @@ DEFAULT_IMAGES = {
     "jdk21": "aifp/sbx-jdk21:latest",  # Spring Boot with Maven (P5 slice 12)
     # Screenshots of a sandbox's pages, in a companion that shares its network (P6 UI slice 2).
     "playwright": "aifp/sbx-playwright:latest",
+    # Untrusted PDF, DOCX and XLSX documents are parsed here (09 SC-26, P10 slice 15).
+    "parser": "aifp/parser:latest",
 }
 DEFAULT_ENV_KEYS = (
     # ASP.NET Core's environment (its connection strings pass by prefix, see filter_env).
@@ -127,6 +130,12 @@ class Settings(BaseSettings):
     # already be able to reach sandbox containers by name.
     preview_gateway_container: str | None = None
     sandbox_runner_hmac_secret: SecretStr | None = None
+    # This runner's name on its Docker engine, the same across its restarts (P10 slice 14). Its
+    # containers are labelled with it and with the process's own boot id, so a restarted runner
+    # removes what its previous process left running (the worker opened new sandboxes when it
+    # found those lost). Unset: no label, and only expired or stopped containers are reaped, so
+    # runners sharing an engine (a laptop's live stack and its tests) never remove each other's.
+    sandbox_runner_id: Annotated[str, Field(pattern=r"^[A-Za-z0-9_.-]{1,64}$")] | None = None
 
     @model_validator(mode="after")
     def _runc_only_in_dev(self) -> Settings:

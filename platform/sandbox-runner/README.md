@@ -23,6 +23,7 @@ Every sandbox runs as uid 10001 with a read-only root filesystem, no capabilitie
 | `SANDBOX_RUNTIME` | `runsc` (gVisor, the default) or `runc`, which is refused unless `AIFP_ENV` is `local` or `ci` |
 | `SANDBOX_IMAGES` | Image key → reference (see `../sandbox-images`) |
 | `SANDBOX_MAX_*` | Caps per sandbox and per host |
+| `SANDBOX_RUNNER_ID` | This runner's name on its engine, stable across restarts and unique among runners sharing it. Containers are labelled with it and the process's boot id; a restarted runner removes what its earlier process left running. Unset: only expired or stopped containers are reaped |
 | `EGRESS_NETWORK`, `EGRESS_PROXY_URL` | The egress proxy's internal network and URL. Without the network, commands cannot ask for egress |
 | `DATABASE_IMAGES`, `DATABASE_MEMORY_MB`, `DATABASE_CPUS` | The PostgreSQL sidecar's image (`postgres:16-alpine`) and limits |
 

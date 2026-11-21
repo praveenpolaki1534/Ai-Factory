@@ -13,9 +13,10 @@ it and a requirement that proves it.
 - :func:`build`: the task graph. The target is FastAPI at the repository root and React in
   ``frontend/``; the source application has moved to ``source/``, read-only for every task.
   Order (15 §5.4): scaffold → data model → authentication → one migration task per module (in
-  parallel), its contract tests, background jobs → backend integration → React scaffold, UI
-  shell, one screen task per module → frontend integration (with ``api_contract``) → deployment
-  and documentation. The final checkpoint runs the target's start, tests, build, the API
+  parallel), its contract tests, background jobs → backend integration → the React design
+  system (the starter kit's frontend part, copied without a model), the API client and session,
+  the UI shell, one screen task per module → frontend integration (with ``api_contract``) →
+  deployment and documentation. The final checkpoint runs the target's start, tests, build, the API
   contract, ``equivalence`` (the golden cases, :mod:`aifp.migration.golden`) and
   ``requirements_coverage``.
 """
@@ -292,8 +293,9 @@ def _task(
     complexity: str = "m",
     priority: int = 50,
     read: list[str] | None = None,
+    kit: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    return {
+    task = {
         "key": key,
         "role": role,
         "task_type": task_type,
@@ -307,7 +309,36 @@ def _task(
         "priority": priority,
         "estimate": {"complexity": complexity},
     }
+    if kit is not None:
+        task["kit"] = kit  # copied by the platform without a model (aifp.agents.executor)
+    return task
 
+
+# The starter kit part the migrated React app starts from (aifp.adapters.kits.PARTS).
+KIT = "fastapi-react"
+KIT_PART = "frontend"
+# What the React app needs beside the design system: the source's API and sign-in, the entry
+# point and a first set of routes (frontend-integrate adds every screen to them).
+FRONTEND_APP = (
+    "The kit's design system is in frontend/ (components, styles, sign-in layout, theme "
+    "helpers). Add what is this application's own. (1) frontend/src/api/client.ts: a fetch "
+    "wrapper with the base URL import.meta.env.VITE_API_URL ?? '' (same origin), JSON bodies, "
+    "the session's credentials, and errors thrown with their status and the source's error "
+    "body; then one module per area in frontend/src/api/ with a typed function for every "
+    "endpoint in {docs}/app-model.json, with the same paths and payloads. (2) "
+    "frontend/src/auth/session.tsx: the signed-in state the source's sign-in scheme gives "
+    "({docs}/app-model.json auth_schemes: a bearer token kept in memory, never localStorage, "
+    "or the session cookie sent with credentials: 'include'), a SessionProvider, useSession() "
+    "and a RequireSession guard that sends anonymous users to the sign-in screen. (3) "
+    "frontend/src/main.tsx: applyTheme(storedTheme()) and applyDensity(storedDensity()) from "
+    "'@/app/theme', then App inside QueryClientProvider (@tanstack/react-query), BrowserRouter, "
+    "ToastProvider (from '@/components') and SessionProvider; it imports, in this order, "
+    "'./styles/fonts', './styles/tokens.css', './styles/theme.css', './styles/base.css', "
+    "'./styles/components.css', './styles/forms.css', './styles/layout.css', "
+    "'./styles/signature.css', './styles/auth.css' and last './styles/style.css' (the UI "
+    "style's layer). (4) frontend/src/App.tsx: the routes known so far, a placeholder home at "
+    "/. Use the design system's components only (frontend/src/components/README.md)."
+)
 
 SHARED_RULES = (
     "Migration rules (15 §5.7): the source application is under source/ and is read-only; its "
@@ -463,25 +494,35 @@ def build(
     screen_modules = [m for m in modules
                       if any(str(i).startswith("EP-") for i in m["element_ids"])
                       and module_key(m) not in {"health"}]  # fmt: skip
+    roles = [str(r.get("name")) for r in model.get("roles") or [] if r.get("name")]
     tasks += [
+        # The React app starts from the platform's design system (the starter kit's frontend
+        # part, in the project's look: theme, UI style, fonts and logo), copied without a model:
+        # the same components, controls and sign-in layout as every application the platform
+        # builds. Written by agents from scratch, migrated screens came out in the browser's
+        # default controls.
         _task(
-            "frontend-scaffold", "frontend_dev", "scaffold", "React app scaffold",
-            "React + TypeScript + Vite in frontend/: package.json with every package the "
-            "screens need (react, react-dom, react-router-dom, lucide-react, vitest, jsdom, "
-            "@testing-library/react, @testing-library/jest-dom), scripts dev/build/test, one "
-            "tsconfig.json, and an API client in frontend/src/api/ for every endpoint in "
-            f"{DOCS}/app-model.json with the same paths and payloads. The base URL is "
-            "import.meta.env.VITE_API_URL ?? '' (same origin).",
-            owned=["frontend/package.json", "frontend/index.html", "frontend/vite.config.ts",
-                   "frontend/tsconfig.json", "frontend/src/main.tsx", "frontend/src/App.tsx",
-                   "frontend/src/api/**"],
-            depends_on=["target-scaffold"], gates=["install", "compile", "build"], priority=70,
+            "frontend-scaffold", "frontend_dev", "scaffold", "React design system (starter kit)",
+            "The platform copies its starter kit's React design system into frontend/: the "
+            "build setup, the components in frontend/src/components, the styles in "
+            "frontend/src/styles in the project's look, the sign-in layout in frontend/src/auth "
+            "and the theme helpers in frontend/src/app. No model runs.",
+            owned=["frontend/**"], depends_on=["target-scaffold"], gates=["install", "compile"],
+            priority=70, kit={"key": KIT, "part": KIT_PART, "values": {"roles": roles}},
+        ),
+        _task(
+            "frontend-app", "frontend_dev", "scaffold", "React app: API client and session",
+            FRONTEND_APP.format(docs=DOCS),
+            owned=["frontend/src/api/**", "frontend/src/auth/session.tsx",
+                   "frontend/src/main.tsx", "frontend/src/App.tsx"],
+            depends_on=["frontend-scaffold"], gates=["compile", "build"], priority=68,
         ),
         _task(
             "ui-shell", "uiux", "design_ui", "Design system and layout",
             ui_choice.shell_brief(ui, model, [m["name"] for m in screen_modules], shots),
-            owned=["frontend/src/components/**", "frontend/src/styles/**"],
-            depends_on=["frontend-scaffold"], gates=["compile", "build"], priority=65,
+            owned=["frontend/src/components/**", "frontend/src/styles/**",
+                   "frontend/src/layout/**"],
+            depends_on=["frontend-app"], gates=["compile", "build"], priority=65,
         ),
     ]  # fmt: skip
     screens: list[str] = []
@@ -508,8 +549,9 @@ def build(
     tasks.append(
         _task(
             "frontend-integrate", "integrator", "integrate", "Wire the React app together",
-            "Routes, navigation and the sign-in guard in frontend/src/App.tsx for every screen; "
-            "every navigation entry opens a real screen.",
+            "Routes in frontend/src/App.tsx for every screen, inside the layout shell "
+            "(frontend/src/layout/AppShell.tsx), the signed-in ones behind RequireSession "
+            "(frontend/src/auth/session.tsx); every navigation entry opens a real screen.",
             owned=["frontend/src/App.tsx"], depends_on=[*screens, "backend-integrate"],
             gates=["compile", "build", "frontend_start", "api_contract"], priority=40,
         )

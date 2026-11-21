@@ -228,6 +228,8 @@ async def ingest(
     store: ObjectStore,
     org_id: UUID,
     document_id: UUID,
+    *,
+    parser: binary.ParserRunner | None = None,
 ) -> str:
     """Ingest one document; returns its resulting status (or ``skipped``/``missing``)."""
     now = datetime.now(UTC)
@@ -238,6 +240,7 @@ async def ingest(
         if document.status == "ingested":
             return "ingested"
         media_type, extension, key = document.media_type, document.extension, document.object_key
+        project_id = document.project_id
         if document.duplicate_of_id is not None:
             document.metadata_ = {
                 **(document.metadata_ or {}),
@@ -271,7 +274,10 @@ async def ingest(
     try:
         if binary.can_extract(media_type):
             data = await _read(store, key, MAX_BINARY_BYTES)
-            extracted = await binary.extract_isolated(media_type, data)
+            # The worker's parser sandbox when it has one (09 SC-26), else a child process.
+            extracted = await binary.extract_isolated(
+                media_type, data, runner=parser, org_id=org_id, project_id=project_id
+            )
             chunks = await asyncio.to_thread(_scan, extracted.chunks)
             chars, pages, truncated = (
                 extracted.char_count,
@@ -366,7 +372,10 @@ async def ingest_document(job: Job, ctx: JobContext) -> None:
     if store is None:
         msg = "this worker has no object store"
         raise PermanentJobError(msg)
-    status = await ingest(ctx.app_sessions, store, job.organization_id, document_id)
+    status = await ingest(
+        ctx.app_sessions, store, job.organization_id, document_id,
+        parser=ctx.services.get("document_parser"),
+    )  # fmt: skip
     log.info("ingest.done", job_id=job.id, document_id=str(document_id), status=status)
 
 

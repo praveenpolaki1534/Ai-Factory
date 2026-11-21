@@ -1,9 +1,12 @@
 import {
+  BookText,
+  Building2,
   Cpu,
   KanbanSquare,
   KeyRound,
   KeySquare,
   type LucideIcon,
+  Plug,
   Route,
   ShieldCheck,
   UserRound,
@@ -13,6 +16,7 @@ import {
 import { Link } from "react-router";
 
 import { ThemeSwitch } from "@/app/shell/TopBar";
+import { DangerZone } from "@/features/settings/DangerZone";
 import { useSession } from "@/features/session/org-context";
 
 const SECTIONS: { to: string; title: string; detail: string; icon: LucideIcon }[] = [
@@ -53,6 +57,18 @@ const SECTIONS: { to: string; title: string; detail: string; icon: LucideIcon }[
     icon: Wallet,
   },
   {
+    to: "/settings/playbooks",
+    title: "Playbooks",
+    detail: "Your own instructions for an agent role, checked for prompt injection first.",
+    icon: BookText,
+  },
+  {
+    to: "/settings/plugins",
+    title: "Plugins",
+    detail: "Your own tools for agents, by manifest: HTTP endpoints or a remote MCP server.",
+    icon: Plug,
+  },
+  {
     to: "/settings/integrations",
     title: "Integrations",
     detail: "Connect Jira, Azure DevOps, Linear, Trello or GitHub Projects for work items.",
@@ -66,16 +82,32 @@ const SECTIONS: { to: string; title: string; detail: string; icon: LucideIcon }[
   },
 ];
 
-const PLATFORM_SECTION = {
-  to: "/admin/routing",
-  title: "Platform routing policy",
-  detail: "The defaults every organization’s routing rules apply on top of. Platform admins only.",
-  icon: ShieldCheck,
-};
+const PLATFORM_SECTIONS: typeof SECTIONS = [
+  {
+    to: "/admin/routing",
+    title: "Platform routing policy",
+    detail:
+      "The defaults every organization’s routing rules apply on top of. Platform admins only.",
+    icon: ShieldCheck,
+  },
+  {
+    to: "/admin/integrity",
+    title: "Integrity checks",
+    detail:
+      "The daily audit chain, anchor and false-pass checks of this platform. Platform admins only.",
+    icon: ShieldCheck,
+  },
+  {
+    to: "/admin/organizations",
+    title: "Deleted organizations",
+    detail: "Restore an organization deleted in the last 30 days. Platform admins only.",
+    icon: Building2,
+  },
+];
 
 export function SettingsPage() {
-  const { me } = useSession();
-  const sections = me.user.is_platform_admin ? [...SECTIONS, PLATFORM_SECTION] : SECTIONS;
+  const { me, org } = useSession();
+  const sections = me.user.is_platform_admin ? [...SECTIONS, ...PLATFORM_SECTIONS] : SECTIONS;
   return (
     <div className="mx-auto max-w-3xl space-y-8">
       <div>
@@ -109,6 +141,7 @@ export function SettingsPage() {
           </div>
         </div>
       </section>
+      {org ? <DangerZone org={org} /> : null}
     </div>
   );
 }

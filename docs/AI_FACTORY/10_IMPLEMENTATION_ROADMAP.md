@@ -1291,7 +1291,7 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - a second rebuild delivery after the check: the same result and no new gate results (the previous code ran the gates again).
 
     The export tests pass.
-  - **Not done:** killing the API mid-request and the sandbox runner; a real Postgres server restart.
+  - **Not done:** killing the API mid-request and the sandbox runner (the runner done in P10 slice 14, the api in slice 17); a real Postgres server restart.
 - **Status (2026-11-21), slice 10 of P8, "a request repeated after the api died" (E8.4, the api; 13 §1.7):**
   - **Done:** the api keeps nothing between requests, so its death leaves a request either uncommitted or committed with the answer lost. A client that repeats it used to get the work done twice: a second export, checkpoint or restore. `Idempotency-Key` (13 §1.7; the `idempotency_keys` table existed but was unused) now works on `POST /exports`, `/versions` and `/versions/{id}/restore`.
     - The key is claimed and the response stored in the endpoint's own transaction. An uncommitted request leaves nothing, so its repeat is processed as new; a committed one is replayed (`Idempotent-Replayed: true`).
@@ -1309,7 +1309,7 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
       - an export replayed with its `Location`;
       - expiry, and another user's same key.
     - It fails against the previous endpoints. The export, version, purge and organization-deletion tests pass.
-  - **Not done:** the key on `/repository`; killing a real api process (its death is one of the two cases above); the sandbox runner; a real Postgres server restart. `sandbox_orphans` and the golden schedule still share lock `0008`, so one of them occasionally skips a turn when another worker holds it.
+  - **Not done:** the key on `/repository`; killing a real api process (its death is one of the two cases above); the sandbox runner; a real Postgres server restart. `sandbox_orphans` and the golden schedule still share lock `0008`, so one of them occasionally skips a turn when another worker holds it (fixed in P10 slice 18).
 - **Status (2026-11-21), slice 11 of P8, "upload fuzzing" (11 §11, 09 SC-26):**
   - **Done:** property-based fuzzing of every document parser with `hypothesis` (`tests/unit/test_fuzz_documents.py`):
     - text extraction of arbitrary and format-shaped text, OpenAPI of any shape, and self-referencing YAML;
@@ -1321,7 +1321,7 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - **CSV chunks over the 4 000-character limit,** from a long row or a long header repeated with a long row.
     - **A damaged PDF whose `LimitReachedError` escaped the parser,** so the child died and the user saw "ended unexpectedly". The parser now catches pypdf's base error, and the child reports any parser exception as `corrupt`.
   - **Tests:** the default profile (120 examples each) runs in the unit suite, about a minute; `AIFP_FUZZ_PROFILE=nightly` (4 000 each) passes too. The existing extraction and sniffing tests pass. The pinned tests fail against the previous code, the YAML one by hanging.
-  - **Not done:** `atheris` coverage-guided fuzzing; a nightly CI job that sets the profile (CI is the platform session's); the parser sandbox image (SC-26 [P8]).
+  - **Not done:** `atheris` coverage-guided fuzzing; a nightly CI job that sets the profile (CI is the platform session's); the parser sandbox image (SC-26 [P8]; done in P10 slice 15).
 - **Status (2026-11-21), slice 12 of P8, "the audit hash chain" (09 SC-43, T-D3):**
   - **Done:** migration `0032` chains the audit log, one chain per organization plus one for entries without an organization.
     - An insert trigger gives each entry `chain_seq`, `prev_hash` and `hash = sha256(prev_hash || content)`, through `audit_chain_heads`. Its head row lock links concurrent writers in commit order, and `aifp_app` cannot touch the heads.
@@ -1412,7 +1412,7 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
 - **Status (2026-11-20), slice 6 of P9, "the export-rebuild check" (E9.1, FR-DEL-02, 13 §2.23):**
   - **Done:** a succeeded source ZIP queues `export_rebuild` (`aifp/orchestrator/rebuild.py`): the worker unpacks the ZIP into an empty directory (plain relative files only, bounded) and runs `compile`, `backend_start` and `frontend_start` in a new sandbox, `install` first when the runner has egress. The gates are recorded with evidence as the checkpoint `export_rebuild`, and the export's new `rebuild` field (migration `0030`) says `passed`, `failed` or `not_run` with each gate and the reason. `openapi.json` and the frontend schema regenerated.
   - **Tests:** a FastAPI checkpoint's ZIP compiles and starts from its own files (`passed`; the gates recorded with evidence and the commit; `export.rebuild_checked`); the same ZIP with a syntax error in `app/main.py` is `failed` at `compile`; unit tests refuse `..`, absolute and drive paths and links in the ZIP, and read the summary from the gates that applied.
-  - **Not done:** `install` in a clean sandbox needs the runner's egress proxy (on the local process sandbox, dependencies come from the host); showing the check on the delivery screen; Git export.
+  - **Not done (the check on the runner fixed in P10 slice 16):** `install` in a clean sandbox needs the runner's egress proxy (on the local process sandbox, dependencies come from the host); showing the check on the delivery screen; Git export.
 - **Status (2026-11-20), slice 7 of P9, "operations scripts with every application" (E9.5):**
   - **Done:** the FastAPI + React starter kit now carries `deploy/scripts/` adapted from the dockerize templates to its own `docker-compose.yml` (db, redis, migrate, api, worker, web), sharing `common.sh`: `deploy.sh` (refuses an `.env` with short, missing or example secrets; builds; migrations once; starts; waits for health), `update.sh` (backup, optional `--pull`, build, migrations, restart, health; remembers the previous commit), `rollback.sh` (back to that or a named commit; the database is not rolled back), `backup.sh` (database dump and stored files, last 14; `--restore`), `health-check.sh` (containers, `/health`, `/ready`, the web app) and `logs.sh`. `backups/` is kept out of git and the images; the kit's CI checks the scripts parse; `worker` and `migrate` no longer report the API image's health check. The plan's `deployment-setup` task now owns them with `.dockerignore`, the CI workflow and `frontend/nginx.conf`, and keeps them in step with what the application adds. The kit README's local setup no longer puts the example admin password on a command line (it was a secret-scan finding in every export).
   - **Tests:** unit tests render the kit and check every script is there with the project's name, parses with bash, uses only the compose file's services, keeps backups out of git and the image, and passes the export secret scan (as do the CI workflow, compose file and README); the plan test checks the task's paths.
@@ -1633,6 +1633,89 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
   - **Tool name length (checked the same day):** a model tool name may be up to 128 characters (`^[a-zA-Z0-9_-]{1,128}$`, platform docs "Define tools").
     - The manifest's patterns allow plugin names of 31 characters, declared tools of 41 and MCP tools of 40. The longest name is then 82 characters on the API backend (`plugin__…`) and 93 in a session (`mcp__aifp__plugin__…`), so no limit is passed.
     - `tests/unit/test_plugin_tool_names.py` computes those lengths from the patterns, so it fails if a pattern grows past the limit.
+- **Status (2026-11-21), slice 14 of P10, "the sandbox runner killed and restarted" (E8.4, 08 runner restart):**
+  - **Done:** a restarted runner cleans up after the process that died.
+    - Its state is in memory, so after a restart its sandboxes are lost to the worker, which opens new ones. Their containers, a sandbox and its PostgreSQL sidecar still running, used to stay until their four-hour expiry: the reaper removed unknown containers only once expired or stopped.
+    - With `AIFP_SANDBOX_RUNNER_ID` (new; the dev compose sets `compose-runner`), every container the runner starts is labelled `aifp.runner` and `aifp.boot` (the process's own id). The reaper, whose first pass runs at start-up, removes this runner's containers from an earlier process, running or not.
+    - Unset, nothing changes. Runners sharing an engine (a laptop's live stack and its tests) never remove each other's.
+    - Destroying a sandbox the runner does not know (the worker's orphan cleanup) now removes its database sidecar and network too, not only the container.
+  - **Tests:**
+    - Runner unit tests:
+      - the labels are added, and the same process keeps its sandbox;
+      - the next process removes the earlier one's, and leaves another runner's and unlabelled containers;
+      - without an id nothing is labelled;
+      - destroying an unknown sandbox removes container, sidecar and network.
+
+      53 pass.
+    - `tests/integration/test_chaos_runner.py` (`docker`) runs a real runner from its virtualenv on Docker:
+      - a sandbox with a PostgreSQL sidecar runs `sleep 90`, and the runner process is killed outright;
+      - the command raises `SandboxUnavailableError`, and both containers keep running;
+      - the runner, started again under the same id, removes both;
+      - the client's next command finds its sandbox lost (`losses` 1), runs in a new one, and releasing it leaves no container.
+
+      Three runs of four passed. The fourth timed out waiting for a new PostgreSQL sidecar on the loaded machine (229 s, the client's database wait). With the reaper's new rule switched off, the test fails with the sandbox and database still running.
+  - **Not done:**
+    - killing the API mid-request;
+    - a runner restarted under another id, or without one, still leaves running containers to their expiry;
+    - the dev compose's id is fixed, so a second compose stack on the same engine must set its own.
+- **Status (2026-11-21), slice 15 of P10, "the parser sandbox" (09 SC-26 [P8]):**
+  - **Done:** untrusted PDF, DOCX and XLSX can be parsed in a sandbox instead of the worker.
+    - **The image:** `aifp/parser` (`platform/sandbox-images/parser`, built with the backend as context) holds only `aifp.documents.binary`, the segmenter it uses and the pinned parsers (pypdf, python-docx, openpyxl, PyYAML). It runs as uid 10001.
+    - **The runner** knows it as the image key `parser`.
+    - **The worker:** with `AIFP_DOCUMENT_PARSER=sandbox` (new, needs `AIFP_SANDBOX_BACKEND=runner`; the default stays `process`), `aifp/sandbox/parser.py` writes the document into a directory of its own in the project workspace and runs `python -I -m aifp.documents.binary <kind> --in input.bin --out result.json` there.
+      - The answer is a file: the runner keeps only 1 MiB of a command's output, and an extraction may be 8 MB.
+      - It reads the answer and releases the sandbox and the directory whatever happened.
+      - Out of time is `extraction_timeout`; no answer is `extraction_failed`; an unreachable runner retries the job.
+    - **The ingest job** passes the worker's parser (`services["document_parser"]`); `binary.extract_isolated` takes a `ParserRunner`, so the documents layer does not import the sandbox one.
+    - **SC-26's [P1] limits** (`RLIMIT_CPU` 60 s, `RLIMIT_AS` 1 GiB, `RLIMIT_FSIZE` 256 MiB) were never applied; the parser now sets them on itself where `resource` exists (Linux, and in the sandbox).
+  - **Tests:**
+    - `tests/integration/test_parser_sandbox.py` (`docker`) runs a real runner and the image:
+      - a PDF, a DOCX and an XLSX come back as exactly the chunks, pages and character counts of the child process;
+      - damaged and password-protected files are refused the same way (`corrupt`, `encrypted`);
+      - no parse directory and no container stay.
+    - Unit tests: the file mode, a `ParserRunner` in place of the child process (and the organization and project it needs), and the setting refusing to start without the runner.
+    - The extraction, fuzz, settings, ingest, documents and runner suites pass.
+  - **Not done:**
+    - building and pinning the image in CI and the release manifest (CI is the platform session's);
+    - a time-out case through the sandbox, which needs a document slow enough to parse;
+    - Windows hosts' child process still has only the wall-clock limit.
+- **Status (2026-11-21), slice 16 of P10, "the export-rebuild check on the runner" (FR-DEL-02; P9 slice 6's open point):**
+  - **Found:** the check unpacked the ZIP into the system's temporary directory. The runner mounts only the workspace, and its client refused the directory ("outside the workspace root"), so on a deployment with the runner the check errored and never ran. The P9 test used local sandboxes, which accept any directory.
+  - **Done:** the ZIP is unpacked inside the project's workspace (`<org>/<project>/_rebuild/<export>`), cleared first (what a lost worker left) and removed afterwards. Without a workspace service (local sandboxes) it keeps the temporary directory.
+  - **Tests:** `tests/integration/test_export_rebuild_on_runner.py` (`docker`) builds and exports a project with local gates, then runs the check's gates in a real runner on Docker.
+    - `passed`: `compile` and `backend_start` pass in a runner sandbox (the record notes the runner's sandbox id), with evidence.
+    - No scratch directory or container stays.
+    - Against the previous `rebuild.py` it fails with "outside the workspace root".
+    - The local P9 test still passes.
+  - **Not done:** `install` through the egress proxy in that check (the test's app needs no installs; the gate runner adds `install` when the runner has the proxy, as for any gate run); showing the check on the delivery screen.
+- **Status (2026-11-21), slice 17 of P10, "the api killed in the middle of a request" (E8.4; P8 slice 7's open point):**
+  - **Done:** a chaos test with the real api process, which needed no code change: the idempotency keys of P8 slice 10 hold across a killed process.
+  - **Tests:** `tests/integration/test_chaos_api.py` starts `uvicorn aifp.main_api:create_app` on the test database and uses the world's signed-in owner, whose session cookie it copies.
+    - **Killed inside the request:** a `POST /versions` with an `Idempotency-Key` waits inside its transaction on `LOCK TABLE jobs IN SHARE MODE` held by the owner, and the process is killed outright. Once its backend has gone, there is no checkpoint job, no idempotency key and no `project.checkpoint_request` audit entry.
+    - **Restarted:** the same request with the same key queues one checkpoint, and the next is replayed (`Idempotent-Replayed: true`, the same body) with nothing new queued.
+    - **The answer lost with the process:** a request committed, the process killed and started again; the retry is replayed, and two checkpoints are queued in all, with exactly two keys.
+
+    One run passed (about 4 minutes, mostly three api starts).
+  - **Not done:** a real PostgreSQL server restart (the shared local cluster is never restarted by a test); a request without an `Idempotency-Key` retried by hand is done again, which is what the key is for.
+- **Status (2026-11-21), slice 18 of P10, "every maintenance task has its own lock":**
+  - **Done:** the nightly golden build's schedule (`aifp/orchestrator/golden.py`) and the sandbox orphan cleanup both took advisory lock `0x41494650_0008`, so whichever came second skipped its turn whenever another worker held the lock. The schedule now has `0x41494650_000D`.
+  - **Tests:** `tests/unit/test_maintenance_locks.py` builds the worker and checks that its maintenance tasks and its own reaper and partition locks never share a key. It fails with the old value (`0x414946500008` twice). The golden schedule tests pass.
+- **Status (2026-11-21), the screens for P8-P10's backend (frontend):** each screen reads only the live API, is gated on its catalog, and shows no simulated data.
+  - **Settings → Playbooks** (`/settings/playbooks`, FR-PLG-05):
+    - versions grouped by role and name, with status, the injection scan's verdict and findings, and the text;
+    - owners and admins add a version and activate it (warnings acknowledged first; a blocked version has no switch) or retire it.
+  - **Settings → Plugins** (`/settings/plugins`, FR-PLG-03/04):
+    - versions with their tools, hosts, MCP server, sealed-token fingerprint, scan and manifest;
+    - install from a pasted manifest and an optional token, which the page clears once sealed; activate and retire.
+    - The API's plugin answer now names the MCP server's tools too.
+  - **Platform admin → Integrity checks** (`/admin/integrity`): the latest run of the chain, anchor and false-pass checks, with their facts and findings.
+  - **Platform admin → Deleted organizations** (`/admin/organizations`): the 30-day window, and restore.
+  - **Versions:**
+    - comparing two checkpoints shows the project memory's differences (FR-MEM-05);
+    - each source ZIP shows its export-rebuild check, polled until it finishes (FR-DEL-02).
+  - **Settings → Danger zone** (owners): delete the organization, after typing its name.
+  - **Tests:** a Vitest test for each screen, with the API stubbed. The full frontend suite passes (68 files, 321 tests), with the typecheck, ESLint and Prettier clean.
+  - **Not done:** a browser walkthrough on the live stack, which needs the app database migrated to 0038 and the api and worker restarted.
 
 ## 5. Milestones
 

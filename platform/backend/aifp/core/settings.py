@@ -139,6 +139,10 @@ class Settings(BaseSettings):
     # none = gates report not_run; runner = the hardened sandbox-runner (AIFP_SANDBOX_RUNNER_URL);
     # local = plain subprocesses in the worktree, for development and CI only (never production).
     sandbox_backend: Literal["none", "local", "runner"] = "none"
+    # Where PDF, DOCX and XLSX are parsed (09 SC-26): process = a limited child process of the
+    # worker; sandbox = the aifp/parser image through the sandbox-runner (needs
+    # AIFP_SANDBOX_BACKEND=runner), with no network and never root (P10 slice 15).
+    document_parser: Literal["process", "sandbox"] = "process"
     # Whether the api may read project repositories for the file endpoints (13 §2.15).
     # local = it reads AIFP_WORKSPACE_ROOT itself (development and CI only); worker = a worker
     # reads for it (the production topology gives the api no workspace volume, 12 §3);
@@ -343,6 +347,9 @@ class Settings(BaseSettings):
         # The local backend runs generated code as host processes: development and CI only.
         if self.sandbox_backend == "local" and self.env not in {Environment.LOCAL, Environment.CI}:
             msg = f"AIFP_SANDBOX_BACKEND=local is not allowed when AIFP_ENV={self.env.value}"
+            raise ValueError(msg)
+        if self.document_parser == "sandbox" and self.sandbox_backend != "runner":
+            msg = "AIFP_DOCUMENT_PARSER=sandbox needs AIFP_SANDBOX_BACKEND=runner"
             raise ValueError(msg)
         if self.sandbox_backend == "runner":
             key = self.sandbox_runner_key.get_secret_value() if self.sandbox_runner_key else ""

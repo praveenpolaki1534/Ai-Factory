@@ -39,6 +39,8 @@ import {
   VERSION_OPS,
   versionKeys,
 } from "@/features/versions/queries";
+import { MemoryChanges } from "@/features/versions/MemoryChanges";
+import { RebuildCheck } from "@/features/versions/RebuildCheck";
 import {
   blockedPaths,
   type ExportJobDetail,
@@ -319,6 +321,7 @@ function ExportRow({
           Download link valid until {formatDateTime(job.download_expires_at)}.
         </p>
       ) : null}
+      {job.kind === "source_zip" ? <RebuildCheck rebuild={job.rebuild} /> : null}
       {overridden.length > 0 ? (
         <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
           <ShieldCheck aria-hidden="true" className="size-3.5" />
@@ -816,6 +819,7 @@ function CompareResult({
           ))}
         </ul>
       )}
+      {compare.query.data ? <MemoryChanges memory={compare.query.data.memory} /> : null}
     </section>
   );
 }

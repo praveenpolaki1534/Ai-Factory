@@ -6,7 +6,12 @@ import subprocess
 from pathlib import Path
 
 from aifp.adapters import detect
-from aifp.adapters.aspnetcore import AspNetCoreAdapter, connection_name, migration_ids
+from aifp.adapters.aspnetcore import (
+    AspNetCoreAdapter,
+    _web_project,
+    connection_name,
+    migration_ids,
+)
 from aifp.adapters.base import read_report, report_files, uses_database_service
 
 FIXTURE = Path(__file__).resolve().parents[3] / "fixtures" / "dotnet-mini"
@@ -128,6 +133,113 @@ def test_migrations_and_the_connection_string_the_code_reads(tmp_path: Path) -> 
     assert other.down_one[-1] == "20240101000000_One"
     assert other.env_key == "CONNECTIONSTRINGS__SHOP"  # from appsettings.json
     assert ADAPTER.migration(FIXTURE / "Models") is None
+
+
+def _solution_tree(root: Path, *, solution: bool = True) -> Path:
+    """A real repository's layout (realworlddotnet): the solution at the root, the web project
+    in src/Api, the migrations in src/Data, test projects under tst/."""
+    files = {
+        "src/Api/Api.csproj": '<Project Sdk="Microsoft.NET.Sdk.Web" />',
+        "src/Api/appsettings.json": '{"ConnectionStrings": {"Conduit": "Filename=:memory:"}}',
+        "src/Api/Program.cs": "var app = builder.Build();",
+        "src/Data/Data.csproj": '<Project Sdk="Microsoft.NET.Sdk" />',
+        "src/Data/Migrations/20240101000000_Init.cs": "",
+        "src/Data/Migrations/20240202000000_Tags.cs": "",
+        "src/Data/Migrations/ConduitContextModelSnapshot.cs": "",
+        "tst/Unit.Tests/Unit.Tests.csproj": '<Project Sdk="Microsoft.NET.Sdk">'
+        '<PackageReference Include="Microsoft.NET.Test.Sdk" /></Project>',
+        # A test project on the web SDK (WebApplicationFactory) is still a test project.
+        "tst/Api.Tests/Api.Tests.csproj": '<Project Sdk="Microsoft.NET.Sdk.Web">'
+        '<PackageReference Include="Microsoft.NET.Test.Sdk" /></Project>',
+        "src/Api/bin/Release/net8.0/Copy.csproj": '<Project Sdk="Microsoft.NET.Sdk.Web" />',
+    }
+    if solution:
+        files["realworlddotnet.sln"] = ""
+    for name, text in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    return root
+
+
+def test_a_web_project_under_a_solution_is_found_in_its_directory(tmp_path: Path) -> None:
+    root = _solution_tree(tmp_path)
+    assert detect(root) is not None
+    assert detect(root).key == "aspnetcore"  # type: ignore[union-attr]
+    assert _web_project(root) == root / "src" / "Api" / "Api.csproj"
+    assert connection_name(root) == "Conduit"  # the web project's appsettings.json
+    plan = ADAPTER.migration(root)
+    assert plan is not None
+    assert plan.up[3:] == ["dotnet", "dotnet", "ef", "database", "update"]
+    assert plan.down_one is not None
+    assert plan.down_one[-1] == "20240101000000_Init"
+    assert plan.env_key == "CONNECTIONSTRINGS__CONDUIT"
+
+
+def test_an_app_that_makes_its_schema_itself_runs_no_migrations(tmp_path: Path) -> None:
+    """EnsureCreated at startup bypasses the migrations (realworlddotnet): none are run."""
+    root = _solution_tree(tmp_path)
+    tests = root / "tst" / "Api.Tests" / "Program.cs"
+    tests.write_text("db.Database.EnsureCreated();", encoding="utf-8")
+    assert ADAPTER.migration(root) is not None  # a test's EnsureCreated is not the app's
+    (root / "src" / "Api" / "Program.cs").write_text(
+        "using (var scope = app.Services.CreateScope()) { context?.Database.EnsureCreated(); }",
+        encoding="utf-8",
+    )
+    assert ADAPTER.migration(root) is None
+    assert ADAPTER.migration(FIXTURE) is not None  # dotnet-mini applies its migrations
+
+
+def test_a_nested_project_without_a_solution_at_the_root_is_not_net(tmp_path: Path) -> None:
+    """A migration's target keeps its source under source/: it is not a .NET application."""
+    assert not ADAPTER.detect(_solution_tree(tmp_path / "loose", solution=False))
+    target = tmp_path / "target"
+    _solution_tree(target / "source")
+    (target / "requirements.txt").write_text("fastapi\n", encoding="utf-8")
+    (target / "app").mkdir()
+    (target / "app" / "main.py").write_text("from fastapi import FastAPI\n", encoding="utf-8")
+    found = detect(target)
+    assert found is None or found.key != "aspnetcore"
+
+
+def test_the_scripts_find_the_web_and_migrations_projects(tmp_path: Path) -> None:
+    """The scripts, run by a real shell with a stand-in `dotnet` (the dotnet8 image runs them the
+    same way): `run` from the web project's directory, `ef` naming both projects, `build` and
+    the root layout as before."""
+    fake = tmp_path / "bin" / "dotnet"
+    fake.parent.mkdir()
+    fake.write_text('#!/bin/sh\necho "$(pwd)|$*"\n', encoding="utf-8")
+    fake.chmod(0o755)
+    env = {"PATH": f"{fake.parent}:/usr/bin:/bin"}
+    work = _solution_tree(tmp_path / "repo")
+
+    def run(argv: list[str], cwd: Path = work) -> str:
+        done = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, text=True, check=False)
+        return done.stdout.strip()
+
+    if run(["sh", "-c", "command -v dotnet"]) != str(fake).replace("\\", "/"):
+        return  # no POSIX shell that can run the stand-in here (Windows paths)
+    where, args = run(ADAPTER.prod_cmd(5000)).split("|")
+    assert where.endswith("/repo/src/Api")
+    assert args.endswith("--urls http://127.0.0.1:5000 --project Api.csproj")
+    plan = ADAPTER.migration(work)
+    assert plan is not None
+    assert run(plan.up).split("|")[1] == (
+        "ef database update --project src/Data/Data.csproj --startup-project src/Api/Api.csproj"
+    )
+    assert run(ADAPTER.build_cmd() or []).split("|")[1].startswith("build src/Api/Api.csproj")
+    assert run(ADAPTER.compile_cmd()).split("|")[1].startswith("build realworlddotnet.sln")
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "App.csproj").write_text('<Project Sdk="Microsoft.NET.Sdk.Web" />', encoding="utf-8")
+    (root / "Migrations").mkdir()
+    (root / "Migrations" / "AppModelSnapshot.cs").write_text("", encoding="utf-8")
+    where, args = run(ADAPTER.dev_cmd(5000), root).split("|")
+    assert where.endswith("/root")
+    assert args.endswith("--project App.csproj")
+    assert run(ADAPTER.migration(root).up, root).split("|")[1] == (  # type: ignore[union-attr]
+        "ef database update --project App.csproj"
+    )
 
 
 def test_a_trx_report_is_read_with_each_tests_file(tmp_path: Path) -> None:

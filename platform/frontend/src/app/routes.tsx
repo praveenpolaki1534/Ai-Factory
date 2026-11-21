@@ -157,8 +157,24 @@ export const routes: RouteObject[] = [
         lazy: page(() => import("@/features/budgets/OrgBudgetPage"), "OrgBudgetPage"),
       },
       {
+        path: "settings/playbooks",
+        lazy: page(() => import("@/features/playbooks/PlaybooksPage"), "PlaybooksPage"),
+      },
+      {
+        path: "settings/plugins",
+        lazy: page(() => import("@/features/plugins/PluginsPage"), "PluginsPage"),
+      },
+      {
         path: "admin/routing",
         lazy: page(() => import("@/features/routing/PlatformRoutingPage"), "PlatformRoutingPage"),
+      },
+      {
+        path: "admin/integrity",
+        lazy: page(() => import("@/features/admin/IntegrityPage"), "IntegrityPage"),
+      },
+      {
+        path: "admin/organizations",
+        lazy: page(() => import("@/features/admin/DeletedOrgsPage"), "DeletedOrgsPage"),
       },
       {
         path: "settings/account",

@@ -34,7 +34,9 @@ const sheets = Object.fromEntries(
 
 describe('screens use the design system', () => {
   it('finds the screens to check', () => {
-    expect(Object.keys(screens)).toEqual(expect.arrayContaining(['../auth/LoginPage.tsx', '../layout/AppShell.tsx']));
+    // A file every app built on the design system has (a migration's React app takes the kit's
+    // frontend without its LoginPage and AppShell, which are wired to the kit's own API).
+    expect(Object.keys(screens)).toEqual(expect.arrayContaining(['../auth/AuthLayout.tsx']));
   });
 
   it('renders no raw <button>, <input>, <select> or <textarea> outside src/components', () => {

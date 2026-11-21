@@ -113,3 +113,51 @@ async def test_the_starter_kit_wears_the_projects_brand(world: World) -> None:  
         "SELECT content::text FROM agent_messages WHERE type = 'assistant' ORDER BY seq",
     )
     assert "in the Emerald Finance theme with the uploaded logo" in message[0]
+
+
+async def test_a_migration_takes_only_the_kits_design_system(world: World) -> None:  # noqa: F811
+    """A migrated application's backend is the source's port: its React app takes the kit's
+    frontend part (kits.PARTS), the design system without what calls the kit's own API."""
+    w = world
+    await plan(
+        w,
+        task(
+            "frontend-scaffold",
+            role="frontend_dev",
+            task_type="scaffold",
+            owned_paths=["frontend/**"],
+            gates=[],
+            kit={"key": kits.FASTAPI_REACT, "part": "frontend", "values": {"roles": ["editor"]}},
+        ),
+    )
+    assert await w.execute("frontend-scaffold") is Outcome.REPORTED
+    assert not w.provider.requests  # no model call at all
+    repo = w.executor.workspace.repo_dir(w.org, w.project)
+    _, listed, _ = await w.executor.workspace.git(repo, "ls-tree", "-r", "--name-only", "aif/run/1")
+    files = set(listed.split())
+    assert {"frontend/src/components/Select.tsx", "frontend/src/styles/style.css",
+            "frontend/src/auth/AuthLayout.tsx", "frontend/package.json"} <= files  # fmt: skip
+    assert not {"app/main.py", "frontend/src/api/client.ts", "frontend/src/auth/AuthContext.tsx",
+                "frontend/src/layout/AppShell.tsx", "frontend/src/main.tsx"} & files  # fmt: skip
+    [message] = await owner_sql(
+        w.owner_url,
+        "SELECT content::text FROM agent_messages WHERE type = 'assistant' ORDER BY seq",
+    )
+    assert "Started the React app from the FastAPI + React starter kit" in message[0]
+
+
+async def test_an_unknown_kit_part_fails_the_task(world: World) -> None:  # noqa: F811
+    w = world
+    await plan(
+        w,
+        task(
+            "frontend-scaffold",
+            role="frontend_dev",
+            task_type="scaffold",
+            owned_paths=["frontend/**"],
+            gates=[],
+            kit={"key": kits.FASTAPI_REACT, "part": "mobile", "values": {}},
+        ),
+    )
+    assert await w.execute("frontend-scaffold") is Outcome.FAILED
+    assert not w.provider.requests

@@ -7,6 +7,7 @@ Base images that run untrusted project code inside sandboxes (03 §6, [08 §C4](
 | `aifp/sbx-python312` | `python312/` | FastAPI adapter gates and agent `exec.*` |
 | `aifp/sbx-node22` | `node22/` | React, Next.js, Express and NestJS (adapters arrive in P4) |
 | `aifp/sbx-jdk21` | `jdk21/` | Spring Boot sources with Maven (P5 slice 12); its `mvn` gives Maven the sandbox's proxy |
+| `aifp/parser` | `parser/` | Parsing untrusted PDF, DOCX and XLSX documents (09 SC-26, P10 slice 15; `AIFP_DOCUMENT_PARSER=sandbox`). Built with the backend as its context: `docker build -f platform/sandbox-images/parser/Dockerfile -t aifp/parser:latest platform/backend` |
 
 Every image:
 

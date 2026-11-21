@@ -18,16 +18,23 @@ evidence and the false-pass audit covers them, and summarised on the export
 
 The export itself stays downloadable whatever the check finds; the check says whether it is
 self-sufficient. ``export.rebuild_checked`` is emitted with the status.
+
+The ZIP is unpacked inside the project's workspace (``<org>/<project>/_rebuild/<export>``,
+removed afterwards) when the worker has one: the sandbox-runner mounts only the workspace, and a
+directory outside it (the system's temporary directory, before P10 slice 16) was refused, so on
+the runner the check could not run at all.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import shutil
 import stat
 import tempfile
 import zipfile
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -141,6 +148,23 @@ async def _record(
             )
 
 
+@contextlib.contextmanager
+def _scratch(workspace: Any, org: UUID, project: UUID, export_id: UUID) -> Iterator[Path]:
+    """A directory for the check: in the project's workspace, which the sandbox-runner mounts,
+    when the worker has one, else the system's temporary directory (local sandboxes)."""
+    if workspace is None:
+        with tempfile.TemporaryDirectory(prefix="aifp-rebuild-") as tmp:
+            yield Path(tmp)
+        return
+    path = Path(workspace.root) / str(org) / str(project) / "_rebuild" / export_id.hex
+    shutil.rmtree(path, ignore_errors=True)  # what a lost worker left
+    path.mkdir(parents=True)
+    try:
+        yield path
+    finally:
+        shutil.rmtree(path, ignore_errors=True)
+
+
 async def export_rebuild(job: Job, ctx: JobContext) -> None:
     org = job.organization_id
     if org is None:
@@ -177,9 +201,9 @@ async def export_rebuild(job: Job, ctx: JobContext) -> None:
         return
     await _record(ctx, org, project, export_id, "running")
     store: ObjectStore = ctx.services["object_store"]
-    with tempfile.TemporaryDirectory(prefix="aifp-rebuild-") as tmp:
-        archive = Path(tmp) / "export.zip"
-        target = Path(tmp) / "app"
+    with _scratch(ctx.services.get("workspace"), org, project, export_id) as tmp:
+        archive = tmp / "export.zip"
+        target = tmp / "app"
         try:
             await _fetch(store, row.object_key, archive)
             files = await asyncio.to_thread(unpack, archive, target)

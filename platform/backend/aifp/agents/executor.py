@@ -569,6 +569,15 @@ class TaskExecutor:
                 error_class="tool_error",
                 error_message=f"the platform has no starter kit {spec.get('key')!r}",
             )
+        # One part of the kit (kits.PARTS) for an application that takes only that part: a
+        # migration's React app takes the design system, its backend is the source's port.
+        part = str(spec["part"]) if spec.get("part") else None
+        if part is not None and part not in kits.PARTS:
+            return AttemptResult(
+                Outcome.FAILED,
+                error_class="tool_error",
+                error_message=f"the {kit.name} has no part {part!r}",
+            )
         given: dict[str, Any] = spec.get("values") or {}
         # The brand as it is now (Look and feel page): name, tagline, theme and logo, every
         # default filled in. The kit wears it without a model call.
@@ -590,7 +599,7 @@ class TaskExecutor:
             default_mode=look.theme.default_mode,
             highlights=look.highlights,
         )
-        files = brand_look.apply(kits.render(kit, values), look)
+        files = kits.select(brand_look.apply(kits.render(kit, values), look), part) or {}
         written = await asyncio.to_thread(kits.write, ctx.worktree.path, files)
         changed = await changed_files(self.workspace, ctx.worktree)
         theme = f"the {look.theme.name} theme" + (
@@ -599,13 +608,20 @@ class TaskExecutor:
         logo = {"upload": "the uploaded logo", "ai": "the chosen AI logo"}.get(
             look.logo_kind, "a monogram logo"
         )
-        summary = (
-            f"Started the application from the {kit.name} (version {kit.version}): "
-            f"{len(written)} files with authentication, users and the roles "
-            f"{', '.join(values.roles)}, the database and migrations, the layout shell and the "
-            f"design system in {theme} with {logo}, tests and the deployment files. No model "
-            "was used."
-        )
+        if part == "frontend":
+            summary = (
+                f"Started the React app from the {kit.name}'s design system (version "
+                f"{kit.version}): {len(written)} files with the components, the styles and the "
+                f"sign-in layout in {theme} with {logo}, and the build setup. No model was used."
+            )
+        else:
+            summary = (
+                f"Started the application from the {kit.name} (version {kit.version}): "
+                f"{len(written)} files with authentication, users and the roles "
+                f"{', '.join(values.roles)}, the database and migrations, the layout shell and "
+                f"the design system in {theme} with {logo}, tests and the deployment files. No "
+                "model was used."
+            )
         await store.message("assistant", [{"type": "text", "text": summary}])
         log.info("executor.starter_kit", task=ctx.task_key, kit=kit.key, files=len(written))
         return AttemptResult(

@@ -82,7 +82,7 @@ Keep it small and production-shaped: no extra features, no external services."""
 MAX_HISTORY = 30
 CATCH_UP_HOURS = 3  # a worker down at the hour still starts the night's build this long after
 SCHEDULE_INTERVAL_S = 300.0
-SCHEDULE_LOCK_KEY = 0x41494650_0008
+SCHEDULE_LOCK_KEY = 0x41494650_000D  # its own: 0008 is sandbox_orphans (P10 slice 18)
 _PROJECT_LOCK = 0x4746  # 'GF': pg_advisory_xact_lock(class, hashtext(org)) for the creation
 SETTLED = frozenset({"passed", "failed", "skipped"})
 _META = RequestMeta()

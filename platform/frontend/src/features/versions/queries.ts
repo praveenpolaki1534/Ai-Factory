@@ -5,7 +5,7 @@ import type { Operation } from "@/api/capabilities";
 import type { Commit, Version, VersionCompare } from "@/api/contract";
 import { newIdempotencyKey, projectPath, request, seg } from "@/api/request";
 import { canRequest, useServed } from "@/features/files/served";
-import { type ExportJobDetail, itemsOf } from "@/features/versions/types";
+import { type ExportJobDetail, itemsOf, rebuildPending } from "@/features/versions/types";
 
 export const VERSION_OPS = {
   list: "GET /api/v1/projects/{project_id}/versions",
@@ -131,9 +131,14 @@ export function useExports(projectId: string) {
           }),
         ),
       enabled: canRequest(served),
-      // A job in progress is polled; export.status_changed events also refresh the list.
+      // A job in progress, or a source ZIP whose rebuild check has not finished, is polled;
+      // export.status_changed events also refresh the list.
       refetchInterval: (query) =>
-        (query.state.data ?? []).some((job) => isExportPending(job.status)) ? 4000 : false,
+        (query.state.data ?? []).some(
+          (job) => isExportPending(job.status) || rebuildPending(job.rebuild),
+        )
+          ? 4000
+          : false,
     }),
   };
 }

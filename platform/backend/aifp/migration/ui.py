@@ -91,8 +91,34 @@ LAYOUTS: dict[str, Layout] = {
 SAME_SHELL = (
     "Rebuild the source's layout as it is: the navigation, header, footer and the parts only "
     "signed-in users see, from the layout template{templates}, with the same entries in the same "
-    "order. Shared components (buttons, fields, tables) follow the source's look; the design "
-    "system's tokens carry its colours and fonts."
+    "order. The design system draws it (its buttons, fields and tables); its tokens carry the "
+    "source's look: set the colours, fonts and corner radii in frontend/src/styles/theme.css to "
+    "the source's and leave frontend/src/styles/style.css, the UI style's layer, empty."
+)
+# Both modes: the migrated React app is built from the platform's design system, copied from the
+# starter kit by the frontend-scaffold task (aifp.migration.plan), never from raw HTML controls.
+KIT_SHELL = (
+    "Build the shell in frontend/src/layout/AppShell.tsx from the design system in "
+    "frontend/src/components (README.md there lists it): Sidebar, NavGroup, NavItem, Brand, "
+    "Menu, Avatar, IconButton and CommandMenu; the signed-in user and sign-out from useSession() "
+    "in frontend/src/auth/session.tsx. Extend a component in frontend/src/components only when "
+    "the design system has nothing for a need."
+)
+KIT_LOOK = (
+    "The project's theme, UI style and fonts are already in frontend/src/styles (theme.css, "
+    "style.css, fonts.ts, from its Look and feel page): build on them and keep them; add tokens, "
+    "never replace them."
+)
+KIT_SCREENS = (
+    "Build every page from the design system in frontend/src/components (README.md lists it): "
+    "PageHeader, Card, DataTable, Pagination, EmptyState, Form, FormSection, FormGrid, Field, "
+    "Input, Textarea, Select, MultiSelect, Combobox, DatePicker, NumberInput, PasswordInput, "
+    "FileInput, Checkbox, Switch, Modal, Drawer, Tabs, Button, ConfirmDialog and the toasts. "
+    "Never a raw <button>, <input>, <select> or <textarea>, nor a browser date, number, password "
+    "or file input: the lint rule and src/components/design-system.test.ts fail them. Colours "
+    "and spacing come from the tokens, never hard-coded. A sign-in or sign-up page puts its form "
+    "in AuthLayout (frontend/src/auth/AuthLayout.tsx). Calls go through frontend/src/api/, the "
+    "signed-in user through useSession()."
 )
 SAME_SCREENS = (
     "Rebuild each page as the source shows it: its template under source/ is the reference for "
@@ -186,9 +212,8 @@ def shell_brief(
     if ui["mode"] == "modernize":
         layout = LAYOUTS[ui["layout"]]
         return (
-            f"The design system and the layout shell of the migrated app in the {layout.name} "
-            f"layout the person chose: {layout.shell} Tokens with a light and a dark theme, "
-            f"shared components. Navigation entries: {entries}."
+            f"The layout shell of the migrated app in the {layout.name} layout the person "
+            f"chose: {layout.shell} {KIT_SHELL} {KIT_LOOK} Navigation entries: {entries}."
         )
     templates = [f"source/{x['template']}" for x in model.get("layouts") or []]
     navigation = [n["label"] for x in model.get("layouts") or [] for n in x.get("navigation") or []]
@@ -201,7 +226,7 @@ def shell_brief(
             f" The source's look, measured in a browser on {shot['png']}: {shot['measured']}. "
             f"Every element's box and style is in {shot['json']}; match them."
         )
-    return f"{brief} Navigation entries for the migrated areas: {entries}."
+    return f"{brief} {KIT_SHELL} Navigation entries for the migrated areas: {entries}."
 
 
 def screen_brief(
@@ -221,11 +246,11 @@ def screen_brief(
             pictures = [shots[s["id"]]["png"] for s in screens if s["id"] in shots]
             if pictures:
                 brief += f" What they hold today (not their look): {', '.join(pictures)}."
-        return brief
+        return f"{brief} {KIT_SCREENS}"
     if not screens:
         return (
             "This area has no server-rendered page in the source: build its screens from its "
-            "use cases in the plain style of the rebuilt layout."
+            f"use cases in the style of the rebuilt layout. {KIT_SCREENS}"
         )
     pages = "; ".join(
         f"{s['name']}: source/{s['template']}"
@@ -236,4 +261,4 @@ def screen_brief(
            if s["id"] in shots else "")
         for s in screens
     )  # fmt: skip
-    return f"{SAME_SCREENS}. Pages: {pages}."
+    return f"{SAME_SCREENS}. Pages: {pages}. {KIT_SCREENS}"

@@ -318,6 +318,8 @@ class GateOutcome:
     requirement_keys: dict[str, list[str]] = field(default_factory=dict)
     # test runs a gate stored itself (``regression_tests``: one per suite); the first is linked
     test_run_ids: list[UUID] = field(default_factory=list)
+    # the suites a test gate ran one per stack (:func:`_merged`): each is stored as its own run
+    suites: list[GateOutcome] = field(default_factory=list)
 
     @property
     def blocking(self) -> bool:
@@ -659,15 +661,31 @@ def _merged(gate: str, parts: list[GateOutcome]) -> GateOutcome:
         (s for s in ("error", "fail") if any(p.status == s for p in parts)), parts[0].status
     )
     blamed = next((p for p in parts if p.status == worst), parts[0])
+    # A test gate's suites (the backend's and the frontend's) keep their reports: each is stored
+    # as its own test run with its requirement markers. Merged away, a full-stack project's
+    # checkpoint stored no test results at all, and requirement coverage found "tests passed:
+    # 0/0" for every requirement however many marked tests had passed.
+    suites = [p for s in parts for p in (s.suites or [s]) if p.test_exec_id is not None]
+    metrics: dict[str, Any] = {}
+    for part in parts:
+        for key, value in part.metrics.items():
+            if key.startswith("tests_") and isinstance(value, int):
+                metrics[key] = metrics.get(key, 0) + value
+    frameworks = [str(p.metrics["framework"]) for p in parts if p.metrics.get("framework")]
+    if frameworks:
+        metrics["framework"] = "+".join(frameworks)
     return GateOutcome(
         gate,
         worst,
         blockers=[b for p in parts for b in p.blockers],
         exec_ids=[e for p in parts for e in p.exec_ids],
         exit_code=blamed.exit_code,
+        metrics=metrics,
         reason=blamed.reason,
         command=blamed.command,
         duration_ms=sum(p.duration_ms or 0 for p in parts),
+        requirement_keys={k: v for p in parts for k, v in p.requirement_keys.items()},
+        suites=suites,
     )
 
 
@@ -798,6 +816,28 @@ def _problem_summary(lines: list[str]) -> str | None:
     """The last line, among the last 40, that names a problem; ``None`` when none does."""
     for line in reversed(lines[-40:]):
         if _PROBLEM_LINE.search(line) and not _USAGE_LINE.match(line):
+            return line.strip()
+    return None
+
+
+# A registry that could not be reached, as pip, npm, Composer, Maven, Gradle and NuGet say it:
+# no DNS answer, a connection reset or timed out, or the egress proxy answering 502/503/504
+# because the internet was gone. A refusal by the proxy's allowlist (403) is not one of them:
+# asking again would only be refused again.
+_NETWORK_TROUBLE = re.compile(
+    r"Tunnel connection failed: 50[234]|\b50[234] (Service Unavailable|Bad Gateway|Gateway Time)"
+    r"|Temporary failure in name resolution|Name or service not known|Could not resolve host"
+    r"|No such host is known|UnknownHostException|\b(ENOTFOUND|EAI_AGAIN|ECONNRESET|ETIMEDOUT)\b"
+    r"|socket hang up|NewConnectionError|ReadTimeoutError|Read timed out|Connection reset"
+    r"|Connect(ion)? timed out|curl error (6|7|28|35|52|56)\b(?!.*response 4\d\d)",
+    re.IGNORECASE,
+)
+
+
+def _network_trouble(output: str) -> str | None:
+    """The line of a failed download command that says the network was the trouble, or None."""
+    for line in reversed(output.strip().splitlines()[-60:]):
+        if _NETWORK_TROUBLE.search(line):
             return line.strip()
     return None
 
@@ -1216,6 +1256,13 @@ class GateRunner:
         elif result.exit_code != 0:
             outcome.status = "fail"
             outcome.blockers = [_tail_blocker(gate, result.output_tail)]
+            trouble = _network_trouble(result.output_tail) if egress is not None else None
+            if trouble is not None:
+                # A download that could not reach its registry (a dropped connection, DNS, the
+                # proxy's 503) is infrastructure: asked again after a wait, never counted
+                # against the task. Counted, a minute without internet used up an install's
+                # attempts ("No matching distribution found") and stopped the whole run.
+                outcome.status, outcome.reason = "error", f"network trouble: {trouble}"[:300]
         return outcome
 
     async def _build(self, ref: SandboxRef, front: Stack, scope: str) -> GateOutcome:
@@ -1395,9 +1442,12 @@ class GateRunner:
         return "sqlite" if sqlite else "postgres"
 
     async def _healthy(
-        self, handle: ServiceHandle, adapter: TechnologyAdapter
+        self, handle: ServiceHandle, adapter: TechnologyAdapter, *, any_answer: bool = False
     ) -> tuple[int | None, str]:
-        """Wait for the started server: its last health status and what went wrong, if anything."""
+        """Wait for the started server: its last health status and what went wrong, if anything.
+        With ``any_answer`` (the source application, whose routes are its own) any answer below
+        500 is being up: a real application rarely has the health route the gates require of a
+        generated one, and a 404 there still says the server runs."""
         assert self.sandboxes is not None
         client = self.sandboxes.client
         started = time.perf_counter()
@@ -1412,7 +1462,7 @@ class GateRunner:
             if (
                 status_code is not None
                 and status_code < 500
-                and getattr(adapter, "health_any_answer", False)
+                and (any_answer or getattr(adapter, "health_any_answer", False))
             ):
                 # A stack whose probe path sits behind sign-in (Spring Boot's /): answering at
                 # all, without a server error, is being up.
@@ -2135,7 +2185,8 @@ class GateRunner:
         shots: list[dict[str, Any]] | None = None
         shots_reason: str | None = None
         try:
-            status_code, last_error = await self._healthy(handle, adapter)
+            # The source is not ours: up is answering at all, not our health route's 200.
+            status_code, last_error = await self._healthy(handle, adapter, any_answer=True)
             if status_code != 200:
                 reason = shots_reason = "the source did not start: " + (
                     last_error or f"{adapter.health_path} answered {status_code}"
@@ -3646,19 +3697,20 @@ class GateRunner:
             self.sessions() as session,
             tenant_transaction(session, user_id=None, org_id=org),
         ):
-            # A gate that stored its own test runs links the first; a test gate stores its one.
+            # A gate that stored its own test runs links the first; a test gate stores its one,
+            # or one per stack when it ran a suite per stack (the first is linked).
             test_run_id = outcome.test_run_ids[0] if outcome.test_run_ids else None
-            if (
-                test_run_id is None
-                and outcome.gate_type in SUITES
-                and outcome.test_exec_id is not None
-            ):
-                test_run_id = await _insert_test_run(
-                    session,
-                    _Bound(org, project, run_id, task_id, commit_sha),
-                    SUITES[outcome.gate_type],
-                    outcome,
-                )
+            if test_run_id is None and outcome.gate_type in SUITES:
+                for suite in outcome.suites or [outcome]:
+                    if suite.test_exec_id is None:
+                        continue
+                    stored = await _insert_test_run(
+                        session,
+                        _Bound(org, project, run_id, task_id, commit_sha),
+                        SUITES[outcome.gate_type],
+                        suite,
+                    )
+                    test_run_id = test_run_id or stored
             await session.execute(
                 text(
                     "INSERT INTO quality_gate_results (id, organization_id, project_id, run_id, "

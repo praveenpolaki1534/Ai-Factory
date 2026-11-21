@@ -60,9 +60,11 @@ class PluginListOut(BaseModel):
 
 def _out(plugin: org_plugins.OrgPlugin) -> PluginOut:
     values = {k: getattr(plugin, k) for k in org_plugins.OrgPlugin.__slots__}
-    values["tools"] = [
-        org_plugins.tool_name(plugin.name, t["name"]) for t in plugin.manifest.get("tools", [])
-    ]
+    # The declared tools, then the MCP server's snapshot taken at install (P10 slice 6).
+    server = plugin.manifest.get("mcp") or {}
+    declared = [t["name"] for t in plugin.manifest.get("tools", [])]
+    discovered = [t["name"] for t in server.get("discovered", [])]
+    values["tools"] = [org_plugins.tool_name(plugin.name, n) for n in [*declared, *discovered]]
     return PluginOut.model_validate(values)
 
 
