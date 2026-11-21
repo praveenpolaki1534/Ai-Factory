@@ -1,5 +1,6 @@
 import {
   BookText,
+  Building2,
   Cpu,
   KeyRound,
   KeySquare,
@@ -73,16 +74,32 @@ const SECTIONS: { to: string; title: string; detail: string; icon: LucideIcon }[
   },
 ];
 
-const PLATFORM_SECTION = {
-  to: "/admin/routing",
-  title: "Platform routing policy",
-  detail: "The defaults every organization’s routing rules apply on top of. Platform admins only.",
-  icon: ShieldCheck,
-};
+const PLATFORM_SECTIONS: typeof SECTIONS = [
+  {
+    to: "/admin/routing",
+    title: "Platform routing policy",
+    detail:
+      "The defaults every organization’s routing rules apply on top of. Platform admins only.",
+    icon: ShieldCheck,
+  },
+  {
+    to: "/admin/integrity",
+    title: "Integrity checks",
+    detail:
+      "The daily audit chain, anchor and false-pass checks of this platform. Platform admins only.",
+    icon: ShieldCheck,
+  },
+  {
+    to: "/admin/organizations",
+    title: "Deleted organizations",
+    detail: "Restore an organization deleted in the last 30 days. Platform admins only.",
+    icon: Building2,
+  },
+];
 
 export function SettingsPage() {
   const { me } = useSession();
-  const sections = me.user.is_platform_admin ? [...SECTIONS, PLATFORM_SECTION] : SECTIONS;
+  const sections = me.user.is_platform_admin ? [...SECTIONS, ...PLATFORM_SECTIONS] : SECTIONS;
   return (
     <div className="mx-auto max-w-3xl space-y-8">
       <div>
