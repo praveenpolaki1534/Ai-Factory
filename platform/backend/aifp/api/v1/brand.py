@@ -157,8 +157,8 @@ class StyleOut(ResponseModel):
 
 class StylePreviewOut(StyleOut):
     css: str = Field(
-        description="The style's layer scoped to .ui-style-preview[data-style=<key>]; empty for "
-        "minimalism, the kit's own look."
+        description="The style's layer scoped to .ui-style-preview[data-style=<key>], minimalism "
+        "(the kit's own look) included."
     )
 
 
