@@ -14434,7 +14434,9 @@ export interface operations {
     import_repository_api_v1_projects__project_id__repository_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
             path: {
                 project_id: string;
             };

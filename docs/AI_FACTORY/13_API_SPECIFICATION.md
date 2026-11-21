@@ -138,7 +138,7 @@ Actions that spend AI budget (starting runs, retrying tasks) require `proj:edito
 - Keys are per user: another person may use the same string. A key the same user used in another organization is `409 idempotency_conflict`. A key outside 8–128 characters is `422`.
 - A failed request stores nothing, so repeating it tries again.
 - Keys live 24 hours. An expired key is new again, and the worker's `idempotency_expiry` task removes them hourly.
-- Not yet on the other listed endpoints (`/repository`, `/preview/start`, which returns the running preview anyway).
+- Since P10 slice 2 also on `POST /repository`. Its request hash covers the URL, ref and username and only whether a token was given, never the token. `/preview/start` takes no key, as it returns the running preview anyway.
 
 ### 1.8 Concurrency control and caching
 
@@ -373,6 +373,7 @@ Implementation notes (P9 slice 9: deleting an organization, 05 §11 step 4):
 - **`DELETE /orgs/{org_id}`** is for the owner with a browser session (a bearer token is `401`, as for every session-only route), a member who is not the owner gets `403`, a non-member `404`. It returns `202` with `OrgDeletedOut = {id, deleted_at, restorable_until, projects, runs_cancelled, previews_stopped}`: the live projects' active runs were asked to cancel and their previews stopped (`organization_deleted`).
 - From then on the organization, its projects, its API tokens and its invitations answer `404` to everyone, and no run starts in it.
 - A platform admin can restore it until `restorable_until` (§2.26). After that it is purged: projects, rows, objects and repositories go; the audit entries stay, anonymised.
+- Since P10 slice 2 every member, the owner included, is emailed after the response: who deleted it, and until when it can be restored. Without a mail backend nobody is emailed, and the deletion still happens.
 
 ### 2.3 Personal API tokens [P1]
 

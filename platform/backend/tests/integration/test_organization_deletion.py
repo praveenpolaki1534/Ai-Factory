@@ -32,6 +32,7 @@ from tests.integration.test_budget_gateway import (  # noqa: F401 - fixtures use
     app_sessions,
     system_sessions,
 )
+from tests.integration.test_recovery_invites import RecordingMailer
 from tests.integration.test_run_views import owner
 
 
@@ -101,8 +102,18 @@ async def test_an_organization_is_deleted_restored_and_purged(
 
     # Only the owner deletes.
     assert (await colleague.delete(org_url)).status_code == 403
+    outbox = RecordingMailer()
+    mailer_before = users.app.state.mailer
+    users.app.state.mailer = outbox
     deleted = await owner(w).delete(org_url)
+    users.app.state.mailer = mailer_before  # later deletions run without a mail backend
     assert deleted.status_code == 202, deleted.text
+    # Every member is told (P10 slice 2): the owner and the colleague, nobody else.
+    told = sorted(m.to for m in outbox.sent)
+    assert told == sorted([owner(w).user["email"], "colleague@orgdelete.test"])
+    message = outbox.sent[0]
+    assert "was deleted on AI Factory" in message.subject
+    assert "restore it until" in message.text
     body = deleted.json()
     assert (body["projects"], body["runs_cancelled"], body["previews_stopped"]) == (2, 1, 0)
     [run] = await owner_sql(

@@ -55,6 +55,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from aifp.core.logging import get_logger
+from aifp.core.mailer import Email
 from aifp.core.objectstore import ObjectStore
 from aifp.iam import audit, audit_chain
 from aifp.iam.audit import RequestMeta
@@ -181,8 +182,37 @@ async def delete_organization(
         stopped = await on_project_deleted(session, access, reason="organization_deleted")
         runs_cancelled += len(stopped["runs_cancelled"])
         previews_stopped += int(stopped["preview_stopped"])
+    # Who to tell (sent by the api after the response): every member, the owner too.
+    deleter = await session.scalar(
+        text("SELECT display_name FROM users WHERE id = :u"), {"u": user_id}
+    )
+    members = (
+        await session.execute(
+            text(
+                "SELECT u.email FROM organization_members m JOIN users u ON u.id = m.user_id "
+                "WHERE m.organization_id = :o AND u.deleted_at IS NULL ORDER BY u.email"
+            ),
+            {"o": org_id},
+        )
+    ).scalars()
     org.deleted_at = now_utc()
     await session.flush()
+    until = (org.deleted_at + ORG_RESTORE_WINDOW).date().isoformat()
+    emails = [
+        Email(
+            to=str(address),
+            subject=f"{org.name} was deleted on AI Factory",
+            text=(
+                f"{deleter or 'An owner'} deleted the organization {org.name} on AI Factory. "
+                "Its runs and previews were stopped, and nobody can open it or its projects "
+                "any more.\n\n"
+                f"A platform administrator can restore it until {until}. After that it is "
+                "removed for good, with its projects and their data.\n\n"
+                "If you did not expect this, contact your platform administrator.\n"
+            ),
+        )
+        for address in members
+    ]
     details = {
         "projects": len(projects),
         "runs_cancelled": runs_cancelled,
@@ -198,7 +228,7 @@ async def delete_organization(
         target_id=org_id,
         details=details,
     )
-    return {"deleted_at": org.deleted_at, **details}
+    return {"deleted_at": org.deleted_at, "emails": emails, **details}
 
 
 async def queue_due(
