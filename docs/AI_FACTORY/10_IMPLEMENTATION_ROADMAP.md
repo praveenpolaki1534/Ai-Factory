@@ -1630,7 +1630,9 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - The task reports and no API call is made.
 
     The session runtime (7), plugin, MCP and agent runtime tests pass.
-  - **Not done:** long plugin and tool names can pass the 64 characters a tool name may have once prefixed (`mcp__aifp__plugin__…`); the manifest limits (plugin 31, tool 40) allow that, and it is not checked yet.
+  - **Tool name length (checked the same day):** a model tool name may be up to 128 characters (`^[a-zA-Z0-9_-]{1,128}$`, platform docs "Define tools").
+    - The manifest's patterns allow plugin names of 31 characters, declared tools of 41 and MCP tools of 40. The longest name is then 82 characters on the API backend (`plugin__…`) and 93 in a session (`mcp__aifp__plugin__…`), so no limit is passed.
+    - `tests/unit/test_plugin_tool_names.py` computes those lengths from the patterns, so it fails if a pattern grows past the limit.
 
 ## 5. Milestones
 
