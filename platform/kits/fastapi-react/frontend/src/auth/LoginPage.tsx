@@ -1,63 +1,22 @@
-import { Check } from 'lucide-react';
-import { useState, type FormEvent, type ReactNode } from 'react';
+import { useState, type FormEvent } from 'react';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 
 import { ApiError } from '@/api/client';
-import { APP_HIGHLIGHTS, APP_LOGO, APP_NAME, APP_TAGLINE } from '@/app/config';
+import { APP_NAME } from '@/app/config';
 import { Alert, Button, Field, Form, Input } from '@/components';
 
 import { useAuth } from './AuthContext';
+import { AuthLayout } from './AuthLayout';
+import { PasswordInput } from './PasswordInput';
 
-/** The brand panel beside the sign-in form: who the product is for and what it does. */
-function BrandPanel() {
-  return (
-    <section className="auth-brand" aria-hidden>
-      <div className="auth-brand-head">
-        <img className="brand-logo" src={APP_LOGO} alt="" />
-        <span>{APP_NAME}</span>
-      </div>
-      <div className="auth-brand-body">
-        <h2>{APP_TAGLINE}</h2>
-        <ul className="auth-highlights">
-          {APP_HIGHLIGHTS.map((line) => (
-            <li key={line}>
-              <span className="auth-check">
-                <Check size={14} strokeWidth={2.5} />
-              </span>
-              {line}
-            </li>
-          ))}
-        </ul>
-      </div>
-      <p className="auth-brand-foot">
-        © {new Date().getFullYear()} {APP_NAME}
-      </p>
-    </section>
-  );
-}
+// The frame is shared with the sign-up page; importing it from here keeps older code working.
+export { AuthLayout } from './AuthLayout';
 
-export function AuthLayout({ title, subtitle, children }: { title: string; subtitle: string; children: ReactNode }) {
-  return (
-    <div className="auth-page">
-      <BrandPanel />
-      <main className="auth-main">
-        <div className="auth-card">
-          <div className="auth-head">
-            {/* On a phone the brand panel is hidden: the logo and name sit above the title. */}
-            <div className="auth-mobile-brand" aria-hidden>
-              <img className="brand-logo" src={APP_LOGO} alt="" />
-              <span>{APP_NAME}</span>
-            </div>
-            <h1>{title}</h1>
-            <p className="auth-subtitle">{subtitle}</p>
-          </div>
-          {children}
-        </div>
-      </main>
-    </div>
-  );
-}
-
+/**
+ * Sign in. The session lasts (the refresh cookie) until the person signs out, so there is no
+ * "Remember me"; the kit sends no email, so there is no password reset link either: add both
+ * with the features that make them real.
+ */
 export function LoginPage() {
   const { user, login } = useAuth();
   const navigate = useNavigate();
@@ -78,7 +37,7 @@ export function LoginPage() {
       await login(email, password);
       navigate(from, { replace: true });
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Signing in failed. Try again.');
+      setError(err instanceof ApiError ? err.message : 'Signing in failed. Check the connection and try again.');
     } finally {
       setBusy(false);
     }
@@ -86,26 +45,28 @@ export function LoginPage() {
 
   return (
     <AuthLayout title="Sign in" subtitle={`Welcome back to ${APP_NAME}.`}>
-      <Form onSubmit={submit}>
+      <Form onSubmit={submit} aria-busy={busy || undefined}>
         {error ? <Alert tone="danger">{error}</Alert> : null}
         <Field label="Email" required>
-          <Input type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
-        </Field>
-        <Field label="Password" required>
           <Input
-            type="password"
-            autoComplete="current-password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
+            type="email"
+            controlSize="lg"
+            autoComplete="email"
+            inputMode="email"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
             required
           />
         </Field>
-        <Button type="submit" loading={busy} disabled={!email || !password} block>
+        <Field label="Password" required>
+          <PasswordInput controlSize="lg" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required />
+        </Field>
+        <Button type="submit" size="lg" loading={busy} disabled={!email || !password} block>
           Sign in
         </Button>
       </Form>
       <p className="auth-switch">
-        New here? <Link to="/sign-up">Create an account</Link>
+        New to {APP_NAME}? <Link to="/sign-up">Create an account</Link>
       </p>
     </AuthLayout>
   );

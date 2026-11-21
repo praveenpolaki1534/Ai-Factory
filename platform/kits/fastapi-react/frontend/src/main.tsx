@@ -14,6 +14,8 @@ import './styles/base.css';
 import './styles/components.css';
 import './styles/forms.css';
 import './styles/layout.css';
+import './styles/signature.css';
+import './styles/auth.css';
 // The UI style's surfaces (Look and feel page), after the components and layout it restyles.
 import './styles/style.css';
 

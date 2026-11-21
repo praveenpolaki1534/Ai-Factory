@@ -17,6 +17,11 @@
   --font-sans: 'Inter Variable', system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
   --font-heading: var(--font-sans);
   --font-mono: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+  /* Type roles (the UI style's typography may set them in theme.css): heroes and big figures,
+     eyebrows / table heads / stat labels, and an optional display accent for heroes. */
+  --font-display: var(--font-heading);
+  --font-label: var(--font-sans);
+  --font-accent: var(--font-heading);
   --text-xs: 12px;
   --text-sm: 13px;
   --text-base: 14px;

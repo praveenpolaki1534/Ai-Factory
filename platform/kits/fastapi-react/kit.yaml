@@ -13,8 +13,9 @@
 #   __DEFAULT_MODE__ the theme's default appearance: light, dark or system
 #   __APP_HIGHLIGHTS__ the sign-in page's lines beside the form, as a TypeScript string array
 # The project's brand (Look and feel page, aifp/brand) then replaces frontend/src/styles/theme.css,
-# style.css (the UI style's surfaces) and fonts.ts, the font packages in frontend/package.json,
-# and public/logo.* and favicon.svg.
+# style.css (the UI style's layer) and fonts.ts (the theme's or the chosen style's fonts), the font
+# packages in frontend/package.json, src/auth/brand.ts (the sign-in pages' layout, illustration,
+# value points and preview) and public/logo.* and favicon.svg.
 key: fastapi-react
 version: 1
 name: FastAPI + React starter kit
@@ -60,8 +61,9 @@ provides: |
     dangerouslySetInnerHTML. Signing out clears the query cache.
   - frontend/src/api/client.ts (`api.get/post/patch/put/delete`, the token, ApiError) and
     frontend/src/auth (AuthProvider, useAuth, RequireAuth with roles, the sign-in page at /login
-    and the sign-up page at /sign-up). Those two paths are the kit's; every other one, /register
-    included, is free for the application's screens.
+    and the sign-up page at /sign-up, drawn in the UI style's sign-in layout with the app's own
+    illustration and value points from src/auth/brand.ts). Those two paths are the kit's; every
+    other one, /register included, is free for the application's screens.
   - The design system in frontend/src/components (catalog in its README.md): Button,
     IconButton, LinkButton (sizes sm/md/lg = the shared control heights), Field (label above,
     hint, error, required), Input, Select, Textarea, Checkbox, Radio, RadioGroup, ChoiceGroup,
@@ -74,8 +76,10 @@ provides: |
     Tokens in frontend/src/styles: tokens.css (primitives: space, type, radius, shadow, control
     heights, layers, motion), theme.css (the chosen theme's fonts, colours light and dark,
     radii, sidebar and brand gradients; fonts self-hosted via fonts.ts), the component tokens at
-    the top of components.css (--card-*, --control-*, --button-*, --overlay-*), forms.css, and
-    style.css with the chosen UI style, loaded last, which restyles those component tokens. The
+    the top of components.css (--card-*, --control-*, --button-*, --overlay-*), forms.css,
+    signature.css (type roles, icon stroke, chart palette --chart-1..6 with CHART_COLORS in
+    styles/charts.ts for recharts, page-load motion) and style.css with the chosen UI style,
+    loaded last, which restyles those tokens. The
     layout shell (sidebar with the logo APP_LOGO, top bar, user menu, light/dark switch) is in
     frontend/src/layout. `npm run dev` serves /gallery.html: every component in the project's
     theme and style, for checking a screen against.
