@@ -38,6 +38,10 @@ fixed. Only in a plan with a ``final`` checkpoint, which alone decides such a ru
     counted (:func:`aifp.jobs.queue.defer`: 30 s doubling to 5 minutes, for up to an hour of
     such trouble in a row; then the checkpoint fails with the reason).
 
+  Gates that already passed on the same commit at a checkpoint of the run are not run again:
+  their pass is stored for this checkpoint citing the same evidence
+  (:func:`aifp.gates.runner.reusable`).
+
   A failure (``fail`` or ``not_run``) opens a ``known_issue`` (``checkpoint:<name>``) in project
   memory; the checkpoint's next pass resolves it (14 §5), so later attempts see what is broken.
 
@@ -65,7 +69,7 @@ from aifp.core.ids import uuid7
 from aifp.core.logging import get_logger
 from aifp.events import service as events
 from aifp.gates import webaudit
-from aifp.gates.runner import GateOutcome, GateRunner
+from aifp.gates.runner import GateOutcome, GateRunner, reusable
 from aifp.jobs import queue
 from aifp.jobs.queue import Job
 from aifp.jobs.worker import Handler, JobContext, PermanentJobError, TransientInfraError
@@ -356,6 +360,9 @@ async def gate_run(job: Job, ctx: JobContext) -> None:
         # `.ai-factory/` is projected before the gates, so the validated commit is the tagged one.
         await projection.write(ctx.app_sessions, workspace, org, run, context)
     head = await workspace.ensure_run_branch(org, project_id, run_no)
+    async with ctx.app_sessions() as session, tenant_transaction(session, user_id=None, org_id=org):
+        # Gates that passed on this commit at a checkpoint of the run stand (evidence cited).
+        reuse = await reusable(session, run_id, head, checkpoint["gates"])
     # A gate that hit infrastructure trouble runs again once within this delivery; still
     # failing, the job comes back later (below).
     outcomes = await gates.run_settled(
@@ -371,6 +378,7 @@ async def gate_run(job: Job, ctx: JobContext) -> None:
         attempt=cycle + 1,
         checkpoint_name=None if name == "final" else name,
         advisory=frozenset() if observing else OPTIONAL_GATES,
+        reuse=reuse,
     )
     errors = [o for o in outcomes if o.status == "error"]
     if errors:

@@ -181,8 +181,11 @@ Claim ordering requirement (implemented in 05's claim query): `priority DESC`, t
 | Running tasks per project (all runs) | 4 |
 | Running tasks per organization | 8 |
 | Active runs per project | 1 (feature/modernize runs queue behind an active build) |
-| Async agent slots per worker process | 8 |
+| Async agent slots per worker process | 16 (`AIFP_WORKER_CONCURRENCY`; orchestrators and control jobs have lanes of their own) |
 | Sandboxes per organization / per project | 6 / 3 (C11) |
+| Running tasks on the sandbox host (all organizations) | the runner's capacity less `AIFP_SANDBOX_RESERVED_SLOTS` (4) |
+
+**P8 resilience.** An organization's running-task slots are shared max-min fair between its running runs (each gets up to an equal share of what they want; what one does not need goes to the others; an odd slot goes to the run with fewer tasks running, then the older one), decided under the organization's dispatch lock. Task attempts also start only while the sandbox host has room: the runner's capacity (`GET /v1/health`) less the sandboxes kept for checkpoint gates and previews, less the attempts running in every organization. Worker lanes (`aifp.jobs.worker.Lane`) give the run orchestrators (`AIFP_WORKER_ORCHESTRATOR_SLOTS`, 32) and short control jobs (planning, triage, scope, classification, indexing: `AIFP_WORKER_CONTROL_SLOTS`, 6) slots of their own, so they never starve agent attempts and checkpoint gates, nor are starved by them.
 
 ### A6.3 Orchestrator tick
 
@@ -721,7 +724,7 @@ Debug tasks follow the **Canonical Regression-First Policy** (aif-fix). Each att
 ## B8. Implementation status (P3 slice 6: checkpoints and self-correction)
 
 **Done:** `aifp/orchestrator/checkpoints.py`.
-- **When gates run.** A plan checkpoint with gates is validated on the run-branch head once its `after` tasks are done; `final` waits until every task is done. The tick enqueues a `gate_run` job, and state is kept in `execution_runs.summary.checkpoints`.
+- **When gates run.** A plan checkpoint with gates is validated on the run-branch head once its `after` tasks are done; `final` waits until every task is done. The tick enqueues a `gate_run` job, one checkpoint at a time per run in the plan's order (they all validate the run's one worktree), and state is kept in `execution_runs.summary.checkpoints`. A gate that already passed on the same commit at a checkpoint of the run (compile, unit/API/integration tests, starts, build, migrations, contract, security) is not run again: its pass is stored for this checkpoint citing the same evidence.
 - **Pass.** Every gate passes or warns: an immutable tag `aif/cp/<run_no>/<name>` and a `project_versions` row (`integration`, or `run_final`). For `final`, `main` is also fast-forwarded (never forced), the project's current version is set, and the run's `checkpoint_end_id` is filled.
 - **Fail (§B5).** A debugging task is inserted, carrying the gate evidence. It is granted the plan's owned paths and runs the failed gates as its own task gates. The checkpoint reruns after the task merges.
   - **Stop conditions:** the same failure fingerprint as the previous cycle (stagnation), three cycles, or a debugging task that does not complete.

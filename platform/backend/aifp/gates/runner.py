@@ -75,7 +75,7 @@ import socket
 import sqlite3
 import subprocess
 import time
-from collections.abc import AsyncIterator, Callable, Iterable
+from collections.abc import AsyncIterator, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -192,6 +192,65 @@ WEB_AUDIT_TIMEOUT_S = 600  # the browser companion: sign-in, then every main pag
 # Gates whose names the database's gate checks do not list: their commands are recorded without a
 # gate type and their results are kept in the run's summary (aifp.gates.webaudit).
 UNSTORED_GATES = frozenset(webaudit.GATES)
+
+
+# Gates whose pass on a commit stands for the same gate at a later checkpoint of the run on the
+# same commit (their commands and environment do not depend on the checkpoint). Not the browser
+# gates (a release's final checkpoint records its stories), nor the regression comparison.
+REUSABLE_GATES = frozenset(
+    {
+        "compile",
+        "db_migration",
+        "unit_tests",
+        "backend_start",
+        "api_tests",
+        "integration_tests",
+        "frontend_start",
+        "build",
+        "runtime",
+        "api_contract",
+        "security",
+    }
+)
+
+
+async def reusable(
+    session: AsyncSession, run_id: UUID, commit_sha: str, gates: Iterable[str]
+) -> dict[str, GateOutcome]:
+    """The gates among ``gates`` that already passed on ``commit_sha`` at a checkpoint of the run
+    (:data:`REUSABLE_GATES`; their latest pass), as outcomes citing that evidence. A run's
+    sprint checkpoints that came due together validated the same head one after another, and a
+    checkpoint whose job came back after infrastructure trouble ran its passed gates again: one
+    build ran 37 checkpoint unit test runs."""
+    wanted = sorted(REUSABLE_GATES.intersection(gates))
+    if not wanted:
+        return {}
+    rows = await session.execute(
+        text(
+            "SELECT DISTINCT ON (gate_type) id, gate_type, status, result, evidence_exec_ids, "
+            "evidence_exit_code, test_run_id FROM quality_gate_results WHERE run_id = :r "
+            "AND commit_sha = :sha AND scope IN ('checkpoint', 'final') AND status = 'pass' "
+            "AND gate_type = ANY(:gates) ORDER BY gate_type, created_at DESC"
+        ),
+        {"r": run_id, "sha": commit_sha, "gates": wanted},
+    )
+    found: dict[str, GateOutcome] = {}
+    for row in rows:
+        result = row.result if isinstance(row.result, dict) else {}
+        evidence = result.get("evidence") or {}
+        found[row.gate_type] = GateOutcome(
+            row.gate_type,
+            "pass",
+            blockers=list(result.get("blockers") or []),
+            exec_ids=list(row.evidence_exec_ids or []),
+            exit_code=row.evidence_exit_code,
+            metrics={**(result.get("metrics") or {}), "reused_from": str(row.id)},
+            reason="passed on this commit at an earlier checkpoint of the run",
+            command=list(evidence.get("command") or []),
+            duration_ms=evidence.get("duration_ms"),
+            test_run_ids=[row.test_run_id] if row.test_run_id is not None else [],
+        )
+    return found
 
 
 def _exec_gate(gate: str, scope: str) -> tuple[str | None, str | None]:
@@ -763,12 +822,16 @@ class GateRunner:
         baseline: bool = False,
         advisory: frozenset[str] = frozenset(),
         touched: Iterable[str] = (),
+        reuse: Mapping[str, GateOutcome] | None = None,
     ) -> list[GateOutcome]:
         """Run ``gates`` on ``workdir`` and store each result. With ``baseline``, the test suites
         ``regression_tests`` runs are recorded as the untouched code's (15 §14). The gates in
         ``advisory`` report what they find without blocking (the browser audit at a build's
         checkpoints). ``touched`` are the paths a task changed and owns: at task scope its unit
-        tests run for those stacks only (:func:`touched_stacks`)."""
+        tests run for those stacks only (:func:`touched_stacks`). ``reuse`` are outcomes that
+        stand for a gate without running it (:func:`reusable`: passed on the same commit in an
+        earlier checkpoint of the run); they are stored for this run of the gates too."""
+        reuse = reuse or {}
         wanted = [g for g in ORDER if g in gates] + [g for g in gates if g not in ORDER]
         outcomes: list[GateOutcome] = []
         adapter = await asyncio.to_thread(detect, workdir)
@@ -783,7 +846,7 @@ class GateRunner:
             needs_install.add("compile")
         if (
             "install" not in wanted
-            and needs_install.intersection(wanted)
+            and needs_install.intersection(g for g in wanted if g not in reuse)
             and self.sandboxes is not None
             and self.sandboxes.client.egress
         ):
@@ -874,9 +937,28 @@ class GateRunner:
             return outcome, losses() > before and outcome.status in {"fail", "error"}
 
         refreshed = False  # a lost sandbox is replaced once per run of the gates
-        ref = await open_sandbox()
+        # No sandbox to be had (the organization's quota or the host stayed full): every gate
+        # that needs one is an infrastructure error, for the caller's infrastructure policy.
+        unavailable: SandboxUnavailableError | None = None
+        try:
+            ref = await open_sandbox() if any(g not in reuse for g in wanted) else None
+        except SandboxUnavailableError as exc:
+            ref, unavailable = None, exc
         try:
             for gate in wanted:
+                if gate in reuse:
+                    outcomes.append(reuse[gate])
+                    await self._persist(
+                        checkpoint_name, organization_id, project_id, run_id, task_id, scope,
+                        attempt, commit_sha, reuse[gate],
+                    )  # fmt: skip
+                    continue
+                if unavailable is not None:
+                    outcome = GateOutcome(
+                        gate, "error", reason=f"sandbox unavailable: {unavailable}"
+                    )
+                    outcomes.append(outcome)
+                    continue
                 outcome, lost = await run_gate(gate)
                 if lost and not refreshed and self.sandboxes is not None:
                     # The runner lost the sandbox under the gate (restarted, reaped, evicted):
@@ -889,7 +971,13 @@ class GateRunner:
                     if ref is not None:
                         await self.sandboxes.close(ref)
                         ref = None
-                    ref = await open_sandbox()
+                    try:
+                        ref = await open_sandbox()
+                    except SandboxUnavailableError as exc:
+                        unavailable = exc
+                        outcome = GateOutcome(gate, "error", reason=f"sandbox unavailable: {exc}")
+                        outcomes.append(outcome)
+                        continue
                     web = None
                     ready = True
                     if gate != "install" and any(o.gate_type == "install" for o in outcomes):
