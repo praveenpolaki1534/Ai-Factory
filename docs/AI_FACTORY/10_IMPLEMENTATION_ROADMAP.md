@@ -1700,6 +1700,22 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
 - **Status (2026-11-21), slice 18 of P10, "every maintenance task has its own lock":**
   - **Done:** the nightly golden build's schedule (`aifp/orchestrator/golden.py`) and the sandbox orphan cleanup both took advisory lock `0x41494650_0008`, so whichever came second skipped its turn whenever another worker held the lock. The schedule now has `0x41494650_000D`.
   - **Tests:** `tests/unit/test_maintenance_locks.py` builds the worker and checks that its maintenance tasks and its own reaper and partition locks never share a key. It fails with the old value (`0x414946500008` twice). The golden schedule tests pass.
+- **Status (2026-11-21), the screens for P8-P10's backend (frontend):** each screen reads only the live API, is gated on its catalog, and shows no simulated data.
+  - **Settings → Playbooks** (`/settings/playbooks`, FR-PLG-05):
+    - versions grouped by role and name, with status, the injection scan's verdict and findings, and the text;
+    - owners and admins add a version and activate it (warnings acknowledged first; a blocked version has no switch) or retire it.
+  - **Settings → Plugins** (`/settings/plugins`, FR-PLG-03/04):
+    - versions with their tools, hosts, MCP server, sealed-token fingerprint, scan and manifest;
+    - install from a pasted manifest and an optional token, which the page clears once sealed; activate and retire.
+    - The API's plugin answer now names the MCP server's tools too.
+  - **Platform admin → Integrity checks** (`/admin/integrity`): the latest run of the chain, anchor and false-pass checks, with their facts and findings.
+  - **Platform admin → Deleted organizations** (`/admin/organizations`): the 30-day window, and restore.
+  - **Versions:**
+    - comparing two checkpoints shows the project memory's differences (FR-MEM-05);
+    - each source ZIP shows its export-rebuild check, polled until it finishes (FR-DEL-02).
+  - **Settings → Danger zone** (owners): delete the organization, after typing its name.
+  - **Tests:** a Vitest test for each screen, with the API stubbed. The full frontend suite passes (68 files, 321 tests), with the typecheck, ESLint and Prettier clean.
+  - **Not done:** a browser walkthrough on the live stack, which needs the app database migrated to 0038 and the api and worker restarted.
 
 ## 5. Milestones
 
