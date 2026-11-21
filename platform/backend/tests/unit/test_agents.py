@@ -109,6 +109,30 @@ def test_rewrite_rules_make_skills_non_interactive() -> None:
         assert removed not in out
 
 
+def test_comments_in_platform_files_are_notes_never_rendered(tmp_path: Path) -> None:
+    (tmp_path / "skills").mkdir()
+    (tmp_path / "skills" / "x.md").write_text("# Guide\nAlways test.\n")
+    playbooks = tmp_path / "platform" / "playbooks"
+    for folder in ("common", "roles", "standards"):
+        (playbooks / folder).mkdir(parents=True)
+    (playbooks / "common" / "platform-rules.md").write_text(
+        "You are the {role} agent. task.report\n"
+    )
+    (playbooks / "roles" / "backend_dev.md").write_text("# Role\nKeep. <!-- inline note -->\n")
+    (playbooks / "standards" / "product.md").write_text(
+        "## Product\n- P1 Rule.\n<!--\nSources:\n- https://example.test/a\n-->\n"
+    )
+    (playbooks / "manifest.yaml").write_text(
+        "skills_commit: abc\nroles:\n  backend_dev:\n    standards: [product]\n"
+        "    sources:\n      - path: skills/x.md\n"
+    )
+    text = PlaybookLoader(tmp_path).render("backend_dev").text
+    assert "Keep." in text
+    assert "- P1 Rule." in text
+    for note in ("<!--", "inline note", "Sources:", "example.test"):
+        assert note not in text
+
+
 def test_drifted_sources_are_refused(tmp_path: Path) -> None:
     (tmp_path / "skills").mkdir()
     (tmp_path / "skills" / "x.md").write_text("# Guide\nAlways test.\n")

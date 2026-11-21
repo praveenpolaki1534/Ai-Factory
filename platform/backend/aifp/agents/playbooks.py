@@ -10,7 +10,8 @@ Pipeline for a role:
    ``human.ask`` rule, CLI config loading, task-list and git steps are removed, CLI template
    variables are dropped, and a glossary maps CLI tool names to canonical tools;
 4. assemble ``common/platform-rules.md`` (with ``{role}``), ``roles/<role>.md``, the selected
-   sections and the glossary;
+   sections and the glossary; HTML comments in the platform's own files are notes for their
+   maintainers (a standard's sources, for example) and are never rendered;
 5. enforce the 6,000-token L1 budget (07 §5.3): sources are listed by priority and each is kept
    while it still fits, so a large source cannot crowd out every later one; platform text alone
    over budget is an error. The rendered ``sources`` say which were included.
@@ -35,6 +36,7 @@ from aifp.llm.tokens import DEFAULT_HEURISTIC
 L1_TOKEN_BUDGET = 6_000
 _HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 _FENCE = re.compile(r"^\s*(```|~~~)")
+_COMMENT = re.compile(r"[ \t]*<!--.*?-->[ \t]*\n?", re.DOTALL)
 _INTERACTIVE = re.compile(r"AskUserQuestion|ask the user|Runtime-aware question", re.IGNORECASE)
 _REMOVED = re.compile(
     r"\.ai-factory/config\.yaml|config\.yaml|TaskCreate|TaskList|TaskUpdate|HANDOFF_MODE|"
@@ -135,7 +137,8 @@ class PlaybookLoader:
         if not path.is_file():
             msg = f"missing platform playbook {rel}"
             raise PlaybookError(msg)
-        return path.read_text(encoding="utf-8").replace("{role}", role).strip() + "\n"
+        text = _COMMENT.sub("", path.read_text(encoding="utf-8"))
+        return text.replace("{role}", role).strip() + "\n"
 
     def _source(self, source: dict[str, Any]) -> str:
         rel = str(source["path"])
