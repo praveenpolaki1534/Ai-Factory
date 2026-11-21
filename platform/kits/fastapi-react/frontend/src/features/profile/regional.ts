@@ -1,9 +1,32 @@
 import type { SelectOption } from '@/components';
 
+// Browsers (CLDR) still answer some zones by their old IANA names; people search the new ones.
+const RENAMED: Record<string, string> = {
+  'Asia/Calcutta': 'Asia/Kolkata',
+  'Asia/Saigon': 'Asia/Ho_Chi_Minh',
+  'Asia/Katmandu': 'Asia/Kathmandu',
+  'Asia/Rangoon': 'Asia/Yangon',
+  'Europe/Kiev': 'Europe/Kyiv',
+  'America/Godthab': 'America/Nuuk',
+  'Atlantic/Faeroe': 'Atlantic/Faroe',
+  'Pacific/Truk': 'Pacific/Chuuk',
+  'Pacific/Ponape': 'Pacific/Pohnpei',
+  'Pacific/Enderbury': 'Pacific/Kanton',
+  'America/Buenos_Aires': 'America/Argentina/Buenos_Aires',
+  'America/Indianapolis': 'America/Indiana/Indianapolis',
+  'America/Louisville': 'America/Kentucky/Louisville',
+  'Africa/Asmera': 'Africa/Asmara',
+};
+
+/** A zone by its current IANA name ("Asia/Calcutta" -> "Asia/Kolkata"). */
+export function modernZone(zone: string): string {
+  return RENAMED[zone] ?? zone;
+}
+
 /** The browser's own time zone and language: what "Automatic" means. */
 export function browserTimeZone(): string {
   try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    return modernZone(Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
   } catch {
     return 'UTC';
   }
@@ -31,7 +54,7 @@ export function timeZoneOptions(): SelectOption[] {
   if (zones) return zones;
   const supported = (Intl as unknown as { supportedValuesOf?: (key: string) => string[] }).supportedValuesOf;
   const list = supported ? supported('timeZone') : [browserTimeZone(), 'UTC'];
-  const names = [...new Set(['UTC', ...list])];
+  const names = [...new Set(['UTC', ...list.map(modernZone)])];
   const now = new Date();
   zones = names.map((zone) => {
     const [region, ...rest] = zone.split('/');

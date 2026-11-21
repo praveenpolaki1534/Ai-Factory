@@ -171,3 +171,9 @@
     padding-left: calc(32px + var(--space-4));
   }
 }
+@media (max-width: 1023px) {
+  /* The tabs sit in a row above the panel; the layout's gap is the space between them. */
+  .account-layout > .tabs {
+    margin-bottom: 0;
+  }
+}

@@ -251,3 +251,13 @@ def test_the_activity_lists_sign_ins_and_changes_newest_first(
     assert [item["action"] for item in second["items"]] == ["account.profile_updated", "auth.signed_in"]
     # Another person's activity is never in the list.
     assert client.get(f"{API}/activity", headers=auth_headers(admin)).json()["total"] == 0
+
+
+def test_times_are_answered_in_utc(client: TestClient, make_user: MakeUser, auth_headers: Headers) -> None:
+    """SQLite gives naive datetimes back; the answers say they are UTC, so browsers agree."""
+    user = make_user()
+    client.patch(f"{API}/profile", json={"job_title": "Lead"}, headers=auth_headers(user))
+    body = client.get(API, headers=auth_headers(user)).json()
+    assert body["created_at"].endswith(("Z", "+00:00"))
+    event = client.get(f"{API}/activity", headers=auth_headers(user)).json()["items"][0]
+    assert event["created_at"].endswith(("Z", "+00:00"))

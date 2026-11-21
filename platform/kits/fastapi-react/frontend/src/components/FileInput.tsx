@@ -32,6 +32,8 @@ export function formatBytes(bytes: number): string {
 const KIND_NAMES: Record<string, string> = {
   'image/*': 'Images',
   'video/*': 'Videos',
+  'image/webp': 'WebP',
+  'image/jpeg': 'JPEG',
   'audio/*': 'Audio',
   'application/pdf': 'PDF',
   'text/csv': 'CSV',
@@ -101,11 +103,17 @@ function iconFor(file: File) {
 
 /** An object URL for an image file, revoked when it is no longer shown. */
 function useThumbnail(file: File): string | null {
-  const url = useMemo(
-    () => (file.type.startsWith('image/') && typeof URL.createObjectURL === 'function' ? URL.createObjectURL(file) : null),
-    [file],
-  );
-  useEffect(() => () => (url ? URL.revokeObjectURL(url) : undefined), [url]);
+  const [url, setUrl] = useState<string | null>(null);
+  // Made and revoked by the same effect, so a re-run (StrictMode) never shows a revoked URL.
+  useEffect(() => {
+    if (!file.type.startsWith('image/') || typeof URL.createObjectURL !== 'function') return undefined;
+    const made = URL.createObjectURL(file);
+    setUrl(made);
+    return () => {
+      URL.revokeObjectURL(made);
+      setUrl(null);
+    };
+  }, [file]);
   return url;
 }
 

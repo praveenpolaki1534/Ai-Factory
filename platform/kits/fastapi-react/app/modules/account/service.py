@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.storage import StorageError, get_storage
+from app.db.base import as_utc
 from app.modules.account.notifications import TOPICS, enabled
 from app.modules.account.schemas import AccountOut, ActivityOut, Actor, NotificationOut
 from app.modules.audit.models import AuditEvent
@@ -46,8 +47,8 @@ def account_out(user: User) -> AccountOut:
         id=user.id,
         email=user.email,
         role=user.role,
-        created_at=user.created_at,
-        last_login_at=user.last_login_at,
+        created_at=as_utc(user.created_at) or user.created_at,
+        last_login_at=as_utc(user.last_login_at),
         full_name=user.full_name,
         display_name=user.display_name,
         job_title=user.job_title,
@@ -121,7 +122,7 @@ def activity(db: Session, events: list[AuditEvent]) -> list[ActivityOut]:
         ActivityOut(
             id=event.id,
             action=event.action,
-            created_at=event.created_at,
+            created_at=as_utc(event.created_at) or event.created_at,
             ip_address=event.ip_address,
             user_agent=event.user_agent,
             detail=event.detail or {},

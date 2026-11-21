@@ -923,6 +923,7 @@ textarea.input:read-only:not(:disabled) {
 .form-section-head {
   display: grid;
   gap: var(--space-1);
+  align-content: start;
 }
 .form-section-title {
   font-size: var(--text-md);

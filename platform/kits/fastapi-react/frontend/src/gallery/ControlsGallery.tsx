@@ -212,7 +212,7 @@ export function ControlsGallery() {
                 ]}
               />
               <SegmentedControl
-                label="Period"
+                label="Group by"
                 size="sm"
                 value="week"
                 onChange={() => undefined}
