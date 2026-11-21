@@ -6,8 +6,11 @@
 #aifp-p{position:fixed;right:16px;bottom:16px;z-index:2147483646;width:320px;max-width:calc(100vw - 32px);
 font:13px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#1e1b4b;background:#fff;
 border:1px solid #e0e7ff;border-radius:12px;box-shadow:0 10px 30px rgba(30,27,75,.18);overflow:hidden}
-#aifp-p header{display:flex;align-items:center;gap:8px;padding:10px 12px;background:#eef2ff;cursor:pointer}
-#aifp-p header b{flex:1}
+#aifp-p .head{display:flex;align-items:center;gap:8px;width:100%;padding:10px 12px;border:0;margin:0;
+background:#eef2ff;color:inherit;font:inherit;text-align:left;cursor:pointer}
+#aifp-p .head:focus-visible{outline:2px solid #4f46e5;outline-offset:-2px}
+#aifp-p .head b{flex:1}
+#aifp-p.min{width:auto}
 #aifp-p .bar{height:4px;background:#e0e7ff}#aifp-p .bar i{display:block;height:100%;background:#4f46e5}
 #aifp-p ul{list-style:none;margin:0;padding:6px 0;max-height:260px;overflow:auto}
 #aifp-p li{display:flex;gap:8px;align-items:flex-start;padding:5px 12px}
@@ -31,11 +34,22 @@ border-top-color:#fff;animation:aifp-r .8s linear infinite}
   const mount = () => {
     const style = el("style"); style.textContent = css; document.head.appendChild(style);
     const box = el("div"); box.id = "aifp-p";
-    const head = el("header");
+    // Collapsed by default: a small pill in the corner never covers the application's own
+    // controls. A person opens it, and that choice holds for the tab's session.
+    let open = false;
+    try { open = sessionStorage.getItem("aifp-preview-panel") === "open"; } catch {}
+    const head = el("button", "head"); head.type = "button";
     head.appendChild(el("span", "dot spin"));
     head.appendChild(el("b", null, `Building \u00b7 ${P.done} of ${P.total} tasks done`));
-    head.appendChild(el("span", null, "\u2013"));
-    head.onclick = () => { box.classList.toggle("min"); head.lastChild.textContent = box.classList.contains("min") ? "+" : "\u2013"; };
+    head.appendChild(el("span", null, ""));
+    const show = (value) => {
+      open = value;
+      box.classList.toggle("min", !open);
+      head.setAttribute("aria-expanded", String(open));
+      head.lastChild.textContent = open ? "\u2013" : "+";
+      try { sessionStorage.setItem("aifp-preview-panel", open ? "open" : "closed"); } catch {}
+    };
+    head.onclick = () => show(!open);
     box.appendChild(head);
     const bar = el("div", "bar"); const fill = el("i");
     fill.style.width = `${P.total ? Math.round((100 * P.done) / P.total) : 0}%`;
@@ -49,6 +63,7 @@ border-top-color:#fff;animation:aifp-r .8s linear infinite}
     if (P.more) list.appendChild(el("li", null, `and ${P.more} more`));
     box.appendChild(list);
     box.appendChild(el("div", "note", `A preview of run #${P.run_no} while it builds. Parts not listed are ready to try; stop and start the preview again to see newer work.`));
+    show(open);
     document.body.appendChild(box);
   };
   let toastTimer = 0;
