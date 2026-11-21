@@ -89,6 +89,7 @@ SOFT_STORY_CYCLES = 2
 # observes) blocks on the accessibility impacts the worker is configured to block on.
 OPTIONAL_GATES = frozenset(webaudit.GATES)
 DEFAULT_FINAL_GATES = ("compile", "unit_tests", "backend_start")
+CHECKPOINT_INFRA_WAITS_S = (30.0,)  # in-delivery retries of a gate with infrastructure trouble
 
 
 def gated_checkpoints(run: ExecutionRun) -> list[dict[str, Any]]:
@@ -349,7 +350,10 @@ async def gate_run(job: Job, ctx: JobContext) -> None:
         # `.ai-factory/` is projected before the gates, so the validated commit is the tagged one.
         await projection.write(ctx.app_sessions, workspace, org, run, context)
     head = await workspace.ensure_run_branch(org, project_id, run_no)
-    outcomes = await gates.run(
+    # A gate that hit infrastructure trouble runs again once within this delivery; still
+    # failing, the job comes back later (below).
+    outcomes = await gates.run_settled(
+        waits=CHECKPOINT_INFRA_WAITS_S,
         organization_id=org,
         project_id=project_id,
         run_id=run_id,

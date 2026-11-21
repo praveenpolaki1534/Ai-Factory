@@ -1341,7 +1341,10 @@ class TaskExecutor:
                     check=False,
                 )
                 touched.update(line for line in out.splitlines() if line)
-            outcomes = await self.gates.run(
+            # Gates that hit infrastructure trouble run again within the attempt first
+            # (GateRunner.run_settled): a busy minute of the sandbox host must not throw the
+            # agent's work away.
+            outcomes = await self.gates.run_settled(
                 organization_id=org,
                 project_id=ctx.project_id,
                 run_id=ctx.run_id,
@@ -1352,9 +1355,11 @@ class TaskExecutor:
                 attempt=ctx.attempt_no,
                 touched=sorted(touched),
             )
-            if any(o.status == "error" for o in outcomes):
+            errors = [o for o in outcomes if o.status == "error"]
+            if errors:
+                reasons = "; ".join(f"{o.gate_type}: {o.reason or 'error'}" for o in errors)
                 result.outcome, result.error_class = Outcome.INFRA, "sandbox_unavailable"
-                result.error_message = "a gate hit an infrastructure error"
+                result.error_message = f"a gate hit an infrastructure error ({reasons})"[:1000]
                 await self._outcome(
                     org,
                     ctx.task_id,

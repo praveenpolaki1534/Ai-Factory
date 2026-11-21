@@ -278,13 +278,24 @@ async def test_retries_infra_backoff_stagnation_and_manual_retry(
     )
     api = (await ctx.tasks(run.id))["api"]
     assert (api.status, api.attempt_count, api.infra_retry_count) == ("retrying", 1, 1)
+    # The infrastructure wait starts at 30 s (+/-25%), and the streak is kept.
+    assert api.retry_at is not None
+    wait = api.retry_at - (T0 + timedelta(seconds=14))
+    assert timedelta(seconds=22.4) <= wait <= timedelta(seconds=37.6)
+    assert api.last_error is not None
+    assert (api.last_error["infra_retries"], api.last_error["retry_in_s"]) == (
+        1,
+        round(wait.total_seconds()),
+    )
     await ctx.tick(run.id, T0 + timedelta(seconds=21))
+    assert (await ctx.statuses(run.id))["api"] == "retrying"
+    await ctx.tick(run.id, T0 + timedelta(seconds=52))
     api = (await ctx.tasks(run.id))["api"]
     assert (api.status, api.attempt_count) == ("running", 2)
 
     # The same fingerprint twice in a row: stagnation, no third paid attempt.
-    await ctx.outcome(run.id, "api", failure, T0 + timedelta(seconds=22))
-    await ctx.tick(run.id, T0 + timedelta(seconds=23))
+    await ctx.outcome(run.id, "api", failure, T0 + timedelta(seconds=62))
+    await ctx.tick(run.id, T0 + timedelta(seconds=63))
     tasks = await ctx.tasks(run.id)
     assert (tasks["api"].status, tasks["api"].blocked_reason) == ("blocked", "stagnation")
     assert (tasks["client"].status, tasks["client"].blocked_reason) == (
@@ -302,13 +313,13 @@ async def test_retries_infra_backoff_stagnation_and_manual_retry(
     tasks = await ctx.tasks(run.id)
     assert (tasks["api"].status, tasks["client"].status) == ("ready", "pending")
     assert tasks["api"].spec["retry_note"] == "Use the shared validator."
-    await ctx.tick(run.id, T0 + timedelta(seconds=24))
+    await ctx.tick(run.id, T0 + timedelta(seconds=64))
     assert (await ctx.tasks(run.id))["api"].attempt_count == 3
     for key in ("api", "docs"):
-        await ctx.outcome(run.id, key, DONE, T0 + timedelta(seconds=25))
-    await ctx.tick(run.id, T0 + timedelta(seconds=26))
-    await ctx.outcome(run.id, "client", DONE, T0 + timedelta(seconds=27))
-    assert (await ctx.tick(run.id, T0 + timedelta(seconds=28))).status == "completed"
+        await ctx.outcome(run.id, key, DONE, T0 + timedelta(seconds=65))
+    await ctx.tick(run.id, T0 + timedelta(seconds=66))
+    await ctx.outcome(run.id, "client", DONE, T0 + timedelta(seconds=67))
+    assert (await ctx.tick(run.id, T0 + timedelta(seconds=68))).status == "completed"
 
 
 async def test_failed_mandatory_task_fails_the_run(
@@ -624,3 +635,4 @@ async def test_time_spent_suspended_does_not_count_towards_the_wall_clock(
     over = await ctx.tick(run.id, morning + timedelta(seconds=90))
     assert over.status == "failed"
     assert (await ctx.get_run(run.id)).failure_reason == "wall_clock_exceeded"
+

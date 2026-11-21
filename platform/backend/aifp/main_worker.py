@@ -422,6 +422,7 @@ def build_worker(
             heartbeat_file=HEARTBEAT_FILE,
             express_types=frozenset(workspace_remote.HANDLERS),
             express_slots=settings.worker_express_slots,
+            infra_give_up_s=settings.infra_give_up_s,
         ),
     )
 

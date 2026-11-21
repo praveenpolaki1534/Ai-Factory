@@ -204,6 +204,8 @@ def _exec_gate(gate: str, scope: str) -> tuple[str | None, str | None]:
 RECORDED_E2E_TIMEOUT = 3300
 MIGRATION_STEPS = ("upgrade", "downgrade", "reapply")
 START_PROBE_S = 90.0
+# run_settled: the gates that hit infrastructure trouble run again after these waits.
+INFRA_GATE_WAITS_S = (30.0, 90.0)
 SQLITE_PREFIX = ".aifp-db-"
 # The SQLite file a gate made, in whatever form the stack names it (Migration.sqlite_url).
 SQLITE_FILE = re.compile(re.escape(SQLITE_PREFIX) + r"[0-9a-f]{32}\.sqlite3")
@@ -921,6 +923,30 @@ class GateRunner:
         finally:
             if ref is not None and self.sandboxes is not None:
                 await self.sandboxes.close(ref)
+        return outcomes
+
+    async def run_settled(
+        self, *, waits: tuple[float, ...] = INFRA_GATE_WAITS_S, **gate_run: Any
+    ) -> list[GateOutcome]:
+        """:meth:`run`, then the gates that hit infrastructure trouble (``error``: a busy or
+        restarted sandbox host) once more after each of ``waits``, until none is left; each
+        gate's outcome is its last. A task's attempt whose gates could not run used to be thrown
+        away whole (the agent's work done again later) for one busy minute of the sandbox host;
+        a checkpoint's job, delivered again from its start."""
+        outcomes = await self.run(**gate_run)
+        for wait in waits:
+            errors = [o.gate_type for o in outcomes if o.status == "error"]
+            if not errors:
+                break
+            log.info(
+                "gates.retry_after_infra",
+                run_id=str(gate_run.get("run_id")),
+                gates=errors,
+                wait_s=wait,
+            )
+            await asyncio.sleep(wait)
+            again = {o.gate_type: o for o in await self.run(**{**gate_run, "gates": errors})}
+            outcomes = [again.get(o.gate_type, o) for o in outcomes]
         return outcomes
 
     async def _one(

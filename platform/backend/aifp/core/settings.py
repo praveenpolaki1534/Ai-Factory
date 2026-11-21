@@ -232,6 +232,10 @@ class Settings(BaseSettings):
     # jobs finish for this long; then it hands the rest back to the queue at once (no reaper
     # wait, no delivery counted) and closes their sandboxes. A second signal skips the wait.
     worker_drain_timeout_s: int = Field(default=120, ge=0, le=3600)
+    # Infrastructure trouble (a sandbox host that is busy, unreachable or restarted; a provider
+    # outage) never counts: a task attempt or a job it ends comes back after 30 s, doubling to
+    # 5 minutes. Only this long of it in a row fails the task (infra_exhausted) or kills the job.
+    infra_give_up_s: int = Field(default=3600, ge=60, le=86_400)
 
     # --- sealed credentials (09 SC-14/SC-17, 12 §8-9) ---
     # RSA-3072+ KEK. The api reads only the public key (seal); only the worker reads private keys

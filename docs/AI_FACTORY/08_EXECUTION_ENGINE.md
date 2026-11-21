@@ -257,7 +257,7 @@ Invariants checked on every tick (violations raise `internal_error` and pause th
 | 3 | **Escalated once**: `t1→t2`, `t2→t3`, `t3→t3` with higher effort (per definition `escalation`) | digest of attempts 1–2 | 60 s + jitter |
 
 - **Retry budget:** retries (attempts 2 and 3) may spend at most 30% of the task's token budget (00 §3.5). An exhausted retry budget means `failed`, with no further attempts.
-- **Infrastructure failures** (`provider_transient` after adapter retries, `sandbox_unavailable`, `worker_lost`) do not consume attempts. They back off exponentially (5 s, 15 s, 45 s, 2 min, 5 min) and give up after 5 tries, marking the task `failed` with `error_class = infra_exhausted`.
+- **Infrastructure failures** (`provider_transient` after adapter retries, `sandbox_unavailable`, `worker_lost`) do not consume attempts, and the time of an attempt that ended in one is not charged to the task total (§A9). They back off 30 s, 60 s, 2 min, 4 min, then every 5 min (±25%), and give up only after `AIFP_INFRA_GIVE_UP_S` (1 hour) of such failures in a row, marking the task `failed` with `error_class = infra_exhausted` and a message saying how long. `last_error` carries the streak (`infra_since`, `infra_retries`, `retry_in_s`); any other outcome, or a manual retry, starts it over. Before an attempt is given up this way, its gates that hit infrastructure trouble run again within the attempt (after 30 s and 90 s). A job whose handler raises `TransientInfraError` (a sandbox backend unreachable, at capacity or that lost a sandbox) is deferred the same way without counting the delivery (`aifp.jobs.queue.defer`), and is `dead` (`infra_timeout`) only after the same hour. While the sandboxes cannot take more work (the runner does not answer, or creates wait a minute for its capacity), the orchestrator holds dispatch: ready tasks stay ready and `summary.dispatch_hold` says why.
 - **Error fingerprint:** `sha256(error_class | gate_type | normalize(top_error_message) | sorted(failing_test_ids))`. `normalize` lowercases, replaces numbers, hex IDs, UUIDs, timestamps, temp paths and line/column numbers with placeholders, and collapses whitespace.
 - **Stagnation:** the same fingerprint on **2 consecutive attempts** (or 2 consecutive debug cycles of the same gate) stops retrying immediately. The task becomes `blocked` with `needs_human_input`, and a `triage_report` is attached. Paying for a third identical failure is not allowed.
 
@@ -364,7 +364,7 @@ The only sources of truth are Postgres and the git workspace. Every recovery pat
 | Full platform restart (AS-07) | Workers start, leases expired | All `running` runs resume. Completed tasks stay completed (their merges are on the run branch). In-flight attempts are recovered as above. Agents see prior work through execution summaries and task reports (14). |
 | `sandbox-runner` restart | Health check fails, then recovers | On start it reconciles Docker containers by label (`aifp.sandbox_id`) against `sandbox_environments`: adopt known ones, destroy unknown ones. Running execs are reported `lost`, and the affected attempt gets `sandbox_unavailable`. |
 | Postgres restart / failover | Connection errors | Workers retry with backoff. Job leases may expire, which leads to the recovery paths above. |
-| Provider outage | Adapter circuit breaker open (06) | Router uses a fallback model. Without one, attempts get `provider_transient` infra backoff; after 5 tries the task fails (`infra_exhausted`). |
+| Provider outage | Adapter circuit breaker open (06) | Router uses a fallback model. Without one, attempts get `provider_transient` infra backoff; after an hour of it in a row the task fails (`infra_exhausted`). |
 
 **Fencing.** Only the task's current execution may apply an outcome. A worker that stalled long enough for its job to be re-claimed is replaced. It stops at its next turn, and it never merges, records an outcome or removes the worktree.
 
@@ -382,7 +382,7 @@ The only sources of truth are Postgres and the git workspace. Every recovery pat
   A merge left half done in the run worktree (`MERGE_HEAD`, a stale `index.lock`) is undone first; every writer of that worktree holds the project's merge lock.
 - **The outcome was applied but the execution was never closed.** The returning job closes it to match the task (`reported`, `needs_human_input`, `failed` or `cancelled`) and removes the worktree.
 - **Jobs whose deliveries ran out** (`dead`) are settled by the tick (`aifp/orchestrator/recovery.py`), using a partial index on dead jobs (05 rev 0011):
-  - **`task_execute`:** if its workers were lost, an uncounted infrastructure retry (after 5, `infra_exhausted`); if its handler kept failing, the task fails at once and triage takes over (04 §10.5). An execution with a landing receipt is kept, so the retried job lands it.
+  - **`task_execute`:** if its workers were lost, an uncounted infrastructure retry (after an hour of them in a row, `infra_exhausted`); if its handler kept failing, the task fails at once and triage takes over (04 §10.5). An execution with a landing receipt is kept, so the retried job lands it.
   - **`gate_run`:** its checkpoint fails. A pass is never claimed without evidence.
   - **`run_plan`:** the run fails with `planning_failed`, instead of the planner being queued again on every tick.
   - **`run_triage`:** its round ends (`job_dead`).
