@@ -58,6 +58,7 @@ class Font:
     family: str  # the CSS family the package declares: "IBM Plex Sans Variable"
     package: str  # the npm package that self-hosts it
     serif: bool = False
+    mono: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,9 +98,30 @@ LEXEND = Font("Lexend", "Lexend Variable", "@fontsource-variable/lexend")
 FIGTREE = Font("Figtree", "Figtree Variable", "@fontsource-variable/figtree")
 DM_SERIF = Font("DM Serif Display", "DM Serif Display", "@fontsource/dm-serif-display", serif=True)
 RUBIK = Font("Rubik", "Rubik Variable", "@fontsource-variable/rubik")
+# The UI styles' typography (aifp.brand.styles): every one OFL-licensed, self-hosted from npm.
+GEIST = Font("Geist", "Geist Variable", "@fontsource-variable/geist")
+GEIST_MONO = Font("Geist Mono", "Geist Mono Variable", "@fontsource-variable/geist-mono", mono=True)
+OUTFIT = Font("Outfit", "Outfit Variable", "@fontsource-variable/outfit")
+SORA = Font("Sora", "Sora Variable", "@fontsource-variable/sora")
+BALOO = Font("Baloo 2", "Baloo 2 Variable", "@fontsource-variable/baloo-2")
+NUNITO = Font("Nunito", "Nunito Variable", "@fontsource-variable/nunito")
+JETBRAINS_MONO = Font(
+    "JetBrains Mono", "JetBrains Mono Variable", "@fontsource-variable/jetbrains-mono", mono=True
+)
+SOURCE_SANS = Font("Source Sans 3", "Source Sans 3 Variable", "@fontsource-variable/source-sans-3")
+BRICOLAGE = Font(
+    "Bricolage Grotesque",
+    "Bricolage Grotesque Variable",
+    "@fontsource-variable/bricolage-grotesque",
+)
+INSTRUMENT_SERIF = Font(
+    "Instrument Serif", "Instrument Serif", "@fontsource/instrument-serif", serif=True
+)
+INTER_TIGHT = Font("Inter Tight", "Inter Tight Variable", "@fontsource-variable/inter-tight")
 
 SANS_FALLBACK = "system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif"
 SERIF_FALLBACK = "Georgia, Cambria, 'Times New Roman', serif"
+MONO_FALLBACK = "ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace"
 
 # A palette reads as a table: several tokens per line, the formatter leaves it as it is.
 # fmt: off
@@ -554,7 +576,7 @@ def _rgb(hex_color: str) -> tuple[int, int, int]:
 
 
 def _stack(font: Font) -> str:
-    fallback = SERIF_FALLBACK if font.serif else SANS_FALLBACK
+    fallback = MONO_FALLBACK if font.mono else SERIF_FALLBACK if font.serif else SANS_FALLBACK
     return f"'{font.family}', {fallback}"
 
 
@@ -581,10 +603,23 @@ def _tokens(palette: Palette) -> list[str]:
     return lines
 
 
-def css(theme: Theme) -> str:
-    """``frontend/src/styles/theme.css`` for ``theme``: fonts, radii and both palettes."""
+def css(
+    theme: Theme,
+    mono: Font | None = None,
+    accent: Font | None = None,
+    *,
+    mono_labels: bool = False,
+) -> str:
+    """``frontend/src/styles/theme.css`` for ``theme``: fonts, radii and both palettes. A UI
+    style's typography may add a monospaced face (figures, code; labels too with
+    ``mono_labels``) and a display accent."""
     small = max(2, round(theme.radius * 0.6))
     large = round(theme.radius * 1.4)
+    extra = [f"  --font-mono: {_stack(mono)};"] if mono is not None else []
+    if mono is not None and mono_labels:
+        extra.append("  --font-label: var(--font-mono);")
+    if accent is not None:
+        extra.append(f"  --font-accent: {_stack(accent)};")
     lines = [
         f"/* Theme: {theme.name}. {theme.mood}",
         "   Chosen on the platform's Look and feel page. The design system reads only these",
@@ -592,6 +627,7 @@ def css(theme: Theme) -> str:
         ":root {",
         f"  --font-sans: {_stack(theme.body)};",
         f"  --font-heading: {_stack(theme.heading)};",
+        *extra,
         f"  --radius-sm: {small}px;",
         f"  --radius: {theme.radius}px;",
         f"  --radius-lg: {large}px;",
@@ -606,16 +642,19 @@ def css(theme: Theme) -> str:
     return "\n".join(lines)
 
 
-def font_imports(theme: Theme) -> str:
-    """``frontend/src/styles/fonts.ts``: the theme's self-hosted fonts."""
-    lines = [f"// The fonts of the {theme.name} theme, self-hosted from npm (no external calls)."]
-    lines += [f"import '{font.package}';" for font in theme.fonts()]
+def font_imports(theme: Theme, fonts: list[Font] | None = None, owner: str = "") -> str:
+    """``frontend/src/styles/fonts.ts``: the theme's self-hosted fonts, or ``fonts`` (a UI
+    style's typography, ``owner`` naming whose they are)."""
+    whose = owner or f"the {theme.name} theme"
+    lines = [f"// The fonts of {whose}, self-hosted from npm (no external calls)."]
+    lines += [f"import '{font.package}';" for font in (fonts or theme.fonts())]
     return "\n".join(lines) + "\n"
 
 
-def font_packages(theme: Theme) -> dict[str, str]:
-    """The npm packages of the theme's fonts, for the frontend's ``package.json``."""
-    return {font.package: FONT_VERSION for font in theme.fonts()}
+def font_packages(theme: Theme, fonts: list[Font] | None = None) -> dict[str, str]:
+    """The npm packages of the theme's fonts (or ``fonts``), for the frontend's
+    ``package.json``."""
+    return {font.package: FONT_VERSION for font in (fonts or theme.fonts())}
 
 
 __all__ = [

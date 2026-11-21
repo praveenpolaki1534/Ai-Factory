@@ -1,9 +1,13 @@
 """A brand as the generated application wears it: the kit's theme, style, fonts and logo.
 
-:func:`apply` writes the chosen theme (``theme.css``), the UI style's surfaces (``style.css``,
-:mod:`aifp.brand.styles`), the theme's self-hosted fonts (``fonts.ts`` and the frontend's
-``package.json``) and the logo (``public/logo.*`` and the favicon) into the kit's rendered
-files. No model is called: the look costs no tokens and is the same every time.
+:func:`apply` writes the chosen theme (``theme.css``), the UI style's layer (``style.css``,
+:mod:`aifp.brand.styles`), the self-hosted fonts (``fonts.ts`` and the frontend's
+``package.json``), the sign-in pages' design (``src/auth/brand.ts``, :mod:`aifp.brand.signin`)
+and the logo (``public/logo.*`` and the favicon) into the kit's rendered files. No model is
+called: the look costs no tokens and is the same every time.
+
+The fonts (:func:`typography`): the person's own font pairing when they chose one, else the
+chosen UI style's typography, else (a project that never chose a style) the theme's.
 
 Every application has a logo from the start: :func:`monogram` draws the name's initials on the
 theme's gradient until a logo is uploaded or generated.
@@ -14,10 +18,10 @@ from __future__ import annotations
 import base64
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from html import escape
 
-from aifp.brand import styles, themes
+from aifp.brand import signin, styles, themes
 from aifp.brand.svg import EXTENSIONS
 
 SVG = "image/svg+xml"
@@ -40,6 +44,10 @@ class Look:
     # The UI style the surfaces are made in; minimalism (the kit's own look) unless chosen.
     style: styles.Style = styles.BY_KEY[styles.DEFAULT_STYLE]
     style_chosen: bool = False
+    fonts_chosen: bool = False  # the person picked a font pairing (it wins over the style's)
+    # The sign-in pages: the illustration's motif and the product's modules (name, purpose).
+    motif: str = signin.GENERIC
+    modules: tuple[tuple[str, str], ...] = ()
 
     @property
     def logo_path(self) -> str:
@@ -86,13 +94,43 @@ def favicon(look: Look) -> str:
     )
 
 
-def apply(files: dict[str, bytes], look: Look) -> dict[str, bytes]:
-    """The kit's rendered files with the look's theme, style, fonts and logo in them."""
-    out = dict(files)
+def typography(look: Look) -> styles.Typography:
+    """The application's fonts: the person's pairing (already in the customized theme), else
+    the chosen style's, else the theme's."""
     theme = look.theme
-    out["frontend/src/styles/theme.css"] = themes.css(theme).encode("utf-8")
+    if look.style_chosen and not look.fonts_chosen:
+        return look.style.typography
+    return styles.Typography(theme.heading, theme.body)
+
+
+def sign_in(look: Look) -> str:
+    """``src/auth/brand.ts``: the style's sign-in layout, the motif, the value points and the
+    preview's module names."""
+    raw = [{"name": name, "purpose": purpose} for name, purpose in look.modules]
+    return signin.brand_ts(
+        look.style.auth_layout,
+        look.motif,
+        signin.points(look.highlights, raw),
+        signin.modules(raw),
+    )
+
+
+def apply(files: dict[str, bytes], look: Look) -> dict[str, bytes]:
+    """The kit's rendered files with the look's theme, style, fonts, sign-in design and logo."""
+    out = dict(files)
+    fonts = typography(look)
+    theme = replace(look.theme, heading=fonts.heading, body=fonts.body)
+    styled = look.style_chosen and not look.fonts_chosen
+    out["frontend/src/styles/theme.css"] = themes.css(
+        theme, mono=fonts.mono, accent=fonts.accent, mono_labels=fonts.mono_labels
+    ).encode("utf-8")
     out[styles.STYLE_FILE] = styles.css(look.style).encode("utf-8")
-    out["frontend/src/styles/fonts.ts"] = themes.font_imports(theme).encode("utf-8")
+    out["frontend/src/styles/fonts.ts"] = (
+        themes.font_imports(theme, fonts.fonts(), f"the {look.style.name} style")
+        if styled
+        else themes.font_imports(theme)
+    ).encode("utf-8")
+    out[signin.BRAND_FILE] = sign_in(look).encode("utf-8")
     out.pop(KIT_LOGO, None)
     out[f"frontend/public{look.logo_path}"] = look.logo
     out["frontend/public/favicon.svg"] = favicon(look).encode("utf-8")
@@ -104,10 +142,10 @@ def apply(files: dict[str, bytes], look: Look) -> dict[str, bytes]:
             for name, version in (data.get("dependencies") or {}).items()
             if not name.startswith(("@fontsource/", "@fontsource-variable/"))
         }
-        dependencies.update(themes.font_packages(theme))
+        dependencies.update(themes.font_packages(theme, fonts.fonts()))
         data["dependencies"] = dict(sorted(dependencies.items()))
         out["frontend/package.json"] = (json.dumps(data, indent=2) + "\n").encode("utf-8")
     return out
 
 
-__all__ = ["Look", "apply", "favicon", "initials", "monogram"]
+__all__ = ["Look", "apply", "favicon", "initials", "monogram", "sign_in", "typography"]
