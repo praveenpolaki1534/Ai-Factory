@@ -798,6 +798,28 @@ def _problem_summary(lines: list[str]) -> str | None:
     return None
 
 
+# A registry that could not be reached, as pip, npm, Composer, Maven, Gradle and NuGet say it:
+# no DNS answer, a connection reset or timed out, or the egress proxy answering 502/503/504
+# because the internet was gone. A refusal by the proxy's allowlist (403) is not one of them:
+# asking again would only be refused again.
+_NETWORK_TROUBLE = re.compile(
+    r"Tunnel connection failed: 50[234]|\b50[234] (Service Unavailable|Bad Gateway|Gateway Time)"
+    r"|Temporary failure in name resolution|Name or service not known|Could not resolve host"
+    r"|No such host is known|UnknownHostException|\b(ENOTFOUND|EAI_AGAIN|ECONNRESET|ETIMEDOUT)\b"
+    r"|socket hang up|NewConnectionError|ReadTimeoutError|Read timed out|Connection reset"
+    r"|Connect(ion)? timed out|curl error (6|7|28|35|52|56)\b(?!.*response 4\d\d)",
+    re.IGNORECASE,
+)
+
+
+def _network_trouble(output: str) -> str | None:
+    """The line of a failed download command that says the network was the trouble, or None."""
+    for line in reversed(output.strip().splitlines()[-60:]):
+        if _NETWORK_TROUBLE.search(line):
+            return line.strip()
+    return None
+
+
 def _tail_blocker(gate: str, output: str) -> dict[str, Any]:
     lines = [line for line in output.strip().splitlines() if line.strip()]
     summary = _problem_summary(lines) or (lines[-1] if lines else gate)
@@ -1204,6 +1226,13 @@ class GateRunner:
         elif result.exit_code != 0:
             outcome.status = "fail"
             outcome.blockers = [_tail_blocker(gate, result.output_tail)]
+            trouble = _network_trouble(result.output_tail) if egress is not None else None
+            if trouble is not None:
+                # A download that could not reach its registry (a dropped connection, DNS, the
+                # proxy's 503) is infrastructure: asked again after a wait, never counted
+                # against the task. Counted, a minute without internet used up an install's
+                # attempts ("No matching distribution found") and stopped the whole run.
+                outcome.status, outcome.reason = "error", f"network trouble: {trouble}"[:300]
         return outcome
 
     async def _build(self, ref: SandboxRef, front: Stack, scope: str) -> GateOutcome:
