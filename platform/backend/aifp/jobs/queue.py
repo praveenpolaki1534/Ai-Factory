@@ -170,17 +170,44 @@ async def job_state(session: AsyncSession, job_id: int) -> JobState | None:
     return JobState(status=row.status, last_error=row.last_error) if row is not None else None
 
 
+# Fair across organizations (E10.1, P10 slice 1): after priority, a job's turn is how many task
+# attempts its organization already runs plus its place among that organization's ready jobs
+# (1st, 2nd, ...). So one claim takes each organization's first job before anyone's second, and an
+# organization that queued many jobs first does not hold back another's one; ties go by age.
+# Only each organization's first ``limit`` ready jobs are ranked, read in order from
+# ix_jobs__queued_org (migration 0035), so the cost follows organizations, not the queue's length.
 _CLAIM = text(
     """
     WITH active AS (
-      SELECT organization_id, count(*) AS n FROM jobs
-      WHERE status = 'running' AND job_type = 'task_execute' GROUP BY organization_id
+      SELECT COALESCE(organization_id, '00000000-0000-0000-0000-000000000000'::uuid) AS org,
+             count(*) AS n FROM jobs
+      WHERE status = 'running' AND job_type = 'task_execute' GROUP BY 1
+    ),
+    orgs AS (
+      SELECT DISTINCT COALESCE(organization_id, '00000000-0000-0000-0000-000000000000'::uuid) AS org
+      FROM jobs
+      WHERE status = 'queued' AND queue = ANY(:queues) AND job_type = ANY(:job_types)
+        AND run_after <= now()
+    ),
+    ready AS (
+      SELECT x.id, x.priority, x.run_after, COALESCE(a.n, 0) + x.place AS turn
+      FROM orgs o
+      LEFT JOIN active a ON a.org = o.org
+      CROSS JOIN LATERAL (
+        SELECT j.id, j.priority, j.run_after,
+               row_number() OVER (ORDER BY j.priority DESC, j.run_after, j.id) AS place
+        FROM jobs j
+        WHERE COALESCE(j.organization_id, '00000000-0000-0000-0000-000000000000'::uuid) = o.org
+          AND j.status = 'queued' AND j.queue = ANY(:queues) AND j.job_type = ANY(:job_types)
+          AND j.run_after <= now()
+        ORDER BY j.priority DESC, j.run_after, j.id
+        LIMIT :limit
+      ) x
     ),
     next AS (
-      SELECT j.id FROM jobs j LEFT JOIN active a ON a.organization_id = j.organization_id
-      WHERE j.status = 'queued' AND j.queue = ANY(:queues) AND j.job_type = ANY(:job_types)
-        AND j.run_after <= now()
-      ORDER BY j.priority DESC, COALESCE(a.n, 0) ASC, j.run_after, j.id
+      SELECT j.id FROM jobs j JOIN ready r ON r.id = j.id
+      WHERE j.status = 'queued'
+      ORDER BY r.priority DESC, r.turn, r.run_after, r.id
       FOR UPDATE OF j SKIP LOCKED
       LIMIT :limit
     )

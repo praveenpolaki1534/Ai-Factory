@@ -290,3 +290,51 @@ async def test_express_jobs_have_their_own_slots_and_a_wake_up(sessions, db_urls
         await asyncio.wait_for(loop, timeout=60)
         relay.cancel()
         await broker.stop()
+
+
+OTHER = UUID("00000000-0000-7000-8000-00000000b002")
+
+
+async def test_claims_are_fair_across_organizations(sessions, db_urls) -> None:  # type: ignore[no-untyped-def]
+    """E10.1 (P10 slice 1): an organization that queued many jobs first does not hold back
+    another's; priority still comes first, and running task attempts count against their
+    organization."""
+    app, system = sessions
+    await owner_sql(
+        db_urls[1],
+        "INSERT INTO organizations (id, name, slug) VALUES (:o, 'Other', 'other')",
+        {"o": OTHER},
+    )
+
+    async def enqueue(org: UUID, n: int, job_type: str = "test_job", priority: int = 50) -> None:
+        for i in range(n):
+            async with app() as session, tenant_transaction(session, user_id=None, org_id=org):
+                await queue.enqueue(session, job_type=job_type, payload={"i": i},
+                                    organization_id=org, priority=priority)  # fmt: skip
+
+    async def claim(limit: int, job_types: list[str]) -> list[UUID | None]:
+        async with system() as session, session.begin():
+            jobs = await queue.claim(
+                session, worker_id="w", job_types=job_types, limit=limit, lease_s=60
+            )
+        return [j.organization_id for j in jobs]
+
+    await enqueue(ORG, 6)  # first, and many
+    await enqueue(OTHER, 2)
+    first = await claim(4, ["test_job"])
+    assert sorted(first, key=str) == sorted([ORG, ORG, OTHER, OTHER], key=str)
+    assert await claim(4, ["test_job"]) == [ORG] * 4  # the rest are the first organization's
+
+    # Priority comes before turns.
+    await owner_sql(db_urls[1], "UPDATE jobs SET status = 'succeeded'")
+    await enqueue(ORG, 3)
+    await enqueue(OTHER, 1, priority=90)
+    assert (await claim(1, ["test_job"])) == [OTHER]
+
+    # Running task attempts count: an organization with three running goes after one with none.
+    await owner_sql(db_urls[1], "UPDATE jobs SET status = 'succeeded'")
+    await enqueue(ORG, 3, job_type="task_execute")
+    assert len(await claim(3, ["task_execute"])) == 3  # now running
+    await enqueue(ORG, 2)
+    await enqueue(OTHER, 2)
+    assert await claim(2, ["test_job"]) == [OTHER, OTHER]

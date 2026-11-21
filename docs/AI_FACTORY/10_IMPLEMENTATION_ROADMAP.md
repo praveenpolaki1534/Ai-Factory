@@ -1460,6 +1460,17 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
 - **Exit criteria (M5):** (1) SM targets for GA met in nightly evals for 2 consecutive weeks. (2) NFR-PERF/SCAL load tests pass. (3) AS-04 complete. (4) GA go/no-go approved.
 - **FR coverage:** FR-LLM-11, FR-MEM-09, FR-PLG-03…05, NFR-SCAL-01…03, NFR-COST-01…03.
 - **Team:** all; AI engineer leads E10.2/E10.4; platform engineer leads E10.5/E10.6.
+- **Status (2026-11-21), slice 1 of P10, "fair claims across organizations" (E10.1):**
+  - **Done:** the job claim already put the organization with the fewest running task attempts first. But within one claim all ties went by age, so an organization that queued many jobs first took the whole claim ahead of another's single job.
+    - After priority, a job's turn is now its organization's running task attempts plus its place among that organization's ready jobs, so a claim interleaves organizations.
+    - Ranking the whole queue was six times slower (238 ms median per claim at 20 000 queued jobs, against 39 ms). So a claim reads only each organization's first jobs, from a new partial index (migration `0035`): 30 ms median.
+  - **Tests:** a new queue test checks that:
+    - a claim of four takes two of each organization when one queued six first (the previous order took four of the first);
+    - priority still comes first;
+    - an organization running three task attempts goes after one running none.
+
+    The queue, orchestrator, recovery and chaos tests pass. The benchmark is a script run on the test database, not a CI test. The chaos test (P8 slice 7) timed out once on a busy machine. It took 400 s with this change and 334 s with the previous query, against 123 s earlier, so the cause was load. Its waits are now 300 s, and it still ends as soon as each condition holds.
+  - **Not done:** worker slot tuning and the throughput load test at 10 concurrent runs (both need real agent runs).
 
 ## 5. Milestones
 

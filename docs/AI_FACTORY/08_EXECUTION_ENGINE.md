@@ -174,6 +174,8 @@ The phase is the **furthest** phase whose tasks are currently running, with `deb
 
 Claim ordering requirement (implemented in 05's claim query): `priority DESC`, then **least-active organization first** (count of running `task_execute` jobs per org), then `run_after ASC`. This gives approximate fair share between tenants without a separate scheduler service.
 
+**Since P10 slice 1 (E10.1):** within one claim the turns interleave. After `priority`, a job's turn is its organization's running `task_execute` count plus its place among that organization's ready jobs. So a claim takes each organization's first job before anyone's second, and an organization that queued many jobs first no longer fills a whole claim ahead of another's single job. Only each organization's first jobs are ranked, from an index (05 §5.1, rev 0035).
+
 ### A6.2 Concurrency limits (admin-configurable)
 
 | Scope | Default |

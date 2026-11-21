@@ -48,6 +48,9 @@ from tests.integration.test_version_restore import commit
 
 BACKEND = Path(__file__).resolve().parents[2]
 LEASE_S = 5
+# Generous: a worker starts and the reaper runs every 60 s; a loaded machine is slower (P10 slice 1
+# saw a busy one time out at 90 s). The test ends as soon as each condition holds.
+WAIT_S = 300.0
 
 
 class WorkerProcess:
@@ -95,7 +98,7 @@ def workers(env: dict[str, str], log: Path) -> Iterator[Callable[[], WorkerProce
             worker.kill()
 
 
-async def until(check: Callable[[], Awaitable[Any]], what: str, within: float = 120.0) -> Any:
+async def until(check: Callable[[], Awaitable[Any]], what: str, within: float = WAIT_S) -> Any:
     deadline = time.monotonic() + within
     while time.monotonic() < deadline:
         found = await check()
@@ -200,9 +203,7 @@ async def test_a_killed_worker_and_a_lost_database_leave_no_duplicates(
                 lambda: _expired(job_of(versions.CHECKPOINT_JOB)), "the dead worker's lease"
             )
             survivor = new_worker()
-            one = await until(
-                lambda: _succeeded(job_of(versions.CHECKPOINT_JOB)), "the checkpoint", 90
-            )
+            one = await until(lambda: _succeeded(job_of(versions.CHECKPOINT_JOB)), "the checkpoint")
             assert one.lost_count == 1  # delivered again after the kill
             [v1] = await versions_now()
             assert (v1.version_no, v1.label, v1.commit_sha.strip()) == (1, "One", first)
@@ -227,7 +228,7 @@ async def test_a_killed_worker_and_a_lost_database_leave_no_duplicates(
                 survivor.kill()
             await until(lambda: _expired(job_of(versions.RESTORE_JOB)), "the dead worker's lease")
             survivor = new_worker()
-            done = await until(lambda: _succeeded(job_of(versions.RESTORE_JOB)), "the restore", 90)
+            done = await until(lambda: _succeeded(job_of(versions.RESTORE_JOB)), "the restore")
             assert done.lost_count == 1
             restored_head = await ws.rev_parse(repo, "main")
             _, count, _ = await ws.git(repo, "rev-list", "--count", "main")
@@ -253,7 +254,7 @@ async def test_a_killed_worker_and_a_lost_database_leave_no_duplicates(
             await asyncio.sleep(LEASE_S + 3)  # down: nobody can connect
             await _reopen(admin_dsn, database)
             three = await until(
-                lambda: _succeeded(job_of(versions.CHECKPOINT_JOB)), "the checkpoint", 150
+                lambda: _succeeded(job_of(versions.CHECKPOINT_JOB)), "the checkpoint", 2 * WAIT_S
             )
             assert survivor.alive, log.read_text(encoding="utf-8", errors="replace")[-3000:]
             assert three.attempts >= 2  # the first try lost its connection
