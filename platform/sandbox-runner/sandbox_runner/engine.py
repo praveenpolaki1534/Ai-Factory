@@ -240,6 +240,15 @@ class DockerCli:
             ]
         )
 
+    async def memory_mb(self) -> int | None:
+        """The memory the engine can give containers (``docker info``'s ``MemTotal``: the Docker
+        Desktop VM's on Windows and macOS), in MiB; None when it cannot be read."""
+        done = await self._run(["info", "--format", "{{.MemTotal}}"], timeout_s=30)
+        text = done.stdout.decode("utf-8", "replace").strip()
+        if done.exit_code != 0 or not text.isdigit():
+            return None
+        return int(text) // (1024 * 1024)
+
     async def ensure_volume(self, name: str, labels: dict[str, str]) -> None:
         # Idempotent: creating a volume that exists returns it unchanged, labels and all.
         args = ["volume", "create"]

@@ -513,7 +513,7 @@ async def test_sandbox_exec_and_service_lifecycle() -> None:
 
 async def test_timeouts_kills_and_limits() -> None:
     engine = FakeEngine()
-    config = settings(sandbox_max_execs=1, sandbox_max_per_host=1)
+    config = settings(sandbox_max_execs=1, sandbox_max_per_host=1, sandbox_admission_wait_s=0)
     manager = SandboxManager(engine, config)
     request = CreateSandbox.model_validate(spec())
     sandbox, _ = await manager.create(request)
@@ -711,7 +711,7 @@ async def test_at_capacity_unused_sandboxes_give_way() -> None:
     from sandbox_runner.manager import IDLE_EVICT_S
 
     engine = FakeEngine()
-    manager = SandboxManager(engine, settings(sandbox_max_per_host=3))
+    manager = SandboxManager(engine, settings(sandbox_max_per_host=3, sandbox_admission_wait_s=0))
     gone, idle, busy = (CreateSandbox.model_validate(spec()) for _ in range(3))
     for request in (gone, idle, busy):
         await manager.create(request)
@@ -852,3 +852,127 @@ async def test_a_browser_companion_shares_only_the_sandboxs_network() -> None:
         assert (await client.call("POST", base, bad)).status_code == 422, bad
     missing = await client.call("POST", f"/v1/sandboxes/{uuid4()}/browse", body)
     assert missing.status_code == 404
+
+
+# --- admission ----------------------------------------------------------------------------------
+
+
+class MemoryEngine(FakeEngine):
+    """An engine that reports its memory (``docker info``), or cannot."""
+
+    def __init__(self, memory_mb: int | None) -> None:
+        super().__init__()
+        self.memory = memory_mb
+
+    async def memory_mb(self) -> int | None:
+        return self.memory
+
+
+async def test_capacity_comes_from_the_setting_or_the_engines_memory() -> None:
+    # 16 GiB of Docker memory at 1.5 GiB a sandbox: 10, within the host's ceiling.
+    assert await SandboxManager(MemoryEngine(16384), settings()).capacity() == 10
+    assert await SandboxManager(MemoryEngine(64 * 1024), settings()).capacity() == 12  # ceiling
+    assert await SandboxManager(MemoryEngine(2048), settings()).capacity() == 2  # at least two
+    assert await SandboxManager(MemoryEngine(None), settings()).capacity() == 10  # unknown
+    explicit = SandboxManager(MemoryEngine(16384), settings(sandbox_max_active=3))
+    assert await explicit.capacity() == 3
+    assert explicit.usage() == {"sandboxes": 0, "capacity": 3, "waiting": 0, "oldest_wait_s": 0.0}
+
+
+async def test_creates_beyond_capacity_wait_in_line_and_go_first_come_first_served() -> None:
+    engine = FakeEngine()
+    manager = SandboxManager(engine, settings(sandbox_max_active=2, sandbox_admission_wait_s=5))
+    first, second = (CreateSandbox.model_validate(spec()) for _ in range(2))
+    await manager.create(first)
+    await manager.create(second)
+
+    early, late = (CreateSandbox.model_validate(spec()) for _ in range(2))
+    waiting_early = asyncio.create_task(manager.create(early))
+    await asyncio.sleep(0.05)
+    waiting_late = asyncio.create_task(manager.create(late))
+    await asyncio.sleep(0.05)
+    assert not waiting_early.done()
+    assert not waiting_late.done()
+    usage = manager.usage()
+    assert (usage["sandboxes"], usage["capacity"], usage["waiting"]) == (2, 2, 2)
+    assert usage["oldest_wait_s"] >= 0
+
+    # One slot frees: the create that asked first gets it, the other keeps waiting.
+    await manager.destroy(first.sandbox_id)
+    sandbox, created = await asyncio.wait_for(waiting_early, 2)
+    assert created
+    assert sandbox.status == "ready"
+    await asyncio.sleep(0.05)
+    assert not waiting_late.done()
+    await manager.destroy(second.sandbox_id)
+    assert (await asyncio.wait_for(waiting_late, 2))[1] is True
+    assert manager.usage()["waiting"] == 0
+
+
+async def test_a_create_that_waited_too_long_is_refused_and_keeps_its_place() -> None:
+    engine = FakeEngine()
+    config = settings(sandbox_max_active=1, sandbox_admission_wait_s=0.1)
+    runner = Runner(engine, config)
+    manager: SandboxManager = runner.app.state.manager
+    held = spec()
+    assert (await runner.call("POST", "/v1/sandboxes", held)).status_code == 201
+
+    queued = spec()
+    refused = await runner.call("POST", "/v1/sandboxes", queued)
+    assert refused.status_code == 429
+    assert refused.headers["Retry-After"]
+    assert refused.json()["code"] == "capacity_exhausted"
+    assert "1 of 1 sandboxes live" in refused.json()["detail"]
+
+    # A newcomer cannot jump the line: the refused create asked first and is still in it.
+    newcomer = CreateSandbox.model_validate(spec())
+    await manager.destroy(UUID(held["sandbox_id"]))
+    with pytest.raises(Exception, match="at capacity"):
+        await manager.create(newcomer)
+    again = await runner.call("POST", "/v1/sandboxes", queued)
+    assert again.status_code == 201
+    health = (await runner.http.get("/healthz")).json()
+    assert (health["sandboxes"], health["capacity"], health["waiting"]) == (1, 1, 1)
+    signed_health = (await runner.call("GET", "/v1/health")).json()
+    assert (signed_health["sandboxes"], signed_health["capacity"]) == (1, 1)
+
+    # A create whose caller stopped asking loses its place after the grace.
+    from sandbox_runner import manager as manager_module
+
+    manager._waiting[newcomer.sandbox_id].seen -= manager_module.WAITER_GRACE_S + 1
+    assert manager.usage()["waiting"] == 0
+
+
+async def test_a_failed_start_gives_its_slot_back() -> None:
+    class Failing(FakeEngine):
+        async def run(self, args: list[str]) -> None:
+            raise EngineError("docker run failed", "no space left")
+
+    manager = SandboxManager(Failing(), settings(sandbox_max_active=1, sandbox_admission_wait_s=0))
+    for _ in range(2):  # the second create is admitted: the failed one does not count
+        with pytest.raises(EngineError):
+            await manager.create(CreateSandbox.model_validate(spec()))
+    assert manager.usage()["sandboxes"] == 0
+
+
+async def test_the_database_waits_up_to_its_deadline() -> None:
+    class NeverReady(FakeEngine):
+        async def exec(self, name: str, argv: list[str], **kwargs: Any) -> Completed:
+            if argv[0] == "pg_isready":
+                return Completed(2, b"", b"no response", 0, 11, False)
+            return await super().exec(name, argv, **kwargs)
+
+    assert settings().database_ready_s == 180
+    engine = NeverReady()
+    manager = SandboxManager(engine, settings(database_ready_s=1))
+    request = CreateSandbox.model_validate(spec())
+    await manager.create(request)
+    from sandbox_runner.spec import DatabaseRequest
+
+    started = time.monotonic()
+    with pytest.raises(EngineError, match="did not become ready"):
+        await manager.create_database(request.sandbox_id, DatabaseRequest(database_id=uuid4()))
+    assert 0.9 <= time.monotonic() - started < 5
+    # Forgotten and removed: the next request starts a new sidecar.
+    assert manager.sandboxes[request.sandbox_id].database is None
+    assert not [n for n in engine.created if n.startswith("aifp-db-")]
