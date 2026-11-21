@@ -15,8 +15,10 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
+
+from aifp.knowledge import logic as logic_scan
 
 DOCUMENTS: tuple[tuple[str, str], ...] = (
     ("PROJECT_OVERVIEW.md", "Project overview"),
@@ -47,10 +49,30 @@ class Inputs:
     analysis: dict[str, Any]  # {stack, detected, app_model}
     reports: dict[str, Any]
     routes: list[dict[str, Any]]  # declared routes, used when there is no AppModel
+    # E3: value sets and role checks (logic.scan), frontend-to-API links (apimap.link), and what
+    # changed since the previous version's knowledge base ({kind: {added, removed}, since}).
+    logic: dict[str, Any] = field(default_factory=dict)
+    links: dict[str, Any] = field(default_factory=dict)
+    changes: dict[str, Any] | None = None
 
     @property
     def model(self) -> dict[str, Any]:
         return self.analysis.get("app_model") or {}
+
+    @property
+    def endpoints(self) -> list[dict[str, Any]]:
+        """The backend's endpoints: the AppModel's, else the declared routes."""
+        served = (self.reports.get("api_inventory") or {}).get("endpoints") or []
+        if served:
+            return [
+                {"method": e["method"], "path": e["path"], "handler": e.get("handler"),
+                 "source": ", ".join(e.get("source_refs") or [])}
+                for e in served
+            ]  # fmt: skip
+        return [
+            {"method": r["method"], "path": r["path"], "source": f"{r['file']}:{r['line']}"}
+            for r in self.routes
+        ]
 
 
 # --- Markdown helpers -----------------------------------------------------------------------
@@ -137,6 +159,77 @@ def _model_note(inputs: Inputs) -> str:
     )
 
 
+# --- the index and what changed between two versions (E3) -----------------------------------
+
+INDEX_KINDS: tuple[tuple[str, str], ...] = (
+    ("endpoints", "Endpoints"),
+    ("tables", "Tables"),
+    ("components", "UI components"),
+    ("routes", "Screens and routes"),
+    ("modules", "Modules"),
+    ("workflows", "Workflows"),
+    ("roles", "Roles"),
+    ("packages", "Packages"),
+    ("services", "Services"),
+)
+MAX_CHANGES_LISTED = 25
+
+
+def index(inputs: Inputs) -> dict[str, list[str]]:
+    """The knowledge base's items by kind, sorted: what two versions are compared on."""
+    tables = (inputs.reports.get("db_inventory") or {}).get("tables") or []
+    sets = (inputs.logic or {}).get("value_sets") or []
+    components = inputs.ui.get("components") or []
+    workflows = {f"{s['name']}: {', '.join(s['values'])}" for s in sets if s["kind"] == "workflow"}
+    roles = set((inputs.logic or {}).get("roles") or []) | set(
+        _names(inputs.model.get("roles") or [])
+    )
+    return {
+        "endpoints": sorted({f"{e['method']} {e['path']}" for e in inputs.endpoints}),
+        "tables": sorted({str(t.get("table")) for t in tables if t.get("table")}),
+        "components": sorted({f"{c['name']} ({c['path']})" for c in components}),
+        "routes": sorted(set(inputs.ui.get("routes") or [])),
+        "modules": sorted({m["name"] for m in inputs.modules.get("modules") or []}),
+        "workflows": sorted(workflows),
+        "roles": sorted(roles),
+        "packages": list(inputs.discovery.get("packages") or []),
+        "services": sorted(set(_names(inputs.discovery.get("services") or []))),
+    }
+
+
+def diff(previous: dict[str, Any], current: dict[str, list[str]], since: str) -> dict[str, Any]:
+    """What was added and removed between two indexes, by kind."""
+    out: dict[str, Any] = {"since": since, "kinds": {}}
+    for kind, _ in INDEX_KINDS:
+        before, after = set(previous.get(kind) or []), set(current.get(kind) or [])
+        added, removed = sorted(after - before), sorted(before - after)
+        if added or removed:
+            out["kinds"][kind] = {"added": added, "removed": removed}
+    return out
+
+
+def _changes(changes: dict[str, Any] | None) -> list[str]:
+    if not changes:
+        return []
+    since = str(changes.get("since") or "")[:12]
+    kinds = changes.get("kinds") or {}
+    lines = [f"## Changes since commit `{since}`", ""]
+    if not kinds:
+        return [*lines, "Nothing the knowledge base tracks changed.", ""]
+    labels = dict(INDEX_KINDS)
+    for kind, change in kinds.items():
+        for verb, items in (("Added", change["added"]), ("Removed", change["removed"])):
+            if items:
+                shown = ", ".join(f"`{i}`" for i in items[:MAX_CHANGES_LISTED])
+                more = (
+                    f" and {len(items) - MAX_CHANGES_LISTED} more"
+                    if len(items) > MAX_CHANGES_LISTED
+                    else ""
+                )
+                lines.append(f"- {labels[kind]}: {verb.lower()} {shown}{more}.")
+    return [*lines, ""]
+
+
 # --- the documents --------------------------------------------------------------------------
 
 
@@ -153,6 +246,7 @@ def project_overview(inputs: Inputs) -> str:
         + ". "
         + _model_note(inputs),
     )
+    lines += _changes(inputs.changes)
     lines += ["## Technology", ""]
     lines += _table(
         ["Layer", "Technology", "Version", "Evidence"],
@@ -279,8 +373,8 @@ def business_logic(inputs: Inputs) -> str:
         lines += [
             "## Modules",
             "",
-            "The modules below come from the code's structure; their use cases arrive with the "
-            "business-logic analysis (17 §8, E3).",
+            "The modules below come from the code's structure. Use cases are not read for this "
+            "stack; the workflows and permission checks the code declares follow.",
             "",
         ]
         lines += _table(
@@ -306,14 +400,25 @@ def business_logic(inputs: Inputs) -> str:
             ],
         )
         lines.append("")
+    lines += _workflows(inputs)
     lines += ["## Roles and permissions", ""]
-    roles = _names(m.get("roles") or [])
+    found = inputs.logic or {}
+    roles = list(dict.fromkeys([*_names(m.get("roles") or []), *(found.get("roles") or [])]))
     lines.append(
         ("Roles: " + ", ".join(f"`{r}`" for r in roles) + ".")
         if roles
         else "_No roles were found in the code._"
     )
     lines += [""]
+    checks = [
+        (kind, name, where)
+        for kind, key in (("role", "role_checks"), ("permission", "permission_checks"))
+        for name, where in sorted((found.get(key) or {}).items())
+    ]
+    if checks:
+        lines += ["Where the code checks them:", ""]
+        lines += _table(["Kind", "Name", "Checked in"], checks)
+        lines += [""]
     lines += _table(
         ["Subject", "Action", "Rule", "Roles", "Source"],
         [
@@ -390,6 +495,46 @@ def business_logic(inputs: Inputs) -> str:
             ],
         )
     return "\n".join(lines) + "\n"
+
+
+UI_FILES = (".tsx", ".jsx", ".vue", ".svelte")
+
+
+def _workflows(inputs: Inputs) -> list[str]:
+    """The states the code declares and the actions that move between them."""
+    sets = (inputs.logic or {}).get("value_sets") or []
+    states = [s for s in sets if s["kind"] == "workflow"]
+    # Other domain value sets (priority, category, ...), not UI variants.
+    domain = [
+        s
+        for s in sets
+        if s["kind"] == "values" and not s["source"].split(":")[0].endswith(UI_FILES)
+    ]
+    steps = logic_scan.transitions(inputs.endpoints)
+    if not (states or steps or domain):
+        return []
+    lines = ["## Workflows", ""]
+    if states:
+        lines += _table(
+            ["States of", "Values", "Declared in"],
+            [(s["name"], ", ".join(s["values"]), s["source"]) for s in states],
+        )
+        lines.append("")
+    if steps:
+        lines += ["Actions that move a record between states:", ""]
+        lines += _table(
+            ["Action", "On", "Endpoint", "Source"],
+            [(t["verb"], t["entity"], f"{t['method']} {t['path']}", t["source"]) for t in steps],
+        )
+        lines.append("")
+    if domain:
+        lines += ["Other value sets of the domain:", ""]
+        lines += _table(
+            ["Name", "Values", "Declared in"],
+            [(s["name"], s["values"], s["source"]) for s in domain],
+        )
+        lines.append("")
+    return lines
 
 
 def system_architecture(inputs: Inputs) -> str:
@@ -477,10 +622,52 @@ def system_architecture(inputs: Inputs) -> str:
             for x in mods.get("modules") or []
         ],
     )
+    lines += _frontend_to_backend(inputs)
     lines += ["", "## Risks when adding functionality", ""]
     risks = _risks(inputs)
     lines += [f"- {r}" for r in risks] or ["- None found by the analysis."]
     return "\n".join(lines) + "\n"
+
+
+def _frontend_to_backend(inputs: Inputs) -> list[str]:
+    """Which screen calls which endpoint, and what is called but not served or served but not
+    called."""
+    links = inputs.links or {}
+    if not links.get("calls"):
+        return []
+    lines = [
+        "",
+        "## Frontend to backend",
+        "",
+        f"{links['calls']} calls from the frontend, {links['matched']} of them to an endpoint "
+        "the backend serves.",
+        "",
+    ]
+    rows = [
+        (screen["file"], f"{c['method']} {c['path']}", c["endpoint"] or "— not found", c["handler"])
+        for screen in links.get("screens") or []
+        for c in screen["calls"]
+    ]
+    lines += _table(["Screen or module", "Calls", "Reaches", "Handler"], rows, limit=150)
+    if links.get("unmatched"):
+        lines += [
+            "",
+            "Calls that reach no endpoint the analysis knows (served elsewhere, built at runtime, "
+            "or broken): "
+            + ", ".join(f"`{c['method']} {c['path']}`" for c in links["unmatched"][:20])
+            + ".",
+        ]  # fmt: skip
+    uncalled = links.get("uncalled") or []
+    if uncalled:
+        lines += [
+            "",
+            f"Endpoints no screen of this frontend calls ({len(uncalled)}; other clients, "
+            "background work or unused): "
+            + ", ".join(f"`{e['method']} {e['path']}`" for e in uncalled[:30])
+            + ("…" if len(uncalled) > 30 else "")
+            + ".",
+        ]
+    return lines
 
 
 def _prefixes(inputs: Inputs) -> list[str]:
@@ -587,6 +774,7 @@ def frontend_components(inputs: Inputs) -> str:
         ],
         limit=120,
     )
+    lines += _catalog(ui.get("components") or [])
     layouts = ui.get("layout_components") or []
     if layouts or m.get("layouts"):
         lines += ["", "## Layout and navigation", ""]
@@ -620,6 +808,49 @@ def frontend_components(inputs: Inputs) -> str:
     if ui.get("routes"):
         lines += ["", "## Routes", "", ", ".join(f"`{r}`" for r in ui["routes"]) + "."]
     return "\n".join(lines) + "\n"
+
+
+CATALOG_LISTED = 30
+
+
+def _catalog(components: list[dict[str, Any]]) -> list[str]:
+    """How to use the most reused components: their props and a real use from the code."""
+    described = [c for c in components if c.get("props") or c.get("example")][:CATALOG_LISTED]
+    if not described:
+        return []
+    lines = [
+        "",
+        "## Component catalog",
+        "",
+        "How the application uses its most reused components. Use them the same way.",
+    ]
+    for c in described:
+        lines += ["", f"### {c['name']}", "", f"`{c['path']}`, used by {c['used_by']} files."]
+        if c.get("props"):
+            lines += [""]
+            lines += _table(
+                ["Prop", "Type", "Required", "Default"],
+                [
+                    (
+                        f"`{p['name']}`",
+                        f"`{p['type']}`" if p.get("type") else "",
+                        "" if p.get("optional") is None else ("no" if p["optional"] else "yes"),
+                        f"`{p['default']}`" if p.get("default") else "",
+                    )
+                    for p in c["props"]
+                ],
+            )
+        example = c.get("example")
+        if example:
+            lines += [
+                "",
+                f"In `{example['file']}:{example['line']}`:",
+                "",
+                "```tsx" if c["kind"] == "react" else "```html",
+                example["code"],
+                "```",
+            ]
+    return lines
 
 
 def api_documentation(inputs: Inputs) -> str:
@@ -756,9 +987,13 @@ def _reference(value: Any) -> Any:
     return value
 
 
-def _base_first(tokens: list[dict[str, str]]) -> list[dict[str, str]]:
-    """Tokens with a value of their own before the aliases that point at them."""
-    return sorted(tokens, key=lambda t: (str(t["value"]).startswith("var("), t["file"], t["name"]))
+def _base_first(tokens: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Tokens with a value of their own before the aliases that point at them, the most
+    referenced first."""
+    return sorted(
+        tokens,
+        key=lambda t: (str(t["value"]).startswith("var("), -int(t.get("uses") or 0), t["name"]),
+    )
 
 
 def design_system(inputs: Inputs) -> str:
@@ -814,8 +1049,11 @@ def design_system(inputs: Inputs) -> str:
                 continue
             lines += [f"### {group.capitalize()} ({counts.get(group, len(tokens))})", ""]
             lines += _table(
-                ["Token", "Value", "Defined in"],
-                [(f"`{t['name']}`", f"`{t['value']}`", t["file"]) for t in tokens],
+                ["Token", "Value", "References", "Defined in"],
+                [
+                    (f"`{t['name']}`", f"`{t['value']}`", t.get("uses", 0), t["file"])
+                    for t in tokens
+                ],
             )
             lines.append("")
     if ui.get("sass_variables"):
@@ -1058,8 +1296,13 @@ def memory(inputs: Inputs) -> dict[str, str]:
         arch.append(f"- {x['name']} ({x['files']}; {uses})")
     components = [c for c in ui.get("components") or [] if c["used_by"] > 0][:30]
     if components:
-        arch += ["", "## Reusable UI components (used by N files)"]
-        arch += [f"- {c['name']} — {c['path']} ({c['used_by']})" for c in components]
+        arch += ["", "## Reusable UI components (used by N files; props)"]
+        for c in components:
+            names = ", ".join(p["name"] for p in (c.get("props") or [])[:8])
+            arch.append(
+                f"- {c['name']} — {c['path']} ({c['used_by']})"
+                + (f"; props {names}" if names else "")
+            )
     tokens = ui.get("tokens") or {}
     if tokens:
         arch += ["", "## Design tokens"]
@@ -1069,9 +1312,27 @@ def memory(inputs: Inputs) -> dict[str, str]:
                 arch.append(f"- {group}: " + ", ".join(t["name"] for t in sample[:12]))
         if ui.get("breakpoints"):
             arch.append(f"- breakpoints: {', '.join(ui['breakpoints'])}")
-    roles = _names(inputs.model.get("roles") or [])
+    roles = list(
+        dict.fromkeys(
+            [*_names(inputs.model.get("roles") or []), *((inputs.logic or {}).get("roles") or [])]
+        )
+    )
     if roles:
         arch += ["", f"Roles: {', '.join(roles)}."]
+    states = [s for s in (inputs.logic or {}).get("value_sets") or [] if s["kind"] == "workflow"]
+    if states:
+        arch += [
+            "",
+            "## Workflows",
+            *[f"- {s['name']}: {', '.join(s['values'])}" for s in states[:8]],
+        ]
+    links = inputs.links or {}
+    if links.get("calls"):
+        arch += [
+            "",
+            f"Frontend to backend: {links['calls']} calls, {links['matched']} reach a known "
+            "endpoint (SYSTEM_ARCHITECTURE.md lists them per screen).",
+        ]
     risks = _risks(inputs)
     if risks:
         arch += ["", "## Risks", *[f"- {r}" for r in risks[:5]]]
@@ -1091,6 +1352,12 @@ def memory(inputs: Inputs) -> dict[str, str]:
 def summary(inputs: Inputs) -> dict[str, Any]:
     """What the API shows next to the documents."""
     d, ui, mods = inputs.discovery, inputs.ui, inputs.modules
+    changes = None
+    if inputs.changes:
+        changes = {
+            k: {"added": len(v["added"]), "removed": len(v["removed"])}
+            for k, v in (inputs.changes.get("kinds") or {}).items()
+        }
     return {
         "stack": _frameworks(inputs),
         "languages": [x["name"] for x in (d.get("languages") or [])[:5]],
@@ -1105,4 +1372,10 @@ def summary(inputs: Inputs) -> dict[str, Any]:
         "databases": list(dict.fromkeys(_names(d.get("databases") or []))),
         "services": list(dict.fromkeys(_names(d.get("services") or []))),
         "detailed_model": bool(inputs.model),
+        "workflows": sum(
+            1 for s in (inputs.logic or {}).get("value_sets") or [] if s["kind"] == "workflow"
+        ),
+        "frontend_calls": (inputs.links or {}).get("calls", 0),
+        "changes": changes,
+        "changes_since": (inputs.changes or {}).get("since"),
     }

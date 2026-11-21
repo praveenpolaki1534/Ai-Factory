@@ -100,6 +100,34 @@ describe("knowledge base", () => {
     ]);
   });
 
+  it("says what changed since the previous version", async () => {
+    const changed = ready();
+    stubApi({
+      ...catalogRoute([KNOWLEDGE_OP, KNOWLEDGE_DOC_OP]),
+      [`GET ${BASE}`]: {
+        status: 200,
+        body: {
+          ...changed,
+          summary: {
+            ...changed.summary,
+            changes: { endpoints: { added: 3, removed: 1 }, tables: { added: 1, removed: 0 } },
+            changes_since: "d00d" + "0".repeat(36),
+          },
+        },
+      },
+      [`GET ${BASE}/PROJECT_OVERVIEW.md`]: {
+        status: 200,
+        text: "# Overview\n",
+        contentType: "text/markdown",
+      },
+    });
+    renderPage();
+    expect(
+      await screen.findByText(/endpoints \+3 −1, tables \+1\. The project overview lists them\./),
+    ).toBeInTheDocument();
+    expect(screen.getByText("d00d000")).toBeInTheDocument();
+  });
+
   it("opens the document the link names, and says while the knowledge base is built", async () => {
     let calls = 0;
     stubApi({

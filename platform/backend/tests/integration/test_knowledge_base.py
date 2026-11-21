@@ -15,7 +15,7 @@ from aifp.core.objectstore import LocalObjectStore
 from aifp.jobs.queue import Job
 from aifp.jobs.worker import JobContext
 from aifp.knowledge import documents
-from aifp.knowledge.service import KNOWLEDGE_JOB, is_ours, knowledge_build
+from aifp.knowledge.service import KNOWLEDGE_JOB, VERSION, is_ours, knowledge_build
 from aifp.sources.service import IMPORT_JOB, source_import
 from aifp.workspace.service import WorkspaceService
 from tests.integration.conftest import OBJECT_ROOT, owner_sql
@@ -66,7 +66,7 @@ async def test_the_knowledge_base_is_built_once_per_commit_and_served(
     assert pending["status"] == "pending"
     commit = pending["commit_sha"]
     jobs = await w.owner_sql_jobs(KNOWLEDGE_JOB)
-    assert jobs == [f"knowledge:{w.project}:{commit}:v1"]
+    assert jobs == [f"knowledge:{w.project}:{commit}:v{VERSION}"]
     # Asking again does not queue a second build.
     await w.user.get(url)
     assert len(await w.owner_sql_jobs(KNOWLEDGE_JOB)) == 1

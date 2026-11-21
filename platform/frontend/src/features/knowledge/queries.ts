@@ -34,7 +34,22 @@ export interface KnowledgeSummary {
   databases: string[];
   services: string[];
   detailedModel: boolean;
+  /** What changed since the previous version's knowledge base (E3), by kind. */
+  changes: { kind: string; added: number; removed: number }[] | null;
+  changesSince: string | null;
 }
+
+const CHANGE_LABELS: Record<string, string> = {
+  endpoints: "endpoints",
+  tables: "tables",
+  components: "UI components",
+  routes: "routes",
+  modules: "modules",
+  workflows: "workflows",
+  roles: "roles",
+  packages: "packages",
+  services: "services",
+};
 
 function strings(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
@@ -42,6 +57,26 @@ function strings(value: unknown): string[] {
 
 function count(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) ? value : 0;
+}
+
+function readChanges(value: unknown): KnowledgeSummary["changes"] {
+  if (value === null || typeof value !== "object") return null;
+  return Object.entries(value as Record<string, unknown>).map(([kind, change]) => {
+    const c = (change ?? {}) as Record<string, unknown>;
+    return { kind: CHANGE_LABELS[kind] ?? kind, added: count(c.added), removed: count(c.removed) };
+  });
+}
+
+/** "endpoints +3 −1, tables +1" */
+export function changesText(changes: NonNullable<KnowledgeSummary["changes"]>): string {
+  if (changes.length === 0) return "nothing the knowledge base tracks changed";
+  return changes
+    .map(({ kind, added, removed }) =>
+      [kind, added > 0 ? `+${String(added)}` : "", removed > 0 ? `−${String(removed)}` : ""]
+        .filter(Boolean)
+        .join(" "),
+    )
+    .join(", ");
 }
 
 export function readSummary(summary: Knowledge["summary"] | undefined): KnowledgeSummary {
@@ -61,6 +96,8 @@ export function readSummary(summary: Knowledge["summary"] | undefined): Knowledg
     databases: strings(s.databases),
     services: strings(s.services),
     detailedModel: s.detailed_model === true,
+    changes: readChanges(s.changes),
+    changesSince: typeof s.changes_since === "string" ? s.changes_since : null,
   };
 }
 

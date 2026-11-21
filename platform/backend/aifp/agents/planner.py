@@ -1155,11 +1155,19 @@ async def run_plan(job: Job, ctx: JobContext) -> None:
         if transient and job.attempts < job.max_attempts:
             raise  # the job retries with backoff; the last attempt fails the run instead
         plan, problems = None, [f"the planner could not run: {exc.code}"]
+    fitted = None
+    if kind == "feature" and plan is not None:
+        # How the plan fits into an extend project's application, for its approval (17 §5.1).
+        from aifp.agents import knowledge
+
+        fitted = await knowledge.plan_fit(ctx, org, run_id, plan)
     async with ctx.app_sessions() as session, tenant_transaction(session, user_id=None, org_id=org):
         run = await session.scalar(
             select(ExecutionRun).where(ExecutionRun.id == run_id).with_for_update()
         )
         if run is not None:
+            if fitted is not None:
+                run.summary = {**(run.summary or {}), "fit": fitted}
             await apply_plan(session, run, plan, problems)
 
 

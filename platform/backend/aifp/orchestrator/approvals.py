@@ -150,6 +150,9 @@ def plan_details(run: ExecutionRun) -> dict[str, Any]:
             "constraints": list(run.params.get("constraints") or []),
             "baseline": (run.summary or {}).get("baseline"),
         }
+    if run.kind == "feature" and (run.summary or {}).get("fit"):
+        # How the plan fits into the application, from its knowledge base (17 §5.1, E3).
+        details["fit"] = run.summary["fit"]
     return details
 
 

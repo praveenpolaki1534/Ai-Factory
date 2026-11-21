@@ -175,6 +175,12 @@ async def test_an_extend_project_measures_the_imported_code_then_plans_the_featu
     assert details["feature"]["constraints"] == ["Do not change GET /api/notes"]
     assert details["feature"]["baseline"]["tests"]["passed"] == 5
     assert "app/notes.py" in details["impact"]["existing"]
+    # E3: how the plan fits into the application, from its knowledge base.
+    fitted = details["fit"]
+    assert {"module": "app", "paths": ["app/notes.py"]} in fitted["modules"]
+    assert fitted["builds_screens"] is False
+    assert fitted["reuse"] == []  # no screens: no components to reuse
+    assert any(e.endswith("/api/notes/{id}") for e in fitted["endpoints"])
 
 
 async def test_the_baseline_is_a_choice_outside_extend_projects(world: World) -> None:  # noqa: F811

@@ -1,6 +1,6 @@
 # 17 · Extend Existing Application (Mode D)
 
-> **Status:** E1 and E2 built on `platform/extend-app`; E3–E5 planned · **Owner:** platform · **Last updated:** 2026-11-21
+> **Status:** E1–E3 built on `platform/extend-app`; E4–E5 planned · **Owner:** platform · **Last updated:** 2026-11-21
 > **Applies to:** `platform/` · Requirements prefix `FR-EXT-nn`
 
 AI Factory's fourth capability. The user imports an application they already run (an HRMS, LMS, CRM, ERP, …) from a Git repository or a ZIP. The platform understands it, then builds new features **inside** it: in its architecture, with its components, in its look, without disturbing what already works. It never builds a separate application beside it and never rewrites what works.
@@ -62,6 +62,16 @@ Today (E1) the import is the existing pipeline: a Git clone in a sandbox, or a Z
 - **The UI** (`frontend.py`): UI libraries by role (components, primitives, styling, icons, charts, forms, data, routing, state), the styling approach, and the components of React, Vue, Svelte, Angular, Blade and Razor code. Each component counts the files that use its tag, so the most reused come first. Also layout and navigation components, CSS custom properties grouped by role (base values before their aliases), Sass variables, the Tailwind theme, dark-theme files, fonts, breakpoints and declared routes.
 - **Modules** (`modules.py`): the code index's parsers and import resolver give file edges. The largest directory is split until about 40 modules remain, and module edges, the most depended-on modules and the most imported packages follow. Python and JavaScript/TypeScript resolve fully; PHP, C# and Java imports name namespaces, which are not resolved to files yet.
 
+**E3 deepens it** (generator version 2):
+
+- **The component catalog**: the 60 most reused components get their props, with types, optionality and defaults, read from React props interfaces and destructuring, Vue `defineProps`, Svelte `export let`, Angular `@Input()` and Blade `@props`. Each also gets a real use from another file (`<Button type="submit" size="lg" loading={busy} block>`).
+- **Frontend to backend** (`apimap.py`): every HTTP call in the frontend (`fetch`, axios and `api`/`http`/`client` objects, `request(...)`, template literals) is matched to the endpoint that serves it. The matching ignores `/api` and version prefixes and treats parameters as wildcards, a literal segment winning over a parameter. Calls that reach nothing and endpoints that no screen calls are listed.
+- **Business logic for any stack** (`logic.py`): state sets from enums, literal unions, SQL `CHECK … IN` and enum columns, as workflows when they are named like a status, state, stage or phase. Action endpoints (`POST /leaves/{id}/approve`) are read as the steps between states. Roles and permission checks are read from `require_roles`, Spring `@PreAuthorize`/`@Secured`, ASP.NET `[Authorize(Roles = …)]`, Laravel `role:` middleware and `Gate::define`, `can(...)`, `hasRole(...)` and role lists. Unquoted names count only as constants (`Role.ADMIN`), never as variables.
+- **Design tokens by use**: every custom property is counted where `var(--…)` references it. The base values come first, most referenced first, whichever stylesheet sorts first.
+- **What changed**: each knowledge base keeps an index (endpoints, tables, components, routes, modules, workflows, roles, packages, services). One built for a newer version is compared with the latest earlier version that has one. The project overview opens with what was added and removed, and the API summary counts it (`changes`, `changes_since`).
+- **Refresh**: when an extend project's final checkpoint makes a new current version, its knowledge base is queued at once (`knowledge_build`), so the next feature starts from an up-to-date one. A build of a commit is still whole; what is new is that it says what changed.
+- **The catalog** stored with each knowledge base: the most reused components with their props, the navigation (shells, sidebars, menus, then the files that declare most routes), the most depended-on modules and the modules without tests. It is what `fit.py` reads.
+
 Its summaries become `project_summary`, `architecture_summary` and `convention` memory, which the planner and every agent read (14 §4). They are written by `orchestrator` with the source reference `knowledge_base`, and never replace an entry another writer made, such as the architect's architecture summary. The documents:
 
 | Document | Built from |
@@ -88,7 +98,7 @@ ZIP imports leave out directories that are always regenerated, at any depth: `no
 |---|---|
 | 1 Feature request | `POST /projects/{id}/features` with the description, documents and constraints (or, from E5, items read from a connected board) |
 | 2 Application context | The run checks out the project's current commit; from E2, the knowledge base for that commit |
-| 3 Impact analysis | The baseline, then an `impact_analysis` task (role architect) that every implementation task depends on (V10). The plan approval shows the files the plan reaches, their dependents and tests, and the risk (15 §17) |
+| 3 Impact analysis | The baseline, then an `impact_analysis` task (role architect) that every implementation task depends on (V10). The plan approval shows the files the plan reaches, their dependents and tests, and the risk (15 §17). From E3 it also shows how the plan fits into the application (`details.fit`): modules changed and places added, endpoints, tables and workflows it works with, roles, components to reuse, where screens join the navigation, and the risky modules it changes |
 | 4 Feature planning | The planner's tasks, with the extend rules (§5.3). From E4: requirements, stories, acceptance criteria and complexity stored with the run |
 | 5 Sprint planning | From E4: the run's tasks in sprints, as for release builds |
 | 6 Development | The agents, each owning its paths, with gates on every task |
@@ -175,7 +185,7 @@ Every feature can still be developed without any integration.
 |---|---|---|
 | **E1** | The `extend` mode end to end on existing runs: mode, baselined feature runs, extend rules, approval details, creation flow, start dialog | FR-EXT-01, 02, 15; FR-EXT-03 and 04 at the brief level. Tests below |
 | **E2** | Knowledge base and stack-independent discovery; ZIP exclusions; Knowledge page | FR-EXT-05, 06 |
-| E3 | Business logic and UI analysis in depth (workflows, component props, per-screen frontend-to-API map); incremental knowledge refresh; structured impact report | FR-EXT-03, 07, 08 |
+| **E3** | Business logic and UI analysis in depth (workflows, roles, component props and uses, frontend-to-API map); what changed between versions and refresh on delivery; how a plan fits, on the approval | FR-EXT-03, 07, 08 |
 | E4 | Feature planning artifacts and sprints; diff and design checks; delivery summary; push to the source repository; branch picker at import (both need the same remote access) | FR-EXT-04, 09, 10, 11 |
 | E5 | Project-management integrations | FR-EXT-12, 13, 14 |
 
@@ -225,6 +235,41 @@ Every feature can still be developed without any integration.
 - `KnowledgePage.test.tsx`: ready, pending then ready, unavailable, a failed document, and the endpoint not served.
 
 **Not in this slice:** a branch picker at import (moved to E4); incremental refresh, business workflows and component props in depth (E3); model-written summaries (none needed so far).
+
+## 11. E3 status (2026-11-21, branch `platform/extend-app`)
+
+**Done**
+- Knowledge generator version 2 (§4), which rebuilds every stored version-1 knowledge base when it is next asked for:
+  - the component catalog with props and real uses;
+  - the frontend-to-backend map;
+  - workflows, action steps, roles and permission checks for any stack;
+  - design tokens ranked by references;
+  - the index and what changed since the previous version;
+  - the stored catalog.
+- `knowledge_build` is queued when an extend project's final checkpoint records a new current version.
+- `fit.py` and the planner job store `run.summary.fit`. The plan approval carries it as `details.fit`, and the web UI's approval card shows **Fits into your application**.
+- The Knowledge Base page says what changed since the previous version.
+- Two E2 bugs found on real code and fixed:
+  - the route scan took a frontend's `api.delete(...)` client calls for backend routes;
+  - token sampling dropped base colours (`--color-primary`) when an alias-heavy stylesheet sorted first.
+
+**Evidence**
+- `tests/unit/test_knowledge_depth.py`:
+  - props in five component stacks, and a real use past an arrow-function prop;
+  - frontend calls found and normalized, with a commented example ignored;
+  - links (prefixes, parameters, a literal winning over a parameter, unmatched calls, uncalled endpoints), and every screen of the kit reaching its endpoint;
+  - workflows and role checks in Python, TypeScript, SQL, PHP, Java and C#, with a docstring example and a variable ignored;
+  - the Spring fixture's `AppointmentStatus` and its `cancel` step;
+  - the catalog in the document and in memory, and what changed against a previous index;
+  - a leave-request plan placed in the kit: new places in their modules, DataTable, Modal and Badge to reuse, AppShell and the route files, the users-module risk; a backend-only plan gets no components.
+- `tests/integration/test_extend_runs.py`: the extend feature's approval carries `details.fit`.
+- `tests/integration/test_checkpoints.py`: an extend project's delivered version queues its knowledge base; a built project's does not.
+- `Inbox.test.tsx`: the fit and the baseline on an extend feature's approval card. `KnowledgePage.test.tsx`: what changed.
+
+**Not in this slice:**
+- Rebuilding only the documents whose sources changed: a build is whole and takes seconds on the fixtures.
+- Business workflows written as prose by a model.
+- Props for components outside the 60 most reused.
 
 ---
 Related: [02 PRD](02_PRODUCT_REQUIREMENTS.md) · [13 API §2.17](13_API_SPECIFICATION.md#217-features-modernization-migration-p6) · [14 Project Context](14_PROJECT_CONTEXT_MANAGEMENT.md) · [15 Migration Engine, Part B](15_MIGRATION_ENGINE.md) · [09 Security](09_SECURITY_ARCHITECTURE.md)

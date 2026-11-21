@@ -73,6 +73,7 @@ from aifp.gates.runner import GateOutcome, GateRunner, reusable
 from aifp.jobs import queue
 from aifp.jobs.queue import Job
 from aifp.jobs.worker import Handler, JobContext, PermanentJobError, TransientInfraError
+from aifp.knowledge import service as knowledge_service
 from aifp.orchestrator import projection
 from aifp.orchestrator.fingerprint import error_fingerprint
 from aifp.orchestrator.grants import debug_grants
@@ -483,6 +484,15 @@ async def gate_run(job: Job, ctx: JobContext) -> None:
                     {"v": version, "p": run.project_id},
                 )
                 state["main"] = main_sha
+                mode = await session.scalar(
+                    text("SELECT mode FROM projects WHERE id = :p"), {"p": run.project_id}
+                )
+                if mode == "extend":
+                    # The next feature starts from this version: its knowledge base, built now
+                    # with what changed since the last one (17 §4, E3).
+                    await knowledge_service.request(
+                        session, run.organization_id, run.project_id, head
+                    )
         elif not_run and not failed:
             reasons = "; ".join(f"{o.gate_type}: {o.reason}" for o in not_run)
             state.update(status="failed", reason=f"mandatory gates not run ({reasons})")

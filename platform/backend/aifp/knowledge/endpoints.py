@@ -27,8 +27,10 @@ _PY_DECORATOR = re.compile(
 _PY_PREFIX = re.compile(r"APIRouter\([^)]*?prefix\s*=\s*[\"']([^\"']+)[\"']", re.S)
 _PY_BLUEPRINT = re.compile(r"Blueprint\([^)]*?url_prefix\s*=\s*[\"']([^\"']+)[\"']", re.S)
 _DJANGO = re.compile(r"\b(?:re_)?path\(\s*r?[\"']([^\"']*)[\"']")
+# Server objects only: `api.get('/x')` is how a frontend client calls the API, not a route.
 _JS_CALL = re.compile(
-    rf"\b(?:app|router|server|api|\w+Router|\w+Routes)\.(?P<m>{METHODS})\(\s*[\"'`](?P<p>/[^\"'`]*)[\"'`]"
+    rf"\b(?:app|router|server|fastify|\w+Router|\w+Routes)\.(?P<m>{METHODS})\(\s*"
+    r"[\"'`](?P<p>/[^\"'`]*)[\"'`]"
 )
 _NEST_CONTROLLER = re.compile(r"@Controller\(\s*[\"']?([^\"')]*)[\"']?\s*\)")
 _NEST_ROUTE = re.compile(

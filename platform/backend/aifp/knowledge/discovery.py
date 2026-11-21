@@ -1114,4 +1114,6 @@ def discover(files: Iterable[tuple[str, int]], read: Callable[[str], str | None]
         # Every npm package with its version, dev ones included (Tailwind, Sass and most UI
         # tooling are dev dependencies); the frontend scan reads it.
         "npm": {d.name: d.version for d in deps if d.ecosystem == "npm"},
+        # Every declared package, for what changed between two versions (E3).
+        "packages": sorted({f"{d.ecosystem}:{d.name}" for d in deps})[:800],
     }

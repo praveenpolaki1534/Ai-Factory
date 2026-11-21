@@ -8,6 +8,7 @@ import { Markdown } from "@/features/architecture/Markdown";
 import {
   KNOWLEDGE_OP,
   type Knowledge,
+  changesText,
   readSummary,
   useKnowledge,
   useKnowledgeDocument,
@@ -123,6 +124,13 @@ function Ready({ projectId, knowledge }: { projectId: string; knowledge: Knowled
           {knowledge.generated_at ? ` on ${formatDateTime(knowledge.generated_at)}` : ""}; runs
           carry it in <code className="font-mono">.ai-factory/knowledge/</code>.
         </p>
+        {summary.changes && summary.changesSince ? (
+          <p className="text-sm">
+            <span className="font-medium">Since commit </span>
+            <code className="font-mono">{summary.changesSince.slice(0, 7)}</code>:{" "}
+            {changesText(summary.changes)}. The project overview lists them.
+          </p>
+        ) : null}
       </section>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-[15rem_minmax(0,1fr)]">

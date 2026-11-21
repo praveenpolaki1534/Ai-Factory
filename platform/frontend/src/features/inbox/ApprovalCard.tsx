@@ -251,6 +251,9 @@ function PlanDetails({ details }: { details: Record<string, unknown> }) {
       {str(details.run_kind) === "feature" && isRecord(details.feature) ? (
         <FeatureDetails info={details.feature} />
       ) : null}
+      {str(details.run_kind) === "feature" && isRecord(details.fit) ? (
+        <FitDetails fit={details.fit} />
+      ) : null}
       {isRecord(details.impact) ? <ImpactDetails impact={details.impact} /> : null}
       {str(details.run_kind) === "migrate" ? (
         <MigrationEquivalence info={isRecord(details.equivalence) ? details.equivalence : {}} />
@@ -343,6 +346,71 @@ function ModernizeDetails({ info }: { info: Record<string, unknown> }) {
       </p>
       <BaselineSummary baseline={isRecord(info.baseline) ? info.baseline : null} />
     </div>
+  );
+}
+
+/**
+ * How the plan fits into an extend project's application (17 §5.1, E3), from its knowledge
+ * base: what it changes and adds, what it reuses, where it joins the navigation, and the risks.
+ */
+function FitDetails({ fit }: { fit: Record<string, unknown> }) {
+  const modules = records(fit.modules)
+    .map((m) => str(m.module))
+    .filter((m): m is string => m !== null);
+  const places = strings(fit.new_places);
+  const reuse = records(fit.reuse);
+  const navigation = records(fit.navigation);
+  const touches = [...strings(fit.endpoints), ...strings(fit.tables), ...strings(fit.workflows)];
+  const roles = strings(fit.roles);
+  const risks = strings(fit.risks);
+  const code = (items: string[]) =>
+    items.map((item, i) => (
+      <Fragment key={item}>
+        {i > 0 ? ", " : null}
+        <code className="font-mono text-[11px]">{item}</code>
+      </Fragment>
+    ));
+  return (
+    <section
+      aria-label="Fits into your application"
+      className="space-y-1.5 rounded-md border border-border p-2 text-xs"
+    >
+      <p className="font-medium">Fits into your application</p>
+      {modules.length > 0 ? <p>Changes {code(modules)}.</p> : null}
+      {places.length > 0 ? <p>Adds {code(places)}.</p> : null}
+      {reuse.length > 0 ? (
+        <div>
+          <p>Reuses:</p>
+          <ul className="mt-0.5 flex flex-wrap gap-1">
+            {reuse.map((c) => (
+              <li
+                key={`${str(c.name) ?? ""}-${str(c.path) ?? ""}`}
+                title={`${str(c.path) ?? ""}: ${str(c.why) ?? ""}`}
+                className="rounded-full border border-border px-2 py-0.5"
+              >
+                {str(c.name)}
+                <span className="text-muted-foreground"> · {String(Number(c.used_by ?? 0))}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      {navigation.length > 0 ? (
+        <p>
+          New screens join the navigation through{" "}
+          {code(navigation.map((n) => str(n.path) ?? "").filter(Boolean))}.
+        </p>
+      ) : null}
+      {touches.length > 0 ? <p>Works with {code(touches)}.</p> : null}
+      {roles.length > 0 ? <p>Roles in the application: {code(roles)}.</p> : null}
+      {risks.length > 0 ? (
+        <ul className="list-disc space-y-0.5 pl-5 text-warning">
+          {risks.map((r) => (
+            <li key={r}>{r.replaceAll("`", "")}</li>
+          ))}
+        </ul>
+      ) : null}
+    </section>
   );
 }
 

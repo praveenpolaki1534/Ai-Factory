@@ -964,10 +964,12 @@ The knowledge base of the code of the project's current version ([17 §4](17_EXT
 
 | Method | Path | Description |
 |---|---|---|
-| GET | `/projects/{project_id}/knowledge` | `{status: ready \| pending \| unavailable, reason, commit_sha, version_no, generated_at, documents: [{name, title, bytes}], summary}`. `pending` queues the build (deduplicated); `unavailable` before the project has code. `summary`: `stack`, `languages`, `kind`, `files`, `modules`, `endpoints`, `tables`, `components`, `tokens`, `databases`, `services`, `detailed_model` |
+| GET | `/projects/{project_id}/knowledge` | `{status: ready \| pending \| unavailable, reason, commit_sha, version_no, generated_at, documents: [{name, title, bytes}], summary}`. `pending` queues the build (deduplicated); `unavailable` before the project has code. `summary`: `stack`, `languages`, `kind`, `files`, `modules`, `endpoints`, `tables`, `components`, `tokens`, `databases`, `services`, `detailed_model`; since E3 also `workflows`, `frontend_calls`, `changes` (`{kind: {added, removed}}` against the previous version's knowledge base, or null) and `changes_since` (that version's commit) |
 | GET | `/projects/{project_id}/knowledge/{name}` | One document as `text/markdown`. `name` is one of `PROJECT_OVERVIEW.md`, `BUSINESS_LOGIC.md`, `SYSTEM_ARCHITECTURE.md`, `FRONTEND_COMPONENTS.md`, `API_DOCUMENTATION.md`, `DATABASE_SCHEMA.md`, `DESIGN_SYSTEM.md`, `MODULE_DEPENDENCIES.md`, `DEVELOPMENT_GUIDELINES.md` (else `404`); `409` while the build is pending or the project has no code |
 
 An extend project's feature run also builds or reuses the knowledge base before planning. It commits the documents to `.ai-factory/knowledge/` on the run branch and records `run.summary.knowledge` (`{status, commit, version, documents, summary, branch_commit}`), with the event `run.knowledge_ready`.
+
+After planning (E3), the run records how the plan fits into the application, and its plan approval carries the same object as `details.fit`. It holds `modules` (`[{module, paths}]` changed), `new_places`, the `endpoints`, `tables` and `workflows` the request and tasks talk about, `roles`, and `reuse` (`[{name, path, used_by, props, why}]`, only when the plan builds screens or names matching components). It also holds `navigation` (`[{name, path, kind: layout | routes}]`), `risks` and `builds_screens`. When an extend project's final checkpoint records a new current version, that commit's knowledge base is queued.
 
 ### 2.18 Preview [P4 basic, P7 complete]
 

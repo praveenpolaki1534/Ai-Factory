@@ -20,7 +20,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import tempfile
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -38,13 +40,19 @@ from aifp.core.db import tenant_transaction
 from aifp.core.objectstore import ObjectStore, project_key
 from aifp.jobs.queue import Job, enqueue
 from aifp.jobs.worker import Handler, JobContext, PermanentJobError
-from aifp.knowledge import discovery, documents, endpoints, frontend, modules
+from aifp.knowledge import apimap, discovery, documents, endpoints, frontend, logic, modules
 from aifp.workspace.projection import PROJECTION_DIR
 from aifp.workspace.service import TreeFile, WorkspaceError, WorkspaceService
 
 log = structlog.get_logger(__name__)
 
-VERSION = 1
+# 2 (E3): component props and examples, frontend-to-backend links, workflows and role checks,
+# the index and what changed since the previous version.
+VERSION = 2
+PREVIOUS_LOOKBACK = 5
+NAVIGATION_RANK = ("Shell", "Sidebar", "SideBar", "Navbar", "Navigation", "Nav", "Menu", "Layout")
+# A CamelCase word of the name (AppShell, NavItem), not part of one (Navbar's "Nav").
+NAVIGATION = re.compile(r"(" + "|".join(NAVIGATION_RANK) + r")(?![a-z])")
 KNOWLEDGE_JOB = "knowledge_build"
 DIRECTORY = f"{PROJECTION_DIR}/knowledge"
 # The platform writes the knowledge base's memory: owner_role is one of the agent roles
@@ -140,8 +148,10 @@ def scan(
     project: str,
     commit: str,
     generated_at: str,
+    previous: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Everything the documents need, from the files written under ``root``."""
+    """Everything the documents need, from the files written under ``root``. ``previous``: the
+    knowledge base of an earlier version, to say what changed since (E3)."""
 
     def read(rel: str) -> str | None:
         path = root.joinpath(*PurePosixPath(rel).parts)
@@ -157,12 +167,13 @@ def scan(
     for manifest in found.get("manifests") or []:
         if manifest.endswith("composer.json"):
             composer += [d.name for d in discovery.parse_manifest(manifest, read(manifest) or "")]
+    ui = frontend.scan(root, found.get("npm") or {}, composer)
     inputs = documents.Inputs(
         project=project,
         commit=commit,
         generated_at=generated_at,
         discovery=found,
-        ui=frontend.scan(root, found.get("npm") or {}, composer),
+        ui=ui,
         modules=modules.graph(root, [p for p, _ in listing]),
         analysis={
             "stack": analysis.get("stack"),
@@ -171,7 +182,14 @@ def scan(
         },
         reports=built,
         routes=[] if analysis.get("app_model") else endpoints.scan(root),
+        logic=logic.scan(root),
     )
+    inputs = replace(inputs, links=apimap.link(ui.get("api_calls") or [], inputs.endpoints))
+    items = documents.index(inputs)
+    if previous and previous.get("index") and previous.get("commit") != commit:
+        inputs = replace(
+            inputs, changes=documents.diff(previous["index"], items, str(previous["commit"]))
+        )
     return {
         "version": VERSION,
         "commit": commit,
@@ -180,11 +198,56 @@ def scan(
         "documents": documents.render(inputs),
         "memory": documents.memory(inputs),
         "summary": documents.summary(inputs),
+        "index": items,
+        "catalog": catalog(inputs),
+        "previous": previous.get("commit") if previous else None,
+    }
+
+
+def catalog(inputs: documents.Inputs) -> dict[str, Any]:
+    """What a plan's fit is read against (:mod:`aifp.knowledge.fit`): the most reused
+    components with their props, the navigation components, and the risky modules."""
+    components = inputs.ui.get("components") or []
+    mods = inputs.modules.get("modules") or []
+    # Where a new screen joins the application: its shells, sidebars, navigation and menus
+    # (not every *Header), then the files that declare the routes.
+    shells = sorted(
+        (c for c in components if NAVIGATION.search(c["name"]) and c["used_by"] > 0),
+        key=lambda c: (NAVIGATION_RANK.index(NAVIGATION.search(c["name"]).group(1)), -c["used_by"]),  # type: ignore[union-attr]
+    )
+    navigation = [{"name": c["name"], "path": c["path"], "kind": "layout"} for c in shells[:5]]
+    navigation += [
+        {"name": "Routes", "path": path, "kind": "routes"}
+        for path in inputs.ui.get("route_files") or []
+    ]
+    return {
+        "components": [
+            {
+                "name": c["name"],
+                "path": c["path"],
+                "used_by": c["used_by"],
+                "shared": bool(c.get("shared")),
+                "props": [p["name"] for p in c.get("props") or []],
+            }
+            for c in components[: frontend.CATALOG]
+        ],
+        "navigation": navigation[:8],
+        "hubs": inputs.modules.get("hubs") or [],
+        "untested": [
+            m["name"]
+            for m in mods
+            if m["files"] >= 5 and m["tests"] == 0 and "test" not in m["name"]
+        ],
     }
 
 
 async def build(
-    workspace: WorkspaceService, org_id: UUID, project_id: UUID, commit: str, project: str
+    workspace: WorkspaceService,
+    org_id: UUID,
+    project_id: UUID,
+    commit: str,
+    project: str,
+    previous: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The knowledge base of ``commit``. Raises :class:`WorkspaceError` when it cannot be read."""
     tree: list[TreeFile] = await workspace.tree(org_id, project_id, commit)
@@ -197,8 +260,27 @@ async def build(
         )
         listing = [(t.path, t.size) for t in tree]
         return await asyncio.to_thread(
-            scan, root, listing, instructions, project, commit, generated_at
+            scan, root, listing, instructions, project, commit, generated_at, previous
         )
+
+
+async def previous_of(
+    session: AsyncSession, store: ObjectStore, org_id: UUID, project_id: UUID, commit: str
+) -> dict[str, Any] | None:
+    """The knowledge base of the latest earlier version that has one (what changed is told
+    against it); None for the first."""
+    rows = await session.execute(
+        text(
+            "SELECT commit_sha FROM project_versions WHERE project_id = :p AND commit_sha <> :c "
+            "ORDER BY version_no DESC LIMIT :n"
+        ),
+        {"p": project_id, "c": commit, "n": PREVIOUS_LOOKBACK},
+    )
+    for (sha,) in rows:
+        found = await stored(store, org_id, project_id, str(sha).strip())
+        if found is not None:
+            return found
+    return None
 
 
 async def compute(
@@ -208,12 +290,13 @@ async def compute(
     project_id: UUID,
     commit: str,
     project: str,
+    previous: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The knowledge base of ``commit``: the stored one, else built now and stored."""
     existing = await stored(store, org_id, project_id, commit)
     if existing is not None:
         return existing
-    knowledge = await build(workspace, org_id, project_id, commit, project)
+    knowledge = await build(workspace, org_id, project_id, commit, project, previous)
     body = json.dumps(knowledge, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     if len(body) <= MAX_STORED_BYTES:
         with tempfile.TemporaryDirectory(prefix="aifp-knowledge-") as tmp:
@@ -295,8 +378,13 @@ async def knowledge_build(job: Job, ctx: JobContext) -> None:
     commit = str(job.payload["commit"])
     async with ctx.app_sessions() as session, tenant_transaction(session, user_id=None, org_id=org):
         name = await project_name(session, project_id)
+        previous = (
+            None
+            if await stored(store, org, project_id, commit)
+            else await previous_of(session, store, org, project_id, commit)
+        )
     try:
-        knowledge = await compute(workspace, store, org, project_id, commit, name)
+        knowledge = await compute(workspace, store, org, project_id, commit, name, previous)
     except WorkspaceError as exc:
         msg = f"the commit could not be read: {exc}"
         raise PermanentJobError(msg) from exc

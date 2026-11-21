@@ -308,6 +308,86 @@ describe("inbox", () => {
     expect(within(card).getByText(/every test that passed must still pass/)).toBeInTheDocument();
   });
 
+  it("shows how an extend feature fits into the application, with its baseline", async () => {
+    const feature = approval("plan", {
+      id: "ap-feature",
+      title: "Approve the plan of run 3",
+      details: {
+        plan_version: 1,
+        run_kind: "feature",
+        tasks: [{ key: "impact", role: "architect", title: "Impact of leave requests" }],
+        notes: [],
+        feature: {
+          constraints: ["Do not change GET /api/employees"],
+          baseline: {
+            commit_sha: "beef" + "0".repeat(36),
+            gates: { compile: "pass", backend_start: "pass", regression_tests: "pass" },
+            tests: { total: 12, passed: 12, failed: 0, known: [] },
+          },
+        },
+        fit: {
+          modules: [{ module: "app/modules/users", paths: ["app/modules/users/models.py"] }],
+          new_places: ["frontend/src/features/leaves/** (in frontend/src)"],
+          endpoints: ["GET /users"],
+          tables: [],
+          workflows: ["LeaveStatus: pending, approved, rejected"],
+          roles: ["admin", "manager"],
+          reuse: [
+            {
+              name: "DataTable",
+              path: "frontend/src/components/DataTable.tsx",
+              used_by: 3,
+              props: ["columns", "rows"],
+              why: "named like what the feature needs",
+            },
+            {
+              name: "Button",
+              path: "frontend/src/components/Button.tsx",
+              used_by: 14,
+              props: ["variant"],
+              why: "a building block used across the application",
+            },
+          ],
+          navigation: [
+            { name: "AppShell", path: "frontend/src/layout/AppShell.tsx", kind: "layout" },
+            { name: "Routes", path: "frontend/src/App.tsx", kind: "routes" },
+          ],
+          risks: ["`app/modules/users` is used by 6 other modules: the change reaches them too."],
+          builds_screens: true,
+        },
+      },
+    });
+    stubApi({
+      ...catalogRoute(OPS),
+      [`GET ${BASE}/approvals`]: { status: 200, body: { items: [feature] } },
+      [`GET ${BASE}/questions`]: { status: 200, body: { items: [] } },
+    });
+    renderInbox("editor");
+    const card = await screen.findByRole("article", { name: "Approve the plan of run 3" });
+    expect(within(card).getByText("Do not change GET /api/employees")).toBeInTheDocument();
+    expect(within(card).getByText(/12 tests, 12 passing/)).toBeInTheDocument();
+    const fits = within(card).getByRole("region", { name: "Fits into your application" });
+    expect(fits).toHaveTextContent("Changes app/modules/users.");
+    expect(fits).toHaveTextContent("Adds frontend/src/features/leaves/** (in frontend/src).");
+    expect(within(fits).getByText("DataTable")).toBeInTheDocument();
+    expect(within(fits).getByText("DataTable").closest("li")).toHaveAttribute(
+      "title",
+      "frontend/src/components/DataTable.tsx: named like what the feature needs",
+    );
+    expect(fits).toHaveTextContent(
+      "New screens join the navigation through frontend/src/layout/AppShell.tsx, frontend/src/App.tsx.",
+    );
+    expect(fits).toHaveTextContent(
+      "Works with GET /users, LeaveStatus: pending, approved, rejected.",
+    );
+    expect(fits).toHaveTextContent("Roles in the application: admin, manager.");
+    expect(
+      within(fits).getByText(
+        "app/modules/users is used by 6 other modules: the change reaches them too.",
+      ),
+    ).toBeInTheDocument();
+  });
+
   it("answers a question with the chosen option", async () => {
     const requests = stubApi({
       ...catalogRoute(OPS),

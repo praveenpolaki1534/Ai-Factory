@@ -24,10 +24,11 @@ from aifp.core.db import tenant_transaction
 from aifp.core.logging import get_logger
 from aifp.core.objectstore import ObjectStore
 from aifp.jobs.worker import JobContext
-from aifp.knowledge import documents
+from aifp.knowledge import documents, fit
 from aifp.knowledge import service as knowledge
 from aifp.orchestrator import service
 from aifp.orchestrator.models import ExecutionRun
+from aifp.orchestrator.plan import ValidatedPlan
 from aifp.orchestrator.states import TERMINAL_RUN
 from aifp.workspace.service import WorkspaceError, WorkspaceService
 
@@ -86,7 +87,13 @@ async def prepare_run(ctx: JobContext, org: UUID, run_id: UUID) -> dict[str, Any
         reason = "no imported commit" if not commit else "this worker has no workspace or store"
         return await record({"status": "unavailable", "reason": reason})
     try:
-        built = await knowledge.compute(workspace, store, org, project_id, commit, name)
+        async with sessions() as session, tenant_transaction(session, user_id=None, org_id=org):
+            previous = (
+                None
+                if await knowledge.stored(store, org, project_id, commit)
+                else await knowledge.previous_of(session, store, org, project_id, commit)
+            )
+        built = await knowledge.compute(workspace, store, org, project_id, commit, name, previous)
     except (WorkspaceError, OSError, ValueError) as exc:
         log.warning("knowledge.run_failed", run_id=str(run_id), error=str(exc))
         return await record({"status": "failed", "commit": commit, "reason": str(exc)[:300]})
@@ -109,3 +116,33 @@ async def prepare_run(ctx: JobContext, org: UUID, run_id: UUID) -> dict[str, Any
     recorded = await record(outcome)
     log.info("knowledge.run_ready", run_id=str(run_id), commit=commit)
     return {k: v for k, v in recorded.items() if k != "_knowledge"}
+
+
+async def plan_fit(
+    ctx: JobContext, org: UUID, run_id: UUID, plan: ValidatedPlan | None
+) -> dict[str, Any] | None:
+    """How the plan fits into the application (:mod:`aifp.knowledge.fit`), for the approval;
+    None when the run has no knowledge base or no plan. Never raises: it is advice."""
+    store: ObjectStore | None = ctx.services.get("object_store")
+    if plan is None or store is None:
+        return None
+    async with ctx.app_sessions() as session, tenant_transaction(session, user_id=None, org_id=org):
+        run = await session.scalar(select(ExecutionRun).where(ExecutionRun.id == run_id))
+        if run is None:
+            return None
+        known = (run.summary or {}).get("knowledge") or {}
+        project_id, request = run.project_id, str((run.params or {}).get("prompt") or "")
+    if known.get("status") != "ready" or not known.get("commit"):
+        return None
+    try:
+        stored = await knowledge.stored(store, org, project_id, str(known["commit"]))
+    except (OSError, ValueError) as exc:
+        log.warning("knowledge.fit_unreadable", run_id=str(run_id), error=str(exc))
+        return None
+    if stored is None:
+        return None
+    tasks = [
+        {"title": t.title, "spec": t.spec, "role": t.role, "owned_paths": list(t.owned_paths)}
+        for t in plan.tasks
+    ]
+    return fit.fit(stored, tasks, request)
