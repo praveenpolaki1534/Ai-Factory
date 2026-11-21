@@ -4,6 +4,7 @@ import {
   KeyRound,
   KeySquare,
   type LucideIcon,
+  Plug,
   Route,
   ShieldCheck,
   UserRound,
@@ -57,6 +58,12 @@ const SECTIONS: { to: string; title: string; detail: string; icon: LucideIcon }[
     title: "Playbooks",
     detail: "Your own instructions for an agent role, checked for prompt injection first.",
     icon: BookText,
+  },
+  {
+    to: "/settings/plugins",
+    title: "Plugins",
+    detail: "Your own tools for agents, by manifest: HTTP endpoints or a remote MCP server.",
+    icon: Plug,
   },
   {
     to: "/settings/tokens",

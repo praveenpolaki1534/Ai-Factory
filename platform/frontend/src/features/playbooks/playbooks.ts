@@ -13,9 +13,13 @@ export interface Finding {
 
 export const MAX_CHARS = 8_000; // aifp.agents.org_playbooks.MAX_CHARS
 
-/** The scan as the API stores it (`{verdict, findings}`), read defensively. */
-export function scanOf(playbook: Playbook): { verdict: Verdict; findings: Finding[] } {
-  const scan = playbook.scan as { verdict?: unknown; findings?: unknown };
+/** An injection scan as the API stores it (`{verdict, findings}`: playbooks and plugins),
+ * read defensively. */
+export function scanOf(item: { scan: Record<string, unknown> }): {
+  verdict: Verdict;
+  findings: Finding[];
+} {
+  const scan = item.scan as { verdict?: unknown; findings?: unknown };
   const verdict =
     scan.verdict === "warning" || scan.verdict === "critical" ? scan.verdict : "clean";
   const findings = Array.isArray(scan.findings)

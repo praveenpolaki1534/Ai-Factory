@@ -31,6 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from aifp.agents import org_plugins
 from aifp.agents.plugin_calls import HttpPluginCaller
+from aifp.api.v1.plugins import _out as plugin_out
 from aifp.core.db import tenant_transaction
 from aifp.core.errors import ProblemError
 from aifp.core.sealing import Sealer, generate_key_pair_pem, keyring_from_pems, load_public_key
@@ -151,6 +152,11 @@ async def test_an_mcp_tool_is_callable_under_the_permission_policy(
     ]  # fmt: skip
     assert tokens
     assert all(t == f"Bearer {TOKEN}" for t in tokens)
+    # The API names them with the declared tools (the plugins screen lists them).
+    assert plugin_out(plugin).tools == [
+        "plugin.tickets.lookup_ticket",
+        "plugin.tickets.failing_report",
+    ]
     async with w.sessions() as s, tenant_transaction(s, user_id=owner_id, org_id=w.org):
         await org_plugins.activate(
             s, user_id=owner_id, org_id=w.org, plugin_id=plugin.id, acknowledge_warnings=False,
