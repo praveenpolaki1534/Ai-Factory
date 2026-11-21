@@ -2277,6 +2277,8 @@ class GateRunner:
             "ADMIN_EMAIL": app.email,
             "ADMIN_PASSWORD": app.password,
             "AUTH_RATE_LIMIT": e2e.RATE_LIMIT,
+            # Every limit a feature sets itself too (the kit's RATE_LIMIT_SCALE).
+            "RATE_LIMIT_SCALE": e2e.RATE_LIMIT_SCALE,
         }
         app.handle = await client.start_service(
             ref.workdir,

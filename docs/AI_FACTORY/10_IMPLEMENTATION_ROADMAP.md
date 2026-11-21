@@ -1434,7 +1434,7 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - other organizations and the people untouched.
 
     A unit test covers the anonymising rule.
-  - **Not done:** the screens (the danger-zone button and the admin list); notifying members by email.
+  - **Not done:** the screens (the danger-zone button and the admin list). Emailing members was added in P10 slice 2.
 - **Status (2026-11-20), slice 10 of P9, "memory in version compare" (E9.4, 14 §11):**
   - **Done:** `GET /versions/compare` now also says how the project memory differs: counts of added, removed, changed and unchanged entries, and each change with both sides' version and text (cut at 4,000 characters, at most 200 changes). Entries are compared by content, so an entry a restore wrote again with the same text is not a change. The memory is known for checkpoints (`v<n>`), `head` (now) and `empty`; for other refs it is null. `openapi.json` and the frontend schema regenerated.
   - **Tests:** the restore test checks that version 1 against the restored head has the same memory (2 unchanged); that version 1 against the manual checkpoint shows the decision changed (version 1 "Use SQLite." to version 2 "Use PostgreSQL.") and the convention added; that from `empty` all three entries are added; and that a bare commit's memory is null. The version views test still passes.
@@ -1460,6 +1460,55 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
 - **Exit criteria (M5):** (1) SM targets for GA met in nightly evals for 2 consecutive weeks. (2) NFR-PERF/SCAL load tests pass. (3) AS-04 complete. (4) GA go/no-go approved.
 - **FR coverage:** FR-LLM-11, FR-MEM-09, FR-PLG-03…05, NFR-SCAL-01…03, NFR-COST-01…03.
 - **Team:** all; AI engineer leads E10.2/E10.4; platform engineer leads E10.5/E10.6.
+- **Status (2026-11-21), slice 1 of P10, "fair claims across organizations" (E10.1):**
+  - **Done:** the job claim already put the organization with the fewest running task attempts first. But within one claim all ties went by age, so an organization that queued many jobs first took the whole claim ahead of another's single job.
+    - After priority, a job's turn is now its organization's running task attempts plus its place among that organization's ready jobs, so a claim interleaves organizations.
+    - Ranking the whole queue was six times slower (238 ms median per claim at 20 000 queued jobs, against 39 ms). So a claim reads only each organization's first jobs, from a new partial index (migration `0035`): 30 ms median.
+  - **Tests:** a new queue test checks that:
+    - a claim of four takes two of each organization when one queued six first (the previous order took four of the first);
+    - priority still comes first;
+    - an organization running three task attempts goes after one running none.
+
+    The queue, orchestrator, recovery and chaos tests pass. The benchmark is a script run on the test database, not a CI test. The chaos test (P8 slice 7) timed out once on a busy machine. It took 400 s with this change and 334 s with the previous query, against 123 s earlier, so the cause was load. Its waits are now 300 s, and it still ends as soon as each condition holds.
+  - **Not done:** worker slot tuning and the throughput load test at 10 concurrent runs (both need real agent runs).
+- **Status (2026-11-21), slice 2 of P10, "the last open backend items of P8 and P9":**
+  - **Done:**
+    - `POST /repository` takes `Idempotency-Key` (13 §1.7), so a git import repeated after the api died is answered and not started twice. Its request hash leaves out the token, and records only that one was given.
+    - Deleting an organization emails every member, the owner included, after the response: who deleted it, and until when a platform admin can restore it. Without a mail backend nobody is emailed and the deletion still happens. `openapi.json` and the frontend schema regenerated.
+  - **Tests:**
+    - A repeated git import is replayed with the same source and `Location`, one import job, and the token absent from the stored key; the same key with another ref is `409`.
+    - The organization-deletion test checks the owner and the colleague are emailed and nobody else. The idempotency tests pass.
+- **Status (2026-11-21), slice 3 of P10, "organization playbooks, scanned before activation" (E10.7, FR-PLG-05):**
+  - **Done:** organization admins add their own instructions for an agent role (`/orgs/{id}/playbooks`, migration `0036`).
+    - Each version is scanned for prompt injection when written, strictly: a critical finding blocks it for good.
+    - A person activates a version, acknowledging any warnings, and that retires the previous one. Versions are never edited.
+    - The role's agents in that organization get the active versions as L2 context after the platform playbook, which takes precedence.
+    - Every step is audited. `openapi.json` and the frontend schema regenerated.
+  - **Tests:** the playbook test checks that:
+    - the scanner blocks a malicious playbook (an instruction override and exfiltration, FR-PLG-05's acceptance test), and activating it is `409`;
+    - a version with warnings is `422` until acknowledged; an unknown role is refused; a member cannot write;
+    - a second version retires the first;
+    - a real agent run of the role sees the active versions after its platform playbook, and neither the retired nor the blocked text.
+
+    The tenancy, agent runtime, project memory and migration tests pass.
+  - **Not done:**
+    - the planner and triage roles, which render their playbook directly;
+    - the screen;
+    - custom tools by plugin manifest (FR-PLG-03) and the MCP client (FR-PLG-04).
+- **Status (2026-11-21), slice 4 of P10, "installing a plugin" (E10.7, FR-PLG-03, first half):**
+  - **Done:** organization admins install a plugin manifest declaring custom tools (`/orgs/{id}/plugins`, migration `0037`). Each tool has a JSON Schema input, an https endpoint and the roles that get it.
+    - **Validated before anything is stored:** shape, schemas, roles, and endpoints by the outbound rules (https, a public address).
+    - **Scanned:** every text a model reads is scanned strictly, and a critical finding blocks the version.
+    - **The endpoint token** is sealed like a provider key.
+    - **Versions and audit:** versions are activated and retired as for playbooks, and audited.
+    - **Dependency:** `jsonschema` (already a transitive dependency) is now declared.
+  - **Tests:** the plugin test checks that:
+    - six invalid manifests are refused with the field that is wrong: an unknown key, duplicate tools, a non-object input, an unknown role, plain http and a private address;
+    - a token without sealing configured is refused;
+    - an injected description is blocked and cannot be activated;
+    - a member cannot install;
+    - a second version retires the first, every step is audited, and tools are named `plugin.<plugin>.<tool>`.
+  - **Not done (next):** agents calling plugin tools.
 
 ## 5. Milestones
 

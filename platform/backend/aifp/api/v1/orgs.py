@@ -161,7 +161,12 @@ class OrgDeletedOut(BaseModel):
 
 @router.delete("/{org_id}", status_code=status.HTTP_202_ACCEPTED, response_model=OrgDeletedOut)
 async def delete_org(
-    org_id: UUID, db: DbDep, principal: SessionPrincipalDep, meta: MetaDep
+    org_id: UUID,
+    request: Request,
+    background: BackgroundTasks,
+    db: DbDep,
+    principal: SessionPrincipalDep,
+    meta: MetaDep,
 ) -> OrgDeletedOut:
     """Delete the organization (owner, browser session only; 05 §11 step 4). Its runs are
     cancelled and previews stopped at once; nobody reaches it any more. A platform admin can
@@ -170,6 +175,11 @@ async def delete_org(
         done = await lifecycle.delete_organization(
             db, user_id=principal.user_id, org_id=org_id, meta=meta
         )
+    # Every member is told by email, after the response; without a mail backend, nobody is.
+    mailer = request.app.state.mailer
+    if mailer is not None:
+        for email in done["emails"]:
+            send_later(background, mailer, email)
     deleted_at = done["deleted_at"]
     return OrgDeletedOut(
         id=org_id,

@@ -20,6 +20,7 @@
 
 from __future__ import annotations
 
+import json
 import tempfile
 from datetime import datetime
 from pathlib import Path
@@ -27,15 +28,18 @@ from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Request, Response, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, SecretStr
 
 from aifp.api.deps import DbDep, MetaDep, PrincipalDep, SettingsDep
+from aifp.api.idempotency import IdempotencyKeyHeader, replayed
 from aifp.api.uploads import receive_multipart
 from aifp.api.v1.schemas import RequestModel
 from aifp.core.db import tenant_transaction
 from aifp.core.errors import ProblemCode, not_found, problem
 from aifp.core.objectstore import ObjectStore
 from aifp.documents.sniff import MIB, ArchiveLimits
+from aifp.iam import idempotency
 from aifp.iam.policy import ProjectPermission
 from aifp.projects.service import load_access, require
 from aifp.sources import service
@@ -166,9 +170,23 @@ async def import_repository(
     principal: PrincipalDep,
     settings: SettingsDep,
     meta: MetaDep,
-) -> SourceOut:
+    idempotency_key: IdempotencyKeyHeader = None,
+) -> SourceOut | JSONResponse:
     async with tenant_transaction(db, user_id=principal.user_id):
         access = await load_access(db, user_id=principal.user_id, project_id=project_id)
+        # A repeated request (13 §1.7) gets the first one's answer. The token never enters the
+        # stored request hash: only whether one was given.
+        held = await idempotency.claim(
+            db,
+            user_id=principal.user_id,
+            organization_id=access.project.organization_id,
+            key=idempotency_key,
+            method_path=f"POST /api/v1/projects/{project_id}/repository",
+            body=_git_request(body),
+        )
+        if isinstance(held, idempotency.Stored):
+            location = f"/api/v1/projects/{project_id}/sources/{held.body['id']}"
+            return replayed(held, {"Location": location})
         created = await service.create_git_import(
             db,
             access,
@@ -181,8 +199,20 @@ async def import_repository(
             allowed_hosts=settings.git_allowed_hosts,
             meta=meta,
         )
+        out = _out(created)
+        await idempotency.store(db, held, status=202, body=out.model_dump(mode="json"))
     response.headers["Location"] = f"/api/v1/projects/{project_id}/sources/{created.id}"
-    return _out(created)
+    return out
+
+
+def _git_request(body: GitImportIn) -> bytes:
+    request = {
+        "url": body.url,
+        "ref": body.ref,
+        "username": body.auth.username if body.auth else None,
+        "token": body.auth is not None,
+    }
+    return json.dumps(request, sort_keys=True).encode()
 
 
 @router.get("/projects/{project_id}/sources", response_model=SourceListOut)

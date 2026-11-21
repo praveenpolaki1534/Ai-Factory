@@ -138,7 +138,7 @@ Actions that spend AI budget (starting runs, retrying tasks) require `proj:edito
 - Keys are per user: another person may use the same string. A key the same user used in another organization is `409 idempotency_conflict`. A key outside 8–128 characters is `422`.
 - A failed request stores nothing, so repeating it tries again.
 - Keys live 24 hours. An expired key is new again, and the worker's `idempotency_expiry` task removes them hourly.
-- Not yet on the other listed endpoints (`/repository`, `/preview/start`, which returns the running preview anyway).
+- Since P10 slice 2 also on `POST /repository`. Its request hash covers the URL, ref and username and only whether a token was given, never the token. `/preview/start` takes no key, as it returns the running preview anyway.
 
 ### 1.8 Concurrency control and caching
 
@@ -373,6 +373,56 @@ Implementation notes (P9 slice 9: deleting an organization, 05 §11 step 4):
 - **`DELETE /orgs/{org_id}`** is for the owner with a browser session (a bearer token is `401`, as for every session-only route), a member who is not the owner gets `403`, a non-member `404`. It returns `202` with `OrgDeletedOut = {id, deleted_at, restorable_until, projects, runs_cancelled, previews_stopped}`: the live projects' active runs were asked to cancel and their previews stopped (`organization_deleted`).
 - From then on the organization, its projects, its API tokens and its invitations answer `404` to everyone, and no run starts in it.
 - A platform admin can restore it until `restorable_until` (§2.26). After that it is purged: projects, rows, objects and repositories go; the audit entries stay, anonymised.
+- Since P10 slice 2 every member, the owner included, is emailed after the response: who deleted it, and until when it can be restored. Without a mail backend nobody is emailed, and the deletion still happens.
+
+### 2.2a Organization playbooks [P10]
+
+| Method | Path | Role | Description |
+|---|---|---|---|
+| GET | `/orgs/{org_id}/playbooks` | org:viewer | Every version, newest first per `(role, name)`; `?role=` |
+| POST | `/orgs/{org_id}/playbooks` | org:admin | `{role, name, content}` → `201`: a new version, scanned at once |
+| POST | `/orgs/{org_id}/playbooks/{playbook_id}/activate` | org:admin | `{acknowledge_warnings}`: given to the role's agents; retires the previous one |
+| POST | `/orgs/{org_id}/playbooks/{playbook_id}/retire` | org:admin | Switched off |
+
+Implementation notes (P10 slice 3, FR-PLG-05; 04 §6.5):
+- **The playbook:** `PlaybookOut = {id, role, name, version, content, sha256, status, scan, created_by, created_at, activated_by, activated_at, retired_at}`.
+- **Statuses:**
+  - `blocked`: a critical scan finding; activating it is `409`;
+  - `scanned`: ready to activate;
+  - `active`: at most one per `(role, name)`;
+  - `retired`.
+- **The scan:** `{verdict: clean|warning|critical, findings: [{severity, description, line, match}], scanned_at}`.
+- **Fields:**
+  - `role` must be one of the platform's agent roles (`422 unknown_role`);
+  - `name` is lowercase with dashes;
+  - `content` is 1 to 8,000 characters.
+- **Errors on activation:** `422` for a version with warnings and no `acknowledge_warnings`; `409` for a retired version, as a change is a new version.
+- **Audit:** `org.playbook_create`, `org.playbook_activate` and `org.playbook_retire`.
+
+### 2.2b Organization plugins [P10]
+
+| Method | Path | Role | Description |
+|---|---|---|---|
+| GET | `/orgs/{org_id}/plugins` | org:viewer | Every installed version, newest first per plugin |
+| POST | `/orgs/{org_id}/plugins` | org:admin | `{manifest, token?}` → `201`: validated, endpoints checked, texts scanned |
+| POST | `/orgs/{org_id}/plugins/{plugin_id}/activate` | org:admin | `{acknowledge_warnings}`: its tools become available to their roles |
+| POST | `/orgs/{org_id}/plugins/{plugin_id}/retire` | org:admin | Switched off |
+
+Implementation notes (P10 slice 4, FR-PLG-03; `aifp/agents/org_plugins.py`):
+- **The manifest,** modelled on the CLI's `schemas/extension.schema.json`. Unknown keys are refused.
+  - `{name, version, description, tools: [...]}`, with 1 to 20 tools.
+  - Each tool: `{name, description, input_schema, endpoint, roles, timeout_s (1-60, default 15), max_result_bytes (1-64 KiB, default 16 KiB)}`.
+  - An agent calls it `plugin.<plugin>.<tool>`.
+- **Validated before anything is stored** (`422` with the field):
+  - each `input_schema` is a valid JSON Schema (Draft 2020-12) of type `object`, at most 8 KiB;
+  - each role is a platform agent role;
+  - each `endpoint` passes the outbound rules (`aifp.core.netguard`, SC-29): https, a DNS name, no credentials, query or fragment, and no private, loopback or reserved address unless `AIFP_ALLOW_PRIVATE_PLUGIN_URLS`.
+- **Scanned:** every text a model reads (descriptions and schemas) gets a strict injection scan. A critical finding stores the version `blocked`, and activating it is `409`. A version with warnings needs `acknowledge_warnings`.
+- **`token`** is the endpoint's bearer token. It is sealed like a provider key (`token_*` columns, unreadable by the api), and only `has_token` and `token_fingerprint` are returned. Without sealing configured it is `422`.
+- **`PluginOut`** = `{id, name, version, manifest, sha256, hosts, status, scan, has_token, token_fingerprint, tools, created_by, created_at, activated_by, activated_at, retired_at}`.
+- **Versions:** activating one retires the plugin's active version, and versions are never edited.
+- **Audit:** `org.plugin_install`, `org.plugin_activate` and `org.plugin_retire`.
+- **Calling the tools from agents** comes in the next slice.
 
 ### 2.3 Personal API tokens [P1]
 

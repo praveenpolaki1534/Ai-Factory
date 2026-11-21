@@ -200,3 +200,43 @@ async def test_without_the_runner_git_import_is_not_served(users: Users) -> None
         f"/api/v1/projects/{project['id']}/repository", json={"url": "https://github.com/a/b"}
     )
     assert answer.status_code in {404, 405}
+
+
+async def test_a_repeated_git_import_is_answered_once(
+    git_users: tuple[Users, str],
+    db_urls: tuple[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """13 §1.7 (P10 slice 2): a git import repeated with its Idempotency-Key, after the api died
+    before answering, gets the first answer and starts no second import; the token never enters
+    the stored key."""
+    users, _ = git_users
+
+    async def public(host: str) -> list[str]:
+        return ["140.82.112.3"]
+
+    monkeypatch.setattr(git, "check_resolution", public)
+    user = await users.register("again@import.test", "Again Co")
+    project = await user.post("/api/v1/projects", json={"name": "Legacy", "mode": "migrate"})
+    url = f"/api/v1/projects/{project.json()['id']}/repository"
+    body = {"url": "https://github.com/acme/laravel-mini.git", "ref": "main",
+            "auth": {"kind": "token_transient", "token": TOKEN}}  # fmt: skip
+    key = {"Idempotency-Key": "git-import-0001"}
+    first = await user.post(url, json=body, headers=key)
+    assert first.status_code == 202, first.text
+    again = await user.post(url, json=body, headers=key)
+    assert (again.status_code, again.json()) == (202, first.json())
+    assert again.headers["Idempotent-Replayed"] == "true"
+    assert again.headers["Location"] == first.headers["Location"]
+    other = await user.post(url, json={**body, "ref": "develop"}, headers=key)
+    assert (other.status_code, other.json()["code"]) == (409, "idempotency_conflict")
+    [jobs] = await owner_sql(
+        db_urls[1], "SELECT count(*) FROM jobs WHERE job_type = :t", {"t": IMPORT_JOB}
+    )
+    assert jobs[0] == 1
+    [leaked] = await owner_sql(
+        db_urls[1],
+        "SELECT count(*) FROM idempotency_keys WHERE row_to_json(idempotency_keys)::text LIKE :t",
+        {"t": f"%{TOKEN}%"},
+    )
+    assert leaked[0] == 0

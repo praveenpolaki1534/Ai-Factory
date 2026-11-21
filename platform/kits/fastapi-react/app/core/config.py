@@ -53,6 +53,9 @@ class Settings(BaseSettings):
     # Attempts per client and window on sign-in, sign-up and password changes.
     AUTH_RATE_LIMIT: int = 10
     AUTH_RATE_WINDOW_S: int = 60
+    # Multiplies every rate limit, the ones a feature sets with ``limit=`` included. The
+    # platform's end-to-end tests raise it so a story's own requests never hit a limit.
+    RATE_LIMIT_SCALE: float = 1.0
     # Uploaded and generated files: "local" (a directory) or "s3" (any S3-compatible service).
     STORAGE_BACKEND: str = "local"
     STORAGE_DIR: str = "./storage"

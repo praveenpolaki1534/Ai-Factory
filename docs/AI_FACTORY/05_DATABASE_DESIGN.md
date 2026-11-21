@@ -1800,6 +1800,12 @@ SET status = 'running', locked_by = :worker_id, lease_expires_at = now() + inter
     heartbeat_at = now(), attempts = j.attempts + 1, updated_at = now()
 FROM next WHERE j.id = next.id
 RETURNING j.*;
+-- Since P10 slice 1 (E10.1) the order after priority is each job's turn: its organization's running
+-- task_execute jobs plus its place among that organization's ready jobs (1st, 2nd, ...), so one claim takes
+-- every organization's first job before anyone's second. Only each organization's first :n ready jobs are
+-- ranked, read in order from ix_jobs__queued_org (rev 0035):
+--   (COALESCE(organization_id, nil), priority DESC, run_after, id) WHERE status = 'queued'
+-- Measured on 20 000 queued jobs over 50 organizations: 30 ms median per claim of 8 (the previous order: 39 ms).
 
 -- Heartbeat every 15 s while the handler runs. Zero rows = lease lost → handler aborts at the next safe point
 UPDATE jobs SET lease_expires_at = now() + interval '60 seconds', heartbeat_at = now(), updated_at = now()
