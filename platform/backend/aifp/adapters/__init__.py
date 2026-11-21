@@ -3,7 +3,8 @@ knowing it. Gates ask the adapters for fixed commands.
 
 A project has at most one **backend** stack, at the root of the worktree (:func:`detect`), and
 at most one **frontend** stack, at the root or in a conventional directory (:func:`frontend`).
-A backend in a subdirectory is not detected yet.
+A backend in a subdirectory is not detected yet, except a .NET web project under a solution at
+the root (:mod:`aifp.adapters.aspnetcore`): its commands still start at the root.
 """
 
 from __future__ import annotations

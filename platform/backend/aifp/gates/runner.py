@@ -1430,9 +1430,12 @@ class GateRunner:
         return "sqlite" if sqlite else "postgres"
 
     async def _healthy(
-        self, handle: ServiceHandle, adapter: TechnologyAdapter
+        self, handle: ServiceHandle, adapter: TechnologyAdapter, *, any_answer: bool = False
     ) -> tuple[int | None, str]:
-        """Wait for the started server: its last health status and what went wrong, if anything."""
+        """Wait for the started server: its last health status and what went wrong, if anything.
+        With ``any_answer`` (the source application, whose routes are its own) any answer below
+        500 is being up: a real application rarely has the health route the gates require of a
+        generated one, and a 404 there still says the server runs."""
         assert self.sandboxes is not None
         client = self.sandboxes.client
         started = time.perf_counter()
@@ -1447,7 +1450,7 @@ class GateRunner:
             if (
                 status_code is not None
                 and status_code < 500
-                and getattr(adapter, "health_any_answer", False)
+                and (any_answer or getattr(adapter, "health_any_answer", False))
             ):
                 # A stack whose probe path sits behind sign-in (Spring Boot's /): answering at
                 # all, without a server error, is being up.
@@ -2170,7 +2173,8 @@ class GateRunner:
         shots: list[dict[str, Any]] | None = None
         shots_reason: str | None = None
         try:
-            status_code, last_error = await self._healthy(handle, adapter)
+            # The source is not ours: up is answering at all, not our health route's 200.
+            status_code, last_error = await self._healthy(handle, adapter, any_answer=True)
             if status_code != 200:
                 reason = shots_reason = "the source did not start: " + (
                     last_error or f"{adapter.health_path} answered {status_code}"
