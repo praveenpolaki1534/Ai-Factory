@@ -10,8 +10,11 @@ Status comes from evidence only (08 §B3):
 - ``not_run``: it did not run: no sandbox backend, no adapter for the stack, a failed
   prerequisite (``compile`` before tests and start), no tests collected, or an install on the
   unisolated local backend (installs need the egress proxy of a real sandbox);
-- ``error``: infrastructure trouble (timeout); retried under the infra policy, never handed to
-  the debugging agent as a code problem.
+- ``error``: infrastructure trouble (timeout, an unavailable or lost sandbox); retried under the
+  infra policy, never handed to the debugging agent as a code problem. A step whose sandbox the
+  runner lost while it ran (a command polled in a sandbox it no longer has, or a sandbox made
+  again under the step, so it ran without what the install put in the old one) runs again in a
+  new sandbox, once per run of the gates, after the install is repeated there.
 
 Every executed command is a ``sandbox_execs`` row; every result is a ``quality_gate_results``
 row bound to the commit it ran on, plus ``test_runs`` / ``test_results`` for test gates. Gates
@@ -112,6 +115,7 @@ from aifp.migration import dataload, effects, golden, recording, snapshot, visua
 from aifp.migration.ui import SCREENS_DIR  # where planning commits the source's pages
 from aifp.requirements import coverage
 from aifp.sandbox.client import ExecResult, SandboxUnavailableError, ServiceHandle
+from aifp.sandbox.runner import SandboxLostError
 from aifp.sandbox.service import SandboxRef, SandboxService
 
 log = get_logger(__name__)
@@ -784,8 +788,11 @@ class GateRunner:
             wanted.insert(0, "install")
         ref: SandboxRef | None = None
         web: dict[str, GateOutcome] | None = None  # one browser audit for both of its gates
-        if self.sandboxes is not None and (adapter is not None or front is not None):
-            ref = await self.sandboxes.open(
+
+        async def open_sandbox() -> SandboxRef | None:
+            if self.sandboxes is None or (adapter is None and front is None):
+                return None
+            return await self.sandboxes.open(
                 organization_id=organization_id,
                 project_id=project_id,
                 workdir=workdir,
@@ -793,66 +800,112 @@ class GateRunner:
                 run_id=run_id,
                 task_id=task_id,
             )
+
+        async def one(gate: str) -> GateOutcome:
+            nonlocal web
+            if gate == "requirements_coverage" and scope == "task":
+                # Coverage is the run's: one task does not implement and test every
+                # requirement (a requirements task planned with it failed on the
+                # features nobody had built yet). Its checkpoints compute it.
+                return GateOutcome(
+                    gate,
+                    "warn",
+                    reason="requirements coverage is checked at the run's checkpoints, "
+                    "not on one task",
+                )
+            if gate == "requirements_coverage":
+                return await self._coverage(organization_id, project_id, run_id, commit_sha)
+            if gate == "code_review":
+                return await self._reviews(organization_id, project_id, run_id)
+            if gate == "security":
+                return await self._security(workdir, adapter, front, ref, scope)
+            if gate == "visual_parity":
+                return await self._visual_parity(ref, front, scope, outcomes)
+            if gate == "e2e_tests":
+                return await self._e2e_tests(
+                    _Bound(organization_id, project_id, run_id, task_id, commit_sha),
+                    adapter,
+                    front,
+                    ref,
+                    scope,
+                    outcomes,
+                    # A release's final checkpoint records the phase's demo.
+                    record=scope == "final",
+                )
+            if gate in webaudit.GATES:
+                if web is None:
+                    web = await self._web_audit(
+                        adapter, front, ref, scope, outcomes, advisory=advisory
+                    )
+                return web[gate]
+            if gate == "equivalence":
+                return await self._equivalence(
+                    organization_id, run_id, adapter, ref, scope, outcomes
+                )
+            if gate == "regression_tests":
+                return await self._regression(
+                    _Bound(organization_id, project_id, run_id, task_id, commit_sha),
+                    adapter,
+                    front,
+                    ref,
+                    scope,
+                    outcomes,
+                    baseline=baseline,
+                )
+            return await self._one(gate, adapter, front, ref, outcomes, scope, areas=areas)
+
+        def losses() -> int:
+            count = getattr(self.sandboxes.client, "losses", None) if self.sandboxes else None
+            return int(count(workdir)) if callable(count) else 0
+
+        async def run_gate(gate: str) -> tuple[GateOutcome, bool]:
+            """The gate's outcome, and whether its sandbox was lost while it ran: a command
+            polled in a sandbox the runner no longer has, or a sandbox made again under it
+            (then the gate ran without what the earlier gates installed)."""
+            before = losses()
+            try:
+                outcome = await one(gate)
+            except SandboxLostError as exc:  # infrastructure, not a verdict (08 §B3)
+                return GateOutcome(gate, "error", reason=f"sandbox lost: {exc}"), True
+            except SandboxUnavailableError as exc:
+                return GateOutcome(gate, "error", reason=f"sandbox unavailable: {exc}"), False
+            return outcome, losses() > before and outcome.status in {"fail", "error"}
+
+        refreshed = False  # a lost sandbox is replaced once per run of the gates
+        ref = await open_sandbox()
         try:
             for gate in wanted:
-                try:
-                    if gate == "requirements_coverage" and scope == "task":
-                        # Coverage is the run's: one task does not implement and test every
-                        # requirement (a requirements task planned with it failed on the
-                        # features nobody had built yet). Its checkpoints compute it.
-                        outcome = GateOutcome(
-                            gate,
-                            "warn",
-                            reason="requirements coverage is checked at the run's checkpoints, "
-                            "not on one task",
-                        )
-                    elif gate == "requirements_coverage":
-                        outcome = await self._coverage(
-                            organization_id, project_id, run_id, commit_sha
-                        )
-                    elif gate == "code_review":
-                        outcome = await self._reviews(organization_id, project_id, run_id)
-                    elif gate == "security":
-                        outcome = await self._security(workdir, adapter, front, ref, scope)
-                    elif gate == "visual_parity":
-                        outcome = await self._visual_parity(ref, front, scope, outcomes)
-                    elif gate == "e2e_tests":
-                        outcome = await self._e2e_tests(
-                            _Bound(organization_id, project_id, run_id, task_id, commit_sha),
-                            adapter,
-                            front,
-                            ref,
-                            scope,
-                            outcomes,
-                            # A release's final checkpoint records the phase's demo.
-                            record=scope == "final",
-                        )
-                    elif gate in webaudit.GATES:
-                        if web is None:
-                            web = await self._web_audit(
-                                adapter, front, ref, scope, outcomes, advisory=advisory
+                outcome, lost = await run_gate(gate)
+                if lost and not refreshed and self.sandboxes is not None:
+                    # The runner lost the sandbox under the gate (restarted, reaped, evicted):
+                    # the gate starts over in a new one, once, with the dependencies the
+                    # earlier install put in the lost sandbox installed again.
+                    refreshed = True
+                    log.warning(
+                        "gates.sandbox_lost", run_id=str(run_id), gate=gate, reason=outcome.reason
+                    )
+                    if ref is not None:
+                        await self.sandboxes.close(ref)
+                        ref = None
+                    ref = await open_sandbox()
+                    web = None
+                    ready = True
+                    if gate != "install" and any(o.gate_type == "install" for o in outcomes):
+                        installed, lost = await run_gate("install")
+                        if installed.status != "pass":
+                            ready = False
+                            outcome = GateOutcome(
+                                gate,
+                                "error",
+                                reason="the sandbox was lost and its dependencies could not be "
+                                f"installed again: {installed.reason or installed.status}",
                             )
-                        outcome = web[gate]
-                    elif gate == "equivalence":
-                        outcome = await self._equivalence(
-                            organization_id, run_id, adapter, ref, scope, outcomes
-                        )
-                    elif gate == "regression_tests":
-                        outcome = await self._regression(
-                            _Bound(organization_id, project_id, run_id, task_id, commit_sha),
-                            adapter,
-                            front,
-                            ref,
-                            scope,
-                            outcomes,
-                            baseline=baseline,
-                        )
-                    else:
-                        outcome = await self._one(
-                            gate, adapter, front, ref, outcomes, scope, areas=areas
-                        )
-                except SandboxUnavailableError as exc:  # infrastructure, not a verdict (08 §B3)
-                    outcome = GateOutcome(gate, "error", reason=f"sandbox unavailable: {exc}")
+                    if ready:
+                        outcome, lost = await run_gate(gate)
+                if lost and outcome.status != "error":
+                    outcome = GateOutcome(
+                        gate, "error", reason=f"the sandbox was lost again: {outcome.reason}"
+                    )
                 outcomes.append(outcome)
                 await self._persist(
                     checkpoint_name,

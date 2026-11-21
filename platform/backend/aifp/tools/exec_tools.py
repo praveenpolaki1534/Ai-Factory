@@ -31,6 +31,7 @@ from aifp.core.db import tenant_transaction
 from aifp.core.objectstore import ObjectStore, project_key
 from aifp.sandbox.client import ExecResult, SandboxUnavailableError
 from aifp.sandbox.policy import CommandDeniedError, check
+from aifp.sandbox.runner import SandboxLostError
 from aifp.sandbox.service import SandboxRef, SandboxService
 from aifp.workspace.files import FileOpError
 
@@ -156,6 +157,11 @@ class ExecAccess:
                 )
         return failed
 
+    def lost(self) -> None:
+        """The sandbox was lost: install again and ask for a new database on the next command."""
+        self.installed.clear()
+        self.database, self.database_asked = None, False
+
     async def close(self) -> None:
         if self.ref is not None:
             ref, self.ref = self.ref, None
@@ -219,21 +225,33 @@ async def run(access: ExecAccess, data: dict[str, Any]) -> dict[str, Any]:
         check(argv, exec_commands(access.workdir))
     except CommandDeniedError as exc:
         raise FileOpError("command_denied", str(exc)) from exc
-    try:
-        ref = await access.sandbox()
-        install_failures = await access.ensure_dependencies(ref)
-        exec_id, result = await access.sandboxes.exec(
-            ref,
-            argv,
-            origin="agent_tool",
-            timeout_s=int(data["timeout_s"]),
-            cwd=cwd,
-            agent_execution_id=access.agent_execution_id,
-            env=await access.environment() or None,
-            image=access.image(argv[0]) if argv else None,
-        )
-    except SandboxUnavailableError as exc:
-        raise FileOpError("unavailable", f"the sandbox is unavailable, try again: {exc}") from exc
+    for tries in (1, 2):
+        try:
+            ref = await access.sandbox()
+            install_failures = await access.ensure_dependencies(ref)
+            exec_id, result = await access.sandboxes.exec(
+                ref,
+                argv,
+                origin="agent_tool",
+                timeout_s=int(data["timeout_s"]),
+                cwd=cwd,
+                agent_execution_id=access.agent_execution_id,
+                env=await access.environment() or None,
+                image=access.image(argv[0]) if argv else None,
+            )
+            break
+        except SandboxLostError as exc:
+            # The runner lost the attempt's sandbox (restarted, reaped): the next command gets a
+            # new one, without what was installed in the old one or its database. Once.
+            access.lost()
+            if tries == 2:
+                raise FileOpError(
+                    "unavailable", f"the sandbox is unavailable, try again: {exc}"
+                ) from exc
+        except SandboxUnavailableError as exc:
+            raise FileOpError(
+                "unavailable", f"the sandbox is unavailable, try again: {exc}"
+            ) from exc
     output = combined(result)
     archived = await _archive(access, ref, exec_id, output)
     return {
