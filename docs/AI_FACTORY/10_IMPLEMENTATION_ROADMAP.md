@@ -1291,7 +1291,7 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - a second rebuild delivery after the check: the same result and no new gate results (the previous code ran the gates again).
 
     The export tests pass.
-  - **Not done:** killing the API mid-request and the sandbox runner (the runner done in P10 slice 14); a real Postgres server restart.
+  - **Not done:** killing the API mid-request and the sandbox runner (the runner done in P10 slice 14, the api in slice 17); a real Postgres server restart.
 - **Status (2026-11-21), slice 10 of P8, "a request repeated after the api died" (E8.4, the api; 13 §1.7):**
   - **Done:** the api keeps nothing between requests, so its death leaves a request either uncommitted or committed with the answer lost. A client that repeats it used to get the work done twice: a second export, checkpoint or restore. `Idempotency-Key` (13 §1.7; the `idempotency_keys` table existed but was unused) now works on `POST /exports`, `/versions` and `/versions/{id}/restore`.
     - The key is claimed and the response stored in the endpoint's own transaction. An uncommitted request leaves nothing, so its repeat is processed as new; a committed one is replayed (`Idempotent-Replayed: true`).
@@ -1688,6 +1688,15 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - Against the previous `rebuild.py` it fails with "outside the workspace root".
     - The local P9 test still passes.
   - **Not done:** `install` through the egress proxy in that check (the test's app needs no installs; the gate runner adds `install` when the runner has the proxy, as for any gate run); showing the check on the delivery screen.
+- **Status (2026-11-21), slice 17 of P10, "the api killed in the middle of a request" (E8.4; P8 slice 7's open point):**
+  - **Done:** a chaos test with the real api process, which needed no code change: the idempotency keys of P8 slice 10 hold across a killed process.
+  - **Tests:** `tests/integration/test_chaos_api.py` starts `uvicorn aifp.main_api:create_app` on the test database and uses the world's signed-in owner, whose session cookie it copies.
+    - **Killed inside the request:** a `POST /versions` with an `Idempotency-Key` waits inside its transaction on `LOCK TABLE jobs IN SHARE MODE` held by the owner, and the process is killed outright. Once its backend has gone, there is no checkpoint job, no idempotency key and no `project.checkpoint_request` audit entry.
+    - **Restarted:** the same request with the same key queues one checkpoint, and the next is replayed (`Idempotent-Replayed: true`, the same body) with nothing new queued.
+    - **The answer lost with the process:** a request committed, the process killed and started again; the retry is replayed, and two checkpoints are queued in all, with exactly two keys.
+
+    One run passed (about 4 minutes, mostly three api starts).
+  - **Not done:** a real PostgreSQL server restart (the shared local cluster is never restarted by a test); a request without an `Idempotency-Key` retried by hand is done again, which is what the key is for.
 
 ## 5. Milestones
 
