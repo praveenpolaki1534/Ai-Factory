@@ -200,6 +200,14 @@ class WorkspaceService:
         )
         return out.strip() if code == 0 else None
 
+    async def tree_of(self, cwd: Path, commit: str) -> str | None:
+        """The hash of ``commit``'s tree: the same for two commits with the same files, whatever
+        their history (a merge commit that changes nothing). None when it cannot be read."""
+        code, out, _ = await self.git(
+            cwd, "rev-parse", "--verify", "--quiet", f"{commit}^{{tree}}", check=False
+        )
+        return out.strip() if code == 0 and out.strip() else None
+
     # --- repository and branches ----------------------------------------------------------------
 
     async def ensure_repo(self, org_id: UUID, project_id: UUID) -> Path:

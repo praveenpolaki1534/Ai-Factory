@@ -214,28 +214,56 @@ REUSABLE_GATES = frozenset(
 )
 
 
+def reuse_match(
+    row_commit: str | None, row_tree: str | None, commit_sha: str, tree_sha: str | None
+) -> Literal["commit", "tree"] | None:
+    """Why a stored pass stands for a gate on ``commit_sha``: it ran on that very commit, or on
+    another commit whose tree (every file's content and path) is the same, which is what a merge
+    commit that changes nothing has (G-18). None when it is evidence about other code. A result
+    stored before trees were recorded has no tree and matches by commit only."""
+    if row_commit is not None and row_commit == commit_sha:
+        return "commit"
+    if tree_sha and row_tree and row_tree == tree_sha:
+        return "tree"
+    return None
+
+
 async def reusable(
-    session: AsyncSession, run_id: UUID, commit_sha: str, gates: Iterable[str]
+    session: AsyncSession,
+    run_id: UUID,
+    commit_sha: str,
+    gates: Iterable[str],
+    tree_sha: str | None = None,
 ) -> dict[str, GateOutcome]:
     """The gates among ``gates`` that already passed on ``commit_sha`` at a checkpoint of the run
     (:data:`REUSABLE_GATES`; their latest pass), as outcomes citing that evidence. A run's
     sprint checkpoints that came due together validated the same head one after another, and a
     checkpoint whose job came back after infrastructure trouble ran its passed gates again: one
-    build ran 37 checkpoint unit test runs."""
+    build ran 37 checkpoint unit test runs.
+
+    With ``tree_sha`` (the commit's tree, ``git rev-parse <commit>^{tree}``) a pass on another
+    commit of the run with the same tree stands too (:func:`reuse_match`): the gates' commands
+    read the files, not the history."""
     wanted = sorted(REUSABLE_GATES.intersection(gates))
     if not wanted:
         return {}
     rows = await session.execute(
         text(
             "SELECT DISTINCT ON (gate_type) id, gate_type, status, result, evidence_exec_ids, "
-            "evidence_exit_code, test_run_id FROM quality_gate_results WHERE run_id = :r "
-            "AND commit_sha = :sha AND scope IN ('checkpoint', 'final') AND status = 'pass' "
+            "evidence_exit_code, test_run_id, commit_sha, tree_sha FROM quality_gate_results "
+            "WHERE run_id = :r AND (commit_sha = :sha OR "
+            "(CAST(:tree AS text) IS NOT NULL AND tree_sha = CAST(:tree AS text))) "
+            "AND scope IN ('checkpoint', 'final') AND status = 'pass' "
             "AND gate_type = ANY(:gates) ORDER BY gate_type, created_at DESC"
         ),
-        {"r": run_id, "sha": commit_sha, "gates": wanted},
+        {"r": run_id, "sha": commit_sha, "tree": tree_sha, "gates": wanted},
     )
     found: dict[str, GateOutcome] = {}
     for row in rows:
+        row_commit = getattr(row, "commit_sha", None)
+        match = reuse_match(row_commit, getattr(row, "tree_sha", None), commit_sha, tree_sha)
+        if match is None:
+            continue
         result = row.result if isinstance(row.result, dict) else {}
         evidence = result.get("evidence") or {}
         found[row.gate_type] = GateOutcome(
@@ -244,8 +272,14 @@ async def reusable(
             blockers=list(result.get("blockers") or []),
             exec_ids=list(row.evidence_exec_ids or []),
             exit_code=row.evidence_exit_code,
-            metrics={**(result.get("metrics") or {}), "reused_from": str(row.id)},
-            reason="passed on this commit at an earlier checkpoint of the run",
+            metrics={
+                **(result.get("metrics") or {}),
+                "reused_from": str(row.id),
+                **({"reused_by": "tree", "reused_commit": row_commit} if match == "tree" else {}),
+            },
+            reason="passed on this commit at an earlier checkpoint of the run"
+            if match == "commit"
+            else f"passed on commit {str(row_commit)[:12]} of the run, whose tree is identical",
             command=list(evidence.get("command") or []),
             duration_ms=evidence.get("duration_ms"),
             test_run_ids=[row.test_run_id] if row.test_run_id is not None else [],
@@ -863,8 +897,21 @@ class GateRunner:
         self.sandboxes = sandboxes
         self.probe_timeout_s = probe_timeout_s
         self.store = store  # large artifacts the gates read (a migration's golden cases)
+        # commit -> its tree hash, told by the callers that have the repository (bind_tree): a
+        # commit's tree never changes, so what is known stays true for the runner's life.
+        self._trees: dict[str, str] = {}
         # The axe-core impacts that fail `accessibility` where it may block (AIFP setting).
         self.accessibility_blocking = accessibility_blocking
+
+    def bind_tree(self, commit_sha: str, tree_sha: str | None) -> None:
+        """Tell the runner the tree of a commit its gates run on (``git rev-parse
+        <commit>^{tree}``): every result stored for that commit carries it (G-18), which lets a
+        later commit with the same tree reuse the result (:func:`reusable`). Anything that is not
+        a 40-digit hash is ignored: the column stays null and reuse falls back to the commit."""
+        if tree_sha and re.fullmatch(r"[0-9a-f]{40}", tree_sha):
+            if len(self._trees) >= 4096:
+                self._trees.clear()
+            self._trees[commit_sha] = tree_sha
 
     async def run(
         self,
@@ -883,6 +930,7 @@ class GateRunner:
         advisory: frozenset[str] = frozenset(),
         touched: Iterable[str] = (),
         reuse: Mapping[str, GateOutcome] | None = None,
+        tree_sha: str | None = None,
     ) -> list[GateOutcome]:
         """Run ``gates`` on ``workdir`` and store each result. With ``baseline``, the test suites
         ``regression_tests`` runs are recorded as the untouched code's (15 §14). The gates in
@@ -890,7 +938,9 @@ class GateRunner:
         checkpoints). ``touched`` are the paths a task changed and owns: at task scope its unit
         tests run for those stacks only (:func:`touched_stacks`). ``reuse`` are outcomes that
         stand for a gate without running it (:func:`reusable`: passed on the same commit in an
-        earlier checkpoint of the run); they are stored for this run of the gates too."""
+        earlier checkpoint of the run); they are stored for this run of the gates too.
+        ``tree_sha`` is the commit's tree, stored with every result (:meth:`bind_tree`)."""
+        self.bind_tree(commit_sha, tree_sha)
         reuse = reuse or {}
         wanted = [g for g in ORDER if g in gates] + [g for g in gates if g not in ORDER]
         outcomes: list[GateOutcome] = []
@@ -3616,6 +3666,7 @@ class GateRunner:
             "evidence_exit_code": outcome.exit_code,
             "evidence_exec_ids": [str(e) for e in outcome.exec_ids],
             "commit_sha": commit_sha,
+            "tree_sha": self._trees.get(commit_sha),
             "created_at": datetime.now(UTC).isoformat(),
             "result": outcome.result_v2(),
         }
@@ -3681,10 +3732,10 @@ class GateRunner:
                     "INSERT INTO quality_gate_results (id, organization_id, project_id, run_id, "
                     "task_id, gate_type, scope, checkpoint_name, status, blocking, is_mandatory, "
                     "result, evidence_exec_ids, evidence_exit_code, test_run_id, commit_sha, "
-                    "attempt) VALUES (:id, :org, :project, :run, :task, :gate, :scope, "
+                    "tree_sha, attempt) VALUES (:id, :org, :project, :run, :task, :gate, :scope, "
                     ":checkpoint, :status, :blocking, "
                     ":mandatory, CAST(:result AS jsonb), CAST(:execs AS uuid[]), :code, :test_run, "
-                    ":sha, :attempt)"
+                    ":sha, :tree, :attempt)"
                 ),
                 {
                     "id": uuid7(),
@@ -3703,6 +3754,7 @@ class GateRunner:
                     "code": outcome.exit_code,
                     "test_run": test_run_id,
                     "sha": commit_sha,
+                    "tree": self._trees.get(commit_sha),
                     "attempt": attempt,
                 },
             )

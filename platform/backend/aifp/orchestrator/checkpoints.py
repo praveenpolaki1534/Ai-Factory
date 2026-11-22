@@ -38,8 +38,9 @@ fixed. Only in a plan with a ``final`` checkpoint, which alone decides such a ru
     counted (:func:`aifp.jobs.queue.defer`: 30 s doubling to 5 minutes, for up to an hour of
     such trouble in a row; then the checkpoint fails with the reason).
 
-  Gates that already passed on the same commit at a checkpoint of the run are not run again:
-  their pass is stored for this checkpoint citing the same evidence
+  Gates that already passed on the same commit at a checkpoint of the run, or on a commit of
+  the run with the same tree (a merge commit that changes nothing), are not run again: their
+  pass is stored for this checkpoint citing the same evidence
   (:func:`aifp.gates.runner.reusable`).
 
   A failure (``fail`` or ``not_run``) opens a ``known_issue`` (``checkpoint:<name>``) in project
@@ -405,9 +406,13 @@ async def gate_run(job: Job, ctx: JobContext) -> None:
         # `.ai-factory/` is projected before the gates, so the validated commit is the tagged one.
         await projection.write(ctx.app_sessions, workspace, org, run, context)
     head = await workspace.ensure_run_branch(org, project_id, run_no)
+    # Results are bound to the commit's tree as well (G-18): a merge commit with the same files
+    # as a validated commit reuses its results.
+    tree = await workspace.tree_of(workspace.run_worktree(org, project_id, run_no), head)
     async with ctx.app_sessions() as session, tenant_transaction(session, user_id=None, org_id=org):
-        # Gates that passed on this commit at a checkpoint of the run stand (evidence cited).
-        reuse = await reusable(session, run_id, head, checkpoint["gates"])
+        # Gates that passed on this commit or tree at a checkpoint of the run stand (evidence
+        # cited).
+        reuse = await reusable(session, run_id, head, checkpoint["gates"], tree)
     # A gate that hit infrastructure trouble runs again once within this delivery; still
     # failing, the job comes back later (below).
     outcomes = await gates.run_settled(
@@ -424,6 +429,7 @@ async def gate_run(job: Job, ctx: JobContext) -> None:
         checkpoint_name=None if name == "final" else name,
         advisory=frozenset() if observing else OPTIONAL_GATES,
         reuse=reuse,
+        tree_sha=tree,
     )
     errors = [o for o in outcomes if o.status == "error"]
     if errors:
