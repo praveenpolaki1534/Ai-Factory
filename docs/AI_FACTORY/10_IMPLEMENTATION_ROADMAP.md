@@ -1735,7 +1735,10 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - Every `claude_session` attempt's output tokens were recorded about 100 times too low (the CLI's per-message usage is a start-of-message snapshot); fixed in this slice (`490d5131`).
     - Cache writes were counted as 5-minute when the CLI writes 1-hour ones; fixed in this slice.
     - The host slept mid-test for 22 hours, and every run then failed on its wall clock; fixed in slice 20.
-  - **Also seen:** each Claude Code session first writes about 93 000 tokens of the CLI's own system prompt to the cache, even with no tools, a fixed cost to weigh in token reduction.
+  - **Checked (corrected the same day):** the platform's sessions have no large fixed prompt.
+    - With the options they open with (`strict_mcp_config`, no settings, no tools), a session writes about 590 tokens to the cache before its own context.
+    - Turning skills, plugins and subagents off changes nothing.
+    - A first probe without `strict_mcp_config` wrote about 93 000, because the CLI then loads the host user's own MCP servers and their tool definitions. That is not how the platform's sessions open.
   - **Not done:**
     - a complete run to the end (the builds failed on the wall clock after the sleep);
     - the `unit_tests` and `install` errors were not analysed;
