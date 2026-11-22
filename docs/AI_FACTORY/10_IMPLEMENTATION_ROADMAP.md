@@ -1773,6 +1773,20 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - Ticking as usual, it then fails on the wall clock when the remaining 55 minutes are used.
     - Without the change the test fails. The orchestrator tests (15) pass, the earlier wall-clock and suspension cases among them.
   - **Not done:** task attempts in flight during the outage still end by their own limits or lost leases and are retried; the frontend does not name `run.clock_paused` yet.
+- **Status (2026-11-23), slice 21 of P10, "a review converges after its rounds of fixes" (04 §11.5; the load test's review loop):**
+  - **The problem:** the `events` build's security review blocked 9 times. After its 3 rounds of fixes it kept failing, the last six times on a performance finding.
+    - A security reviewer never softened, whatever the finding's category.
+    - Each further change request was refused (`ChangeRequestError`) and failed the attempt as `tool_error`, which was retried. So the loop never ended.
+  - **Done:** past the rounds of fixes, only a security reviewer's `security` findings stay blocking.
+    - Everything else moves to `metrics.softened`, the gate warns and the task completes.
+    - When security findings remain, the task fails once without a retry and without a further change request: `stagnation`, with `reason: review_unresolved` and the open findings in `last_error`.
+    - `_failed` takes an explicit `retryable` that overrides the error class.
+  - **Why no new error class:** `review_unresolved` would need a migration of the `agent_executions.error_class` check constraint. Migration 0039 is taken by several unmerged branches, one of which also edits `_review`, so `stagnation` with a reason avoids that conflict.
+  - **Tests:** `test_review_gate.py`.
+    - A new test has two security-role reviews past their 3 rounds. One with a performance finding warns and completes. The other with a security and a performance finding fails on the security finding alone, with `stagnation` and `review_unresolved`, and inserts no change request.
+    - The existing strict-reviewer test now uses a `security` finding.
+    - The new test fails against the old executor. All 6 review-gate tests pass.
+  - **Not done:** a review is still not limited to the task's change and its earlier blockers; it may raise new findings in every round until the limit.
 
 ## 5. Milestones
 
