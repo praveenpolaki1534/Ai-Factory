@@ -60,6 +60,7 @@ from aifp.context.memory import MemoryKind
 from aifp.core.db import tenant_transaction
 from aifp.core.logging import get_logger
 from aifp.core.objectstore import ObjectStore
+from aifp.gates import tamper
 from aifp.gates.runner import GateRunner
 from aifp.llm.caching import canonical_json
 from aifp.llm.gateway import CallContext, LLMGateway
@@ -201,6 +202,10 @@ class AttemptResult:
     # The readiness self-check ran on a report (once per attempt), and what it handed back.
     self_checked: bool = False
     self_check_findings: int = 0
+    # What the task did to the project's checks (aifp.gates.tamper): handed back once, and what
+    # is still there when it reports again goes into the report as ``test_integrity``.
+    integrity_asked: bool = False
+    test_integrity: list[dict[str, Any]] = field(default_factory=list)
 
 
 def task_text(ctx: AttemptContext) -> str:
@@ -853,6 +858,23 @@ class AgentRuntime:
                         is_error=True,
                     )
                     return "invalid_report"
+                weakened = await self._integrity(ctx, result)
+                if weakened:
+                    results[i] = ToolResult(
+                        calls[i].id,
+                        calls[i].name,
+                        {"error": "weakened_checks", "message": tamper.message(weakened)},
+                        is_error=True,
+                        error_code="weakened_checks",
+                    )
+                    await store.message(
+                        "tool_result",
+                        results[i].content,
+                        tool_name=calls[i].name,
+                        tool_call_id=calls[i].id,
+                        is_error=True,
+                    )
+                    return "self_check"  # handed back like the readiness findings: no failure
                 findings = await self._self_check(ctx, result)
                 if findings:
                     results[i] = ToolResult(
@@ -873,9 +895,45 @@ class AgentRuntime:
                         is_error=True,
                     )
                     return "self_check"
+                if result.test_integrity:
+                    report = {**report, "test_integrity": result.test_integrity}
                 result.report = report
                 return Outcome.REPORTED
         return None
+
+    async def _integrity(self, ctx: AttemptContext, result: AttemptResult) -> list[dict[str, Any]]:
+        """The checks the task's diff weakens (:mod:`aifp.gates.tamper`), to hand back: the
+        findings of its first report in this attempt. A later report is not held again; what it
+        still weakens is kept on the result for the report. None for a role that writes no code,
+        or when the diff cannot be read (the scan never stops a task)."""
+        if ctx.definition.role not in selfcheck.SELF_CHECK_ROLES:
+            return []
+        try:
+            _, diff, _ = await self.workspace.git(
+                ctx.worktree.path,
+                "diff",
+                "--cached",
+                "-U0",
+                "--no-renames",
+                "--no-color",
+                ctx.worktree.base_commit,
+            )
+            findings = tamper.scan(diff)
+        except (OSError, ValueError, WorkspaceError) as exc:
+            log.warning("runtime.integrity_failed", task=ctx.task_key, error=str(exc))
+            return []
+        if result.integrity_asked:
+            result.test_integrity = findings
+            if findings:
+                log.warning(
+                    "runtime.checks_weakened",
+                    task=ctx.task_key,
+                    role=ctx.definition.role,
+                    rules=[f["rule"] for f in findings],
+                )
+            return []
+        result.integrity_asked = bool(findings)
+        return findings
 
     async def _self_check(
         self, ctx: AttemptContext, result: AttemptResult

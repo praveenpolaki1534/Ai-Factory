@@ -3284,11 +3284,14 @@ class GateRunner:
         """``security``, basic (08 §B2): a secret scan of the tracked files, always; and each
         stack's dependency audit where the sandbox can reach the advisory database."""
         files = await asyncio.to_thread(_tracked_files, workdir)
-        outcome = GateOutcome("security", "pass", blockers=security.scan_files(files))
+        secrets, secret_warnings = security.split_secrets(security.scan_files(files), files)
+        outcome = GateOutcome("security", "pass", blockers=secrets)
         code_blockers, code_warnings = security.scan_code(files)
+        code_warnings = [*secret_warnings, *code_warnings]
         outcome.metrics = {
             "files_scanned": len(files),
             "secret_findings": len(outcome.blockers),
+            "secret_warnings": len(secret_warnings),
             "code_findings": len(code_blockers),
             "code_warnings": code_warnings[:20],
             "audits": [],

@@ -100,6 +100,20 @@ export interface Run {
   updated_at: string;
 }
 
+/** What a checkpoint's browser tests proved, story by story: built is not verified. */
+export interface StoryProof {
+  verified?: string[];
+  failing?: string[];
+  /** Why no story test ran, when none did. */
+  not_run?: string;
+}
+
+export interface RunCheckpointState {
+  status?: string;
+  commit?: string;
+  stories?: StoryProof;
+}
+
 /** `summary` is free-form until the orchestrator fills it (13 §2.0 Run.summary). */
 export interface RunSummary {
   /** Task counts, written by the orchestrator each tick (`tick.py`). */
@@ -110,6 +124,8 @@ export interface RunSummary {
     waiting_for_person?: number;
   };
   gates?: { pass?: number; fail?: number };
+  /** Each gated checkpoint's state by name (`checkpoints.py`); `final` decides the run. */
+  checkpoints?: Record<string, RunCheckpointState>;
   cost_usd?: string;
   tokens?: number;
   duration_s?: number;

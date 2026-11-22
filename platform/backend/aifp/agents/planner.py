@@ -478,6 +478,7 @@ FRONTEND_TASK_TYPES = frozenset({"implement_frontend", "design_ui"})
 # A plan with screens is not done until the frontend builds, its dev server serves, and every
 # API route the screens call exists in the backend (api_contract).
 FRONTEND_FINAL_GATES = ("build", "frontend_start", "api_contract")
+SECURITY_GATE = "security"
 
 
 def describe_stack(stack: dict[str, Any]) -> str:
@@ -982,7 +983,9 @@ def with_final_gates(plan: ValidatedPlan, run: ExecutionRun | None = None) -> Va
             (*DEFAULT_FINAL_GATES, *FRONTEND_FINAL_GATES) if frontend else DEFAULT_FINAL_GATES
         )
         kept = [g for g in chosen if not (unreviewed and g == "code_review")]
-        return tuple(dict.fromkeys([*kept, *regression, *stories]))
+        # Every delivery is scanned for committed credentials, unsafe HTML and vulnerable
+        # dependencies (aifp.gates.security), whatever the planner listed.
+        return tuple(dict.fromkeys([*kept, *regression, *stories, SECURITY_GATE]))
 
     checkpoints = tuple(
         c.model_copy(update={"gates": gates(c)}) if c.name == "final" else c

@@ -8,6 +8,10 @@ on a new migrated database serving that build (``FRONTEND_DIST``, one origin for
 the API, as production has behind its proxy) with the administrator the tests sign in as, and runs
 the runner's browser harness against it. Every test must pass; a failing one is a blocker that
 names its story, the step that failed and why, so the debugging task fixes the code (or the test).
+A test whose steps all passed still fails when the page threw an exception nothing caught or the
+application answered a request with 500 or above while it ran (:func:`strict`): a person
+watching would not call that screen working. Console messages alone never fail a test (a browser
+logs every expected 401 and 404 as an error).
 
 At a release's **final** checkpoint the harness also records: each test is one video clip (a
 title card with the story, then the test at a person's pace with each step as a caption), and the
@@ -48,6 +52,8 @@ CONTENT_TYPES = {".webm": "video/webm", ".png": "image/png", ".json": "applicati
 # A narrower run's folder of re-exporting modules (:func:`select`), removed after the run.
 SELECTION_PREFIX = ".aifp-e2e-only-"
 MAX_LISTED = 50  # names offered back when a file or a test does not exist
+# Sideways scrolling on a phone below this many pixels is a rounding matter, not a layout fault.
+MOBILE_OVERFLOW_PX = 8
 
 
 def has_tests(workdir: Path, tests_dir: str = TESTS_DIR) -> bool:
@@ -192,7 +198,40 @@ def read_results(folder: Path) -> list[dict[str, Any]] | None:
         data = json.loads(path.read_text(encoding="utf-8"))
     except ValueError:
         return None
-    return [r for r in data if isinstance(r, dict)] if isinstance(data, list) else None
+    return strict([r for r in data if isinstance(r, dict)]) if isinstance(data, list) else None
+
+
+def _noted(result: dict[str, Any], key: str) -> list[str]:
+    found = result.get(key)
+    return [str(x) for x in found][:5] if isinstance(found, list) else []
+
+
+def strict(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The results with every test that passed its steps on a broken screen turned into a
+    failure that says what broke; ``unclean`` marks them (their steps are all ok, so the
+    reason is in ``error``). Everything that reads the results sees the same verdict: the gate,
+    the agents' ``e2e.run`` and the recorded demo."""
+    out: list[dict[str, Any]] = []
+    for result in results:
+        if result.get("status") == "pass":
+            thrown, answered = _noted(result, "page_errors"), _noted(result, "server_errors")
+            if thrown or answered:
+                reasons = [
+                    *(
+                        ["the page threw an error nothing caught: " + "; ".join(thrown)]
+                        if thrown
+                        else []
+                    ),
+                    *(["the application answered " + "; ".join(answered)] if answered else []),
+                ]
+                result = {
+                    **result,
+                    "status": "fail",
+                    "unclean": True,
+                    "error": ("every step passed, but " + " and ".join(reasons))[:1500],
+                }
+        out.append(result)
+    return out
 
 
 def _failed_step(result: dict[str, Any]) -> str | None:
@@ -229,12 +268,33 @@ def judge(
                 "file": str(result.get("file") or TESTS_DIR),
             }
         )
-    metrics = {
+    metrics: dict[str, Any] = {
         "tests": len(results),
         "passed": len(results) - len(failed),
         "failed": len(failed),
         "stories": sorted({str(r.get("story")) for r in results if r.get("story")}),
     }
+    # A story is verified when every test of it passed; one failing test leaves it open.
+    failing = sorted({str(r.get("story")) for r in failed if r.get("story")})
+    if failing:
+        metrics["failing_stories"] = failing
+    unclean = sum(1 for r in failed if r.get("unclean"))
+    if unclean:
+        metrics["unclean"] = unclean
+    # Reported, never a failure: one measurement of each test's last screen is a hint for the
+    # design review, not proof of a broken layout.
+    wide = [
+        {
+            "test": str(r.get("test") or ""),
+            "story": str(r.get("story") or ""),
+            "px": int(r["mobile_overflow_px"]),
+        }
+        for r in results
+        if isinstance(r.get("mobile_overflow_px"), int)
+        and r["mobile_overflow_px"] > MOBILE_OVERFLOW_PX
+    ]
+    if wide:
+        metrics["mobile_overflow"] = wide[:MAX_LISTED]
     if not results:
         return "not_run", [], metrics
     return ("fail" if failed else "pass"), blockers, metrics

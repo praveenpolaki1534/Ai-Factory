@@ -14,6 +14,7 @@ Descriptions are stable text: they are part of the cached prompt prefix (07 §3.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal
 
@@ -534,6 +535,26 @@ TOOLS: dict[str, ToolDef] = {
 
 # Offered only when the attempt has an isolated sandbox (08 §C12): never on the local backend.
 EXEC_TOOLS = frozenset(name for name, tool in TOOLS.items() if tool.permission == "sandbox.exec")
+
+
+# Granted in ``playbooks/agents.yaml`` for the slices that bring them, and not built: no model
+# is offered one and no page lists one. A grant outside this set and :data:`TOOLS` is a mistake
+# (tests/unit/test_tool_manifest.py).
+PLANNED_TOOLS = frozenset(
+    {
+        "exec.start_service",
+        "exec.stop_service",
+        "http.request",
+        "db.query",
+        "browser.check",
+        "web.research",
+    }
+)
+
+
+def implemented(names: Iterable[str]) -> list[str]:
+    """The granted tools an agent can call today, sorted."""
+    return sorted(n for n in set(names) if n in TOOLS)
 
 
 def llm_tools(names: frozenset[str] | set[str]) -> tuple[ToolSpec, ...]:

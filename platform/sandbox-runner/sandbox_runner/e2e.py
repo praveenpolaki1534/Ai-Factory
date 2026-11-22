@@ -7,7 +7,10 @@ project's ``e2e/test_*.py`` files (the contract is the starter kit's ``e2e/READM
 ``sign_in``) and ``step(text)``, which starts the next acceptance criterion.
 
 The harness writes, in ``out_dir`` of the workspace, ``results.json`` (per test: its file, story,
-title, status, error, steps with the screenshot that ends each one, duration) and, when asked to
+title, status, error, steps with the screenshot that ends each one, duration; and what went
+wrong beside the steps: ``page_errors``, the exceptions no code of the page caught,
+``server_errors``, the application's own answers of 500 and above, and ``mobile_overflow_px``, how
+far the last screen of a passing test is wider than a phone) and, when asked to
 record, one ``NNN.webm`` clip per test: a title card with the story, then the test at a person's
 pace with each step as a caption. The caption lives in a closed shadow root, so no locator of a
 test ever finds its text.
@@ -118,6 +121,8 @@ out.mkdir(parents=True, exist_ok=True)
 sys.path.insert(0, os.getcwd())
 STEP_TIMEOUT_MS = 10000
 VIEWPORT = {"width": 1280, "height": 800}
+PHONE = {"width": 390, "height": 844}
+MAX_NOTED = 20
 
 # The caption of a recording: a bar at the bottom, in a closed shadow root (no locator reaches
 # it), shown again on every page the test opens.
@@ -243,6 +248,18 @@ with sync_playwright() as p:
             console = []
             page.on("console", lambda m, c=console: c.append(m.text[:300])
                     if m.type == "error" and len(c) < 20 else None)
+            # What a person would call broken although every step passed: an exception no
+            # code of the page caught, and a 500 from the application itself.
+            page_errors, server_errors = [], []
+            context.on("weberror", lambda e, c=page_errors: c.append(str(e.error)[:300])
+                       if len(c) < MAX_NOTED else None)
+
+            def answered(response, c=server_errors):
+                if response.status >= 500 and response.url.startswith(base) and len(c) < MAX_NOTED:
+                    c.append("%d %s %s" % (response.status, response.request.method,
+                                           response.url[len(base):][:200]))
+
+            context.on("response", answered)
             steps = []
             started = time.time()
 
@@ -292,6 +309,19 @@ with sync_playwright() as p:
                 entry["shot"] = shot(0)
             entry["steps"] = steps
             entry["console_errors"] = console
+            entry["page_errors"] = page_errors
+            entry["server_errors"] = server_errors
+            if entry["status"] == "pass" and not record:
+                # The screen the test ended on, at a phone's width: content wider than the
+                # screen scrolls sideways there. Measured after the last screenshot.
+                try:
+                    page.set_viewport_size(PHONE)
+                    page.wait_for_timeout(200)
+                    entry["mobile_overflow_px"] = int(page.evaluate(
+                        "() => Math.max(0, document.documentElement.scrollWidth - "
+                        "window.innerWidth)"))
+                except Exception:
+                    pass
             entry["duration_ms"] = round((time.time() - started) * 1000)
             video = page.video if record else None
             context.close()

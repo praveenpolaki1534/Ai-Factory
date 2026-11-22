@@ -95,8 +95,50 @@ SOFT_STORY_CYCLES = 2
 # listed for review on the Delivery page. A test run that asks for it (POST /tests/run, which only
 # observes) blocks on the accessibility impacts the worker is configured to block on.
 OPTIONAL_GATES = frozenset(webaudit.GATES)
+# The security gate at a build's or a feature's checkpoint: a credential or unsafe code in the
+# tree blocks, and an advisory against a dependency is a warning listed for review. A new
+# advisory against a package of the starter kit would otherwise fail every build until the kit
+# is updated, and no task of the build can install another version. A modernize run that asked
+# for the dependency check, and a test run, keep the gate's own verdict.
+ADVISORY_AUDIT_KINDS = frozenset({"build", "feature"})
+AUDIT_SOURCE = "dependency_audit"
 DEFAULT_FINAL_GATES = ("compile", "unit_tests", "backend_start")
 CHECKPOINT_INFRA_WAITS_S = (30.0,)  # in-delivery retries of a gate with infrastructure trouble
+
+
+def story_verification(outcomes: list[Any]) -> dict[str, Any] | None:
+    """What the checkpoint's browser tests proved, story by story; None when the checkpoint has
+    no such gate. A story is ``verified`` when every test of it passed on a clean screen at this
+    commit, and ``failing`` otherwise, also when the gate's failure was turned into a warning so
+    the build could end: built is not verified. ``not_run`` says why nothing was proved."""
+    outcome = next((o for o in outcomes if o.gate_type == "e2e_tests"), None)
+    if outcome is None:
+        return None
+    metrics = outcome.metrics or {}
+    stories = [str(s) for s in metrics.get("stories") or []]
+    failing = [str(s) for s in metrics.get("failing_stories") or []]
+    proof: dict[str, Any] = {
+        "verified": [s for s in stories if s not in failing],
+        "failing": failing,
+    }
+    if not stories:
+        proof["not_run"] = str(outcome.reason or "no story test ran")[:300]
+    return proof
+
+
+def soften_audit(outcome: Any) -> bool:
+    """Turn a failed ``security`` outcome whose blockers are all dependency advisories into a
+    warning that lists them; True when it did. Any other blocker keeps the failure."""
+    if outcome.gate_type != "security" or outcome.status != "fail" or not outcome.blockers:
+        return False
+    if any(b.get("source") != AUDIT_SOURCE for b in outcome.blockers):
+        return False
+    outcome.status = "warn"
+    outcome.reason = (
+        f"{len(outcome.blockers)} dependency advisory(ies) of high or critical severity; "
+        "listed for review"
+    )
+    return True
 
 
 def gated_checkpoints(run: ExecutionRun) -> list[dict[str, Any]]:
@@ -356,6 +398,7 @@ async def gate_run(job: Job, ctx: JobContext) -> None:
         )
         # A test run (13 §2.20) only observes: it writes nothing, tags nothing and fixes nothing.
         observing = run.kind == "test"
+        run_kind = run.kind
         context = None if observing else await projection.gather(session, run)
 
     if context is not None:
@@ -389,6 +432,10 @@ async def gate_run(job: Job, ctx: JobContext) -> None:
         # 08 §B3 rule 4: the job comes back later, its delivery not counted, for up to an hour
         # of such trouble in a row (aifp.jobs.queue.defer); a failing gate still decides.
         raise TransientInfraError(msg)
+    if run_kind in ADVISORY_AUDIT_KINDS:
+        for o in outcomes:
+            if soften_audit(o):
+                log.info("checkpoint.audit_listed", run=str(run_id), checkpoint=name)
     failed = [o for o in outcomes if o.status == "fail"]
     not_run = [o for o in outcomes if o.status == "not_run" and o.gate_type not in OPTIONAL_GATES]
     if (
@@ -435,6 +482,8 @@ async def gate_run(job: Job, ctx: JobContext) -> None:
             return
         state["gates"] = summary
         state["commit"] = head
+        if (proof := story_verification(outcomes)) is not None:
+            state["stories"] = proof
         if observing:
             if failed or not_run:
                 parts = [f"{o.gate_type}: {o.reason or o.status}" for o in (*failed, *not_run)]

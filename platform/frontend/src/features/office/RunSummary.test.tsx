@@ -155,3 +155,42 @@ describe("change report", () => {
     expect(screen.queryByRole("region", { name: "Change report" })).toBeNull();
   });
 });
+
+describe("run summary story proof", () => {
+  it("says how many stories were verified in a browser and names the ones that were not", () => {
+    renderWith({
+      ...RUN,
+      status: "completed",
+      summary: {
+        checkpoints: {
+          "sprint-1": { status: "passed", stories: { verified: ["REQ-0001"], failing: [] } },
+          final: {
+            status: "passed",
+            stories: { verified: ["REQ-0001", "REQ-0002"], failing: ["REQ-0003"] },
+          },
+        },
+      },
+    });
+    const line = screen.getByLabelText("Stories verified in a browser");
+    expect(line).toHaveTextContent("2 of 3 stories verified in a browser · not verified: REQ-0003");
+  });
+
+  it("says why when no story test ran, and nothing when the run has no story tests", () => {
+    renderWith({
+      ...RUN,
+      summary: {
+        checkpoints: {
+          final: { stories: { verified: [], failing: [], not_run: "no browser image" } },
+        },
+      },
+    });
+    expect(screen.getByLabelText("Stories verified in a browser")).toHaveTextContent(
+      "No story was verified in a browser: no browser image",
+    );
+  });
+
+  it("shows no line for a run without story tests", () => {
+    renderWith({ ...RUN, summary: { checkpoints: { final: { status: "passed" } } } });
+    expect(screen.queryByLabelText("Stories verified in a browser")).toBeNull();
+  });
+});
