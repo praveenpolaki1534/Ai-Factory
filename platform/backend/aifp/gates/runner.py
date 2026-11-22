@@ -2834,6 +2834,11 @@ class GateRunner:
                     watch.shots = kept
                 elif results:
                     outcome.report, outcome.requirement_keys = e2e.test_report(results)
+                    # The stored test run's evidence (aifp.gates.audit): the harness has no
+                    # exit code of its own, so the verdict stands for it, and the run points at
+                    # the last command of the application it ran against, whose output is kept.
+                    outcome.exit_code = 0 if status == "pass" else 1
+                    outcome.test_exec_id = exec_ids[-1] if exec_ids else None
                 if record and self.store is not None and results:
                     await e2e.store_demo(
                         self.store, bound.org, bound.project, bound.run_id, target, results,

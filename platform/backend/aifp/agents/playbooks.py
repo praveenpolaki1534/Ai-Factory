@@ -41,7 +41,8 @@ L1_TOKEN_BUDGET = 6_000
 # audits) and the security reviewer its race-condition reference. Their whole listed set fits
 # in these budgets (tests/unit/test_agents.py fails when a reviewer's source is dropped). L1 is
 # the cached prefix, so the larger playbook is paid for in full once per cache window.
-ROLE_L1_BUDGETS: dict[str, int] = {"code_review": 18_000, "security": 9_000}
+# The designer carries the screen-review standard beside its design references.
+ROLE_L1_BUDGETS: dict[str, int] = {"code_review": 18_000, "security": 9_000, "uiux": 7_000}
 _HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 _FENCE = re.compile(r"^\s*(```|~~~)")
 _COMMENT = re.compile(r"[ \t]*<!--.*?-->[ \t]*\n?", re.DOTALL)

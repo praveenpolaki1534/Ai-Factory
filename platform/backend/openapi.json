@@ -13803,6 +13803,91 @@
         "title": "ReleaseIn",
         "type": "object"
       },
+      "ReleaseReportOut": {
+        "description": "The release report of the project's current version (``delivery/RELEASE_REPORT.md`` of\nits export): the verdict the evidence supports and everything it was computed from.",
+        "properties": {
+          "commit_sha": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Commit Sha"
+          },
+          "markdown": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Markdown"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "report": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Report"
+          },
+          "status": {
+            "enum": [
+              "available",
+              "unavailable"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "verdict": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verdict"
+          },
+          "version_no": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version No"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "ReleaseReportOut",
+        "type": "object"
+      },
       "ReleasesIn": {
         "additionalProperties": false,
         "properties": {
@@ -28879,6 +28964,50 @@
           }
         },
         "summary": "Start Readiness",
+        "tags": [
+          "scorecard"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/release-report": {
+      "get": {
+        "description": "The report recorded when the current version's final checkpoint ran\n(``project:view_code``). Unavailable, with the reason, for a project without a validated\nversion and for a version validated before reports were recorded.",
+        "operationId": "get_release_report_api_v1_projects__project_id__release_report_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseReportOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Release Report",
         "tags": [
           "scorecard"
         ]
