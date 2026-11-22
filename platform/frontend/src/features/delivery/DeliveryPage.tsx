@@ -18,6 +18,7 @@ import {
   readiness,
   type ReadinessScore,
 } from "@/features/delivery/readiness";
+import { GeneratedDocs } from "@/features/delivery/GeneratedDocs";
 import { PhaseDemoSection } from "@/features/delivery/PhaseDemo";
 import { ScorecardSection } from "@/features/delivery/ReadinessScorecard";
 import { useScorecard } from "@/features/delivery/scorecard";
@@ -171,6 +172,7 @@ export function DeliveryPage() {
               projectId={projectId}
             />
             <Deployment projectId={projectId} />
+            <GeneratedDocs projectId={projectId} />
           </div>
           <div className="space-y-5">
             <Stack stack={p.tech_stack} />
@@ -657,8 +659,7 @@ function Downloads({ projectId }: { projectId: string }) {
         </li>
         <li>
           <NotYet phase="P9">
-            Documentation, test reports, migration and change reports, Git export and project
-            configuration
+            Test reports, migration and change reports, Git export and project configuration
           </NotYet>
         </li>
       </ul>

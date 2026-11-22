@@ -3,6 +3,7 @@ import { useExecution } from "@/features/execution/store";
 import { humanize } from "@/features/execution/roles";
 import { CHANGE_REPORT_KINDS } from "@/features/office/change-report";
 import { ChangeReportPanel } from "@/features/office/ChangeReportPanel";
+import { planReview, planReviewLine } from "@/features/office/plan-review";
 import { storyProof } from "@/features/office/story-proof";
 import { runStatusTone } from "@/features/projects/project-status";
 import { ConnectionBadge } from "@/features/workspace/ProjectWorkspace";
@@ -51,6 +52,8 @@ export function RunSummary() {
   const status = runStatusTone(run.status);
   const proof = storyProof(run.summary);
   const stories = proof ? proof.verified + proof.failing.length : 0;
+  const review = planReview(run.summary.plan_review);
+  const reviewLine = review ? planReviewLine(review) : null;
   return (
     <section
       aria-label="Current run"
@@ -140,6 +143,12 @@ export function RunSummary() {
               No story was verified in a browser{proof.notRun ? `: ${proof.notRun}` : ""}
             </span>
           )}
+        </p>
+      ) : null}
+      {reviewLine ? (
+        <p aria-label="Plan review" className="text-sm">
+          <span className="font-medium">Plan review:</span>{" "}
+          <span className={reviewLine.clean ? undefined : "text-warning"}>{reviewLine.text}</span>
         </p>
       ) : null}
       {projectId &&

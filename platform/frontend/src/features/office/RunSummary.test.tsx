@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import type { Run } from "@/api/contract";
@@ -192,5 +192,35 @@ describe("run summary story proof", () => {
   it("shows no line for a run without story tests", () => {
     renderWith({ ...RUN, summary: { checkpoints: { final: { status: "passed" } } } });
     expect(screen.queryByLabelText("Stories verified in a browser")).toBeNull();
+  });
+});
+
+describe("run summary plan review", () => {
+  it("shows the plan review as counts next to the story proof", () => {
+    renderWith({
+      ...RUN,
+      summary: {
+        plan_review: {
+          features_without_tests: ["Refunds", "Checkout"],
+          tasks_without_gates: [],
+          longest_chain: 6,
+          failure_modes: [{ feature: "Checkout", mode: "provider times out", handled: false }],
+        },
+      },
+    });
+    const line = screen.getByLabelText("Plan review");
+    expect(line).toHaveTextContent(
+      "Plan review: 2 features without tests · 0 tasks without gates · longest chain 6 tasks · 1 failure mode, 1 not handled",
+    );
+    // Counts only: the detail is in the plan approval.
+    expect(line).not.toHaveTextContent("Refunds");
+  });
+
+  it("shows nothing for a run without a plan review, or one that is not a review", () => {
+    renderWith(RUN);
+    expect(screen.queryByLabelText("Plan review")).toBeNull();
+    cleanup();
+    renderWith({ ...RUN, summary: { plan_review: "pending" } });
+    expect(screen.queryByLabelText("Plan review")).toBeNull();
   });
 });
