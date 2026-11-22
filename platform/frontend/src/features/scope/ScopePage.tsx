@@ -42,6 +42,7 @@ import { PhasePanel } from "@/features/scope/PhasePanel";
 import { SprintPlanView } from "@/features/scope/SprintPlan";
 import { type ColumnKey, movePatch } from "@/features/scope/scope-board";
 import { ScopeBoard } from "@/features/scope/ScopeBoard";
+import { ScopeQuestions } from "@/features/scope/ScopeQuestions";
 import { ACCENT } from "@/features/scope/styles";
 import {
   readableProblem,
@@ -649,6 +650,7 @@ function ProposedScope({
         )}
         note={note}
       />
+      <ScopeQuestions projectId={projectId} canWrite={control.canWrite} />
       {asking.panel ? (
         <AddFeaturePanel
           projectId={projectId}
@@ -1342,6 +1344,7 @@ function ApprovedScope({
         )}
         note={note}
       />
+      <ScopeQuestions projectId={projectId} canWrite={control.canWrite} />
       {asking.panel ? (
         <AddFeaturePanel
           projectId={projectId}

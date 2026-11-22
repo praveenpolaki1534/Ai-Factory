@@ -54,6 +54,11 @@ class TaskType(StrEnum):
     EQUIVALENCE_TRIAGE = "equivalence_triage"
     FAILURE_TRIAGE = "failure_triage"
     FINAL_VALIDATION = "final_validation"
+    # System-created, never a task of a plan (no row in execution_tasks): requirement
+    # intelligence and the review of the plan.
+    CHECK_CONTRADICTIONS = "check_contradictions"
+    SCORE_SPECIFICATION = "score_specification"
+    REVIEW_PLAN = "review_plan"
 
 
 class _Strict(BaseModel):

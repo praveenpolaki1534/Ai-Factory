@@ -6,7 +6,15 @@
 - ``POST /projects/{id}/scope/propose``: start a new proposal; the scope analyst runs in a
   worker (``project:manage_sources``). An open proposal is returned instead of a second one.
 - ``POST /projects/{id}/scope/{scope_id}/approve``: the person's choices (selected, priority,
-  release per feature); selected features become confirmed requirements.
+  release per feature); selected features become confirmed requirements. Open clarifying
+  questions become recorded assumptions, and the specification's quality is checked at once
+  and scored by a worker (``quality`` on the scope; it never blocks).
+- ``GET  /projects/{id}/scope/questions``: the clarifying questions the requirements raise
+  (ambiguities and unresolved conflicts), the open ones first (``project:view``).
+- ``POST /projects/{id}/scope/questions/{question_id}/answer``: ``{option_id?, text?}``; the
+  answer becomes a confirmed clarification on the requirement and the requirements are unified
+  again (``project:manage_sources``). ``422`` for an unknown option or an empty answer, ``409``
+  when the question is closed.
 - ``POST /projects/{id}/scope/{scope_id}/releases``: after approval, plan the releases no build
   has started (``built_through`` and later): move features between them, or add one that was
   left out.
@@ -31,6 +39,7 @@ from sqlalchemy import text
 
 from aifp.agents import scope as analyst
 from aifp.agents import scope_requests as requests
+from aifp.agents import specscore
 from aifp.api.deps import DbDep, MetaDep, PrincipalDep
 from aifp.api.v1.schemas import RequestModel, ResponseModel
 from aifp.core.db import tenant_transaction
@@ -39,7 +48,7 @@ from aifp.core.objectstore import ObjectStore
 from aifp.iam import audit
 from aifp.iam.policy import ProjectPermission
 from aifp.projects.service import load_access, require
-from aifp.requirements import phases
+from aifp.requirements import phases, questions
 from aifp.requirements import scope as service
 
 router = APIRouter(tags=["scope"])
@@ -87,6 +96,13 @@ class ScopeOut(ResponseModel):
         default=phases.MAX_PHASE_FEATURES,
         description="The most features the platform proposes in one phase; a larger phase is "
         "split into consecutive phases when the proposal is stored",
+    )
+    quality: dict[str, Any] | None = Field(
+        default=None,
+        description="The approved specification's quality: status (pending, scored or "
+        "checks_only), checks made without a model (no_acceptance, must_without_surface, "
+        "unknown_roles), and once scored: scores (completeness, consistency, clarity, scope, "
+        "feasibility; 0-10), overall and at most five gaps. Advice only: it blocks nothing",
     )
 
 
@@ -203,6 +219,7 @@ def _out(scope: service.Scope | None, built: int = 0) -> ScopeOut:
         ],
         releases=service.totals(scope.items),
         built_through=built,
+        quality=scope.quality,
     )
 
 
@@ -238,10 +255,137 @@ async def approve_scope(
     async with tenant_transaction(db, user_id=principal.user_id):
         access = await load_access(db, user_id=principal.user_id, project_id=project_id)
         choices = [service.Choice(c.id, c.selected, c.priority, c.release_no) for c in body.items]
-        return _out(
-            await service.approve(db, access, scope_id, choices, user_id=principal.user_id),
-            await service.built_through(db, project_id),
+        approved = await service.approve(db, access, scope_id, choices, user_id=principal.user_id)
+        # The approved specification is scored once, in a worker; nothing waits for it.
+        await specscore.request(
+            db, organization_id=access.project.organization_id, scope_id=scope_id
         )
+        return _out(approved, await service.built_through(db, project_id))
+
+
+class ScopeQuestionOption(ResponseModel):
+    id: str
+    label: str
+
+
+class ScopeQuestionOut(ResponseModel):
+    id: UUID
+    kind: Literal["ambiguity", "conflict"]
+    requirement_keys: list[str]
+    question: str
+    options: list[ScopeQuestionOption]
+    default_option: str | None = Field(
+        description="The suggested answer, when the requirement's note named alternatives"
+    )
+    note: str | None = Field(description="The analyst's note the question was made from")
+    status: Literal["open", "answered", "assumed", "cancelled"]
+    answer: dict[str, Any] | None = Field(
+        description="answered: {option_id, text, clarification}; assumed: {assumption}"
+    )
+    answered_by: UUID | None
+    answered_at: datetime | None
+    created_at: datetime
+
+
+class ScopeQuestionsOut(ResponseModel):
+    items: list[ScopeQuestionOut]
+    open: int
+
+
+class ScopeAnswerIn(RequestModel):
+    option_id: str | None = Field(default=None, pattern=r"^[a-z0-9_-]{1,40}$")
+    text: str | None = Field(default=None, max_length=2000)
+
+
+def _question(q: questions.Question) -> ScopeQuestionOut:
+    default = q.context.get("default_option")
+    note = q.context.get("note")
+    return ScopeQuestionOut(
+        id=q.id,
+        kind=q.kind,  # type: ignore[arg-type]
+        requirement_keys=q.requirement_keys,
+        question=q.question,
+        options=[ScopeQuestionOption(id=o["id"], label=o["label"]) for o in q.options],
+        default_option=default if isinstance(default, str) else None,
+        note=note if isinstance(note, str) else None,
+        status=q.status,  # type: ignore[arg-type]
+        answer=q.answer,
+        answered_by=q.answered_by,
+        answered_at=q.answered_at,
+        created_at=q.created_at,
+    )
+
+
+@router.get("/projects/{project_id}/scope/questions", response_model=ScopeQuestionsOut)
+async def list_scope_questions(
+    project_id: UUID,
+    db: DbDep,
+    principal: PrincipalDep,
+    status: Literal["open", "answered", "assumed", "cancelled"] | None = None,
+) -> ScopeQuestionsOut:
+    """The clarifying questions the requirements raise, the open ones first. They never block:
+    approving the scope records the unanswered ones as assumptions."""
+    async with tenant_transaction(db, user_id=principal.user_id):
+        access = await load_access(db, user_id=principal.user_id, project_id=project_id)
+        require(access, ProjectPermission.VIEW)
+        found = await questions.list_questions(
+            db, project_id, statuses=(status,) if status else None
+        )
+        return ScopeQuestionsOut(
+            items=[_question(q) for q in found],
+            open=sum(1 for q in found if q.status == "open"),
+        )
+
+
+@router.post(
+    "/projects/{project_id}/scope/questions/{question_id}/answer",
+    response_model=ScopeQuestionOut,
+)
+async def answer_scope_question(
+    project_id: UUID,
+    question_id: UUID,
+    body: ScopeAnswerIn,
+    db: DbDep,
+    principal: PrincipalDep,
+    meta: MetaDep,
+) -> ScopeQuestionOut:
+    """A person's answer becomes a confirmed clarification on the requirement (a conflict's
+    answer keeps the chosen statement), and the requirements are unified again."""
+    async with tenant_transaction(db, user_id=principal.user_id):
+        access = await load_access(db, user_id=principal.user_id, project_id=project_id)
+        require(access, ProjectPermission.MANAGE_SOURCES)
+        try:
+            answered = await questions.answer(
+                db,
+                organization_id=access.project.organization_id,
+                project_id=project_id,
+                question_id=question_id,
+                option_id=body.option_id,
+                text_=body.text,
+                user_id=principal.user_id,
+            )
+        except questions.QuestionClosedError as exc:
+            raise conflict(str(exc), ProblemCode.INVALID_STATE_TRANSITION) from None
+        except questions.QuestionError as exc:
+            raise field_error("option_id" if body.option_id else "text", str(exc)) from None
+        except LookupError:
+            raise not_found() from None
+        await audit.record(
+            db,
+            action="requirement.question_answered",
+            meta=meta,
+            actor_id=principal.user_id,
+            organization_id=access.project.organization_id,
+            project_id=project_id,
+            target_type="requirement_question",
+            target_id=question_id,
+            details={
+                "requirement_keys": answered.requirement_keys,
+                "option_id": body.option_id,
+                "has_text": bool(body.text),
+            },
+        )
+        return _question(answered)
 
 
 @router.post("/projects/{project_id}/scope/{scope_id}/releases", response_model=ScopeOut)

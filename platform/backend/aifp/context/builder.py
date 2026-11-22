@@ -47,6 +47,8 @@ _CAPS: dict[str, int] = {
     **dict.fromkeys(
         ("classify_input", "extract_metadata", "triage_files", "failure_triage"), 16_000
     ),
+    **dict.fromkeys(("check_contradictions", "review_plan"), 32_000),
+    "score_specification": 48_000,
     **dict.fromkeys(
         ("summarize_document", "summarize_module", "generate_docs", "generate_devops"), 48_000
     ),

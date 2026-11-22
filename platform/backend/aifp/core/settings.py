@@ -255,6 +255,12 @@ class Settings(BaseSettings):
     # 5 minutes. Only this long of it in a row fails the task (infra_exhausted) or kills the job.
     infra_give_up_s: int = Field(default=3600, ge=60, le=86_400)
 
+    # --- plan approval (08 §A12, aifp.orchestrator.approvals) ---
+    # A build run's plan is held for approval, like a feature run's, when its estimate's upper
+    # figure (p75, USD) is above this. 0 turns it off. An explicit require_plan_approval in the
+    # project or organization settings, or /execute's skip_plan_approval, still decides first.
+    plan_approval_build_usd: float = Field(default=15.0, ge=0, le=1_000_000)
+
     # --- sealed credentials (09 SC-14/SC-17, 12 §8-9) ---
     # RSA-3072+ KEK. The api reads only the public key (seal); only the worker reads private keys
     # (unseal). PEM text, or a path via the *_FILE variant (Docker secrets).

@@ -3,7 +3,9 @@ traceability matrix.
 
 - :func:`spec` renders the current requirements as Markdown, grouped by kind with children
   under their parents, and lists what needs a person: conflicts (by group), ambiguities and the
-  source documents. ``version`` grows with every addition and edit (the sum of the
+  source documents, and the assumptions recorded for questions nobody answered before a scope
+  was approved (:mod:`aifp.requirements.questions`). ``version`` grows with every addition and
+  edit (the sum of the
   requirements' versions), so a client can tell whether the specification changed.
 - :func:`traceability` gives one row per requirement with its sources, tasks, files, tests and
   gates from ``requirement_links``, and coverage totals: a requirement is *implemented* when it
@@ -23,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from aifp.iam.policy import ProjectPermission
 from aifp.projects.service import ProjectAccess, require
+from aifp.requirements import questions
 from aifp.requirements.service import _COLUMNS, Requirement
 
 HEADINGS = (
@@ -82,6 +85,16 @@ async def spec(session: AsyncSession, access: ProjectAccess) -> dict[str, Any]:
         for row in top:
             lines += _entry(row, by_parent.get(row.id, []))
         lines.append("")
+    assumed = await questions.assumptions(session, project.id)
+    if assumed:
+        lines += [
+            "## Open assumptions",
+            "",
+            "Questions nobody answered before the scope was approved; the build assumes:",
+            "",
+            *questions.assumed_lines(assumed),
+            "",
+        ]
     groups: dict[UUID, list[Requirement]] = {}
     for row in rows:
         if row.conflict_group_id is not None and row.req_status == "conflicting":
@@ -116,6 +129,15 @@ async def spec(session: AsyncSession, access: ProjectAccess) -> dict[str, Any]:
         ],
         "sources": [
             {"document_id": str(d[0]), "filename": d[1], "doc_kind": d[2]} for d in documents
+        ],
+        "assumptions": [
+            {
+                "id": str(q.id),
+                "requirement_keys": q.requirement_keys,
+                "question": q.question,
+                "assumption": str((q.answer or {}).get("assumption") or ""),
+            }
+            for q in assumed
         ],
     }
 

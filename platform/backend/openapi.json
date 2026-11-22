@@ -15462,6 +15462,37 @@
         "title": "SandboxOut",
         "type": "object"
       },
+      "ScopeAnswerIn": {
+        "additionalProperties": false,
+        "properties": {
+          "option_id": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z0-9_-]{1,40}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Option Id"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Text"
+          }
+        },
+        "title": "ScopeAnswerIn",
+        "type": "object"
+      },
       "ScopeItemOut": {
         "properties": {
           "acceptance": {
@@ -15673,6 +15704,19 @@
             "title": "Modules",
             "type": "array"
           },
+          "quality": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The approved specification's quality: status (pending, scored or checks_only), checks made without a model (no_acceptance, must_without_surface, unknown_roles), and once scored: scores (completeness, consistency, clarity, scope, feasibility; 0-10), overall and at most five gaps. Advice only: it blocks nothing",
+            "title": "Quality"
+          },
           "releases": {
             "additionalProperties": {
               "additionalProperties": true,
@@ -15739,6 +15783,172 @@
           "releases"
         ],
         "title": "ScopeOut",
+        "type": "object"
+      },
+      "ScopeQuestionOption": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label"
+        ],
+        "title": "ScopeQuestionOption",
+        "type": "object"
+      },
+      "ScopeQuestionOut": {
+        "properties": {
+          "answer": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "answered: {option_id, text, clarification}; assumed: {assumption}",
+            "title": "Answer"
+          },
+          "answered_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answered At"
+          },
+          "answered_by": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answered By"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "default_option": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The suggested answer, when the requirement's note named alternatives",
+            "title": "Default Option"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "ambiguity",
+              "conflict"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The analyst's note the question was made from",
+            "title": "Note"
+          },
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/ScopeQuestionOption"
+            },
+            "title": "Options",
+            "type": "array"
+          },
+          "question": {
+            "title": "Question",
+            "type": "string"
+          },
+          "requirement_keys": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Requirement Keys",
+            "type": "array"
+          },
+          "status": {
+            "enum": [
+              "open",
+              "answered",
+              "assumed",
+              "cancelled"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "requirement_keys",
+          "question",
+          "options",
+          "default_option",
+          "note",
+          "status",
+          "answer",
+          "answered_by",
+          "answered_at",
+          "created_at"
+        ],
+        "title": "ScopeQuestionOut",
+        "type": "object"
+      },
+      "ScopeQuestionsOut": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ScopeQuestionOut"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "open": {
+            "title": "Open",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "open"
+        ],
+        "title": "ScopeQuestionsOut",
         "type": "object"
       },
       "ScorecardOut": {
@@ -16705,6 +16915,15 @@
               "type": "object"
             },
             "title": "Ambiguities",
+            "type": "array"
+          },
+          "assumptions": {
+            "description": "Questions nobody answered before a scope was approved, and what the build assumes for each",
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Assumptions",
             "type": "array"
           },
           "conflicts": {
@@ -18094,7 +18313,10 @@
           "analyze_repository",
           "equivalence_triage",
           "failure_triage",
-          "final_validation"
+          "final_validation",
+          "check_contradictions",
+          "score_specification",
+          "review_plan"
         ],
         "title": "TaskType",
         "type": "string"
@@ -30442,6 +30664,136 @@
           }
         },
         "summary": "Propose Scope",
+        "tags": [
+          "scope"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/scope/questions": {
+      "get": {
+        "description": "The clarifying questions the requirements raise, the open ones first. They never block:\napproving the scope records the unanswered ones as assumptions.",
+        "operationId": "list_scope_questions_api_v1_projects__project_id__scope_questions_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "open",
+                    "answered",
+                    "assumed",
+                    "cancelled"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScopeQuestionsOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Scope Questions",
+        "tags": [
+          "scope"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/scope/questions/{question_id}/answer": {
+      "post": {
+        "description": "A person's answer becomes a confirmed clarification on the requirement (a conflict's\nanswer keeps the chosen statement), and the requirements are unified again.",
+        "operationId": "answer_scope_question_api_v1_projects__project_id__scope_questions__question_id__answer_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "question_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Question Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScopeAnswerIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScopeQuestionOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Answer Scope Question",
         "tags": [
           "scope"
         ]

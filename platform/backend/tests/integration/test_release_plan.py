@@ -90,7 +90,9 @@ async def test_a_release_is_planned_story_by_story_with_every_feature(world: Wor
         json.dumps(release_graph(audit=True)),
     ]
     await w.plan_job(run_id)
-    assert w.provider.calls == 2
+    # Two planner rounds, then the one call of the plan review (aifp.agents.planreview): its
+    # answer here ("{}") is not the schema, so the plan is applied as validated.
+    assert w.provider.calls == 3
 
     brief = w.provider.requests[0].messages[0].content[-1].text or ""
     assert "Features of release 1 by module" in brief

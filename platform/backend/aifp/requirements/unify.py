@@ -17,9 +17,13 @@ project (``draft``, ``confirmed``, ``conflicting``) pairwise on their words:
   links and ``impl_status = needs_human_input``: a person decides (13 §2.14).
 
 Pairs between 0.75 and 0.9 with the same numbers are only counted (``borderline``): confirming
-them needs a model. Acceptance criteria follow their parent. The pass is idempotent.
+them needs a model: :mod:`aifp.requirements.contradictions` chooses those pairs and the
+``check_contradictions`` job asks about them. Acceptance criteria follow their parent. The pass
+is idempotent.
 
-``unify_requirements`` (queue ``ingestion``) runs it for a project.
+``unify_requirements`` (queue ``ingestion``) runs it for a project, then asks the clarifying
+questions the requirements raise (:mod:`aifp.requirements.questions`) and queues the
+contradiction check when there are pairs for it (:func:`follow_up`).
 """
 
 from __future__ import annotations
@@ -364,6 +368,24 @@ async def unify_requirements(job: Job, ctx: JobContext) -> None:
         raise PermanentJobError(msg) from exc
     result = await run(ctx.app_sessions, job.organization_id, project_id)
     log.info("requirements.unified", job_id=job.id, project_id=str(project_id), **result.summary())
+    await follow_up(ctx.app_sessions, job.organization_id, project_id)
+
+
+async def follow_up(
+    sessions: async_sessionmaker[AsyncSession], org_id: UUID, project_id: UUID
+) -> tuple[int, bool]:
+    """After a pass: ask the questions the requirements raise now, and queue the model check of
+    the pairs the lexical rule cannot decide. Returns (questions asked, check queued)."""
+    # Both modules build on this one, so they are imported here.
+    from aifp.requirements import contradictions, questions
+
+    async with sessions() as session, tenant_transaction(session, user_id=None, org_id=org_id):
+        asked = await questions.refresh(session, organization_id=org_id, project_id=project_id)
+        pairs, _ = await contradictions.candidates(session, project_id)
+        queued = bool(pairs) and await contradictions.request(
+            session, organization_id=org_id, project_id=project_id
+        )
+    return asked, queued
 
 
 HANDLERS: dict[str, Handler] = {UNIFY_JOB: unify_requirements}
