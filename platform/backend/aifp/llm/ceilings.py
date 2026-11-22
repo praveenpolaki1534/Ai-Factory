@@ -48,6 +48,9 @@ SIZE: dict[str, float] = {"s": 0.5, "m": 1.0, "l": 2.0}
 # tests, review, debugging): 1.
 TYPE: dict[str, float] = {
     **dict.fromkeys(("classify_input", "extract_metadata", "triage_files", "failure_triage"), 0.25),
+    # One structured call over requirements or a plan (aifp.agents.contradictions, planreview).
+    **dict.fromkeys(("check_contradictions", "review_plan"), 0.33),
+    "score_specification": 0.5,
     **dict.fromkeys(
         ("summarize_document", "summarize_module", "generate_docs", "generate_devops"), 0.5
     ),
