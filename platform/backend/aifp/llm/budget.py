@@ -3,11 +3,16 @@
 **Chain.** organization (monthly) → project (lifetime) → [run] → task (lifetime). Missing rows
 are created on first use with the 07 §7.1 defaults: organization no limit / ``stop``; project
 USD 25 (or ``organizations.settings.default_project_budget_usd``) / ``pause_for_approval``;
-task no token limit (or ``projects.settings.max_tokens_per_task``, 07 §7.2, when the task's row
-is created) / ``stop``: a large task takes what it needs, and the loop guards, not a token count,
-stop an agent that is not getting anywhere. Retries may use a task's whole budget. A run has a
-budget only when it was started with ``budget_usd`` (:func:`create_run_budget`, 13 §2.9); it
-inherits the project's policy.
+task ``projects.settings.max_tokens_per_task`` (07 §7.2) when the project sets it, else a
+ceiling scaled by the task's size and type (:mod:`aifp.llm.ceilings`: 3.6M counted tokens for a
+medium implementation task, sized so that a task within its loop guards never meets it), fixed
+when the task's row is created / ``stop``. Retries (attempts after the first) may use
+:data:`TASK_RETRY_BUDGET_PCT` of it. A run has a budget only when it was started with
+``budget_usd`` (:func:`create_run_budget`, 13 §2.9); it inherits the project's policy.
+
+**Who spends from it.** Every model call of the gateway, and every model turn of a Claude
+session (:mod:`aifp.agents.session_spend`), whose cost is imputed at list price: one
+reservation and one settlement per call either way, so nothing is counted twice.
 
 **Reserve.** Lock the chain rows in a fixed order (``scope_level``, ``id``) so concurrent callers
 never deadlock. Every row with a limit must have room (``limit - spent - reserved``) for the
@@ -15,7 +20,8 @@ amount and tokens. For attempts >= 2 the task row must also keep retries within
 ``max_retry_budget_pct`` of its limit (07 §7.5; ``scope="retry"``). On a violation
 :class:`BudgetDenied` carries the policy of the innermost exhausted scope. Otherwise
 ``reserved_*`` grow on every row and a ``reservation`` cost record expires in 15 minutes
-(24 h for batch).
+(24 h for batch; a caller whose call can last longer names its own ``ttl``: a Claude session's
+call includes the tools the CLI runs before it reports back).
 
 **Settle.** Move the reservation to ``spent_*`` with the actual amounts, record the settlement, mark
 the ``model_usage`` rows settled, and report threshold crossings (80/90/100%) once per crossing.
@@ -51,19 +57,22 @@ from aifp.iam import audit
 from aifp.iam.audit import RequestMeta
 from aifp.iam.policy import OrgPermission, OrgRole, ProjectPermission
 from aifp.iam.service import require_org
+from aifp.llm import ceilings
 from aifp.llm.ledger import CACHE_READ_DIVISOR
 from aifp.llm.router import BudgetPolicy, BudgetView
 from aifp.llm.types import BudgetDenied
 from aifp.projects.service import load_access, require
 
 DEFAULT_PROJECT_LIMIT_USD = Decimal(25)
-# Tokens one task may use across its attempts when its project sets none: no limit. Large tasks
-# of enterprise builds (a PRD read chunk by chunk, a module of many screens) failed on a token
-# count while their cost was small and their work unfinished; the project's USD budget, which
-# pauses for approval, and the loop guards bound a task instead.
-DEFAULT_TASK_LIMIT_TOKENS: int | None = None
-# The share of a task's budget its automatic retries may use: all of it (07 §7.5).
-TASK_RETRY_BUDGET_PCT = 100
+# Tokens one task may count across its attempts when its project sets none and the task is not
+# known to the orchestrator (a call made with a task id of its own): a medium implementation
+# task's ceiling. A flat 400k once failed large tasks of enterprise builds (a PRD read chunk by
+# chunk, a module of many screens) whose cost was small and whose work was unfinished; no limit
+# at all left uncounted re-attempts unbounded. The ceiling is sized between the two.
+DEFAULT_TASK_LIMIT_TOKENS: int = ceilings.BASE_TOKENS
+# The share of a task's budget its automatic retries may use (07 §7.5): two of the three
+# attempts the ceiling is sized for.
+TASK_RETRY_BUDGET_PCT = ceilings.RETRY_SHARE_PCT
 RESERVATION_TTL = timedelta(minutes=15)
 BATCH_RESERVATION_TTL = timedelta(hours=24)
 WARN_LEVELS = (80, 90, 100)
@@ -235,9 +244,11 @@ async def default_project_limit(session: AsyncSession, org_id: UUID) -> Decimal:
         return DEFAULT_PROJECT_LIMIT_USD
 
 
-async def task_limit_tokens(session: AsyncSession, project_id: UUID) -> int | None:
+async def task_limit_tokens(
+    session: AsyncSession, project_id: UUID, task_id: UUID | None = None
+) -> int:
     """A new task budget's token limit: the project's ``max_tokens_per_task`` (07 §7.2), else
-    none."""
+    the ceiling for the task's type and the planner's size (:mod:`aifp.llm.ceilings`)."""
     raw = await session.scalar(
         text(
             "SELECT CASE WHEN jsonb_typeof(settings->'max_tokens_per_task') = 'number' "
@@ -246,7 +257,22 @@ async def task_limit_tokens(session: AsyncSession, project_id: UUID) -> int | No
         ),
         {"p": project_id},
     )
-    return int(raw) if raw is not None and raw > 0 else DEFAULT_TASK_LIMIT_TOKENS
+    if raw is not None and raw > 0:
+        return int(raw)
+    if task_id is None:
+        return DEFAULT_TASK_LIMIT_TOKENS
+    task = (
+        await session.execute(
+            text(
+                "SELECT task_type, estimate->>'complexity' AS complexity FROM execution_tasks "
+                "WHERE id = :t"
+            ),
+            {"t": task_id},
+        )
+    ).one_or_none()
+    if task is None:
+        return DEFAULT_TASK_LIMIT_TOKENS
+    return ceilings.task_ceiling_tokens(task.task_type, task.complexity)
 
 
 async def ensure_chain(
@@ -317,7 +343,7 @@ async def ensure_chain(
                     period="lifetime",
                     period_start=None,
                     limit_usd=None,
-                    limit_tokens=await task_limit_tokens(session, project_id),
+                    limit_tokens=await task_limit_tokens(session, project_id, task_id),
                     policy="stop",
                 )
             )
@@ -450,6 +476,7 @@ async def reserve(
     tokens: int,
     is_retry: bool = False,
     is_batch: bool = False,
+    ttl: timedelta | None = None,
 ) -> Reservation:
     rows = await load_rows(session, chain.budget_ids, lock=True)
     _check(rows, amount_usd=amount_usd, tokens=tokens, is_retry=is_retry)
@@ -461,7 +488,7 @@ async def reserve(
         {"usd": amount_usd, "tokens": tokens, "ids": list(chain.budget_ids)},
     )
     reservation_id = uuid7()
-    ttl = BATCH_RESERVATION_TTL if is_batch else RESERVATION_TTL
+    ttl = ttl or (BATCH_RESERVATION_TTL if is_batch else RESERVATION_TTL)
     await _record(
         session,
         chain,
@@ -712,7 +739,7 @@ async def _settle_recorded(
 ) -> None:
     """Settle a crashed call with what it recorded: the same sums the gateway would have used
     (cache reads count a tenth of their tokens, as :attr:`ledger.UsageRow.budget_tokens`)."""
-    usd = sum((Decimal(r.cost_usd) for r in recorded), ZERO)
+    usd = sum((Decimal(r.cost_usd or 0) for r in recorded), ZERO)  # unknown cost adds none
     tokens = sum(
         r.input_tokens
         + r.cache_write_input_tokens

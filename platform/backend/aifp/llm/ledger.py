@@ -1,6 +1,8 @@
 """Usage ledger writer: one ``model_usage`` row per transport call (05 §4.6, 06 §7.1, §12).
 
-Failed calls get a row too, priced at whatever usage the provider reported. The row stays
+Failed calls get a row too, priced at whatever usage the provider reported. A row whose cost
+is not known has ``cost_usd`` NULL, never zero, and a served model the registry does not know
+has no ``model_config_id`` (a Claude session's, :mod:`aifp.agents.session_gateway`). The row stays
 ``settlement_status = 'pending'`` until the budget manager settles its reservation (the
 reservation id is in ``metadata.reservation_id``, which the reaper uses to mark orphans
 ``settlement_missing``).
@@ -43,7 +45,7 @@ CACHE_READ_DIVISOR = 10
 @dataclass(frozen=True, slots=True)
 class UsageRow:
     organization_id: UUID
-    model_config_id: UUID
+    model_config_id: UUID | None  # None: the served model is not in the registry
     provider: str
     model: str
     tier: str
@@ -60,7 +62,7 @@ class UsageRow:
     retry_no: int = 0
     usage: Usage | None = None
     estimated_cost_usd: Decimal = Decimal(0)
-    cost_usd: Decimal = Decimal(0)
+    cost_usd: Decimal | None = Decimal(0)  # None: unknown (no registry price), never zero
     latency_ms: int | None = None
     error_code: str | None = None
     stop_reason: str | None = None

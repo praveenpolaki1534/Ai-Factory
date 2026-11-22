@@ -183,7 +183,7 @@ class ModelCallOut(BaseModel):
     output_tokens: int
     cache_read_input_tokens: int
     cache_write_input_tokens: int
-    cost_usd: Decimal
+    cost_usd: Decimal | None  # null: unknown (a served model with no registry price)
     latency_ms: int | None
     status: str
     error_code: str | None

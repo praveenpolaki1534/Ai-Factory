@@ -46,7 +46,7 @@ _UPSERT = text(
              sum(u.output_tokens) AS output_tokens,
              sum(u.cache_read_input_tokens) AS cache_read_input_tokens,
              sum(u.cache_write_input_tokens) AS cache_write_input_tokens,
-             sum(u.cost_usd) AS cost_usd,
+             COALESCE(sum(u.cost_usd), 0) AS cost_usd,
              COALESCE(sum(u.cost_usd) FILTER (WHERE u.status <> 'success'), 0) AS failed_cost_usd
       FROM touched t
       JOIN model_usage u
