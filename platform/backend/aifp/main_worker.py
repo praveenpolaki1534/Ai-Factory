@@ -40,12 +40,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from aifp.agents import analysis as agent_analysis
 from aifp.agents import analyst as agent_analyst
+from aifp.agents import contradictions as agent_contradictions
 from aifp.agents import executor as agent_executor
 from aifp.agents import migration as agent_migration
 from aifp.agents import modernize as agent_modernize
 from aifp.agents import planner as agent_planner
 from aifp.agents import scope as agent_scope
 from aifp.agents import scope_requests
+from aifp.agents import specscore as agent_specscore
 from aifp.agents import triage as agent_triage
 from aifp.agents.playbooks import PlaybookLoader
 from aifp.agents.plugin_calls import HttpPluginCaller
@@ -150,6 +152,8 @@ UNSEAL_HANDLERS: dict[str, Handler] = {
     **agent_analyst.HANDLERS,  # extract_requirements (14 §6.1 step 3)
     **agent_scope.HANDLERS,  # propose_scope: the whole product, proposed from the PRD
     **scope_requests.HANDLERS,  # scope_feature_request: a person's feature, checked and applied
+    **agent_contradictions.HANDLERS,  # check_contradictions: pairs the lexical rule cannot decide
+    **agent_specscore.HANDLERS,  # score_specification: an approved scope's quality, once
     **brand_designer.HANDLERS,  # brand_logo_ideas: four logos proposed for the application
     **agent_analysis.HANDLERS,  # run_analyze (13 §2.9)
 }

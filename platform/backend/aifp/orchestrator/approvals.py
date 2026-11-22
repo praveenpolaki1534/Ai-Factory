@@ -3,13 +3,19 @@
 - **When.** Once the planner's graph is validated: a plan-only run waits before it completes, and
   a build run waits before its first task is dispatched. It is required when the project's
   ``settings.require_plan_approval`` says so, else the organization's, else by kind: on for
-  ``feature``/``modernize``/``migrate`` (as the run kind or the project mode), off for ``build``.
-  ``/execute`` ``options.skip_plan_approval`` (13 §2.9) skips that default; a requirement set
-  explicitly in the project or organization settings cannot be skipped.
+  ``feature``/``modernize``/``migrate`` (as the run kind or the project mode), off for ``build``
+  unless the build is expensive: a ``build`` (or the ``plan`` run a build is started from) whose
+  estimate's upper figure (``p75_usd``) is above ``AIFP_PLAN_APPROVAL_BUILD_USD`` (default 15; 0
+  turns this off) is held like a feature run.
+  ``/execute`` ``options.skip_plan_approval`` (13 §2.9) skips those defaults; a requirement set
+  explicitly in the project or organization settings cannot be skipped, and an explicit ``false``
+  there also turns the cost threshold off.
   A build run made from a completed plan run is not asked again: that plan was approved, or did
   not need approval, when its plan run completed.
 - **Payload.** ``details`` is exactly what the approver sees: the plan version, its tasks (key,
-  role, type, title, dependencies, owned paths, gates) and its checkpoints. ``payload_sha256`` is
+  role, type, title, dependencies, owned paths, gates), its checkpoints and the review of the
+  plan (``plan_review``: features without tests, tasks without gates, the longest chain,
+  bottlenecks and failure modes; :mod:`aifp.orchestrator.planreview`). ``payload_sha256`` is
   the hash of that payload. An approval sent with another hash (the page showed an older payload)
   is refused.
 - **Waiting.** The run is ``waiting_approval``: nothing is dispatched (08 §A12).
@@ -48,6 +54,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from aifp.core.ids import uuid7
+from aifp.core.settings import get_settings
 from aifp.events import service as events
 from aifp.iam import audit
 from aifp.iam.audit import RequestMeta
@@ -79,6 +86,9 @@ APPROVAL_KIND_PERMISSION = {
     "external_side_effect": ProjectPermission.APPROVE_DEPLOYMENT,
 }
 APPROVAL_BY_DEFAULT = frozenset({"feature", "modernize", "migrate"})
+# Kinds whose plan is held only when it is expensive: a build, and the plan-only run a build is
+# later started from without being asked again.
+COST_HELD_KINDS = frozenset({"build", "plan"})
 # Runs that change existing code: their plan approval shows what the plan reaches in it (15 §17).
 IMPACT_RUN_KINDS = frozenset({"feature", "modernize"})
 # The other kinds are decided with the features that raise them.
@@ -134,6 +144,12 @@ def plan_details(run: ExecutionRun) -> dict[str, Any]:
         "notes": list(plan.get("notes", [])),
         "estimate": run.estimate,  # what the plan is expected to cost (07 §11.4), or None
     }
+    review = (run.summary or {}).get("plan_review")
+    if review:
+        details["plan_review"] = review  # what a reviewer would ask about the plan (G-11)
+    threshold = build_cost_threshold(run)
+    if threshold is not None:
+        details["cost_threshold_usd"] = str(threshold)  # why a build's plan is held
     if run.kind == "modernize":
         # What the person approves: the operations, and what the untouched code passed (15 §14).
         details["modernize"] = {
@@ -168,13 +184,33 @@ async def plan_approval_set(session: AsyncSession, project_id: UUID) -> bool | N
     return (await _plan_rule(session, project_id))[0]
 
 
+def build_cost_threshold(run: ExecutionRun, limit_usd: float | None = None) -> Decimal | None:
+    """The cost threshold the estimate (its ``p75_usd``) of a ``build`` run, or of the ``plan``
+    run a build is started from, is above; or None: another kind of run, no estimate, at or
+    under the threshold, or the threshold is off (``AIFP_PLAN_APPROVAL_BUILD_USD = 0``).
+    ``limit_usd`` stands in for the setting."""
+    if run.kind not in COST_HELD_KINDS:
+        return None
+    limit = get_settings().plan_approval_build_usd if limit_usd is None else limit_usd
+    threshold = Decimal(str(limit))
+    if threshold <= 0:
+        return None
+    try:
+        upper = Decimal(str((run.estimate or {}).get("p75_usd")))
+    except ArithmeticError:
+        return None
+    return threshold if upper.is_finite() and upper > threshold else None
+
+
 async def plan_approval_required(session: AsyncSession, run: ExecutionRun) -> bool:
     explicit, mode = await _plan_rule(session, run.project_id)
     if explicit is not None:
         return explicit
     if ((run.params or {}).get("options") or {}).get("skip_plan_approval"):
         return False
-    return run.kind in APPROVAL_BY_DEFAULT or mode in APPROVAL_BY_DEFAULT
+    if run.kind in APPROVAL_BY_DEFAULT or mode in APPROVAL_BY_DEFAULT:
+        return True
+    return build_cost_threshold(run) is not None
 
 
 async def request_plan_approval(session: AsyncSession, run: ExecutionRun) -> UUID | None:

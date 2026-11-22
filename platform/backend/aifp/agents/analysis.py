@@ -10,6 +10,9 @@ order:
 3. extract requirements: deterministically from OpenAPI and SQL chunks, and with the
    requirements analyst (a model) from prose;
 4. unify them: duplicates merged, conflicts grouped and resolved by precedence (14 §6.1);
+   then one model call over the pairs that may contradict each other in different words, and
+   the clarifying questions the requirements raise (:mod:`aifp.agents.contradictions`); neither
+   can fail the run;
 4a. with ``include_repository`` (Mode B/C, P5): read the project's current commit into the
    AppModel (:mod:`aifp.analysis`), stored as the run's ``source_analysis`` artifact, with its
    summary in ``summary.analysis.repository``. Documents are then optional;
@@ -34,7 +37,7 @@ from uuid import UUID
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from aifp.agents import analyst
+from aifp.agents import analyst, contradictions
 from aifp.analysis import introspection, repository
 from aifp.context import ingest as ingestion
 from aifp.core.db import tenant_transaction
@@ -467,6 +470,7 @@ async def analyze(
             created += int(result.get("created") or 0)
             linked += int(result.get("linked") or 0)
     unified = await unify.run(sessions, org, project_id)
+    reviewed = await contradictions.review(sessions, gateway, org, project_id)
     async with sessions() as session, tenant_transaction(session, user_id=None, org_id=org):
         totals = await _totals(session, project_id)
         problems: list[str] = []
@@ -487,6 +491,7 @@ async def analyze(
             "linked": linked,
             "failures": failures[:50],
             "unify": unified.summary(),
+            **reviewed,
             **totals,
             "problems": problems,
             "at": datetime.now(UTC).isoformat(),
