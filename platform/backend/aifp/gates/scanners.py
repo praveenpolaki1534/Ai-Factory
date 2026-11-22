@@ -76,6 +76,10 @@ def _document(output: str, opening: str, closing: str) -> Any:
         return None
 
 
+def _mapping(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
 def _path(value: Any) -> str:
     return str(value or "").replace("\\", "/").removeprefix("./").removeprefix("/workspace/")
 
@@ -103,11 +107,11 @@ def parse_semgrep(output: str) -> Audit:
     for result in results:
         if not isinstance(result, dict):
             continue
-        extra = result.get("extra") if isinstance(result.get("extra"), dict) else {}
-        metadata = extra.get("metadata") if isinstance(extra.get("metadata"), dict) else {}
+        extra = _mapping(result.get("extra"))
+        metadata = _mapping(extra.get("metadata"))
         path = _path(result.get("path"))
-        start = result.get("start") if isinstance(result.get("start"), dict) else {}
-        line = start.get("line") if isinstance(start.get("line"), int) else None
+        at = _mapping(result.get("start")).get("line")
+        line = at if isinstance(at, int) else None
         # The rule's own name: semgrep prefixes it with the directory the rules were read from.
         rule = str(result.get("check_id") or "semgrep").rsplit(".", 1)[-1]
         severity = str(extra.get("severity") or "").upper()

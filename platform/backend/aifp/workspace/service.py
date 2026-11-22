@@ -28,7 +28,7 @@ from uuid import UUID
 
 from aifp.workspace import alembic
 from aifp.workspace.paths import check_relative
-from aifp.workspace.projection import COMMIT_MESSAGE, PROJECTION_DIR
+from aifp.workspace.projection import COMMIT_MESSAGE, GENERATED_PATHS, PROJECTION_DIR
 
 GIT_TIMEOUT_S = 120.0
 PROTECTED_TAG = "aif/baseline"
@@ -616,6 +616,62 @@ class WorkspaceService:
             if code == 0:
                 return None
             await self.git(tree, "commit", "--quiet", "-m", COMMIT_MESSAGE, "--", *paths)
+            return await self.rev_parse(tree, "HEAD")
+
+    async def commit_generated(
+        self,
+        org_id: UUID,
+        project_id: UUID,
+        run_no: int,
+        files: Mapping[str, bytes],
+        *,
+        remove: Sequence[str] = (),
+        message: str,
+    ) -> str | None:
+        """Write the platform's generated documents on the run branch as one commit (G-17): the
+        API reference, the data model and the release notes. Only the paths in
+        :data:`GENERATED_PATHS` may be written or removed, and nothing else in the run worktree
+        is touched. ``remove`` deletes a generated file that is no longer produced.
+        Returns the new commit, or None when the tree already matches (the documents are
+        deterministic). Callers hold the project's merge advisory lock, as for merges."""
+        paths = sorted({*files, *remove})
+        for rel in paths:
+            if check_relative(rel) not in GENERATED_PATHS:
+                msg = f"{rel!r} is not one of the platform's generated documents"
+                raise WorkspaceError(msg)
+        if not paths:
+            return None
+        key = (UUID(str(org_id)), UUID(str(project_id)))
+        lock = self._merge_locks.setdefault(key, asyncio.Lock())
+        async with lock:
+            await self.ensure_run_branch(org_id, project_id, run_no)
+            tree = self.run_worktree(org_id, project_id, run_no)
+
+            def write() -> list[str]:
+                touched = sorted(files)
+                for rel, data in sorted(files.items()):
+                    target = tree / rel
+                    if target.is_file() and target.read_bytes() == data:
+                        continue
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(data)
+                for rel in remove:
+                    if rel not in files and (tree / rel).is_file():
+                        (tree / rel).unlink()
+                        touched.append(rel)
+                return touched
+
+            touched = await asyncio.to_thread(write)
+            if not touched:
+                return None  # nothing to write, and nothing that was there to remove
+            # --all: additions, changes and the removals, for these paths only.
+            await self.git(tree, "add", "--all", "--", *touched)
+            code, _, _ = await self.git(
+                tree, "diff", "--cached", "--quiet", "--", *touched, check=False
+            )
+            if code == 0:
+                return None
+            await self.git(tree, "commit", "--quiet", "-m", message, "--", *touched)
             return await self.rev_parse(tree, "HEAD")
 
     async def prepare_migration(

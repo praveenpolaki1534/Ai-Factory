@@ -1,8 +1,8 @@
 """Tool definitions (04 §8.1): input models, side effects, permissions, limits.
 
 Implemented now: the workspace tools (``fs.*``, ``git.diff``, ``git.log``), the project-memory
-tools (``context.*``, 14 §3), the code index (``code.search_symbols``, ``code.get_symbol``,
-``code.related``, 14 §7-§8), ``exec.run``, ``exec.logs`` and ``e2e.run`` (the project's
+tools (``context.*``, 14 §3), the code index (``code.search_symbols``, ``code.search_text``,
+``code.get_symbol``, ``code.related``, 14 §7-§8), ``exec.run``, ``exec.logs`` and ``e2e.run`` (the project's
 end-to-end tests in a browser, :mod:`aifp.tools.e2e_tools`; all three offered only on isolated
 sandboxes, :data:`EXEC_TOOLS`) and the control tools (``task.report``, ``task.request_change``,
 ``human.ask``) that end or redirect an attempt, and ``doc.read_chunk`` over the uploaded

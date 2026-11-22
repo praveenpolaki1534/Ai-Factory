@@ -54,3 +54,31 @@ def test_the_summary_reads_the_gates_that_applied() -> None:
     assert summary([gate("compile", "pass"), gate("backend_start", "fail")])[0] == "failed"
     assert summary([gate("compile", "error")])[0] == "failed"
     assert summary([gate("frontend_start", "not_run")])[0] == "not_run"
+
+
+def test_the_build_and_the_unit_tests_join_only_where_dependencies_can_be_installed() -> None:
+    from types import SimpleNamespace
+
+    from aifp.orchestrator.rebuild import rebuild_gates
+
+    with_proxy = SimpleNamespace(client=SimpleNamespace(egress=True))
+    without = SimpleNamespace(client=SimpleNamespace(egress=False))
+    assert rebuild_gates(with_proxy) == [
+        "compile",
+        "backend_start",
+        "frontend_start",
+        "build",
+        "unit_tests",
+    ]
+    assert rebuild_gates(without) == ["compile", "backend_start", "frontend_start"]
+    assert rebuild_gates(None) == ["compile", "backend_start", "frontend_start"]
+    # A stack without a web app or without tests answers not_run for them, which never fails
+    # the check and never passes it alone.
+    outcomes = [
+        GateOutcome("compile", "pass"),
+        GateOutcome("build", "not_run", reason="the project has no frontend"),
+        GateOutcome("unit_tests", "not_run", reason="the project has no tests"),
+    ]
+    assert summary(outcomes) == ("passed", None)
+    assert summary(outcomes[1:])[0] == "not_run"
+    assert summary([*outcomes, GateOutcome("unit_tests", "fail")])[0] == "failed"

@@ -7,6 +7,8 @@ the runs it came from (a readiness fix round's parent is the build it raised), i
   run's own, else the nearest ancestor's, since a fix run's final check does not walk the stories
   in a browser again; with the object-store key of every clip and screenshot it names;
 - the scorecard of the exported commit (computed now when it never was);
+- the release report recorded at the exported commit's final check
+  (:func:`aifp.orchestrator.release.stored`), when there is one;
 - the readiness loop's state, when it is about this version: one of its rounds scored this
   commit, or it started from one of these runs. The loop keeps only its latest state, so an older
   version's review may be gone; the report then says so.
@@ -25,7 +27,7 @@ import structlog
 from aifp.core.objectstore import ObjectStore, ObjectStoreError
 from aifp.exports.delivery import MEDIA_NAME, DeliveryInputs
 from aifp.gates import e2e
-from aifp.orchestrator import readiness
+from aifp.orchestrator import readiness, release
 from aifp.scorecard import service as scorecards
 from aifp.workspace.service import WorkspaceError, WorkspaceService
 
@@ -101,4 +103,5 @@ async def gather(
         scorecard=card,
         readiness=about_version(state, commit, [r for r, _ in runs]),
         target=target,
+        release_report=await release.stored(store, org_id, project_id, commit),
     )
