@@ -9,6 +9,7 @@ import { Input, Textarea } from "@/components/ui/field";
 import { RobotAvatar } from "@/features/agents/RobotAvatar";
 import { humanize, roleInfo } from "@/features/execution/roles";
 import { type Approval, canDecide, useApprove, useReject } from "@/features/inbox/queries";
+import { type PlanReview, planReview, planReviewLine } from "@/features/office/plan-review";
 import { MODERNIZE_OPERATIONS } from "@/features/projects/creation/stacks";
 import { formatRelative } from "@/lib/format";
 import { formatUsd } from "@/lib/money";
@@ -87,7 +88,13 @@ export function ApprovalCard({ projectId, approval, myRole }: Props) {
       <div className="min-h-0 flex-1 overflow-y-auto pr-1">
         {approval.kind === "plan" ? <PlanDetails details={details} /> : null}
         {budget ? <BudgetDetails details={details} /> : null}
-        {approval.kind !== "plan" && !budget ? <GenericDetails details={details} /> : null}
+        {approval.kind === "destructive_db_change" ? (
+          <DestructiveDbDetails details={details} />
+        ) : approval.kind === "dependency_major_upgrade" ? (
+          <DependencyUpgradeDetails details={details} />
+        ) : approval.kind !== "plan" && !budget ? (
+          <GenericDetails details={details} />
+        ) : null}
       </div>
 
       {allowed ? (
@@ -245,6 +252,7 @@ function PlanDetails({ details }: { details: Record<string, unknown> }) {
           );
         })}
       </ul>
+      <PlanReviewDetails review={planReview(details.plan_review)} />
       {str(details.run_kind) === "modernize" && isRecord(details.modernize) ? (
         <ModernizeDetails info={details.modernize} />
       ) : null}
@@ -477,8 +485,208 @@ function BudgetDetails({ details }: { details: Record<string, unknown> }) {
   );
 }
 
-function GenericDetails({ details }: { details: Record<string, unknown> }) {
-  const entries = Object.entries(details).filter(([, v]) => v !== null && typeof v !== "object");
+const REVIEW_LISTED = 8;
+
+function ReviewList({ label, items }: { label: string; items: string[] }) {
+  if (items.length === 0) return null;
+  return (
+    <div>
+      <p className="font-medium">{label}</p>
+      <ul className="list-disc pl-5 break-words">
+        {items.slice(0, REVIEW_LISTED).map((item, i) => (
+          <li key={`${String(i)}-${item}`}>{item}</li>
+        ))}
+      </ul>
+      {items.length > REVIEW_LISTED ? (
+        <p className="text-muted-foreground">and {String(items.length - REVIEW_LISTED)} more</p>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * The review of the plan made before the approval was asked for: what has no test, what has no
+ * gate, how long the longest chain is, and the ways each feature can fail. Nothing when the plan
+ * carries no review.
+ */
+function PlanReviewDetails({ review }: { review: PlanReview | null }) {
+  const line = review ? planReviewLine(review) : null;
+  if (!review || !line) return null;
+  const unhandled = review.failureModes.filter((m) => m.handled === false);
+  const others = review.failureModes.filter((m) => m.handled !== false);
+  return (
+    <div
+      role="group"
+      aria-label="Plan review"
+      className="space-y-1 rounded-md border border-border p-2 text-xs"
+    >
+      <p>
+        <span className="font-medium">Plan review:</span>{" "}
+        <span className={line.clean ? undefined : "text-warning"}>{line.text}</span>
+      </p>
+      <ReviewList label="Features without a test" items={review.featuresWithoutTests ?? []} />
+      <ReviewList label="Tasks without a gate" items={review.tasksWithoutGates ?? []} />
+      <ReviewList
+        label="Failure modes the plan does not handle"
+        items={unhandled.map((m) => (m.feature ? `${m.feature}: ${m.mode}` : m.mode))}
+      />
+      {others.length > 0 ? (
+        <details>
+          <summary className="cursor-pointer text-muted-foreground">
+            {plural(others.length, "other failure mode")}
+          </summary>
+          <ul className="mt-1 list-disc pl-5 break-words">
+            {others.slice(0, 20).map((m, i) => (
+              <li key={`${String(i)}-${m.feature}-${m.mode}`}>
+                {m.feature ? `${m.feature}: ` : ""}
+                {m.mode}
+                {m.handled === true ? " (handled)" : ""}
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
+    </div>
+  );
+}
+
+/** The first list of records found under one of `keys` (the payload's name for it may vary). */
+function firstRecords(details: Record<string, unknown>, keys: string[]): Record<string, unknown>[] {
+  for (const key of keys) {
+    const found = records(details[key]);
+    if (found.length > 0) return found;
+  }
+  return [];
+}
+
+function firstStr(details: Record<string, unknown>, keys: string[]): string | null {
+  for (const key of keys) {
+    const found = str(details[key]);
+    if (found !== null) return found;
+  }
+  return null;
+}
+
+const DB_FILE_KEYS = ["migration_file", "migration", "file", "path"];
+const DB_LIST_KEYS = ["changes", "operations", "drops", "statements"];
+const CHANGES_LISTED = 20;
+
+/**
+ * A migration that removes data: the file, and each table or column it drops or rewrites. Every
+ * field is optional; whatever else the request carries is listed below as given.
+ */
+function DestructiveDbDetails({ details }: { details: Record<string, unknown> }) {
+  const file = firstStr(details, DB_FILE_KEYS);
+  const changes = firstRecords(details, DB_LIST_KEYS);
+  return (
+    <div className="space-y-2">
+      <p className="rounded-md border border-destructive/40 bg-destructive/5 p-2 text-xs">
+        Approving lets this migration run. The platform cannot bring back the data in what it
+        removes.
+      </p>
+      {file ? (
+        <p>
+          <span className="text-muted-foreground">Migration</span>{" "}
+          <code className="font-mono text-xs break-all">{file}</code>
+        </p>
+      ) : null}
+      {changes.length > 0 ? (
+        <ul
+          aria-label="Destructive changes"
+          className="space-y-1 rounded-md border border-border p-2"
+        >
+          {changes.slice(0, CHANGES_LISTED).map((change, i) => {
+            const table = str(change.table);
+            const column = str(change.column);
+            const operation = str(change.operation);
+            return (
+              <li key={i} className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                <span className="text-xs font-medium text-destructive uppercase">
+                  {operation ? humanize(operation) : "Change"}
+                </span>
+                <code className="font-mono text-xs break-all">
+                  {table ?? "unnamed table"}
+                  {column ? `.${column}` : ""}
+                </code>
+              </li>
+            );
+          })}
+          {changes.length > CHANGES_LISTED ? (
+            <li className="text-xs text-muted-foreground">
+              and {String(changes.length - CHANGES_LISTED)} more
+            </li>
+          ) : null}
+        </ul>
+      ) : (
+        <p className="text-muted-foreground">
+          The request does not list what the migration removes.
+        </p>
+      )}
+      <GenericDetails details={details} omit={DB_FILE_KEYS} />
+    </div>
+  );
+}
+
+const UPGRADE_LIST_KEYS = ["upgrades", "dependencies", "packages", "changes"];
+
+/** Dependencies moving to a new major version: each with where it is and where it goes. */
+function DependencyUpgradeDetails({ details }: { details: Record<string, unknown> }) {
+  const upgrades = firstRecords(details, UPGRADE_LIST_KEYS);
+  return (
+    <div className="space-y-2">
+      <p className="text-xs text-muted-foreground">
+        A major version may change or remove what the code uses. Approving lets the run make the
+        upgrade.
+      </p>
+      {upgrades.length > 0 ? (
+        <ul aria-label="Major upgrades" className="space-y-1 rounded-md border border-border p-2">
+          {upgrades.slice(0, CHANGES_LISTED).map((upgrade, i) => {
+            const from = versionText(upgrade.from);
+            const to = versionText(upgrade.to);
+            const ecosystem = str(upgrade.ecosystem);
+            return (
+              <li key={i} className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                <code className="font-mono text-xs break-all">
+                  {str(upgrade.name) ?? "unnamed package"}
+                </code>
+                <span className="tabular text-xs">
+                  {from ?? "?"} → {to ?? "?"}
+                </span>
+                {ecosystem ? (
+                  <span className="text-xs text-muted-foreground">{ecosystem}</span>
+                ) : null}
+              </li>
+            );
+          })}
+          {upgrades.length > CHANGES_LISTED ? (
+            <li className="text-xs text-muted-foreground">
+              and {String(upgrades.length - CHANGES_LISTED)} more
+            </li>
+          ) : null}
+        </ul>
+      ) : (
+        <p className="text-muted-foreground">The request does not list the packages.</p>
+      )}
+      <GenericDetails details={details} />
+    </div>
+  );
+}
+
+/** A version as written in a manifest: a string, or a bare major number. */
+function versionText(value: unknown): string | null {
+  return typeof value === "number" && Number.isFinite(value) ? String(value) : str(value);
+}
+
+function GenericDetails({
+  details,
+  omit = [],
+}: {
+  details: Record<string, unknown>;
+  omit?: string[];
+}) {
+  const entries = Object.entries(details).filter(
+    ([k, v]) => v !== null && typeof v !== "object" && !omit.includes(k),
+  );
   if (entries.length === 0) return null;
   return (
     <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">

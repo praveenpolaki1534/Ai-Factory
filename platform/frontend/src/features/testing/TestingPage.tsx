@@ -3,7 +3,7 @@ import { ChevronDown, ChevronRight, FlaskConical, Loader2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useParams } from "react-router";
 
-import type { TestRun } from "@/api/contract";
+import type { GateResult, TestRun } from "@/api/contract";
 import { WaitingOnBackend } from "@/components/EndpointGate";
 import { EmptyState, ProblemAlert, Skeleton, StatusBadge } from "@/components/status";
 import { toast } from "@/components/toast-store";
@@ -12,6 +12,8 @@ import { Card, Select } from "@/components/ui/field";
 import { useExecution } from "@/features/execution/store";
 import { canEditProject } from "@/features/preview/queries";
 import { useProject } from "@/features/projects/queries";
+import { FindingsSection } from "@/features/testing/FindingsSection";
+import { GateBlockers } from "@/features/testing/GateBlockers";
 import { useFailedResults, useGates, useRunTests, useTestRuns } from "@/features/testing/queries";
 import {
   gateStatusTone,
@@ -116,7 +118,9 @@ function TestingView({ projectId }: { projectId: string }) {
           </section>
         )}
 
-        <GatesSection available={gates.available} query={gates.query} />
+        <GatesSection projectId={projectId} available={gates.available} query={gates.query} />
+
+        <FindingsSection projectId={projectId} />
 
         <section className="space-y-3">
           <div className="flex flex-wrap items-end justify-between gap-3">
@@ -200,9 +204,11 @@ function Metric({
 }
 
 function GatesSection({
+  projectId,
   available,
   query,
 }: {
+  projectId: string;
   available: ReturnType<typeof useGates>["available"];
   query: ReturnType<typeof useGates>["query"];
 }) {
@@ -246,23 +252,56 @@ function GatesSection({
             </thead>
             <tbody className="divide-y divide-border">
               {latestGates(query.data.items).map((gate) => (
-                <tr key={gate.id}>
-                  <td className="px-4 py-2 capitalize">{gate.gate_type.replace(/_/g, " ")}</td>
-                  <td className="px-4 py-2">
-                    <StatusBadge {...gateStatusTone(gate.status)} />
-                  </td>
-                  <td className="px-4 py-2">{gate.blocking ? "Yes" : "No"}</td>
-                  <td className="tabular px-4 py-2">{gate.blockers_count}</td>
-                  <td className="px-4 py-2 text-muted-foreground">
-                    {formatDateTime(gate.created_at)}
-                  </td>
-                </tr>
+                <GateRow key={gate.id} projectId={projectId} gate={gate} />
               ))}
             </tbody>
           </table>
         </div>
       )}
     </section>
+  );
+}
+
+/** One gate's latest result; opening it shows the blockers of that stored result. */
+function GateRow({ projectId, gate }: { projectId: string; gate: GateResult }) {
+  const [open, setOpen] = useState(false);
+  const name = gate.gate_type.replace(/_/g, " ");
+  return (
+    <>
+      <tr>
+        <td className="px-4 py-2 capitalize">
+          <button
+            type="button"
+            aria-expanded={open}
+            title={open ? `Hide the blockers of ${name}` : `Show the blockers of ${name}`}
+            onClick={() => {
+              setOpen((v) => !v);
+            }}
+            className="-mx-1 flex items-center gap-1.5 rounded px-1 text-left capitalize hover:bg-muted/60"
+          >
+            {open ? (
+              <ChevronDown aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+            ) : (
+              <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+            )}
+            {name}
+          </button>
+        </td>
+        <td className="px-4 py-2">
+          <StatusBadge {...gateStatusTone(gate.status)} />
+        </td>
+        <td className="px-4 py-2">{gate.blocking ? "Yes" : "No"}</td>
+        <td className="tabular px-4 py-2">{gate.blockers_count}</td>
+        <td className="px-4 py-2 text-muted-foreground">{formatDateTime(gate.created_at)}</td>
+      </tr>
+      {open ? (
+        <tr>
+          <td colSpan={5} className="bg-muted/40 px-4 py-3">
+            <GateBlockers projectId={projectId} gateId={gate.id} />
+          </td>
+        </tr>
+      ) : null}
+    </>
   );
 }
 

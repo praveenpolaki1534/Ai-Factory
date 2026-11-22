@@ -126,6 +126,8 @@ export interface RunSummary {
   gates?: { pass?: number; fail?: number };
   /** Each gated checkpoint's state by name (`checkpoints.py`); `final` decides the run. */
   checkpoints?: Record<string, RunCheckpointState>;
+  /** The deterministic review of the plan; read defensively (`features/office/plan-review.ts`). */
+  plan_review?: unknown;
   cost_usd?: string;
   tokens?: number;
   duration_s?: number;
