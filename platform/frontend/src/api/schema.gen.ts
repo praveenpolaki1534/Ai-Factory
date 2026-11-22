@@ -4214,7 +4214,7 @@ export interface components {
             /** Last Webhook At */
             last_webhook_at?: string | null;
             /** Provider */
-            provider?: ("jira" | "azure_devops" | "linear" | "trello" | "github_projects") | null;
+            provider?: ("jira" | "jira_dc" | "azure_devops" | "linear" | "trello" | "github_projects") | null;
             /** Resource Id */
             resource_id?: string | null;
             /** Resource Name */
@@ -4806,7 +4806,7 @@ export interface components {
         ConnectionIn: {
             /**
              * Base Url
-             * @description Jira: https://<site>.atlassian.net; Azure DevOps: https://dev.azure.com/<organization>; others have none
+             * @description Jira: https://<site>.atlassian.net; Jira Data Center: its base URL; Azure DevOps: https://dev.azure.com/<organization> or a server's collection URL; others have none
              */
             base_url?: string | null;
             /** Name */
@@ -4815,7 +4815,7 @@ export interface components {
              * Provider
              * @enum {string}
              */
-            provider: "jira" | "azure_devops" | "linear" | "trello" | "github_projects";
+            provider: "jira" | "jira_dc" | "azure_devops" | "linear" | "trello" | "github_projects";
             /**
              * Token
              * Format: password
@@ -4868,7 +4868,7 @@ export interface components {
              * Provider
              * @enum {string}
              */
-            provider: "jira" | "azure_devops" | "linear" | "trello" | "github_projects";
+            provider: "jira" | "jira_dc" | "azure_devops" | "linear" | "trello" | "github_projects";
             /** Resources */
             resources: components["schemas"]["ResourceOut"][];
             /**
@@ -6292,7 +6292,7 @@ export interface components {
              * Provider
              * @enum {string}
              */
-            provider: "jira" | "azure_devops" | "linear" | "trello" | "github_projects";
+            provider: "jira" | "jira_dc" | "azure_devops" | "linear" | "trello" | "github_projects";
             /**
              * Status
              * @enum {string}
@@ -9262,7 +9262,7 @@ export interface components {
              * Provider
              * @enum {string}
              */
-            provider: "jira" | "azure_devops" | "linear" | "trello" | "github_projects";
+            provider: "jira" | "jira_dc" | "azure_devops" | "linear" | "trello" | "github_projects";
         };
         /**
          * SignInOut

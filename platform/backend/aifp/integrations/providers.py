@@ -19,7 +19,7 @@ import base64
 import html
 import re
 from dataclasses import dataclass, field, replace
-from typing import Any, ClassVar, Protocol
+from typing import Any, Protocol
 from urllib.parse import quote, urlsplit
 
 import httpx
@@ -33,11 +33,13 @@ from aifp.integrations.text import (
     criteria,
     html_text,
     unique_criteria,
+    wiki_text,
 )
 
-PROVIDERS = ("jira", "azure_devops", "linear", "trello", "github_projects")
+PROVIDERS = ("jira", "jira_dc", "azure_devops", "linear", "trello", "github_projects")
 LABELS = {
     "jira": "Jira Cloud",
+    "jira_dc": "Jira Data Center",
     "azure_devops": "Azure DevOps",
     "linear": "Linear",
     "trello": "Trello",
@@ -229,31 +231,36 @@ def default_status_map(states: list[State]) -> dict[str, str | None]:
     return mapping
 
 
-def normalize_base_url(provider: str, base_url: str | None) -> str:
+def normalize_base_url(provider: str, base_url: str | None, *, allow_http: bool = False) -> str:
     """The base URL a connection calls; refuses what cannot be one (the worker checks the host
-    again before every call)."""
+    again before every call). ``allow_http``: a self-hosted tool on a private network, where the
+    operator allowed private addresses (E11)."""
     if provider in FIXED_URLS:
         return FIXED_URLS[provider]
     value = (base_url or "").strip().rstrip("/")
     parts = urlsplit(value)
-    if parts.scheme != "https" or not parts.hostname or parts.query or parts.fragment:
-        what = (
-            "site URL (https://<site>.atlassian.net)"
-            if provider == "jira"
-            else ("organization URL (https://dev.azure.com/<organization>)")
-        )
+    schemes = {"https", "http"} if allow_http else {"https"}
+    if parts.scheme not in schemes or not parts.hostname or parts.query or parts.fragment:
+        what = {
+            "jira": "site URL (https://<site>.atlassian.net)",
+            "jira_dc": "Jira base URL (https://jira.your-company.com)",
+        }.get(provider, "organization URL (https://dev.azure.com/<organization>, or a server's "
+                        "collection URL)")  # fmt: skip
         raise ValueError(f"Give the {what}")
     if parts.username or parts.password:
         raise ValueError("Credentials must not be part of the URL")
     if provider == "jira":
         return f"https://{parts.hostname}"
     path = parts.path.strip("/")
+    origin = f"{parts.scheme}://{parts.netloc.rsplit('@', 1)[-1]}"
+    if provider == "jira_dc":
+        return origin + (f"/{path}" if path else "")  # a context path such as /jira is kept
     if parts.hostname == "dev.azure.com":
         organization = path.split("/")[0] if path else ""
         if not organization:
             raise ValueError("Give the organization URL (https://dev.azure.com/<organization>)")
         return f"https://dev.azure.com/{organization}"
-    return f"https://{parts.hostname}" + (f"/{path}" if path else "")
+    return origin + (f"/{path}" if path else "")
 
 
 # --- Jira Cloud ------------------------------------------------------------------------------
@@ -274,6 +281,7 @@ def _jira_type(name: str) -> str:
 
 class Jira:
     provider = "jira"
+    api = "rest/api/3"
     FIELDS = ("summary", "description", "issuetype", "status", "parent", "updated")
 
     def __init__(self, credential: Credential, http: Http) -> None:
@@ -288,7 +296,7 @@ class Jira:
         return {"Authorization": "Basic " + base64.b64encode(pair).decode()}
 
     async def account(self) -> Account:
-        me = await self.http.call("GET", "rest/api/3/myself") or {}
+        me = await self.http.call("GET", f"{self.api}/myself") or {}
         return Account(
             str(me.get("accountId") or ""),
             str(me.get("displayName") or me.get("emailAddress") or "Jira account"),
@@ -299,7 +307,7 @@ class Jira:
         start = 0
         while len(out) < MAX_RESOURCES:
             page = await self.http.call(
-                "GET", "rest/api/3/project/search", params={"startAt": start, "maxResults": 50}
+                "GET", f"{self.api}/project/search", params={"startAt": start, "maxResults": 50}
             )
             values = (page or {}).get("values") or []
             out += [
@@ -314,7 +322,7 @@ class Jira:
 
     async def states(self, resource_id: str) -> list[State]:
         answer = await self.http.call(
-            "GET", f"rest/api/3/project/{quote(_safe(resource_id, 'project'))}/statuses"
+            "GET", f"{self.api}/project/{quote(_safe(resource_id, 'project'))}/statuses"
         )
         found: dict[str, State] = {}
         for issue_type in answer or []:
@@ -335,7 +343,7 @@ class Jira:
         }
         out: list[Item] = []
         while len(out) < limit:
-            page = await self.http.call("POST", "rest/api/3/search/jql", json_body=body) or {}
+            page = await self.http.call("POST", f"{self.api}/search/jql", json_body=body) or {}
             out += [self._item(issue) for issue in page.get("issues") or []]
             token = page.get("nextPageToken")
             if page.get("isLast", True) or not token:
@@ -361,7 +369,7 @@ class Jira:
         )
 
     async def transition(self, resource_id: str, item: ItemRef, state: State) -> None:
-        path = f"rest/api/3/issue/{quote(_safe(item.key, 'issue key'))}/transitions"
+        path = f"{self.api}/issue/{quote(_safe(item.key, 'issue key'))}/transitions"
         answer = await self.http.call("GET", path) or {}
         options = answer.get("transitions") or []
         chosen = next((t for t in options if str((t.get("to") or {}).get("id")) == state.id), None)
@@ -377,7 +385,7 @@ class Jira:
 
     async def create(self, resource_id: str, story: Story, planned: State | None) -> Item:
         project = quote(_safe(resource_id, "project"))
-        types = await self.http.call("GET", f"rest/api/3/issue/createmeta/{project}/issuetypes")
+        types = await self.http.call("GET", f"{self.api}/issue/createmeta/{project}/issuetypes")
         listed = [t for t in (types or {}).get("issueTypes") or (types or {}).get("values") or []
                   if isinstance(t, dict) and not t.get("subtask")]  # fmt: skip
         chosen = next(
@@ -405,7 +413,7 @@ class Jira:
             {"type": "text", "text": f"Written in AI Factory ({story.key})."}]})  # fmt: skip
         made = await self.http.call(
             "POST",
-            "rest/api/3/issue",
+            f"{self.api}/issue",
             json_body={"fields": {
                 "project": {"id": resource_id},
                 "summary": _title(story.title),
@@ -424,10 +432,117 @@ class Jira:
         ]
         await self.http.call(
             "POST",
-            f"rest/api/3/issue/{quote(_safe(item.key, 'issue key'))}/comment",
+            f"{self.api}/issue/{quote(_safe(item.key, 'issue key'))}/comment",
             json_body={"body": {"type": "doc", "version": 1,
                                 "content": [{"type": "paragraph", "content": paragraph}]}},
         )  # fmt: skip
+
+
+# --- Jira Data Center (E11) ---------------------------------------------------------------------
+
+
+class JiraDataCenter(Jira):
+    """Jira Data Center or Server: REST v2, a personal access token as a bearer token (or a user
+    name and password, basic), descriptions in wiki markup, and the issue search by offsets."""
+
+    provider = "jira_dc"
+    api = "rest/api/2"
+
+    @staticmethod
+    def headers(credential: Credential) -> dict[str, str]:
+        if credential.username:
+            pair = f"{credential.username}:{credential.token}".encode()
+            return {"Authorization": "Basic " + base64.b64encode(pair).decode()}
+        return _bearer(credential)
+
+    async def account(self) -> Account:
+        me = await self.http.call("GET", f"{self.api}/myself") or {}
+        return Account(
+            str(me.get("key") or me.get("name") or ""),
+            str(me.get("displayName") or me.get("name") or "Jira account"),
+        )
+
+    async def resources(self) -> list[Resource]:
+        projects = await self.http.call("GET", f"{self.api}/project") or []
+        return [
+            Resource(str(p["id"]), str(p.get("name") or p.get("key")), p.get("key"))
+            for p in projects[:MAX_RESOURCES]
+            if isinstance(p, dict) and p.get("id")
+        ]
+
+    async def items(self, resource_id: str, limit: int = MAX_ITEMS) -> list[Item]:
+        out: list[Item] = []
+        start = 0
+        while len(out) < limit:
+            page = await self.http.call(
+                "POST",
+                f"{self.api}/search",
+                json_body={
+                    "jql": f"project = {_safe(resource_id, 'project')} ORDER BY updated DESC",
+                    "fields": list(self.FIELDS),
+                    "startAt": start,
+                    "maxResults": 100,
+                },
+            ) or {}  # fmt: skip
+            issues = page.get("issues") or []
+            out += [self._item(issue) for issue in issues]
+            start += len(issues)
+            if not issues or start >= int(page.get("total") or 0):
+                break
+        return out[:limit]
+
+    def _item(self, issue: dict[str, Any]) -> Item:
+        fields = issue.get("fields") or {}
+        description = wiki_text(fields.get("description"))
+        key = str(issue.get("key") or issue.get("id"))
+        return Item(
+            external_id=str(issue["id"]),
+            key=key,
+            url=f"{self.site}/browse/{key}",
+            item_type=_jira_type(str((fields.get("issuetype") or {}).get("name") or "")),
+            title=_title(fields.get("summary")),
+            description=_description(description),
+            criteria=criteria(description),
+            status=(fields.get("status") or {}).get("name"),
+            parent_external_id=str((fields.get("parent") or {}).get("id") or "") or None,
+            revision=fields.get("updated"),
+        )
+
+    async def create(self, resource_id: str, story: Story, planned: State | None) -> Item:
+        project = quote(_safe(resource_id, "project"))
+        types = await self.http.call("GET", f"{self.api}/issue/createmeta/{project}/issuetypes")
+        listed = [t for t in (types or {}).get("values") or (types or {}).get("issueTypes") or []
+                  if isinstance(t, dict) and not t.get("subtask")]  # fmt: skip
+        chosen = next(
+            (t for name in ("Story", "Task") for t in listed if t.get("name") == name),
+            listed[0] if listed else None,
+        )
+        if chosen is None:
+            raise ProviderError("the Jira project has no issue type to create items with")
+        parts = [story.description.strip()] if story.description.strip() else []
+        if story.criteria:
+            parts.append("h3. Acceptance criteria\n" + "\n".join(f"* {c}" for c in story.criteria))
+        parts.append(f"Written in AI Factory ({story.key}).")
+        made = await self.http.call(
+            "POST",
+            f"{self.api}/issue",
+            json_body={"fields": {
+                "project": {"id": resource_id},
+                "summary": _title(story.title),
+                "issuetype": {"id": str(chosen["id"])},
+                "description": "\n\n".join(parts),
+            }},
+        ) or {}  # fmt: skip
+        key = str(made.get("key") or made.get("id"))
+        return _created(story, str(made["id"]), key, f"{self.site}/browse/{key}",
+                        _jira_type(str(chosen.get("name") or "")), None, None)  # fmt: skip
+
+    async def comment(self, resource_id: str, item: ItemRef, text: str, link: str) -> None:
+        await self.http.call(
+            "POST",
+            f"{self.api}/issue/{quote(_safe(item.key, 'issue key'))}/comment",
+            json_body={"body": f"{text} {link}"},
+        )
 
 
 # --- Azure DevOps ----------------------------------------------------------------------------
@@ -443,7 +558,6 @@ _ADO_SKIPPED = ("Test Case", "Test Plan", "Test Suite", "Shared Steps", "Shared 
 
 class AzureDevOps:
     provider = "azure_devops"
-    API: ClassVar[dict[str, str]] = {"api-version": "7.1"}
     FIELDS = ("System.Id", "System.Title", "System.Description", "System.WorkItemType",
               "System.State", "System.Parent", "System.ChangedDate",
               "Microsoft.VSTS.Common.AcceptanceCriteria")  # fmt: skip
@@ -451,6 +565,13 @@ class AzureDevOps:
     def __init__(self, credential: Credential, http: Http) -> None:
         self.organization_url = (credential.base_url or "").rstrip("/")
         self.http = http
+        host = (urlsplit(self.organization_url).hostname or "").lower()
+        cloud = host == "dev.azure.com" or host.endswith(".visualstudio.com")
+        # Azure DevOps Server (E11) answers 7.0; the cloud 7.1.
+        version = "7.1" if cloud else "7.0"
+        self.API = {"api-version": version}
+        self.preview = f"{version}-preview.1"
+        self.comments = "7.1-preview.4" if cloud else "7.0-preview.3"
 
     @staticmethod
     def headers(credential: Credential) -> dict[str, str]:
@@ -462,7 +583,7 @@ class AzureDevOps:
 
     async def account(self) -> Account:
         data = await self.http.call(
-            "GET", "_apis/connectionData", params={"api-version": "7.1-preview.1"}
+            "GET", "_apis/connectionData", params={"api-version": self.preview}
         ) or {}  # fmt: skip
         user = data.get("authenticatedUser") or {}
         return Account(
@@ -586,7 +707,7 @@ class AzureDevOps:
         body = f'{html.escape(text)} <a href="{html.escape(link)}">{html.escape(link)}</a>'
         await self.http.call(
             "POST", f"{project}/_apis/wit/workItems/{target}/comments",
-            params={"api-version": "7.1-preview.4"}, json_body={"text": body},
+            params={"api-version": self.comments}, json_body={"text": body},
         )  # fmt: skip
 
 
@@ -970,6 +1091,7 @@ class GitHubProjects:
 
 CLIENTS: dict[str, Any] = {
     "jira": Jira,
+    "jira_dc": JiraDataCenter,
     "azure_devops": AzureDevOps,
     "linear": Linear,
     "trello": Trello,
@@ -982,9 +1104,15 @@ def client_for(
     *,
     transport: httpx.AsyncBaseTransport | None = None,
     resolver: Resolver = system_resolver,
+    allow_private: bool = False,
 ) -> Client:
     kind = CLIENTS[credential.provider]
-    base = credential.api_base or normalize_base_url(credential.provider, credential.base_url)
-    http = Http(base, kind.headers(credential), transport=transport, resolver=resolver)
+    base = credential.api_base or normalize_base_url(
+        credential.provider, credential.base_url, allow_http=allow_private
+    )
+    http = Http(
+        base, kind.headers(credential), transport=transport, resolver=resolver,
+        allow_private=allow_private,
+    )  # fmt: skip
     client: Client = kind(credential, http)
     return client

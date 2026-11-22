@@ -132,13 +132,16 @@ async def create_connection(
     token: str,
     sealer: Sealer | None,
     meta: RequestMeta,
+    allow_private: bool = False,
 ) -> Connection:
-    """Store a sealed connection and queue its check."""
+    """Store a sealed connection and queue its check. ``allow_private``: the operator allows
+    tools on private addresses (``AIFP_ALLOW_PRIVATE_INTEGRATION_URLS``, E11), and so plain
+    http on them; the audit entry says so."""
     await require_org(session, user_id, org_id, OrgPermission.MANAGE_SETTINGS)
     if provider not in providers.PROVIDERS:
         raise field_error("provider", "Unknown provider", "invalid_value")
     try:
-        url = providers.normalize_base_url(provider, base_url)
+        url = providers.normalize_base_url(provider, base_url, allow_http=allow_private)
     except ValueError as exc:
         raise field_error("base_url", str(exc), "invalid_value") from exc
     user = (username or "").strip() or None
@@ -188,7 +191,12 @@ async def create_connection(
         target_type="integration_connection",
         target_id=connection_id,
         # The provider and where, never the token.
-        details={"provider": provider, "base_url": url, "name": label},
+        details={
+            "provider": provider,
+            "base_url": url,
+            "name": label,
+            "private_addresses_allowed": allow_private,
+        },
     )
     return await get_connection(session, connection_id)
 

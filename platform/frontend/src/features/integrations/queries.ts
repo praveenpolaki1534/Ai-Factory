@@ -42,9 +42,20 @@ export const PROVIDERS: ProviderInfo[] = [
     token: "An API token from id.atlassian.com → Security → API tokens.",
   },
   {
+    id: "jira_dc",
+    label: "Jira Data Center",
+    url: { label: "Jira base URL", placeholder: "https://jira.your-company.com" },
+    token:
+      "A personal access token (your profile → Personal Access Tokens). On a private network, " +
+      "the platform's operator must allow private addresses.",
+  },
+  {
     id: "azure_devops",
     label: "Azure DevOps",
-    url: { label: "Organization URL", placeholder: "https://dev.azure.com/your-organization" },
+    url: {
+      label: "Organization URL",
+      placeholder: "https://dev.azure.com/your-organization (or a server's collection URL)",
+    },
     token: "A personal access token with Work Items (read and write).",
   },
   {
@@ -370,6 +381,9 @@ export const WEBHOOK_HELP: Record<string, string> = {
   jira:
     "In Jira: Settings → System → WebHooks → Create a WebHook, with this URL and the issue " +
     "created, updated and deleted events (a Jira administrator).",
+  jira_dc:
+    "In Jira Data Center: Administration → System → WebHooks → Create a WebHook, with this URL " +
+    "and the issue created, updated and deleted events.",
   azure_devops:
     "In Azure DevOps: Project settings → Service hooks → + → Web Hooks, once for Work item " +
     "created and once for Work item updated, with this URL.",

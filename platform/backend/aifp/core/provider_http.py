@@ -63,8 +63,11 @@ class Http:
         *,
         transport: httpx.AsyncBaseTransport | None = None,
         resolver: Resolver = _system_resolver,
+        allow_private: bool = False,
     ) -> None:
         self.base_url = base_url.rstrip("/")
+        # A self-hosted tool on the platform's own network (E11): an operator's opt-in.
+        self.allow_private = allow_private
         self.headers = {"User-Agent": USER_AGENT, "Accept": "application/json", **headers}
         self.transport = transport
         self.resolver = resolver
@@ -74,7 +77,7 @@ class Http:
         if self._checked is None:
             try:
                 self._checked = await check_endpoint(
-                    self.base_url, allow_private=False, resolver=self.resolver
+                    self.base_url, allow_private=self.allow_private, resolver=self.resolver
                 )
             except UrlRejectedError as exc:
                 raise ProviderError(f"the provider URL is not allowed: {exc.message}") from None

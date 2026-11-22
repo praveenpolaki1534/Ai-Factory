@@ -1,6 +1,6 @@
 # 17 · Extend Existing Application (Mode D)
 
-> **Status:** E1–E10 built on `platform/extend-app` · **Owner:** platform · **Last updated:** 2026-11-21
+> **Status:** E1–E11 built on `platform/extend-app` · **Owner:** platform · **Last updated:** 2026-11-21
 > **Applies to:** `platform/` · Requirements prefix `FR-EXT-nn`
 
 AI Factory's fourth capability. The user imports an application they already run (an HRMS, LMS, CRM, ERP, …) from a Git repository or a ZIP. The platform understands it, then builds new features **inside** it: in its architecture, with its components, in its look, without disturbing what already works. It never builds a separate application beside it and never rewrites what works.
@@ -167,7 +167,8 @@ The request itself is the approval. It is an explicit action by a maintainer wit
 | Provider | API | Credential | Resource |
 |---|---|---|---|
 | Jira Cloud | REST v3 | the account e-mail and an API token, on the site URL | a project |
-| Azure DevOps | REST 7.1 (WIQL, work items) | a personal access token, on the organization URL | a project |
+| Jira Data Center and Server (E11) | REST v2 | a personal access token (or a user name and password), on its base URL | a project |
+| Azure DevOps (and Server, E11) | REST 7.1 (7.0 on a server; WIQL, work items) | a personal access token, on the organization or collection URL | a project |
 | Linear | GraphQL | a personal API key | a team |
 | Trello | REST | an API key and a token | a board |
 | GitHub Projects v2 | GraphQL | a personal access token (`project` and `repo` scopes) | a project of the user or one of their organizations |
@@ -243,6 +244,7 @@ Every feature can still be developed without any integration.
 | **E8** | Sync both ways without webhooks: scheduled pulls, and the platform's stories sent to the tool as items | FR-EXT-13, 14 |
 | **E9** | Instant updates: a webhook URL per binding whose calls queue a pull | FR-EXT-13 |
 | **E10** | Push onto the latest code (three-way); the pull request's link in the tool | FR-EXT-11, 14 |
+| **E11** | Self-hosted tools: Jira Data Center, Azure DevOps Server, private networks behind an operator's opt-in | FR-EXT-12 |
 
 ## 9. E1 status (2026-11-21, branch `platform/extend-app`)
 
@@ -564,6 +566,28 @@ E10 closes two gaps that grow with time between the import and the delivery.
 - `tests/integration/test_integrations.py`: the stand-in Jira item gets the pull request's comment, nothing is moved, and running the job again sends nothing.
 - `tests/unit/test_extend_delivery.py`: the new exit codes, and the status job's name kept equal across the two layers.
 - `PushPanel.test.tsx`: the choice sent with the push.
+
+## 19. E11 status (2026-11-23, branch `platform/extend-app`)
+
+E11 connects the tools companies run themselves.
+
+**Done**
+- **Jira Data Center and Server**, provider `jira_dc` (migration `0044_integration_self_hosted`):
+  - REST v2, with a personal access token sent as a bearer token, or a user name and password (basic);
+  - the base URL with its context path (`https://jira.corp/jira`);
+  - the issue search by offsets, and descriptions in wiki markup read as text (`h3.` headings, `*` and `#` lists), so acceptance criteria are found as for Jira Cloud;
+  - comments and created issues written in wiki markup. Everything else (states, transitions) is shared with the Jira Cloud client.
+- **Azure DevOps Server**: a collection URL (`https://ado.corp/tfs/DefaultCollection`) as the organization URL; the server's API version (7.0) instead of the cloud's (7.1).
+- **Private networks:** `AIFP_ALLOW_PRIVATE_INTEGRATION_URLS` (off by default) lets the worker reach a tool on a private address, and allows plain http there. Each connection's audit entry records whether it was on. The outbound rules otherwise stay as they were: pinned addresses, no redirects.
+- Web UI: Jira Data Center in the connection form, with where its webhook goes.
+
+**Evidence**
+- `tests/unit/test_integrations.py`:
+  - Jira Data Center: the account, projects, offset paging, criteria in wiki markup, the issue link with the context path, comments and created issues in wiki markup, bearer and basic authentication;
+  - Azure DevOps Server's API version against the cloud's;
+  - self-hosted URLs (http refused without the opt-in, the context path and collection kept);
+  - a private address refused without the opt-in and allowed with it.
+- `Integrations.test.tsx`: the Jira Data Center fields.
 
 ---
 Related: [02 PRD](02_PRODUCT_REQUIREMENTS.md) · [13 API §2.17](13_API_SPECIFICATION.md#217-features-modernization-migration-p6) · [14 Project Context](14_PROJECT_CONTEXT_MANAGEMENT.md) · [15 Migration Engine, Part B](15_MIGRATION_ENGINE.md) · [09 Security](09_SECURITY_ARCHITECTURE.md)

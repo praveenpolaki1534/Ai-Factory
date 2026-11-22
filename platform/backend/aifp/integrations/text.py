@@ -169,3 +169,28 @@ def unique_criteria(items: list[str]) -> list[str]:
         if len(out) >= MAX_CRITERIA:
             break
     return out
+
+
+_WIKI_HEADING = re.compile(r"^h([1-6])\.\s+(.*)$")
+_WIKI_BULLET = re.compile(r"^([*#]+)\s+(.*)$")
+
+
+def wiki_text(value: str | None) -> str:
+    """Jira Data Center's wiki markup as Markdown-ish text: ``h3.`` headings, ``*`` and ``#``
+    lists, ``{noformat}`` and ``{code}`` blocks; inline marks are left as they are."""
+    if not value:
+        return ""
+    lines: list[str] = []
+    for raw in value.replace("\r\n", "\n").split("\n"):
+        line = raw.rstrip()
+        heading = _WIKI_HEADING.match(line)
+        bullet = _WIKI_BULLET.match(line)
+        if heading:
+            lines.append("#" * int(heading.group(1)) + " " + heading.group(2))
+        elif bullet:
+            lines.append("  " * (len(bullet.group(1)) - 1) + "- " + bullet.group(2))
+        elif line.strip() in {"{noformat}", "{code}"} or line.strip().startswith("{code:"):
+            lines.append("```")
+        else:
+            lines.append(line)
+    return "\n".join(lines).strip()

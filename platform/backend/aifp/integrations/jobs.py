@@ -198,10 +198,13 @@ async def _refresh(ctx: JobContext, keyring: KeyRing, org: UUID, connection_id: 
 
 
 def _client(ctx: JobContext, credential: Credential) -> providers.Client:
+    settings = ctx.services.get("settings")
     return providers.client_for(
         credential,
         transport=ctx.services.get("integration_transport"),
         resolver=ctx.services.get("integration_resolver") or system_resolver,
+        # A self-hosted tool on the platform's own network: the operator's opt-in (E11).
+        allow_private=bool(getattr(settings, "allow_private_integration_urls", False)),
     )
 
 

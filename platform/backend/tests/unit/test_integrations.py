@@ -542,3 +542,100 @@ async def test_linear_trello_and_github_create_items() -> None:
     draft = await github.client(GITHUB).create("PVT_1", STORY, todo)
     assert (draft.external_id, draft.key, draft.status) == ("PVTI_9", "draft", "Todo")
     assert github.bodies()[-1]["variables"]["option"] == "o1"  # placed in the planned column
+
+
+# --- self-hosted tools (E11) -------------------------------------------------------------------
+
+JIRA_DC = Credential("jira_dc", "https://jira.corp.example/jira", None, TOKEN)
+
+
+async def test_jira_data_center() -> None:
+    issue = {
+        "id": "20001",
+        "key": "OPS-3",
+        "fields": {
+            "summary": "Shift swaps",
+            "description": "Let staff swap shifts.\r\nh3. Acceptance criteria\r\n* Both agree\r\n"
+            "* A manager approves",
+            "issuetype": {"name": "Story"},
+            "status": {"name": "Open"},
+            "updated": "2026-11-20T10:00:00.000+0000",
+        },
+    }
+    pages = iter([
+        {"issues": [issue], "startAt": 0, "total": 2},
+        {"issues": [{**issue, "id": "20002", "key": "OPS-4"}], "startAt": 1, "total": 2},
+    ])  # fmt: skip
+    site = Provider({
+        ("GET", "/jira/rest/api/2/myself"): {"key": "mia", "displayName": "Mia"},
+        ("GET", "/jira/rest/api/2/project"): [{"id": "300", "key": "OPS", "name": "Operations"}],
+        ("POST", "/jira/rest/api/2/search"): lambda _: next(pages),
+        ("POST", "/jira/rest/api/2/issue/OPS-3/comment"): {"id": "c"},
+        ("GET", "/jira/rest/api/2/issue/createmeta/300/issuetypes"): {"values": [
+            {"id": "10", "name": "Story"}]},
+        ("POST", "/jira/rest/api/2/issue"): {"id": "20009", "key": "OPS-9"},
+    })  # fmt: skip
+    client = site.client(JIRA_DC)
+    assert await client.account() == providers.Account("mia", "Mia")
+    assert await client.resources() == [providers.Resource("300", "Operations", "OPS")]
+    items = await client.items("300")
+    assert [i.key for i in items] == ["OPS-3", "OPS-4"]
+    assert items[0].criteria == ["Both agree", "A manager approves"]
+    assert items[0].url == "https://jira.corp.example/jira/browse/OPS-3"
+    assert site.bodies()[3]["startAt"] == 1  # offsets, not page tokens
+    await client.comment("300", ItemRef("20001", "OPS-3"), "Built:", "https://aif.test/r")
+    assert site.bodies()[-1] == {"body": "Built: https://aif.test/r"}
+    made = await client.create("300", STORY, None)
+    assert made.key == "OPS-9"
+    description = site.bodies()[-1]["fields"]["description"]
+    assert "h3. Acceptance criteria\n* Per leave type\n* Updated nightly" in description
+    assert {r.headers["Authorization"] for r in site.requests} == {f"Bearer {TOKEN}"}
+    # A user name and password instead of a token: basic authentication.
+    basic_auth = providers.JiraDataCenter.headers(
+        Credential("jira_dc", "https://j.example", "mia", TOKEN)
+    )
+    assert basic_auth == {"Authorization": basic("mia", TOKEN)}
+
+
+async def test_azure_devops_server_uses_the_servers_api_version() -> None:
+    server = Provider({
+        ("GET", "/tfs/DefaultCollection/_apis/projects"): {"value": [{"id": "p", "name": "HR"}]},
+        ("GET", "/tfs/DefaultCollection/_apis/connectionData"): {"authenticatedUser": {
+            "id": "u", "providerDisplayName": "Mia"}},
+    })  # fmt: skip
+    client = server.client(
+        Credential("azure_devops", "https://ado.corp.example/tfs/DefaultCollection", None, TOKEN)
+    )
+    await client.resources()
+    await client.account()
+    assert [r.url.params["api-version"] for r in server.requests] == ["7.0", "7.0-preview.1"]
+    cloud = Provider({("GET", "/acme/_apis/projects"): {"value": []}})
+    await cloud.client(ADO).resources()
+    assert cloud.requests[0].url.params["api-version"] == "7.1"
+
+
+def test_self_hosted_urls() -> None:
+    assert providers.normalize_base_url("jira_dc", "https://jira.corp.example/jira/") == (
+        "https://jira.corp.example/jira"
+    )
+    with pytest.raises(ValueError, match="Give the Jira base URL"):
+        providers.normalize_base_url("jira_dc", "http://jira.corp.example")
+    assert providers.normalize_base_url(
+        "jira_dc", "http://jira.internal:8080", allow_http=True
+    ) == ("http://jira.internal:8080")
+    assert providers.normalize_base_url(
+        "azure_devops", "https://ado.corp.example/tfs/DefaultCollection"
+    ) == ("https://ado.corp.example/tfs/DefaultCollection")
+
+
+async def test_private_addresses_only_with_the_operators_opt_in() -> None:
+    async def inside(host: str, port: int) -> list[str]:
+        return ["10.20.30.40"]
+
+    refused = Http("https://jira.internal", {}, resolver=inside)
+    with pytest.raises(ProviderError, match="not allowed"):
+        await refused._check()
+    allowed = Http("https://jira.internal", {}, resolver=inside, allow_private=True)
+    checked = await allowed._check()
+    assert checked.addresses == ("10.20.30.40",)
+    assert checked.private_allowed

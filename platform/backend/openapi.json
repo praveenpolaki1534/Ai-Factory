@@ -1671,6 +1671,7 @@
               {
                 "enum": [
                   "jira",
+                  "jira_dc",
                   "azure_devops",
                   "linear",
                   "trello",
@@ -3493,7 +3494,7 @@
                 "type": "null"
               }
             ],
-            "description": "Jira: https://<site>.atlassian.net; Azure DevOps: https://dev.azure.com/<organization>; others have none",
+            "description": "Jira: https://<site>.atlassian.net; Jira Data Center: its base URL; Azure DevOps: https://dev.azure.com/<organization> or a server's collection URL; others have none",
             "title": "Base Url"
           },
           "name": {
@@ -3511,6 +3512,7 @@
           "provider": {
             "enum": [
               "jira",
+              "jira_dc",
               "azure_devops",
               "linear",
               "trello",
@@ -3643,6 +3645,7 @@
           "provider": {
             "enum": [
               "jira",
+              "jira_dc",
               "azure_devops",
               "linear",
               "trello",
@@ -7922,6 +7925,7 @@
           "provider": {
             "enum": [
               "jira",
+              "jira_dc",
               "azure_devops",
               "linear",
               "trello",
@@ -17226,6 +17230,7 @@
           "provider": {
             "enum": [
               "jira",
+              "jira_dc",
               "azure_devops",
               "linear",
               "trello",

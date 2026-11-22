@@ -286,6 +286,9 @@ class Settings(BaseSettings):
     # Plugin tool endpoints on private addresses (a self-hosted platform calling its own services;
     # FR-PLG-03): off by default, so a plugin cannot reach the platform's own network.
     allow_private_plugin_urls: bool = False
+    # Project-management tools on private addresses (a self-hosted Jira Data Center or Azure
+    # DevOps Server; 17 §6, E11): off by default, audited per connection when on.
+    allow_private_integration_urls: bool = False
 
     # --- agent backend (aifp.agents.session) ---
     # Where task attempts get their model turns. api: the LLM gateway with the organization's

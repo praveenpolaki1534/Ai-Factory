@@ -46,7 +46,7 @@ from aifp.projects.service import load_access, require
 
 router = APIRouter(tags=["integrations"])
 
-Provider = Literal["jira", "azure_devops", "linear", "trello", "github_projects"]
+Provider = Literal["jira", "jira_dc", "azure_devops", "linear", "trello", "github_projects"]
 PlatformState = Literal["planned", "in_progress", "in_review", "done"]
 
 
@@ -56,8 +56,9 @@ class ConnectionIn(RequestModel):
     base_url: str | None = Field(
         default=None,
         max_length=300,
-        description="Jira: https://<site>.atlassian.net; Azure DevOps: "
-        "https://dev.azure.com/<organization>; others have none",
+        description="Jira: https://<site>.atlassian.net; Jira Data Center: its base URL; "
+        "Azure DevOps: https://dev.azure.com/<organization> or a server's collection URL; others "
+        "have none",
     )
     username: str | None = Field(
         default=None, max_length=200, description="Jira: the account's e-mail; Trello: the API key"
@@ -116,6 +117,7 @@ async def create_connection(
     request: Request,
     db: DbDep,
     principal: PrincipalDep,
+    settings: SettingsDep,
     meta: MetaDep,
 ) -> ConnectionOut:
     async with tenant_transaction(db, user_id=principal.user_id):
@@ -130,6 +132,7 @@ async def create_connection(
             token=body.token.get_secret_value(),
             sealer=request.app.state.sealer,
             meta=meta,
+            allow_private=settings.allow_private_integration_urls,
         )
         return _connection(created)
 

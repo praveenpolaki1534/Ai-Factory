@@ -123,6 +123,10 @@ describe("Settings → Integrations", () => {
     expect(screen.getByLabelText("API key")).toBeInTheDocument();
     fireEvent.change(tool, { target: { value: "azure_devops" } });
     expect(screen.getByLabelText("Organization URL")).toBeInTheDocument();
+    fireEvent.change(tool, { target: { value: "jira_dc" } });
+    expect(screen.getByLabelText("Jira base URL")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Account e-mail")).toBeNull(); // a personal access token
+    expect(screen.getByText(/operator must allow private addresses/)).toBeInTheDocument();
   });
 
   it("shows why a check failed, and lets members only look", async () => {
