@@ -1716,6 +1716,37 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
   - **Settings → Danger zone** (owners): delete the organization, after typing its name.
   - **Tests:** a Vitest test for each screen, with the API stubbed. The full frontend suite passes (68 files, 321 tests), with the typecheck, ESLint and Prettier clean.
   - **Not done:** a browser walkthrough on the live stack, which needs the app database migrated to 0038 and the api and worker restarted.
+  - **Walkthrough on an isolated stack (2026-11-21):** a database of its own on the local test cluster (`aifp_walk`, migrated to head and seeded), its own api and Vite, and Edge driven by Playwright. 18 of 18 checks passed:
+    - Playbooks: a clean version activated, an injection blocked with no switch.
+    - Plugins: invalid JSON refused; a real manifest installed through the outbound rules, its tool and host shown.
+    - Integrity checks, after the worker's task ran once.
+    - The danger zone deletes an organization, which is then restored from the admin list.
+
+    Versions (memory differences, the rebuild check) were not walked through: they need a project with checkpoints and an export.
+- **Status (2026-11-22), slice 19 of P10, "the load test at 10 concurrent runs" (first run; FR-SC throughput):**
+  - **Set-up:** an isolated stack (database `aifp_load` on the test cluster, its own api, worker and sandbox-runner with runner id `load-runner`, the shared egress proxy) on the `claude_session` backend (the signed-in Claude account, no API key), with `AIFP_ORG_MAX_CONCURRENT_RUNS=10` on both the api and the worker. Ten small backend builds (FastAPI services with tests) started at once, with plan approval skipped.
+  - **Measured in the first 18 minutes** (the host then slept for 22 hours, below):
+    - All ten planned within 5 minutes (12 or 13 tasks each, 122 in all); 59 tasks completed (48 %), about 3.3 tasks a minute.
+    - 6 to 8 agent attempts ran at once all along, against 24 worker slots and up to 10 runs: the work's dependency chains, not the slots, set the pace (about one task per build at a time in these small plans).
+    - The sandbox-runner held 2 to 4 sandboxes of its 10 with nothing waiting: no `429 capacity_exhausted`, the failure of the 2026-11-21 ten-build test, which the infra-resilience changes addressed.
+    - About 90 gate runs: `install` through the egress proxy 27 passed and 2 errors; `compile` 27 passed, 1 failed and 1 error; `backend_start` 19 passed and 1 failed; `unit_tests` 3 passed and 3 errors.
+    - Attempts took 50 s (database design) to 2 minutes (backend, integration), 3 minutes for tests (p90 under 4 minutes).
+  - **Found and fixed:**
+    - Every `claude_session` attempt's output tokens were recorded about 100 times too low (the CLI's per-message usage is a start-of-message snapshot); fixed in this slice (`490d5131`).
+    - Cache writes were counted as 5-minute when the CLI writes 1-hour ones; fixed in this slice.
+    - The host slept mid-test for 22 hours, and every run then failed on its wall clock; fixed in slice 20.
+  - **Also seen:** each Claude Code session first writes about 93 000 tokens of the CLI's own system prompt to the cache, even with no tools, a fixed cost to weigh in token reduction.
+  - **Not done:**
+    - a complete run to the end (the builds failed on the wall clock after the sleep);
+    - the `unit_tests` and `install` errors were not analysed;
+    - API-key builds (no provider key is configured on this machine).
+- **Status (2026-11-22), slice 20 of P10, "an outage does not count against the wall clock" (08 §A7):**
+  - **Done:** each tick records when it ran (`summary.ticked_at`, written at most once a minute). A tick after more than 10 minutes without one moves `started_at` past the gap and emits `run.clock_paused`. Only the gap after `started_at` counts, so a resume is not credited twice.
+  - **Tests:** `test_orchestrator.py` has a run that ticks for 5 minutes, then not at all for 22 hours.
+    - The next tick keeps it running, with `started_at` moved 22 hours and `run.clock_paused` recorded with the gap.
+    - Ticking as usual, it then fails on the wall clock when the remaining 55 minutes are used.
+    - Without the change the test fails. The orchestrator tests (15) pass, the earlier wall-clock and suspension cases among them.
+  - **Not done:** task attempts in flight during the outage still end by their own limits or lost leases and are retried; the frontend does not name `run.clock_paused` yet.
 
 ## 5. Milestones
 

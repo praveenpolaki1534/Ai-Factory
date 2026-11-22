@@ -103,6 +103,12 @@ WALL_CLOCK_REASON = "wall_clock_exceeded"
 # times the wall clock in all (see over_wall_clock).
 CHECKPOINT_WALL_CLOCK_FACTOR = 2
 DISPATCH_HOLD = "dispatch_hold"  # run.summary: why nothing new starts now, and since when
+# run.summary: when the run last ticked (written at most every TICK_MARK). A tick that finds the
+# last one more than OUTAGE ago knows nothing could work on the run meanwhile (the host asleep,
+# every worker down): that time does not count against the wall clock (P10 slice 20).
+TICKED_AT = "ticked_at"
+TICK_MARK = timedelta(seconds=60)
+OUTAGE = timedelta(minutes=10)
 
 
 @dataclass(frozen=True, slots=True)
@@ -437,6 +443,28 @@ async def _capacity(
     )
 
 
+async def _discount_outage(session: AsyncSession, run: ExecutionRun, now: datetime) -> None:
+    """Move the wall clock's start past a stretch with no tick at all (see :data:`OUTAGE`).
+
+    The 10-build load test of P10 slice 19 lost every run to ``wall_clock_exceeded`` when the
+    host slept for 22 hours in the middle of the builds. Only the part of the gap after
+    ``started_at`` counts, so a resume (which moves ``started_at`` itself) is not credited twice.
+    """
+    summary = dict(run.summary or {})
+    seen = summary.get(TICKED_AT)
+    last = datetime.fromisoformat(seen) if isinstance(seen, str) else None
+    if last is not None and run.started_at is not None:
+        gap = now - max(last, run.started_at)
+        if gap > OUTAGE:
+            run.started_at += gap
+            await emit_run(
+                session, run, "run.clock_paused",
+                gap_s=round(gap.total_seconds()), since=last.isoformat(),
+            )  # fmt: skip
+    if last is None or now - last >= TICK_MARK:
+        run.summary = {**summary, TICKED_AT: now.isoformat()}
+
+
 def over_wall_clock(run: ExecutionRun, tasks: list[ExecutionTask], now: datetime) -> bool:
     """Whether the run has used its wall clock (``execution_runs.wall_clock_limit_s``, counted
     from ``started_at``, which a resume or a continuation moves).
@@ -488,6 +516,7 @@ async def tick(
             return TickResult(run.status, active=False)
         return TickResult(run.status, active=False)
 
+    await _discount_outage(session, run, now)
     if run.cancel_requested_at is None and over_wall_clock(run, tasks, now):
         run.cancel_requested_at = now
         run.cancel_reason = WALL_CLOCK_REASON

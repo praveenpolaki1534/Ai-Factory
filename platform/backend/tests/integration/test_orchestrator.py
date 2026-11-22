@@ -723,3 +723,46 @@ async def test_runs_of_an_organization_share_its_slots_fairly(
         lambda s: tick(s, runs[1].id, now=T0 + timedelta(seconds=2), limits=limits)
     )
     assert more.dispatched == ()
+
+
+async def test_time_nothing_could_tick_does_not_count_towards_the_wall_clock(
+    users: Users, sessions: async_sessionmaker[AsyncSession], db_urls: tuple[str, str]
+) -> None:
+    """P10 slice 20: the host slept for 22 hours in the middle of a build (the 10-build load
+    test lost every run to the wall clock that way). A tick after a stretch with no tick at all
+    moves the wall clock's start past it; the clock still runs on the time the run had."""
+    ctx = await setup(users, sessions, "outage@orch.test")
+    run = await ctx.run()
+    await owner_sql(
+        db_urls[1], "UPDATE execution_runs SET wall_clock_limit_s = 3600 WHERE id = :r",
+        {"r": run.id},
+    )  # fmt: skip
+    await ctx.tick(run.id, T0)
+    await ctx.plan(run.id, graph(task("slow")))
+    await ctx.tick(run.id, T0 + timedelta(seconds=1))
+    await ctx.tick(run.id, T0 + timedelta(minutes=5))  # 5 minutes of the hour used
+    started = (await ctx.get_run(run.id)).started_at
+    assert started is not None
+
+    woke = T0 + timedelta(minutes=5, hours=22)  # nothing ticked for 22 hours
+    after = await ctx.tick(run.id, woke)
+    assert (after.status, after.active) == ("running", True)
+    moved = (await ctx.get_run(run.id)).started_at
+    assert moved is not None
+    assert moved - started == timedelta(hours=22)
+    [paused] = await owner_sql(
+        db_urls[1],
+        "SELECT payload FROM run_events WHERE run_id = :r AND type = 'run.clock_paused'",
+        {"r": run.id},
+    )
+    assert paused.payload["gap_s"] == 22 * 3600
+
+    # Ticking as usual, the remaining 55 minutes run out as before.
+    at = woke
+    status = after.status
+    while status == "running" and at < woke + timedelta(hours=2):
+        at += timedelta(minutes=5)
+        status = (await ctx.tick(run.id, at)).status
+    assert status == "failed"
+    assert woke + timedelta(minutes=55) <= at <= woke + timedelta(minutes=65)
+    assert (await ctx.get_run(run.id)).failure_reason == "wall_clock_exceeded"

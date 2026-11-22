@@ -282,6 +282,8 @@ Invariants checked on every tick (violations raise `internal_error` and pause th
 **Implementation status (P3 slices 15 and 24).** The attempt wall clock is checked before each model call (`attempt_timeout`, a counted failure, 07 §7.7a). The run wall clock, approvals and questions were built earlier. The run's model-call limit (07 §7.7) pauses the run with `paused_reason = call_limit`.
 
 The task total (slice 24, `aifp/orchestrator/tasktime.py`, 07 §7.7b) is the summed wall clock of the task's executions, measured against `execution_tasks.timeout_s`. Time between attempts does not count.
+
+**An outage does not count (P10 slice 20).** Each tick records when it ran in `execution_runs.summary.ticked_at`, written at most once a minute. A tick that finds the last one more than 10 minutes ago knows nothing could work on the run in between: the host was asleep or every worker was down. It moves `started_at` past that gap, as a resume does, and emits `run.clock_paused` with the gap. Only the part of the gap after `started_at` counts, so a resumed run is not credited twice. A 10-build load test lost every run to `wall_clock_exceeded` when its host slept for 22 hours in the middle of the builds.
 - An attempt is given the time left, and its loop guard stops it with `task_timeout` when that runs out before its own 45 minutes.
 - A task with no time left fails when the attempt is claimed, and a failure that would retry fails the task instead.
 - `task_timeout` is terminal: the task is `failed` and triage may take it over.
