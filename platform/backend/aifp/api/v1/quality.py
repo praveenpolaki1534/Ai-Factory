@@ -8,6 +8,11 @@
 - **Gate detail** ``GET /gates/{gate_result_id}`` (``project:view_code``): the stored gate result
   v2 (00 §3.4) with its evidence references. The blockers quote file paths, log lines and test
   output, so it needs the same permission as the code.
+- **Findings** ``GET /findings`` (``project:view``): what the checks of one run found, as one
+  flat list (:mod:`aifp.gates.findings`): the reviewers' findings, the blockers of the gates
+  that failed or warned, and the checks a task weakened. Filters ``severity``, ``task_id`` and
+  ``source`` (``gate`` for every gate); pages of ``limit`` ≤ 500. ``status`` is null when the stored
+  results do not say whether a finding is open, fixed or only listed.
 - **Test runs** ``GET /tests`` (``project:view``): newest first; filters ``run_id``,
   ``suite_kind`` and ``status``. ``GET /tests/{test_run_id}`` returns one.
 - **Results** ``GET /tests/{test_run_id}/results`` (``project:view_code``): per-test results in the
@@ -15,7 +20,8 @@
   person fixes).
 
 Every status here was written by the gate runner from exit codes and parsed reports (03 §2);
-nothing is computed in this module. Not served yet: ``GET /tests/{id}/report``.
+nothing is computed in this module (a finding's ``status`` is derived from those stored verdicts
+by :func:`aifp.gates.findings.collect`). Not served yet: ``GET /tests/{id}/report``.
 ``POST /tests/run`` (the ``test`` run kind) is in :mod:`aifp.api.v1.runs`.
 """
 
@@ -35,7 +41,7 @@ from aifp.api.v1.schemas import Page
 from aifp.core.db import tenant_transaction
 from aifp.core.errors import not_found
 from aifp.core.pagination import DEFAULT_LIMIT, decode_cursor, encode_cursor, invalid_cursor
-from aifp.gates import webaudit
+from aifp.gates import findings, webaudit
 from aifp.iam.policy import ProjectPermission
 from aifp.projects.service import load_access, require
 
@@ -48,6 +54,10 @@ TestRunStatus = Literal["queued", "running", "passed", "failed", "error", "cance
 SuiteKind = Literal["unit", "api", "integration", "e2e", "regression", "equivalence", "frontend"]
 TestStatus = Literal["passed", "failed", "skipped", "error"]
 Limit = Annotated[int, Query(ge=1, le=MAX_PAGE)]
+FindingSeverity = Literal["error", "warning", "info"]
+FindingStatus = Literal["open", "fixed", "listed"]
+# The gate results of one run read for its findings; a run records a few hundred.
+MAX_FINDING_ROWS = 5000
 
 
 class GateOut(BaseModel):
@@ -74,6 +84,24 @@ class GateDetailOut(GateOut):
     evidence_exec_ids: list[UUID]
     log_ref: str | None
     report_artifact_id: UUID | None
+
+
+class FindingOut(BaseModel):
+    id: str
+    source: str
+    severity: FindingSeverity
+    confidence: str | None
+    category: str | None
+    file: str | None
+    line: int | None
+    summary: str
+    suggested_fix: str | None
+    task_id: UUID | None
+    task_key: str | None
+    status: FindingStatus | None
+    gate_result_id: UUID | None
+    commit_sha: str | None
+    extra: dict[str, Any]
 
 
 class TestRunOut(BaseModel):
@@ -192,6 +220,22 @@ async def _kept(db: DbDep, project_id: UUID, run_id: UUID) -> list[dict[str, Any
     if not isinstance(records, list):
         return []
     return [f for f in map(_kept_fields, records) if f is not None]
+
+
+async def _kept_records(
+    db: DbDep, project_id: UUID, run_id: UUID
+) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    """The same kept results with their stored result, for the findings."""
+    records = await db.scalar(
+        text("SELECT summary -> :key FROM execution_runs WHERE project_id = :p AND id = :r"),
+        {"key": webaudit.SUMMARY_KEY, "p": project_id, "r": run_id},
+    )
+    out: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    for record in records if isinstance(records, list) else []:
+        fields = _kept_fields(record)
+        if fields is not None:
+            out.append((fields, record["result"]))
+    return out
 
 
 def _test_run(row: Any) -> TestRunOut:
@@ -352,6 +396,135 @@ async def _kept_detail(db: DbDep, project_id: UUID, gate_result_id: UUID) -> Gat
                 report_artifact_id=None,
             )
     raise not_found()
+
+
+def _finding_row(fields: dict[str, Any], result: dict[str, Any], task: Any = None) -> Any:
+    return findings.GateRow(
+        id=fields["id"],
+        gate_type=fields["gate_type"],
+        scope=fields["scope"],
+        checkpoint_name=fields["checkpoint_name"],
+        status=fields["status"],
+        result=result,
+        commit_sha=fields["commit_sha"],
+        task_id=fields["task_id"],
+        task_key=task.task_key if task is not None else None,
+        task_role=task.task_role if task is not None else None,
+    )
+
+
+def _offset(cursor: str | None) -> int:
+    if cursor is None:
+        return 0
+    value = decode_cursor(cursor).get("offset")
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise invalid_cursor()
+    return value
+
+
+@router.get("/projects/{project_id}/findings", response_model=Page[FindingOut])
+async def list_findings(
+    project_id: UUID,
+    db: DbDep,
+    principal: PrincipalDep,
+    run_id: UUID | None = None,
+    severity: FindingSeverity | None = None,
+    source: Annotated[str | None, Query(max_length=80)] = None,
+    task_id: UUID | None = None,
+    limit: Limit = DEFAULT_LIMIT,
+    cursor: str | None = None,
+) -> Page[FindingOut]:
+    offset = _offset(cursor)
+    async with tenant_transaction(db, user_id=principal.user_id):
+        await _view(db, principal.user_id, project_id, ProjectPermission.VIEW)
+        run = (
+            await db.execute(
+                text(
+                    "SELECT id, summary -> 'checkpoints' AS checkpoints FROM execution_runs "
+                    "WHERE project_id = :p AND (CAST(:r AS uuid) IS NULL OR id = CAST(:r AS uuid)) "
+                    "ORDER BY run_no DESC LIMIT 1"
+                ),
+                {"p": project_id, "r": run_id},
+            )
+        ).one_or_none()
+        if run is None:
+            return Page(items=[])
+        # The newest results when a run has more than are read; they are put oldest first below.
+        rows = (
+            await db.execute(
+                text(
+                    "SELECT g.id, g.task_id, g.gate_type, g.scope, g.checkpoint_name, g.status, "
+                    "g.result, g.commit_sha, t.task_key, t.role AS task_role "
+                    "FROM quality_gate_results g LEFT JOIN execution_tasks t ON t.id = g.task_id "
+                    "WHERE g.project_id = :p AND g.run_id = :r ORDER BY g.id DESC LIMIT :n"
+                ),
+                {"p": project_id, "r": run.id, "n": MAX_FINDING_ROWS},
+            )
+        ).all()
+        kept = await _kept_records(db, project_id, run.id)
+        reports = (
+            await db.execute(
+                text(
+                    "SELECT id, task_key, result -> 'test_integrity' AS entries "
+                    "FROM execution_tasks WHERE project_id = :p AND run_id = :r "
+                    "AND jsonb_typeof(result -> 'test_integrity') = 'array' ORDER BY id"
+                ),
+                {"p": project_id, "r": run.id},
+            )
+        ).all()
+    gate_rows = [
+        *(
+            _finding_row(
+                {
+                    "id": r.id,
+                    "gate_type": r.gate_type,
+                    "scope": r.scope,
+                    "checkpoint_name": r.checkpoint_name,
+                    "status": r.status,
+                    "commit_sha": r.commit_sha,
+                    "task_id": r.task_id,
+                },
+                r.result,
+                r,
+            )
+            for r in reversed(rows)
+        ),
+        # The browser audit's results, kept in the run's summary, oldest first as stored.
+        *(_finding_row(fields, result) for fields, result in kept),
+    ]
+    found = findings.collect(
+        gate_rows,
+        [findings.TaskReport(r.id, r.task_key, r.entries) for r in reports],
+        run.checkpoints if isinstance(run.checkpoints, dict) else None,
+    )
+    found = [
+        f for f in found if findings.matches(f, severity=severity, source=source, task_id=task_id)
+    ]
+    page = found[offset : offset + limit]
+    more = offset + limit < len(found)
+    return Page(
+        items=[
+            FindingOut(
+                id=f.id,
+                source=f.source,
+                severity=f.severity,
+                confidence=f.confidence,
+                category=f.category,
+                file=f.file,
+                line=f.line,
+                summary=f.summary,
+                suggested_fix=f.suggested_fix,
+                task_id=f.task_id,
+                task_key=f.task_key,
+                status=f.status,
+                gate_result_id=f.gate_result_id,
+                commit_sha=f.commit_sha,
+                extra=f.extra,
+            )
+            for f in page
+        ],
+        next_cursor=encode_cursor({"offset": offset + limit}) if more else None,
+    )
 
 
 @router.get("/projects/{project_id}/tests", response_model=Page[TestRunOut])
