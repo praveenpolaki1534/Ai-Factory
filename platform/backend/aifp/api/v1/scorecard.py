@@ -22,8 +22,8 @@ from sqlalchemy import text
 from aifp.api.deps import DbDep, PrincipalDep
 from aifp.core.db import tenant_transaction
 from aifp.core.objectstore import ObjectStore
-from aifp.iam.policy import ProjectPermission
 from aifp.exports import release_report
+from aifp.iam.policy import ProjectPermission
 from aifp.orchestrator import readiness, release
 from aifp.projects.service import load_access, require
 from aifp.scorecard import service
