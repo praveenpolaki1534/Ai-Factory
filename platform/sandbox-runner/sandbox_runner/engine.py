@@ -46,6 +46,25 @@ class Container:
     name: str
     running: bool
     labels: dict[str, str] = field(default_factory=dict)
+    state: str = ""  # Docker's State: created, running, exited, dead, ...; "" when not known
+
+    @property
+    def stopped(self) -> bool:
+        """It ran and ended (``exited``, ``dead``). A ``created`` container is still starting,
+        possibly another runner's, and is not stopped. Without a known state, not running."""
+        if self.state:
+            return self.state in {"exited", "dead"}
+        return not self.running
+
+
+def container_gone(output: bytes | str) -> bool:
+    """Whether a ``docker exec`` or ``docker network connect`` failed because its container no
+    longer exists or no longer runs: the Docker CLI's own error, never the command's output."""
+    text = output.decode("utf-8", "replace") if isinstance(output, bytes) else output
+    text = text.lstrip()
+    return text.startswith("Error response from daemon:") and (
+        "No such container" in text or "is not running" in text
+    )
 
 
 class Engine(Protocol):
@@ -266,7 +285,8 @@ class DockerCli:
             labels = dict(
                 item.split("=", 1) for item in str(row.get("Labels", "")).split(",") if "=" in item
             )
-            found.append(Container(str(row["Names"]), row.get("State") == "running", labels))
+            state = str(row.get("State") or "")
+            found.append(Container(str(row["Names"]), state == "running", labels, state))
         return found
 
     async def ensure_network(self, name: str) -> None:

@@ -14,7 +14,10 @@ treats them as lost and opens new ones, and the reaper removes the old container
 - **Exec** runs ``argv`` directly (no shell on the host). Inside the sandbox the command gets its
   own session and process group (``setsid``) under ``timeout``, so a timeout or a kill reaches
   every process it started. Output is kept up to 1 MiB per stream with a truncation flag. At
-  most ``sandbox_max_execs`` run at once per sandbox.
+  most ``sandbox_max_execs`` run at once per sandbox. When Docker answers that the container is
+  gone (``No such container``, ``is not running``) the command never ran: it is ``lost``, not
+  an exit code, and the sandbox is destroyed, so its polls answer 404 "no such sandbox" and the
+  worker starts over in a new one.
 - **Egress** (08 §C8): an exec with an ``egress_profile`` gets the sandbox attached to the
   proxy's internal network and ``HTTP(S)_PROXY`` set, for that exec only. A sandbox created
   with no network leaves ``none`` for the duration and returns to it afterwards. The proxy
@@ -30,7 +33,10 @@ treats them as lost and opens new ones, and the reaper removes the old container
   runner started creates the volume and hands its root to the sandbox user; when that fails the
   sandbox starts without a cache, never not at all.
 - **The reaper** destroys sandboxes past their ``expires_at`` and containers labelled ``aifp.*``
-  that this runner does not know and whose label says they expired. With ``sandbox_runner_id``
+  that this runner does not know and whose label says they expired, or that stopped (``exited``,
+  ``dead``; a ``created`` one is still starting). A container labelled with another runner's id
+  is that runner's: only an expired one goes (runners share a laptop's engine, and one removed
+  another's container a second after creating it). With ``sandbox_runner_id``
   set, it also removes this runner's containers that an earlier process of it started
   (``aifp.runner`` is this runner, ``aifp.boot`` another process), running or not: after a
   restart their sandboxes are lost to the worker, which has opened new ones. It also logs the
@@ -55,7 +61,7 @@ from uuid import UUID
 from sandbox_runner import snapshot
 from sandbox_runner.audit import AXE_FILE, AuditRequest, audit_args, axe_source
 from sandbox_runner.e2e import E2ERequest, e2e_args
-from sandbox_runner.engine import Completed, Engine, EngineError
+from sandbox_runner.engine import Completed, Engine, EngineError, container_gone
 from sandbox_runner.settings import Settings
 from sandbox_runner.spec import (
     POSTGRES_USER,
@@ -287,6 +293,12 @@ class SandboxManager:
             return args
         return [args[0], "--label", f"aifp.runner={runner_id}", "--label",
                 f"aifp.boot={self.boot}", *args[1:]]  # fmt: skip
+
+    def _foreign(self, labels: dict[str, str]) -> bool:
+        """A container another runner started: its ``aifp.runner`` label names another runner
+        (or this runner has no id, and the container names one)."""
+        owner = labels.get("aifp.runner")
+        return owner is not None and owner != self.settings.sandbox_runner_id
 
     def _earlier_process(self, labels: dict[str, str]) -> bool:
         """A container this runner's earlier process started."""
@@ -611,6 +623,7 @@ class SandboxManager:
         argv = ["setsid", "-w", "sh", "-c", _EXEC, "aifp", pidfile, str(request.timeout_s)]
         done: Completed | None = None
         egress = request.egress_profile is not None
+        gone = False
         try:
             if egress:
                 await self._egress_on(sandbox)
@@ -622,12 +635,21 @@ class SandboxManager:
                 stdin=request.stdin.encode("utf-8") if request.stdin is not None else None,
                 timeout_s=request.timeout_s + KILL_GRACE_S + 20,
             )
-        except (EngineError, OSError):
-            done = None
+        except EngineError as exc:
+            gone = container_gone(exc.detail)
+        except OSError:
+            pass
         finally:
             if egress:
                 await self._egress_off(sandbox)
         state.duration_ms = round((time.monotonic() - state.started) * 1000)
+        if done is not None and done.exit_code not in (None, 0) and container_gone(done.stderr):
+            # The Docker CLI's error, not the command's exit: the command never ran. Reported
+            # as an exit code it failed a build's gates on evidence ("compile" exit 1, "No such
+            # container") and sent working code to debugging.
+            gone, done = True, None
+        if gone:
+            await self._gone(sandbox)
         if done is None or done.exit_code is None:
             state.status = "lost"
         else:
@@ -642,6 +664,16 @@ class SandboxManager:
             else:
                 state.status, state.exit_code = "exited", done.exit_code
         state.done.set()
+
+    async def _gone(self, sandbox: Sandbox) -> None:
+        """A command found the sandbox's container gone (removed, or it stopped): the sandbox is
+        destroyed, so the worker's next request about it gets 404 "no such sandbox" and starts
+        over in a new one, as after a restart, instead of using an empty name."""
+        if sandbox.status == "destroyed":
+            return
+        log.warning("sandbox %s: its container is gone under a command", sandbox.spec.sandbox_id)
+        with contextlib.suppress(EngineError):
+            await self.destroy(sandbox.spec.sandbox_id, wait=False)
 
     async def _egress_on(self, sandbox: Sandbox) -> None:
         network = self.settings.egress_network or ""
@@ -1072,8 +1104,18 @@ class SandboxManager:
             for container in containers:
                 expires = container.labels.get("aifp.expires_at", "0")
                 expired = not expires.isdigit() or int(expires) <= now
-                earlier = self._earlier_process(container.labels)
-                if container.name not in known and (expired or not container.running or earlier):
+                if container.name in known:
+                    continue
+                if self._foreign(container.labels):
+                    # Another runner's (runners share a laptop's engine): it reaps its own. Only
+                    # its expired leftovers go. A container it had just created is "created",
+                    # not running, for a moment, and was removed here as an orphan a second
+                    # after its runner made it (the 10-build load test lost two installs so).
+                    stale = expired
+                else:
+                    stale = expired or container.stopped
+                    stale = stale or self._earlier_process(container.labels)
+                if stale:
                     with contextlib.suppress(EngineError):
                         await self.engine.remove(container.name)
                         removed.append(container.name)

@@ -115,6 +115,11 @@ def _sandbox_json(sandbox: Sandbox) -> dict[str, Any]:
     }
 
 
+def _ended_lost(state: ExecState) -> bool:
+    """Whether the command ended lost (read after a wait, which the type checker cannot see)."""
+    return state.status == "lost"
+
+
 def _exec_json(state: ExecState) -> dict[str, Any]:
     return {
         "exec_id": str(state.id),
@@ -265,6 +270,10 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
         if wait_s and state.status == "running":
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(state.done.wait(), wait_s)
+            if _ended_lost(state):
+                # Lost with its sandbox (the container was gone): 404 "no such sandbox", as a
+                # poll that came a moment later gets, so the worker starts over in a new one.
+                manager.get(sandbox_id)
         return _exec_json(state)
 
     @app.post("/v1/sandboxes/{sandbox_id}/exec/{exec_id}/kill")

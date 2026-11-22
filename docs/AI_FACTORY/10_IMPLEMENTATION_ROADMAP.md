@@ -1805,6 +1805,24 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - The attempt ceiling caps attempts that have no sandbox yet.
     - Without a live count, attempts are counted. The earlier host-limit test still passes on that path.
   - **Not done:** not measured under load yet. A second 10-build run would show the new concurrency, and it needs the user's go-ahead because it uses the account's plan. The runner's line has no priority for gate and preview sandboxes; the reserve is now soft.
+- **Status (2026-11-23), slice 23 of P10, "a gone container is never a code failure" (08 §C12; the load test's infrastructure errors):**
+  - **What happened** (from the load database):
+    - **The two `install` "command lost" errors:** in both, the sandbox's container was gone 1 to 4 s after the runner created it. The load runner shared the laptop's Docker engine with the live stack's runner, whose reaper removed unknown containers that were "not running". A container another runner has just created is `created`, so it was taken for an orphan.
+    - **The worse half:** `compile` then ran in the same sandbox. `docker exec` exited 1 with "No such container", and the runner reported that as the command's exit code. So `compile` failed on evidence, both attempts failed as `tool_error`, and both tasks redid their model work.
+    - **The `backend_start` error:** a runner request answered after the client's 40 s (`ReadTimeout`).
+    - The gates retried all three after 30 s, and the retries passed.
+  - **Done:**
+    - **Runner reaper:** an unknown container goes only when expired or stopped (`exited`/`dead`, from Docker's `State`). Another runner's container (its `aifp.runner` label) goes only when expired.
+    - **Runner exec:** Docker's own "No such container" / "is not running" answer, from `docker exec` or the egress `docker network connect`, makes the command `lost` and destroys the sandbox. A poll then answers 404 "no such sandbox". The worker's existing path runs the step again in a new sandbox, installing first. A command's own output that mentions the phrase still counts as that command's.
+    - **Worker client:** a `POST` or `DELETE` whose answer timed out is asked again once after 2 s (idempotent on its id). GETs, a refused connection and a second timeout still raise.
+  - **Tests:**
+    - **Runner** (`test_runner.py`, 45 with `test_app.py`; 61 in the full suite):
+      - the CLI-error detection, including a command's own output that mentions it;
+      - a gone container under `compile` gives 404 on the poll, the sandbox destroyed, and the command `lost`, while an ordinary exit 1 stays `exited`;
+      - an egress install on a gone container is `lost` and never runs;
+      - the reaper keeps another runner's starting, exited and unexpired containers, and removes its own stopped ones and every expired one.
+    - **Worker:** `test_runner_client.py` covers the late-answer retry. The client and resilience suites pass (27).
+  - **Not done:** what removed the containers is inferred from the code and the timing; the runner's own log was not kept. Not measured under load again.
 
 ## 5. Milestones
 

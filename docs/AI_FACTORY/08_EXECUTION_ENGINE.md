@@ -896,6 +896,10 @@ During an active run, runtime errors on checkpoint/final sandboxes feed gate res
   - Services run detached in the same container. Health probes run `curl` inside the sandbox (`POST …/services/{sid}/probe`, an addition), so no port leaves it.
   - Env keys are allowlisted; paths must be relative, without `..`.
   - The host limit answers `429 capacity_exhausted` (§C11, by count). The reaper removes expired sandboxes and expired unknown `aifp.*` containers every 60 s.
+  - **Shared engines and gone containers (P10 slice 23).**
+    - **The reaper:** of the unknown containers, it removes only those that expired or stopped (`exited`, `dead`). A `created` container is still starting. A container labelled with another runner's `aifp.runner` id goes only once it has expired. Before this, a runner removed a container another runner had just created on the same engine.
+    - **A gone container:** when `docker exec` or `docker network connect` answers that the container is gone ("No such container", "is not running"), the command is `lost` rather than an exit code, and the sandbox is destroyed. Its poll answers 404 "no such sandbox", so the worker's gates run the step again in a new sandbox after installing again.
+    - **Late answers:** the worker's client asks a `POST` or `DELETE` again once when the runner's answer timed out (`ReadTimeout`). Each is idempotent on its id.
 - **Images** (`platform/sandbox-images`): `python312` (with the FastAPI adapter's toolchain preinstalled) and `node22`, both as uid 10001.
 - **The worker's client** (`aifp/sandbox/runner.py`): `AIFP_SANDBOX_BACKEND=runner` with `AIFP_SANDBOX_RUNNER_URL` and `AIFP_SANDBOX_RUNNER_KEY`. One sandbox per work directory, destroyed when the gate run or the attempt ends. It is the isolated backend, so agents get `exec.run` and `exec.logs` on it.
 - **Unavailability:** an unreachable runner, a 429 or a 5xx makes a gate `error` (never `fail`) and an `exec.run` tool error.
