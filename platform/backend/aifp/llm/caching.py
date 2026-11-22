@@ -14,7 +14,9 @@ call the gateway plans them separately for every model in the fallback chain:
   that does not cache costs nothing).
 - TTL: ``bp3`` and the tail are always ``5m``. ``1h`` is kept only on ``bp1``/``bp2``, and only
   when no ``5m`` breakpoint comes before it (longer TTLs first); otherwise it is lowered to ``5m``.
-  Whether ``bp1``/``bp2`` *ask* for ``1h`` is the scheduler's reuse rule (07 §3.4, P3).
+  Whether ``bp1`` *asks* for ``1h`` is the reuse rule (07 §3.4, :func:`role_ttl`): a role with
+  at least :data:`ROLE_REUSE_TASKS` tasks in the run. ``bp2`` asks for ``5m``: nothing decides
+  its reuse yet.
 - At most ``max_cache_breakpoints``: extras are dropped from the end (tail first, then ``bp3``).
 - Unlabelled hints get slots by position: system hints ``bp1`` then ``bp2``, message hints
   ``bp3``. A second hint for a slot that is already taken is dropped.
@@ -42,6 +44,23 @@ EXPLICIT_MODES = frozenset({"explicit", "both"})
 LONG_TTL_SLOTS = frozenset({"bp1", "bp2"})
 # Planning estimate: the central heuristic, no margin (see module docstring).
 PLANNING_HEURISTIC = Heuristic(margin=0.0)
+
+
+# 07 §3.4: the role prefix (tools and playbook, BP1) is worth the dearer one-hour cache write
+# when at least this many tasks of the run use it. A one-hour write costs about 2x an input
+# token against 1.25x for five minutes, and a read 0.1x: three tasks more than five minutes
+# apart cost 3.75x with the short lifetime and 2.2x with the long one; fewer do not pay for it
+# when they happen to run close together.
+ROLE_REUSE_TASKS = 3
+
+
+def role_ttl(role_tasks: int) -> CacheTtl:
+    """The lifetime BP1 asks for, from the plan alone: ``1h`` when the run has at least
+    :data:`ROLE_REUSE_TASKS` tasks of the role, else ``5m``. Counted over the whole run, not
+    over what is left of it, so every task of the role asks for the same lifetime and the
+    marker does not change under a prefix that is already cached. The planner still lowers or
+    drops it for a model that cannot honour it (:meth:`CachePlanner.plan`)."""
+    return "1h" if role_tasks >= ROLE_REUSE_TASKS else "5m"
 
 
 def canonical_json(value: Any) -> str:

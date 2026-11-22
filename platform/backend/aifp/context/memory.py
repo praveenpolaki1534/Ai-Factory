@@ -41,6 +41,7 @@ class MemoryKind(StrEnum):
     AGENT_NOTE = "agent_note"
     GLOSSARY = "glossary"
     UNIFIED_SPEC = "unified_spec"
+    LEARNING = "learning"  # a failure and what fixed it (aifp.context.learnings)
 
 
 class ProjectMemory(Base):

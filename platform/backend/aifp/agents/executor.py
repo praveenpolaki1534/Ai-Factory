@@ -98,7 +98,7 @@ from aifp.jobs.queue import Job
 from aifp.jobs.worker import Handler, JobContext, PermanentJobError
 from aifp.llm.gateway import LLMGateway
 from aifp.llm.types import BudgetDenied
-from aifp.orchestrator import budgets, followups, guards, questions, service, tasktime
+from aifp.orchestrator import budgets, followups, guards, questions, remember, service, tasktime
 from aifp.orchestrator.fingerprint import error_fingerprint
 from aifp.orchestrator.models import ExecutionRun, ExecutionTask, FileLease
 from aifp.orchestrator.service import TASK_EXECUTE_JOB, AttemptOutcome
@@ -1603,7 +1603,8 @@ class TaskExecutor:
         merged: str | None,
         gates_passed: tuple[str, ...],
     ) -> None:
-        """Execution summary, decisions and role notes from the validated report (14 §5, §9)."""
+        """Execution summary, decisions and role notes from the validated report (14 §5, §9),
+        and, when this attempt landed after the task's gates had failed, what fixed them."""
         facts = writers.TaskFacts(
             task_id=ctx.task_id,
             task_key=ctx.task_key,
@@ -1624,6 +1625,17 @@ class TaskExecutor:
                 project_id=ctx.project_id,
                 facts=facts,
                 report=report,
+            )
+            await remember.retry_fixed(
+                session,
+                organization_id=org,
+                project_id=ctx.project_id,
+                task_id=ctx.task_id,
+                task_key=ctx.task_key,
+                last_error=ctx.last_error,
+                report=report,
+                gates_passed=gates_passed,
+                agent_execution_id=ctx.execution_id,
             )
             # Traceability (08 §B4): the task implements the requirements it was planned for.
             await coverage.link_task(
