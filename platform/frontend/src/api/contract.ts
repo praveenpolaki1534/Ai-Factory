@@ -336,6 +336,7 @@ export const EVENT_TYPES = [
   "run.triage_requested",
   "run.triaged",
   "run.replanned",
+  "run.clock_paused",
   "task.created",
   "task.status_changed",
   "task.committed",

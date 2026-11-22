@@ -470,7 +470,7 @@ Each row stores the commit SHA, run, label, a gate summary (statuses of the gate
 ## A17. Event emission
 
 - Events are written in the **same transaction** as the state change they describe (03 §10), with a minimal payload (IDs, old/new status, short summary). Large content is referenced by ID.
-- Orchestration event types: `run.created`, `run.plan_ready`, `run.status_changed`, `run.phase_changed`, `run.triage_requested`, `run.triaged`, `run.replanned` (04 §10.5), `task.created`, `task.status_changed`, `task.lease_acquired`, `task.lease_released`, `task.committed`, `agent.step`, `agent.tool_call`, `agent.message` (truncated), `llm.usage`, `gate.started`, `gate.completed`, `approval.requested`, `approval.decided`, `budget.warning`, `budget.exhausted`, `project.checkpoint_created`, `sandbox.*`, `preview.*`, `log.lines` (batched ≤ 10 lines or 250 ms).
+- Orchestration event types: `run.created`, `run.plan_ready`, `run.status_changed`, `run.phase_changed`, `run.triage_requested`, `run.triaged`, `run.replanned` (04 §10.5), `run.clock_paused` (§A7: `gap_s`, `since`), `task.created`, `task.status_changed`, `task.lease_acquired`, `task.lease_released`, `task.committed`, `agent.step`, `agent.tool_call`, `agent.message` (truncated), `llm.usage`, `gate.started`, `gate.completed`, `approval.requested`, `approval.decided`, `budget.warning`, `budget.exhausted`, `project.checkpoint_created`, `sandbox.*`, `preview.*`, `log.lines` (batched ≤ 10 lines or 250 ms).
 - Consumers (SSE, analytics rollups) must be idempotent on event ID. Ordering is by event ID within a project.
 
 ---

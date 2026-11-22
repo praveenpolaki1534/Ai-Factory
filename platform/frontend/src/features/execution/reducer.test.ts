@@ -340,6 +340,23 @@ describe("execution reducer", () => {
     expect(state.revisions.requirements).toBe(1);
   });
 
+  it("names a wall-clock pause and moves the run's start past the outage", () => {
+    // The host slept for 22 hours mid-run (the P10 load test): the server moved started_at.
+    const state = applyEvents(hydrated([]), [
+      env("run.clock_paused", {
+        run_id: RUN.id,
+        run_no: 3,
+        gap_s: 22 * 3600 + 300,
+        since: "2026-11-05T10:05:00.000Z",
+      }),
+    ]);
+    expect(state.timeline.map((e) => e.text)).toContain(
+      "Wall clock paused for 22h 05m: the platform was not running, so that time does not count against this run's limit",
+    );
+    expect(state.run?.started_at).toBe("2026-11-06T08:05:00.000Z");
+    expect(state.needsRefetch).toBe(false);
+  });
+
   it("says what a modernize run measured on the untouched code", () => {
     const state = applyEvents(hydrated([]), [
       env("run.baseline_started", { run_id: RUN.id, run_no: 3 }),

@@ -1772,7 +1772,8 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - The next tick keeps it running, with `started_at` moved 22 hours and `run.clock_paused` recorded with the gap.
     - Ticking as usual, it then fails on the wall clock when the remaining 55 minutes are used.
     - Without the change the test fails. The orchestrator tests (15) pass, the earlier wall-clock and suspension cases among them.
-  - **Not done:** task attempts in flight during the outage still end by their own limits or lost leases and are retried; the frontend does not name `run.clock_paused` yet.
+  - **Not done:** task attempts in flight during the outage still end by their own limits or lost leases and are retried.
+  - **Since slice 23:** the frontend names `run.clock_paused` (see the frontend entry under slice 23).
 - **Status (2026-11-23), slice 21 of P10, "a review converges after its rounds of fixes" (04 §11.5; the load test's review loop):**
   - **The problem:** the `events` build's security review blocked 9 times. After its 3 rounds of fixes it kept failing, the last six times on a performance finding.
     - A security reviewer never softened, whatever the finding's category.
@@ -1823,6 +1824,12 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
       - the reaper keeps another runner's starting, exited and unexpired containers, and removes its own stopped ones and every expired one.
     - **Worker:** `test_runner_client.py` covers the late-answer retry. The client and resilience suites pass (27).
   - **Not done:** what removed the containers is inferred from the code and the timing; the runner's own log was not kept. Not measured under load again.
+- **Status (2026-11-23), frontend for P10 slice 20, "the run names a wall-clock pause":**
+  - **Done:**
+    - `run.clock_paused` is in the stream's event names (`EVENT_TYPES`).
+    - The execution reducer adds a timeline entry, for example "Wall clock paused for 22h 05m: the platform was not running, so that time does not count against this run's limit".
+    - The reducer also moves the run's `started_at` by `gap_s`, as the server did, so the elapsed time stays right until the next reload.
+  - **Tests:** `reducer.test.ts` (18 pass) has the 22-hour pause from the load test. Typecheck, eslint and prettier are clean.
 
 ## 5. Milestones
 
