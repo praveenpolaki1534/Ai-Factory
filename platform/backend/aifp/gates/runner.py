@@ -108,6 +108,7 @@ from aifp.gates import (
     logscan,
     markers,
     regression,
+    scanners,
     security,
     webaudit,
 )
@@ -892,11 +893,14 @@ class GateRunner:
         probe_timeout_s: float = START_PROBE_S,
         store: ObjectStore | None = None,
         accessibility_blocking: frozenset[str] = webaudit.DEFAULT_BLOCKING_IMPACTS,
+        scanner_image: str | None = None,
     ) -> None:
         self.sessions = sessions
         self.sandboxes = sandboxes
         self.probe_timeout_s = probe_timeout_s
         self.store = store  # large artifacts the gates read (a migration's golden cases)
+        # The sandbox image key of the pinned scanners (aifp.gates.scanners); None = not run.
+        self.scanner_image = scanner_image or None
         # commit -> its tree hash, told by the callers that have the repository (bind_tree): a
         # commit's tree never changes, so what is known stays true for the runner's life.
         self._trees: dict[str, str] = {}
@@ -3331,8 +3335,11 @@ class GateRunner:
         ref: SandboxRef | None,
         scope: str,
     ) -> GateOutcome:
-        """``security``, basic (08 §B2): a secret scan of the tracked files, always; and each
-        stack's dependency audit where the sandbox can reach the advisory database."""
+        """``security``, basic (08 §B2): a secret scan of the tracked files, always; each
+        stack's dependency audit where the sandbox can reach the advisory database; and the
+        pinned scanners (Semgrep, gitleaks, :mod:`aifp.gates.scanners`) where their image is
+        configured and the sandbox host has it. A scanner that was configured and could not run
+        is recorded as not run, as an audit is, and the gate is then at most ``warn``."""
         files = await asyncio.to_thread(_tracked_files, workdir)
         secrets, secret_warnings = security.split_secrets(security.scan_files(files), files)
         outcome = GateOutcome("security", "pass", blockers=secrets)
@@ -3393,17 +3400,87 @@ class GateRunner:
             warnings += audit.warnings
             if not audit.ran:
                 skipped.append(f"{tool}: {audit.reason}")
+        unscanned: list[str] = []
+        scanner_warnings: list[dict[str, Any]] = []
+        outcome.metrics["scanners"] = []
+        for scan in await self._scanners(ref, scope, outcome):
+            outcome.metrics["scanners"].append(
+                {
+                    "tool": scan.tool,
+                    "ran": scan.ran,
+                    "reason": scan.reason,
+                    "blocking": len(scan.blockers),
+                    "warnings": len(scan.warnings),
+                }
+            )
+            # Findings in the code: they block like the gate's own checks (never softened).
+            outcome.blockers += scan.blockers
+            scanner_warnings += scan.warnings
+            if not scan.ran and self.scanner_image:
+                unscanned.append(f"{scan.tool}: {scan.reason}")
+        outcome.metrics["scanner_warnings"] = scanner_warnings[:20]
         for index, blocker in enumerate(outcome.blockers, start=1):
             blocker.setdefault("id", f"sec-{index}")
         outcome.blockers = outcome.blockers[: security.MAX_BLOCKERS]
         outcome.metrics["dependency_warnings"] = warnings[:20]
         if outcome.blockers:
             outcome.status = "fail"
-        elif warnings or skipped:
+        elif warnings or scanner_warnings or skipped or unscanned:
             outcome.status = "warn"
+        reasons = []
         if skipped:
-            outcome.reason = "dependency audit not run (" + "; ".join(skipped) + ")"
+            reasons.append("dependency audit not run (" + "; ".join(skipped) + ")")
+        if unscanned:
+            reasons.append("scanners not run (" + "; ".join(unscanned) + ")")
+        if reasons:
+            outcome.reason = "; ".join(reasons)
         return outcome
+
+    async def _scanners(
+        self, ref: SandboxRef | None, scope: str, outcome: GateOutcome
+    ) -> list[security.Audit]:
+        """Semgrep and gitleaks on the work directory, in the scanners' own image without
+        network (G-21). Each is a :class:`security.Audit`: ran with its findings, or not run
+        with the reason (no image configured, the sandbox host does not list it, the sandbox
+        could not run it, no readable report). Their commands are evidence of the gate."""
+        image = self.scanner_image
+
+        def none(reason: str) -> list[security.Audit]:
+            return [scanners.not_run(tool, reason) for tool in scanners.SCANNERS]
+
+        if not image:
+            return none("no scanner image is configured (AIFP_SECURITY_SCANNER_IMAGE)")
+        if self.sandboxes is None or ref is None:
+            return none("no sandbox to run the scanners in")
+        usage = getattr(self.sandboxes.client, "usage", None)
+        health = await usage() if callable(usage) else None
+        listed = health.get("images") if isinstance(health, dict) else None
+        if not isinstance(listed, list) or image not in listed:
+            return none(f"the sandbox host does not have the {image} image")
+        found: list[security.Audit] = []
+        for tool, argv in scanners.SCANNERS.items():
+            try:
+                exec_id, result = await self.sandboxes.exec(
+                    ref,
+                    argv,
+                    origin="gate",
+                    timeout_s=TIMEOUTS["security"],
+                    gate_type="security",
+                    gate_scope=scope,
+                    image=image,
+                )
+            except (SandboxUnavailableError, SandboxLostError, RuntimeError, ValueError) as exc:
+                # An optional scan never turns the gate into infrastructure trouble.
+                found.append(scanners.not_run(tool, f"its sandbox could not run it: {exc}"[:300]))
+                continue
+            outcome.exec_ids.append(exec_id)
+            outcome.command = argv
+            if result.status != "exited":
+                found.append(scanners.not_run(tool, f"the scan {result.status}"))
+            else:
+                # Scanners exit non-zero when they find something: the report decides.
+                found.append(scanners.PARSERS[tool](result.stdout))
+        return found
 
     async def _reviews(self, org: UUID, project: UUID, run_id: UUID) -> GateOutcome:
         """``code_review`` at a checkpoint: the run's reviews, each at its latest verdict. It
