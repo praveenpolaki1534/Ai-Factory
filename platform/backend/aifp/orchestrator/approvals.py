@@ -83,7 +83,7 @@ from aifp.orchestrator.service import (
     set_run_status,
     set_task_status,
 )
-from aifp.orchestrator.states import RunStatus, TaskStatus
+from aifp.orchestrator.states import TERMINAL_TASK, RunStatus, TaskStatus
 
 R, T = RunStatus, TaskStatus
 # ``last_error.error_class`` of a task whose attempt a budget refused (07 §7.6).
@@ -630,6 +630,8 @@ async def _settle_task(
         )
         if waits and not open_:
             await set_task_status(session, task, T.READY, reason="approval_decided")
+        elif not waits and task.status in {s.value for s in TERMINAL_TASK}:
+            await _close_held(session, task, "the task ended before its approval was decided")
         return
     reason = (
         f"The {approval.kind.replace('_', ' ')} was "

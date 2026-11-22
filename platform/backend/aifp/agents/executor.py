@@ -1462,11 +1462,16 @@ class TaskExecutor:
             added = await dependency_check.new_dependencies(self.workspace, worktree, commit)
             if added:
                 result.report = {**result.report, "new_dependencies": added}
+        # A change that needs a person's approval is held before any receipt exists: a job that
+        # comes back to a receipt lands it, so the question must be asked first (G-14). If the
+        # worker dies between the two, the approved task runs its attempt again and is not
+        # asked twice for the same change.
+        held = await self._hold_for_approval(org, ctx, result, worktree, commit)
         # The receipt (08 §A14): from here on a lost worker's job finishes this attempt from the
         # stored report and commit instead of running the model again.
         await self._write_receipt(org, ctx.execution_id, result.report or {}, commit)
-        if await self._hold_for_approval(org, ctx, result, worktree, commit):
-            return commit  # lands from the receipt once a person approved the change
+        if held:
+            return commit  # lands from the receipt once the change is approved
         await self._land(org, ctx, result, worktree, commit, gates_passed)
         if gaps:
             await self._contract_followups(org, ctx, gaps)
@@ -1486,8 +1491,8 @@ class TaskExecutor:
         project's first build never asks. Otherwise the changed migrations and manifests are
         judged (:mod:`aifp.agents.sensitive_diff`), and for what they find the approvals are
         raised and the task made to wait, in one transaction (run row, then task). The attempt
-        is given back and its execution stays open with the receipt just written, so the
-        approval's job lands this very commit."""
+        is given back and its execution stays open with the receipt the caller writes next, so
+        the approval's job lands this very commit."""
         if commit is None or commit == worktree.base_commit:
             return False
         async with (

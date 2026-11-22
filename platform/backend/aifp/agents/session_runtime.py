@@ -381,7 +381,13 @@ class SessionAgentRuntime(AgentRuntime):
             # A new assistant message is a new model call. The first was admitted when the
             # attempt opened; each later one is admitted here, at the boundary between calls.
             attempt.calls_seen.add(key)
-            if len(attempt.calls_seen) > 1 and attempt.meter is not None:
+            # Once the attempt has ended the session is being interrupted: a call it still
+            # started is settled from the open hold when the attempt closes, not admitted.
+            if (
+                len(attempt.calls_seen) > 1
+                and attempt.meter is not None
+                and not attempt.ended.is_set()
+            ):
                 try:
                     await attempt.meter.next_call(attempt.total(), turn.usage, attempt.model)
                 except (BudgetDenied, CallLimitReached, RoleTokenLimitReached) as exc:

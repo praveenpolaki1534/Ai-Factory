@@ -231,3 +231,13 @@ def test_the_first_stop_condition_decides(outcome: Outcome) -> None:
     a.end(Outcome.REPORTED)
     SessionAgentRuntime._refused(a, BudgetDenied("late", policy="stop", scope="task"))
     assert a.result.outcome is Outcome.REPORTED
+
+
+async def test_a_call_started_after_the_attempt_ended_is_not_admitted() -> None:
+    meter = _Refusing(allowed=10, refusal=RuntimeError())
+    a = attempt(meter)
+    await drive(a, [turn("msg_1"), turn("msg_2")])
+    a.end(Outcome.REPORTED)  # the session is being interrupted
+    await drive(a, [turn("msg_3")])
+    assert len(meter.seen) == 1  # msg_3's tokens are settled from the open hold at the close
+    assert a.result.outcome is Outcome.REPORTED
