@@ -16,7 +16,7 @@ way everywhere (:mod:`aifp.indexing.fulltext`). The incremental indexer maintain
 file rows; a file's chunks go with the file (``ON DELETE CASCADE``). A tenant table with the
 standard RLS policy, like the other index tables. The unused ``embeddings`` table is left alone.
 
-Revision ID: 0043_release_tree_hash_text_index
+Revision ID: 0043_tree_hash_text_index
 Revises: 0038_audit_anchors
 Create Date: 2026-11-23
 """
@@ -29,7 +29,7 @@ from alembic import op
 
 from migrations.sql import tenant_project_columns, tenant_rls
 
-revision: str = "0043_release_tree_hash_text_index"
+revision: str = "0043_tree_hash_text_index"
 down_revision: str | None = "0042_spend_unpriced_usage"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
