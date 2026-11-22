@@ -8,6 +8,10 @@
 - ``code.related``: a file's or symbol's imports, importers and tests
   (:mod:`aifp.indexing.related`).
 
+- ``code.search_text`` (G-19): lines that hold the query's words, from the full-text index of
+  file contents, ranked, with file and line; cheaper than ``fs.search`` on a large repository,
+  which reads every file of the worktree.
+
 All see the run branch's index plus the attempt's own changes (:mod:`aifp.indexing.lookup`).
 """
 
@@ -48,6 +52,31 @@ async def search_symbols(
     }
     if not found:
         out["hint"] = "no symbol matched; try part of the name, or fs.search for literal text"
+    return out
+
+
+async def search_text(
+    sessions: async_sessionmaker[AsyncSession],
+    org_id: UUID,
+    v: lookup.View,
+    root: Path,
+    data: dict[str, Any],
+) -> dict[str, Any]:
+    found, total = await lookup.search_text(
+        sessions, org_id, v, root, data["query"], path=data.get("path") or "", limit=data["limit"]
+    )
+    out: dict[str, Any] = {
+        "query": data["query"],
+        "matches": [hit.brief() for hit in found],
+        "total": total,
+        **v.describe(),
+    }
+    if total > len(found):
+        out["truncated"] = f"[{total - len(found)} more matching places; narrow path or query]"
+    if not found:
+        out["hint"] = (
+            "no line holds every word; use fewer words, or fs.search for an exact piece of text"
+        )
     return out
 
 
@@ -142,6 +171,8 @@ async def call(
     v = await lookup.view(sessions, workspace, worktree, org_id, project_id, run_branch(run_no))
     if name == "code.search_symbols":
         return await search_symbols(sessions, org_id, v, data)
+    if name == "code.search_text":
+        return await search_text(sessions, org_id, v, worktree.path, data)
     if name == "code.get_symbol":
         return await get_symbol(sessions, org_id, v, worktree.path, data)
     if name == "code.related":

@@ -73,7 +73,9 @@ from aifp.workspace.paths import (
 from aifp.workspace.service import WorkspaceService, Worktree
 
 MAX_CALLS_PER_ATTEMPT = 200
-CODE_TOOLS = frozenset({"code.search_symbols", "code.get_symbol", "code.related"})
+CODE_TOOLS = frozenset(
+    {"code.search_symbols", "code.search_text", "code.get_symbol", "code.related"}
+)
 # Tools whose results carry file or command text: issued credentials are hidden in them.
 REDACTED_READS = (
     frozenset({"fs.read", "fs.search", "git.diff", "exec.run", "exec.logs", "e2e.run"}) | CODE_TOOLS
@@ -561,7 +563,7 @@ class ToolGateway:
         if name.startswith("code."):
             if ctx.sessions is None:
                 raise FileOpError("unavailable", "the code index is not available to this task")
-            return await code_tools.call(
+            answer = await code_tools.call(
                 ctx.sessions,
                 ctx.workspace,
                 ctx.worktree,
@@ -571,6 +573,8 @@ class ToolGateway:
                 name,
                 data,
             )
+            # Lines of files, as fs.search returns them: flagged ones are marked untrusted.
+            return untrusted_matches(answer) if name == "code.search_text" else answer
         if name == "doc.read_chunk":
             if ctx.sessions is None:
                 raise FileOpError("unavailable", "documents are not available to this task")

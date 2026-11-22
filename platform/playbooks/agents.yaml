@@ -9,9 +9,9 @@
 
 schema_version: 1
 groups:
-  read: [fs.read, fs.list, fs.search, git.diff, git.log, code.search_symbols, code.get_symbol,
-         code.related, context.get_spec, context.get_architecture, context.get_decisions,
-         doc.read_chunk]
+  read: [fs.read, fs.list, fs.search, git.diff, git.log, code.search_symbols, code.search_text,
+         code.get_symbol, code.related, context.get_spec, context.get_architecture,
+         context.get_decisions, doc.read_chunk]
   write: [fs.write_new, fs.apply_patch, fs.move, fs.delete]
   exec: [exec.run, exec.start_service, exec.stop_service, exec.logs]
   probe: [http.request, db.query, browser.check]
@@ -23,22 +23,24 @@ agents:
     # 10 a sprint at most) and one migration task per sprint.
     # v3: the domain's signature screen is a frontend task of its own; product essentials are built
     # inside the features' tasks.
-    version: 3
+    # v4: code.search_text (the full-text index of file contents) beside fs.search
+    version: 4
     name: Orchestrator
     kind: planner
     tier: t3_reasoning
     effort: high
     escalation: {tier: t3_reasoning, effort: xhigh}
-    tools: [fs.read, fs.list, fs.search, code.search_symbols, code.get_symbol, code.related,
-            context.get_spec, context.get_architecture, context.get_decisions, doc.read_chunk,
-            task.report, human.ask]
+    tools: [fs.read, fs.list, fs.search, code.search_symbols, code.search_text, code.get_symbol,
+            code.related, context.get_spec, context.get_architecture, context.get_decisions,
+            doc.read_chunk, task.report, human.ask]
   requirements_analyst:
     # v2: the planner gives this role its requirements document to write; with read tools only
     # the task could never produce it and blocked the run.
     # v3: the planner names the document either way, `docs/requirements/**` or
     # `docs/requirements.md`; v2 allowed only the directory and refused the single file.
     # v4: every record's fields listed in full (type, required, format, validation message).
-    version: 4
+    # v5: code.search_text (the full-text index of file contents) beside fs.search
+    version: 5
     name: Requirements Analyst
     kind: analyst
     tier: t2_balanced
@@ -47,7 +49,8 @@ agents:
     tools: ["@read", fs.write_new, fs.apply_patch, "@control"]
     write_scope: ["docs/requirements/**", "docs/requirements*.md"]
   research:
-    version: 1
+    # v2: code.search_text (the full-text index of file contents) beside fs.search
+    version: 2
     name: Research
     kind: analyst
     tier: t2_balanced
@@ -55,7 +58,8 @@ agents:
     escalation: {tier: t3_reasoning, effort: medium}
     tools: ["@read", web.research, task.report, human.ask]
   architect:
-    version: 1
+    # v2: code.search_text (the full-text index of file contents) beside fs.search
+    version: 2
     name: Architect
     kind: analyst
     tier: t3_reasoning
@@ -67,7 +71,8 @@ agents:
     # v3: production standards (standards/backend.md): indexes, paging and aggregation in SQL.
     # v4: every model change has its migration; one chain (alembic heads), the next unused number,
     # files named after the revision id, alembic check at the end.
-    version: 4
+    # v5: code.search_text (the full-text index of file contents) beside fs.search
+    version: 5
     name: Database Engineer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -93,7 +98,8 @@ agents:
     # the personas, every entity's fields with type, format and validation, the visual language
     # (illustrations, icons, charts, micro-interactions, real delight), the product standard
     # (standards/product.md) named per screen and checked in the design review.
-    version: 11
+    # v12: code.search_text (the full-text index of file contents) beside fs.search
+    version: 12
     name: UI/UX Designer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -123,7 +129,8 @@ agents:
     # empty states, command menu, export, formats) and the domain's signature screen from the spec;
     # every field the spec lists; the kit's typed controls; the role card no longer repeats the
     # standards (prompt budget: IMPLEMENTATION-GUIDE fits instead of IMPLEMENT-TASK).
-    version: 14
+    # v15: code.search_text (the full-text index of file contents) beside fs.search
+    version: 15
     name: Frontend Developer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -140,7 +147,8 @@ agents:
     # migrations/versions/**, is named for it); alembic heads, the next unused number, alembic check.
     # v6: what the screens need: every listed field with its constraints, lists with q/filters/sort
     # and totals, bulk and restore endpoints, CSV export and import, a per-record activity log.
-    version: 6
+    # v7: code.search_text (the full-text index of file contents) beside fs.search
+    version: 7
     name: Backend Developer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -158,7 +166,8 @@ agents:
     # v8: accessible name = visible text (frontend standard)
     # v9: frontend standard: design-system components only, memoisation and long lists
     # v10: frontend standard: the kit's typed controls, server-side search/filter/sort, Intl formats
-    version: 10
+    # v11: code.search_text (the full-text index of file contents) beside fs.search
+    version: 11
     name: Integrator
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -176,7 +185,8 @@ agents:
     # v7: accessible name = visible text (frontend standard)
     # v8: frontend standard: design-system components only, memoisation and long lists
     # v9: frontend standard: the kit's typed controls, server-side search/filter/sort, Intl formats
-    version: 9
+    # v10: code.search_text (the full-text index of file contents) beside fs.search
+    version: 10
     name: Migration Engineer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -195,7 +205,8 @@ agents:
     # v8: names also from the screen spec (docs/design/<module>.md)
     # v9: the product behaviours the spec names (search, filters, sort, bulk, undo, export,
     # activity, formats) are tested, and end-to-end journeys use them.
-    version: 9
+    # v10: code.search_text (the full-text index of file contents) beside fs.search
+    version: 10
     name: Test Engineer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -215,7 +226,8 @@ agents:
     # v7: a screen fix keeps the design system (kit components, FormGrid, no raw controls)
     # v8: the frontend standard names the kit's typed controls (never native inputs) and server-side
     # search, filter and sort; formats through Intl.
-    version: 8
+    # v9: code.search_text (the full-text index of file contents) beside fs.search
+    version: 9
     name: Debugger
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -226,7 +238,8 @@ agents:
     tools: ["@read", fs.apply_patch, fs.write_new, "@exec", e2e.run, "@probe", "@control"]
   code_review:
     # v2: the production checklist (standards/review.md) with its minimum severities.
-    version: 2
+    # v3: code.search_text (the full-text index of file contents) beside fs.search
+    version: 3
     name: Code Reviewer
     kind: judge
     tier: t2_balanced
@@ -236,7 +249,8 @@ agents:
   devops:
     # v3: production standards (standards/delivery.md): workers, migrations as a release step,
     # headers, reproducible builds, CI.
-    version: 3
+    # v4: code.search_text (the full-text index of file contents) beside fs.search
+    version: 4
     name: DevOps Engineer
     kind: writer
     tier: t2_balanced
@@ -248,7 +262,8 @@ agents:
                   "Makefile", ".dockerignore", "**/.dockerignore", "**/*.dockerignore",
                   "nginx.conf", "**/nginx.conf", "**/nginx/**"]
   documentation:
-    version: 1
+    # v2: code.search_text (the full-text index of file contents) beside fs.search
+    version: 2
     name: Technical Writer
     kind: writer
     tier: t2_balanced
@@ -258,7 +273,8 @@ agents:
     write_scope: ["README.md", "docs/**", "**/*.md"]
   security:
     # v2: the production checklist, and findings in the code review's shape.
-    version: 2
+    # v3: code.search_text (the full-text index of file contents) beside fs.search
+    version: 3
     name: Security Reviewer
     kind: judge
     tier: t3_reasoning

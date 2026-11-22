@@ -137,6 +137,20 @@ class SearchSymbolsIn(_Input):
     limit: int = Field(default=20, ge=1, le=50)
 
 
+class SearchTextIn(_Input):
+    query: str = Field(
+        min_length=1,
+        max_length=200,
+        description="Words to find in file contents: an identifier, an error message, a "
+        "configuration key, a route. Every word must be in the same place; each also matches as "
+        "the start of a longer word (order finds orders and orderService).",
+    )
+    path: str = Field(
+        default="", max_length=1024, description="Only matches in this file or directory."
+    )
+    limit: int = Field(default=20, ge=1, le=50)
+
+
 class GetSymbolIn(_Input):
     qualified_name: str = Field(
         min_length=1,
@@ -434,6 +448,17 @@ TOOLS: dict[str, ToolDef] = {
             "dotted names rank first, then prefixes and parts of names. Includes your own "
             "uncommitted changes.",
             SearchSymbolsIn,
+            "read",
+            "index.read",
+            parallel_safe=True,
+        ),
+        ToolDef(
+            "code.search_text",
+            "Find lines by their words across the project's files, ranked, with file and line, "
+            "from the full-text index (vendored, generated, binary and very large files are not "
+            "in it). Prefer it to fs.search on a large repository: fs.search reads every file "
+            "and is for an exact piece of text. Includes your own uncommitted changes.",
+            SearchTextIn,
             "read",
             "index.read",
             parallel_safe=True,
