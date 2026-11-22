@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from aifp.agents.executor import is_review
 from aifp.gates.review import (
     GATE_TYPES,
     REVIEW_GATES,
@@ -17,6 +18,7 @@ from aifp.gates.review import (
     outcome,
     parse,
     with_evidence,
+    with_screen_evidence,
 )
 
 COMMIT = "a" * 40
@@ -215,3 +217,44 @@ def test_the_security_reviewers_verdict_has_its_own_gate_type() -> None:
     result = outcome(checked(finding()), reviewed_commit=COMMIT, gate_type=GATE_TYPES["security"])
     assert (result.gate_type, result.status) == ("security_review", "fail")
     assert result.result_v2()["gate_type"] == "security_review"
+
+
+def test_a_designers_review_of_built_screens_reports_in_the_same_shape() -> None:
+    """G-15: what the designer saw in the browser and could not fix goes through the review
+    cycle: a broken state blocks and becomes a change request to the screen's owner."""
+    seen = finding(
+        id="design-1",
+        category="design",
+        file="frontend/src/features/orders/OrdersPage.tsx",
+        line=None,
+        summary="Orders, phone, empty: the page scrolls sideways (overflow_px 120)",
+        suggested_fix="Stack the toolbar below 768 px.",
+    )
+    look = finding(id="design-2", category="design", severity="warning", confidence="medium")
+    # Its evidence is the screen: a finding is weighed once it names a file of the commit.
+    screens = {"frontend/src/features/orders/OrdersPage.tsx": "export function OrdersPage() {}"}
+    findings = with_screen_evidence(parse({"findings": [seen, look]}), screens.get)
+    result = outcome(findings, reviewed_commit=COMMIT)
+    assert (result.status, len(result.blockers)) == ("fail", 1)
+    # A screen file that is not in the commit has no owner to send the fix to: it warns.
+    nowhere = with_screen_evidence(parse({"findings": [seen]}), {}.get)
+    assert outcome(nowhere, reviewed_commit=COMMIT).status == "warn"
+    assert result.blockers[0]["category"] == "design"
+    request = change_request(findings)
+    assert request["target_paths"] == ["frontend/src/features/orders/OrdersPage.tsx"]
+    assert (
+        "[design] frontend/src/features/orders/OrdersPage.tsx: Orders, phone, empty"
+        in (request["proposed_change"])
+    )
+
+
+def test_only_a_designers_report_with_findings_is_a_review() -> None:
+    clean = {"status": "completed", "role_payload": {"findings": []}}
+    spec = {"status": "completed", "role_payload": {"screens": 4}}
+    assert is_review("code_review", {"status": "completed"})  # must report findings to pass
+    assert is_review("security", None)
+    assert is_review("uiux", clean)  # a design review, even one that found nothing
+    assert not is_review("uiux", spec)  # a design spec or a design system reports none
+    assert not is_review("uiux", {"status": "completed"})
+    assert not is_review("uiux", {"role_payload": {"findings": "none"}})
+    assert not is_review("frontend_dev", clean)  # no other writer's report is a review

@@ -14,7 +14,7 @@ groups:
          doc.read_chunk]
   write: [fs.write_new, fs.apply_patch, fs.move, fs.delete]
   exec: [exec.run, exec.start_service, exec.stop_service, exec.logs]
-  probe: [http.request, db.query, browser.check]
+  probe: [http.request, db.query]
   control: [task.report, task.request_change, human.ask]
 
 agents:
@@ -93,7 +93,11 @@ agents:
     # the personas, every entity's fields with type, format and validation, the visual language
     # (illustrations, icons, charts, micro-interactions, real delight), the product standard
     # (standards/product.md) named per screen and checked in the design review.
-    version: 11
+    # v12: the design review looks at the built screens in a browser (browser.check, desktop and
+    # phone), checks every screen's states and the generic-pattern list
+    # (standards/screen_review.md) and reports what it cannot fix as findings in the code
+    # review's shape, which go to the files' owners as change requests.
+    version: 12
     name: UI/UX Designer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -123,7 +127,8 @@ agents:
     # empty states, command menu, export, formats) and the domain's signature screen from the spec;
     # every field the spec lists; the kit's typed controls; the role card no longer repeats the
     # standards (prompt budget: IMPLEMENTATION-GUIDE fits instead of IMPLEMENT-TASK).
-    version: 14
+    # v15: browser.check is no longer granted (the testing, debugging and uiux roles have it).
+    version: 15
     name: Frontend Developer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -131,7 +136,7 @@ agents:
     tier: t2_balanced
     effort: medium
     escalation: {tier: t3_reasoning, effort: high}
-    tools: ["@read", "@write", "@exec", http.request, browser.check, "@control"]
+    tools: ["@read", "@write", "@exec", http.request, "@control"]
   backend_dev:
     # v3: the starter kit's conventions (modules found by themselves, deps, test fixtures).
     # v4: production standards (standards/backend.md): authorization in queries, SafeHtml, rate
@@ -158,7 +163,8 @@ agents:
     # v8: accessible name = visible text (frontend standard)
     # v9: frontend standard: design-system components only, memoisation and long lists
     # v10: frontend standard: the kit's typed controls, server-side search/filter/sort, Intl formats
-    version: 10
+    # v11: browser.check is no longer granted (it left the @probe group)
+    version: 11
     name: Integrator
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -176,7 +182,8 @@ agents:
     # v7: accessible name = visible text (frontend standard)
     # v8: frontend standard: design-system components only, memoisation and long lists
     # v9: frontend standard: the kit's typed controls, server-side search/filter/sort, Intl formats
-    version: 9
+    # v10: browser.check is no longer granted (it left the @probe group)
+    version: 10
     name: Migration Engineer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -195,7 +202,9 @@ agents:
     # v8: names also from the screen spec (docs/design/<module>.md)
     # v9: the product behaviours the spec names (search, filters, sort, bulk, undo, export,
     # activity, formats) are tested, and end-to-end journeys use them.
-    version: 9
+    # v10: browser.check shows a screen's outline (roles, exact names) before a story test is
+    # written against it.
+    version: 10
     name: Test Engineer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -203,7 +212,7 @@ agents:
     tier: t2_balanced
     effort: medium
     escalation: {tier: t3_reasoning, effort: medium}
-    tools: ["@read", "@write", "@exec", e2e.run, "@probe", "@control"]
+    tools: ["@read", "@write", "@exec", e2e.run, browser.check, "@probe", "@control"]
     write_scope: ["**/test/**", "**/tests/**", "**/__tests__/**", "**/*.test.*", "**/*.spec.*",
                   "**/test_*.py", "**/*_test.py", "**/*_test.go", "e2e/**"]
   debugging:
@@ -215,7 +224,9 @@ agents:
     # v7: a screen fix keeps the design system (kit components, FormGrid, no raw controls)
     # v8: the frontend standard names the kit's typed controls (never native inputs) and server-side
     # search, filter and sort; formats through Intl.
-    version: 8
+    # v9: browser.check: look at the screen (outline, console and request errors) before changing
+    # a locator.
+    version: 9
     name: Debugger
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -223,7 +234,8 @@ agents:
     tier: t2_balanced
     effort: high
     escalation: {tier: t3_reasoning, effort: high}
-    tools: ["@read", fs.apply_patch, fs.write_new, "@exec", e2e.run, "@probe", "@control"]
+    tools: ["@read", fs.apply_patch, fs.write_new, "@exec", e2e.run, browser.check, "@probe",
+            "@control"]
   code_review:
     # v2: the production checklist (standards/review.md) with its minimum severities.
     # v3: every finding quotes its line; the task's risk areas first; every listed reference

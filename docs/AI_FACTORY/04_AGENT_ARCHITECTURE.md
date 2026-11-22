@@ -75,7 +75,8 @@ Tool groups (00 §3.3):
 - **R** read: `fs.read`, `fs.list`, `fs.search`, `git.diff`, `git.log`, `code.search_symbols`, `code.get_symbol`, `code.related`, `context.get_spec`, `context.get_architecture`, `context.get_decisions`, `doc.read_chunk`
 - **W** write: `fs.write_new`, `fs.apply_patch`, `fs.move`, `fs.delete`
 - **X** exec: `exec.run`, `exec.start_service`, `exec.stop_service`, `exec.logs`
-- **P** probe: `http.request`, `db.query`, `browser.check`
+- **P** probe: `http.request`, `db.query` (`browser.check` is granted by name, to `testing`,
+  `debugging` and `uiux` only)
 - **E** external: `web.research`
 - **C** control: `task.report`, `task.request_change`, `human.ask`
 
@@ -86,8 +87,8 @@ Tool groups (00 §3.3):
 | `research` | ✓ | — | — | — | `web.research` | `task.report`, `human.ask` | Only role with web access; allowlisted domains (09) |
 | `architect` | ✓ | `fs.write_new`, `fs.apply_patch` on `docs/architecture/**`, `docs/adr/**` | — | — | — | all | Structured architecture goes in the report; the platform projects it to `.ai-factory/ARCHITECTURE.md` |
 | `database` | ✓ | ✓ (leased) | ✓ | `db.query` | — | all | `db.query` is read-write only on the sandbox DB service |
-| `uiux` | ✓ | ✓ (leased) | `exec.run`, `exec.logs` | `browser.check` | — | all | Screenshots via `browser.check` |
-| `frontend_dev` | ✓ | ✓ (leased) | ✓ | `http.request`, `browser.check` | — | all | |
+| `uiux` | ✓ | ✓ (leased) | `exec.run`, `exec.logs` | `browser.check` | — | all | Looks at built screens with `browser.check`; its design review reports findings in the code review's shape |
+| `frontend_dev` | ✓ | ✓ (leased) | ✓ | `http.request` | — | all | |
 | `backend_dev` | ✓ | ✓ (leased) | ✓ | `http.request`, `db.query` | — | all | |
 | `integrator` | ✓ | ✓ (shared files + leased) | ✓ | ✓ | — | all | Owns adapter-declared shared files (08 §E) |
 | `migration` | ✓ | ✓ (leased) | ✓ | ✓ | — | all | Reads the source snapshot read-only; writes the target tree |
@@ -598,7 +599,8 @@ Truncation is always explicit (a `[truncated: …]` marker with a pointer), neve
 - **Commands.** `exec.run` and `exec.logs` (`aifp/tools/exec_tools.py`) are offered **only when the attempt has an isolated sandbox** (08 §C12). On the local development backend they are left out of the tool list, so the model never sees them.
   - `exec.run` checks the 09 SC-39 command policy (`aifp/sandbox/policy.py`) against the stack adapter's allowlist. It opens the attempt's sandbox on first use and closes it with the attempt, writes a `sandbox_execs` row with origin `agent_tool`, and archives the full output to the object store (`log_ref`). The result carries the exit metadata and the head 4 KiB and tail 12 KiB of output with an explicit marker (§8.4). At most 30 calls per attempt.
   - `exec.logs` reads byte ranges of that archive, for the project's own commands only.
-- **Still not built:** `code.*`, `exec.start_service`, `exec.stop_service`, `http.request`, `db.query`, `browser.check`, `web.research`, `doc.read_chunk`, and the security role's scanner-only command list.
+- **Still not built:** `code.*`, `exec.start_service`, `exec.stop_service`, `http.request`, `db.query`, `web.research`, `doc.read_chunk`, and the security role's scanner-only command list.
+- **`browser.check` (gap analysis G-01)** (`aifp/tools/browser_tools.py`, `sandbox_runner/browser.py`): one scripted call, not a session. `{steps: [{action: open|click|fill|snapshot|screenshot, path | ref | role + name | label, text}], viewport: desktop|tablet|phone, sign_in}` runs in one browser companion against the worktree's application, served as the `e2e_tests` gate serves it (built, a new migrated database, a seeded administrator). The result is the last screen as an outline (`- button "Create order" [ref=e3]`: the role and exact name a test's `get_by_role` finds, a `ref` on every control), each step's result, console and page errors, failed requests, the application's 5xx answers and sideways overflow. Paths of the application only; no step evaluates JavaScript, reads or uploads a file; other origins are aborted. Page text is marked `untrusted`, scanned, and stripped of issued credentials. A screenshot (the viewport, one per call) is kept in the object store and shown to the model only when the route that served its last call reads images (`ToolResult.image`, `ContentBlock.of_tool_result_with_image`); otherwise the result names its key. Limits per attempt: 15 calls, 6 screenshots (a call past the sixth runs without its picture). Granted to `testing`, `debugging` and `uiux`; offered only on an isolated sandbox, like `e2e.run`. The uiux design review uses it at desktop and phone width against `playbooks/standards/screen_review.md` and reports `role_payload.findings` (category `design`), which go through the reviewers' change-request cycle (`aifp/agents/executor.py::is_review`).
 - **Since P4 slice 3:** `doc.read_chunk {document_id?, ordinal?, count?, query?}` (`aifp/tools/doc_tools.py`). Without arguments it lists the ingested documents; with `query` it searches all chunks; with `document_id` it reads chunks in order. Quarantined chunks are withheld and counted, content is the redacted text, and every chunk is marked `untrusted` with its scan verdict.
 
 **Since P3 slice 20:**

@@ -99,6 +99,8 @@ class GatewayResult:
     cost_usd: Decimal
     usage_ids: tuple[UUID, ...]
     events: tuple[budget.BudgetEvent, ...]
+    # Whether the model that answered reads images: a tool may then show it a picture.
+    served_vision: bool = False
 
 
 def _price(candidate: Candidate | None, usage: Usage | None) -> Decimal:
@@ -352,6 +354,7 @@ class LLMGateway:
             cost_usd=tally.cost,
             usage_ids=tuple(tally.usage_ids),
             events=tuple(events_out),
+            served_vision=served is not None and served.capabilities.vision,
         )
 
     async def _settle(

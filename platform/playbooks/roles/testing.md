@@ -51,6 +51,11 @@ behaviour: its wording ("Lookup Buyer") is not the button's name.
   `page.get_by_role("row").filter(has_text=buyer).get_by_role("button", name="Select", exact=True)`.
 - When a screen gives an element no usable name (two fields with one label, an icon button with
   no name), do not count positions or guess: ask the screen's owner with `task.request_change`.
+- `browser.check` shows a screen as the browser has it. Before writing a story's test, open its
+  screens (`sign_in: true`, `open` the route, `click` and `fill` to reach a dialog or a result)
+  and check each name against the outline: `button "Create order"` there is what
+  `get_by_role("button", name="Create order", exact=True)` finds. A name the outline lacks is
+  not on the screen. One call per screen; the outline, not a screenshot, has the names.
 
 Two more mistakes fail these tests while the screens work:
 - Data created through `page.request` after a page loaded is not on that page: the app shows what

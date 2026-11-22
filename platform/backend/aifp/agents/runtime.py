@@ -335,8 +335,8 @@ class AgentRuntime:
 
     def _exec_access(self, ctx: AttemptContext) -> ExecAccess | None:
         """exec.* only on an isolated sandbox (08 §C12); never on the local development backend.
-        ``e2e.run`` runs the end-to-end tests with the gate's own machinery in the same
-        sandbox."""
+        ``e2e.run`` runs the end-to-end tests, and ``browser.check`` opens the application in
+        a browser, with the gate's own machinery in the same sandbox."""
         if self.sandboxes is None or not self.sandboxes.client.isolated:
             return None
         gates = GateRunner(self.sessions, self.sandboxes, store=self.object_store)
@@ -350,6 +350,7 @@ class AgentRuntime:
             agent_execution_id=ctx.execution_id,
             workdir=ctx.worktree.path,
             e2e=gates.e2e_for_tool,
+            browser=gates.browser_for_tool,
         )
 
     async def _context_items(self, ctx: AttemptContext) -> list[ContextItem]:
@@ -612,6 +613,7 @@ class AgentRuntime:
         messages: list[Message] = [built.first_user_message]
         guard = LoopGuard(clock=self.clock, task_left_s=ctx.task_time_left_s)
         nudges = truncations = report_failures = 0
+        pictured = False  # a tool result carried a picture: later calls need a model that reads one
         failure: Literal["quality", "infrastructure"] | None = (
             "quality" if ctx.attempt_no > 1 else None
         )
@@ -660,7 +662,8 @@ class AgentRuntime:
                 complexity_score=ctx.complexity_score,
                 attempt_no=min(ctx.attempt_no, 3),
                 failure=failure,
-                needs=CapabilityNeeds(tools=True),
+                # A history that holds a picture goes to a model that reads pictures.
+                needs=CapabilityNeeds(tools=True, vision=pictured),
             )
             try:
                 answer = await self.llm.call(call, request)
@@ -713,6 +716,8 @@ class AgentRuntime:
                 "fallback_chain": [str(m) for m in decision.fallback_chain],
             }
             response = answer.response
+            # A screenshot is shown only to a model that reads images: the one that asks.
+            tool_ctx.vision = bool(getattr(answer, "served_vision", False))
             await store.message(
                 "assistant",
                 [_block_json(b) for b in response.content],
@@ -796,15 +801,8 @@ class AgentRuntime:
                 report_failures += 1
                 if report_failures > 1:
                     return finish(Outcome.FAILED, "output_invalid", "the report was invalid twice")
-            messages.append(
-                Message(
-                    Role.USER,
-                    tuple(
-                        ContentBlock.of_tool_result(r.call_id, r.as_text(), is_error=r.is_error)
-                        for r in results
-                    ),
-                )
-            )
+            pictured = pictured or any(r.image is not None for r in results)
+            messages.append(Message(Role.USER, tuple(_result_block(r) for r in results)))
             result.tool_turns += 1
             if result.tool_turns >= ctx.definition.max_tool_turns:
                 return finish(
@@ -1004,6 +1002,22 @@ class AgentRuntime:
                 findings=[c.get("id") for _, c in findings],
             )
         return findings
+
+
+def _result_block(result: ToolResult) -> ContentBlock:
+    """A tool result in the history: its JSON, and beside it the picture it carries, if any
+    (``browser.check``'s screenshot, for a model that reads images)."""
+    if result.image is None:
+        return ContentBlock.of_tool_result(
+            result.call_id, result.as_text(), is_error=result.is_error
+        )
+    return ContentBlock.of_tool_result_with_image(
+        result.call_id,
+        result.as_text(),
+        media_type=result.image.media_type,
+        data=result.image.data,
+        is_error=result.is_error,
+    )
 
 
 def _block_json(block: ContentBlock) -> dict[str, Any]:

@@ -291,6 +291,19 @@ Phase 1 is built on branch `platform/gstack-enhancements` (worktree `aif-wt/veri
 | G-05 security gate by default | Built. The secret scan now blocks only on issuer-shaped keys, secret files and registry tokens; password-like values in application code are warnings; fixtures, example files, comments and messages are ignored. The starter kit is a regression fixture. `security` is added to every final checkpoint. For build and feature runs, dependency advisories alone are listed as warnings and do not fail the checkpoint. Not built: `pip-audit` in the sandbox image, a separate gate type for the security reviewer. |
 | G-07 tool manifest | Built differently from the proposal. The six unimplemented tools were never offered to a model, so the grants stay in `agents.yaml` as planned tools. They are now named in `PLANNED_TOOLS`, hidden from the Agents API, and a test fails on any grant that is neither built nor planned. |
 
+### Phase 2, package `browser` (branch `gs/browser`)
+
+Covered by unit tests; nothing here has run in a real browser or a real build. The runner's
+browser script compiles and its page-reading JavaScript was run against a static document in
+jsdom; `platform/sandbox-runner/scripts/smoke_browser.py` runs the script against a live
+application with a system browser.
+
+| Item | State |
+|---|---|
+| G-01 browser tools | Built as one scripted tool, `browser.check`, instead of six session tools: the runner starts one browser companion per request and keeps nothing between requests, so a call carries its steps (open, click, fill, snapshot, screenshot) and returns the last screen as an outline with numbered refs, the console, page, request and 5xx errors, and at most one viewport screenshot. Capped at 15 calls and 6 screenshots per attempt. Page text is marked untrusted and scanned. The screenshot reaches the model as image content when the model that asked reads images, otherwise as a stored key. Granted to testing, debugging and uiux. Each call builds and serves the application again, so it takes minutes. |
+| G-02 strict browser evidence (rest) | Built. Every checkpoint keeps the screenshot each failing story test stopped on and names it in the test's blocker and in `metrics.screenshots`. The gate's results are stored as a `test_runs` row of suite `e2e` with a `test_results` row per test whose requirement keys are its story and the acceptance criteria its steps name, which `requirements_coverage` reads. An agent's own `e2e.run` stores no test run. |
+| G-15 design review on real screens | Built. The uiux design review looks at each screen with `browser.check` at desktop and phone width, checks the states and generic-pattern lists in `playbooks/standards/screen_review.md`, fixes what it owns and reports the rest as findings in the code review's shape (category `design`). A blocking finding becomes a change request to the screen's owner and the review runs again; after the change-request limit what is left is a warning. Not built: scored categories; a gate type of its own (the result is stored as `code_review` with `metrics.review = "design"`). |
+
 ## 10. How this was produced
 
 Five readers covered gstack, the agent and orchestration layer, the model and memory layers, gates and safety, and the frontend and API. Their reports cite file and line. Claims marked as inferred above were not observed running. The Extend branch was assessed from its design document, not its code.

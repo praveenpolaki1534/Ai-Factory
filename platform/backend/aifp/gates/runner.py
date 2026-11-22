@@ -66,6 +66,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import functools
 import json
 import os
@@ -384,7 +385,13 @@ E2E_LOG_CHARS = 6000  # the end of the backend's log an e2e.run keeps
 # A background worker that cannot import its code or reach its database ends at once: how long
 # the browser gates wait before they look whether it still runs.
 WORKER_SETTLE_S = 2.0
-E2E_RUN_PARTS = ("e2e-runs",)  # object keys of the screenshots an e2e.run keeps
+# Object keys of the screenshots kept of failing end-to-end tests (a checkpoint's and an
+# e2e.run's), and of the pictures a browser.check took.
+E2E_RUN_PARTS = ("e2e-runs",)
+BROWSER_CHECK_PARTS = ("browser-checks",)
+BROWSER_RESULT_FILE = "result.json"  # what the runner's browser script writes (sandbox_runner)
+MAX_BROWSER_SHOT_BYTES = 1_500_000  # a viewport-sized PNG is far smaller
+NO_BROWSER_LOOK = "the browser needs the sandbox-runner's browser image"
 
 
 @dataclass
@@ -457,8 +464,10 @@ async def _insert_test_run(
     outcome: GateOutcome,
     *,
     baseline: bool = False,
+    framework: str | None = None,
 ) -> UUID:
-    """A ``test_runs`` row for ``outcome``'s command and a ``test_results`` row per test."""
+    """A ``test_runs`` row for ``outcome``'s command and a ``test_results`` row per test.
+    ``framework`` names it when the outcome's metrics do not (the story tests' harness)."""
     test_run_id = uuid7()
     report = outcome.report
     await session.execute(
@@ -479,7 +488,7 @@ async def _insert_test_run(
             "exec": outcome.test_exec_id,
             "suite": suite,
             "baseline": baseline,
-            "framework": outcome.metrics.get("framework", "pytest"),
+            "framework": framework or outcome.metrics.get("framework", "pytest"),
             "command": outcome.command,
             "sha": bound.commit_sha,
             "status": {"pass": "passed", "fail": "failed", "error": "error"}.get(
@@ -2685,6 +2694,12 @@ class GateRunner:
         reason: the stories were not checked in a browser, and the checkpoint says so, but a
         delivery never stops on the browser's infrastructure.
 
+        The screenshot each failing test stopped on is kept in the object store and named in
+        its blocker (``screenshot``) and in ``metrics.screenshots``, at every checkpoint. The
+        gate's own results (not an agent's ``e2e.run``) are also its test report, with each
+        test's story as its requirement key: :meth:`_persist` stores them as the checkpoint's
+        ``e2e`` test run, which ``requirements_coverage`` reads.
+
         ``e2e.run`` reuses all of it (:meth:`e2e_for_tool`): ``tests_dir`` narrows the run to
         a selection, ``timeout_s`` bounds the browser, ``tags`` records the commands as the
         agent's and ``watch`` keeps the results, the failing tests' screenshots and the
@@ -2756,9 +2771,15 @@ class GateRunner:
                 )  # fmt: skip
                 if status == "not_run":
                     outcome.status, outcome.reason = "warn", "no end-to-end test ran"
+                kept = await self._keep_shots(bound, target, results) if blockers else {}
+                shown = e2e.attach_shots(results, outcome.blockers, kept)
+                if shown:
+                    outcome.metrics["screenshots"] = shown
                 if watch is not None:
                     watch.results = results
-                    watch.shots = await self._keep_shots(bound, target, results)
+                    watch.shots = kept
+                elif results:
+                    outcome.report, outcome.requirement_keys = e2e.test_report(results)
                 if record and self.store is not None and results:
                     await e2e.store_demo(
                         self.store, bound.org, bound.project, bound.run_id, target, results,
@@ -2879,9 +2900,8 @@ class GateRunner:
         run = uuid7().hex
         failing = [r for r in results if r.get("status") != "pass"][: e2e.MAX_BLOCKERS]
         for result in failing:
-            steps = [s for s in result.get("steps") or [] if isinstance(s, dict)]
-            shot = steps[-1].get("shot") if steps else result.get("shot")
-            if not isinstance(shot, str):
+            shot = e2e.last_shot(result)
+            if shot is None:
                 continue
             path = folder / shot
             if path.parent != folder or not await asyncio.to_thread(path.is_file):
@@ -2947,6 +2967,114 @@ class GateRunner:
             "problems": outcome.blockers,
             "infrastructure": outcome.status == "error" or outcome.reason == NO_BROWSER,
         }
+
+    async def browser_for_tool(
+        self,
+        ref: SandboxRef,
+        *,
+        steps: list[dict[str, Any]],
+        viewport: str,
+        sign_in: bool,
+        timeout_s: int,
+        agent_execution_id: UUID | None,
+    ) -> dict[str, Any]:
+        """``browser.check`` (:mod:`aifp.tools.browser_tools`): the work directory's web
+        application served exactly as for the ``e2e_tests`` gate (:meth:`_web_app`: built, the
+        backend on a new migrated database with a seeded administrator, its worker beside it),
+        in the attempt's own sandbox ``ref``, and the runner's browser script carrying out
+        ``steps`` in it once, recorded as the agent's commands.
+
+        Returns plain data for the tool layer: ``result`` (the script's: the steps, the screen
+        at the end as an outline, what the page and the application reported) with ``shot``
+        (the picture's PNG bytes, when a step took one) and ``shot_key`` (where it is kept)
+        and ``server_log``; otherwise ``result`` None with the ``reason`` and ``problems``
+        that kept the application from being served or the browser from running, and
+        ``infrastructure`` when that was the platform's trouble, not the code's. The seeded
+        administrator's password never leaves this method."""
+        gate = "e2e_tests"  # the application is served as for the gate, under its time limit
+        tags = ExecTags("agent_tool", agent_execution_id)
+        answer: dict[str, Any] = {"result": None, "exec_refs": [], "infrastructure": False}
+        if self.sandboxes is None:
+            return {**answer, "reason": "no sandbox backend is configured", "infrastructure": True}
+        workdir = ref.workdir
+        adapter = await asyncio.to_thread(detect, workdir)
+        front = await asyncio.to_thread(frontend, workdir)
+        if adapter is None or front is None or front.adapter.build_cmd() is None:
+            reason = "the browser needs a backend and a web app with a build step"
+            return {**answer, "reason": reason}
+        client = self.sandboxes.client
+        folder = f".aifp-browser-{uuid7().hex}"
+        started = time.perf_counter()
+        served: _WebApp | None = None
+        try:
+            async with self._web_app(gate, ref, adapter, front, "task", tags=tags) as app:
+                served = app
+                answer["exec_refs"] = [str(e) for e in app.exec_ids]
+                if app.early is not None:
+                    early = app.early
+                    answer.update(
+                        reason=early.reason
+                        or "; ".join(str(b.get("summary") or "") for b in early.blockers)
+                        or "the application could not be served",
+                        problems=early.blockers,
+                        infrastructure=early.status == "error",
+                    )
+                else:
+                    target = workdir / folder
+                    await asyncio.to_thread(target.mkdir, 0o777, True, True)
+                    # The companion writes as its own user.
+                    await asyncio.to_thread(target.chmod, 0o777)
+                    done = await client.browser(
+                        workdir, adapter.image, port=app.port, out_dir=folder, steps=steps,
+                        viewport=viewport, sign_in=sign_in, admin_email=app.email,
+                        admin_password=app.password, timeout_s=timeout_s,
+                    )  # fmt: skip
+                    result = await asyncio.to_thread(_read_json, target / BROWSER_RESULT_FILE)
+                    if done is None:
+                        answer.update(reason=NO_BROWSER_LOOK, infrastructure=True)
+                    elif result is None:
+                        tail = str(done.get("output_tail") or "").strip()[-400:]
+                        answer.update(
+                            reason="the browser took too long"
+                            if done.get("timed_out")
+                            else f"the browser did not finish: {tail or done.get('exit_code')}",
+                            infrastructure=not done.get("timed_out"),
+                        )
+                    else:
+                        # The seeded password is test data, and still not the agent's to read.
+                        clean = json.dumps(result).replace(app.password, "«redacted:test-admin»")
+                        answer["result"] = json.loads(clean)
+                        shot = result.get("screenshot")
+                        if isinstance(shot, str):
+                            answer.update(await self._keep_browser_shot(ref, target, shot))
+        finally:
+            await asyncio.to_thread(shutil.rmtree, workdir / folder, True)
+        if served is not None:
+            log_text = served.output
+            if served.worker_output.strip():
+                log_text += "\n--- the background worker ---\n" + served.worker_output
+            answer["server_log"] = log_text[-E2E_LOG_CHARS:]
+        answer["duration_ms"] = round((time.perf_counter() - started) * 1000)
+        return answer
+
+    async def _keep_browser_shot(self, ref: SandboxRef, folder: Path, name: str) -> dict[str, Any]:
+        """The picture a ``browser.check`` took: its bytes for the model (``shot``) and, with an
+        object store, where it is kept (``shot_key``). Empty when the script did not leave a
+        file of a sane size in its own folder."""
+        path = folder / name
+        if path.parent != folder or not await asyncio.to_thread(path.is_file):
+            return {}
+        size = (await asyncio.to_thread(path.stat)).st_size
+        if not 0 < size <= MAX_BROWSER_SHOT_BYTES:
+            return {}
+        kept: dict[str, Any] = {"shot": await asyncio.to_thread(path.read_bytes)}
+        if self.store is not None:
+            key = project_key(
+                ref.organization_id, ref.project_id, *BROWSER_CHECK_PARTS, uuid7().hex, name
+            )
+            await self.store.put_file(key, path, content_type="image/png")
+            kept["shot_key"] = key
+        return kept
 
     async def _record_equivalence(
         self, organization_id: UUID, run_id: UUID, outcome: GateOutcome
@@ -3138,7 +3266,7 @@ class GateRunner:
     ) -> GateOutcome:
         """The backend as a deployment runs it (08 §B2 ``runtime``, basic): a new database with
         the migrations applied, the production start command, a health path that keeps answering
-        200, and no error lines in the server's log. The frontend and ``browser.check`` parts
+        200, and no error lines in the server's log. The frontend and in-browser parts
         arrive with the preview runtime."""
         assert self.sandboxes is not None
         gate = "runtime"
@@ -3679,6 +3807,22 @@ class GateRunner:
                         suite,
                     )
                     test_run_id = test_run_id or stored
+            elif (
+                test_run_id is None
+                and outcome.gate_type == "e2e_tests"
+                and outcome.report is not None
+            ):
+                # The stories proved in a browser, with their requirement keys: evidence for
+                # `requirements_coverage`. The run's verdict is the tests' own, whatever the
+                # checkpoint made of the gate.
+                failed = outcome.report.failed + outcome.report.errored
+                test_run_id = await _insert_test_run(
+                    session,
+                    _Bound(org, project, run_id, task_id, commit_sha),
+                    "e2e",
+                    dataclasses.replace(outcome, status="fail" if failed else "pass"),
+                    framework=e2e.FRAMEWORK,
+                )
             await session.execute(
                 text(
                     "INSERT INTO quality_gate_results (id, organization_id, project_id, run_id, "

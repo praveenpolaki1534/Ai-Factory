@@ -54,6 +54,7 @@ from uuid import UUID
 
 from sandbox_runner import snapshot
 from sandbox_runner.audit import AXE_FILE, AuditRequest, audit_args, axe_source
+from sandbox_runner.browser import BrowserRequest, browser_args
 from sandbox_runner.e2e import E2ERequest, e2e_args
 from sandbox_runner.engine import Completed, Engine, EngineError
 from sandbox_runner.settings import Settings
@@ -877,6 +878,19 @@ class SandboxManager:
         sandbox = self._ready(sandbox_id)
         expires_at = int(time.time()) + request.timeout_s + 60
         args = e2e_args(sandbox.spec, self.settings, request, sandbox.name, expires_at=expires_at)
+        sandbox.used_at = time.time()
+        return await self.engine.run_once(self._owned(args), timeout_s=request.timeout_s)
+
+    async def browser(self, sandbox_id: UUID, request: BrowserRequest) -> Completed:
+        """One look at the sandbox's own application for an agent (:class:`BrowserRequest`,
+        ``browser.check``): a browser companion run once and removed, carrying out the
+        request's steps with the runner's script; ``result.json`` and at most one picture land
+        in ``out_dir`` in the workspace."""
+        sandbox = self._ready(sandbox_id)
+        expires_at = int(time.time()) + request.timeout_s + 60
+        args = browser_args(
+            sandbox.spec, self.settings, request, sandbox.name, expires_at=expires_at
+        )
         sandbox.used_at = time.time()
         return await self.engine.run_once(self._owned(args), timeout_s=request.timeout_s)
 

@@ -23,6 +23,12 @@ The code reviewer's verdict is the ``code_review`` gate; the security reviewer's
 ``security_review`` (:data:`GATE_TYPES`), so the two are told apart where they are stored.
 The fields the platform sets (``evidence``, ``check``, ``check_reason``) are optional in the
 stored finding: results written before them, and the screens that read them, stay valid.
+
+The designer's review of built screens (role ``uiux``, category ``design``: what it saw in
+the browser and could not fix in its own paths) reports in the same shape and goes through
+the same cycle. Its evidence is the screen, not a line of code, so its findings are checked
+for naming a file of the reviewed commit (:func:`with_screen_evidence`) and get no second
+opinion from a model that cannot see the screen.
 """
 
 from __future__ import annotations
@@ -49,7 +55,7 @@ Severity = Literal["error", "warning", "info"]
 Confidence = Literal["high", "medium", "low"]
 Category = Literal[
     "correctness", "security", "performance", "maintainability", "architecture", "api_compat",
-    "tests",
+    "tests", "design",
 ]  # fmt: skip
 Evidence = Literal["verified", "unverified"]
 # The second opinion on a blocking finding (aifp.gates.review_check). ``not_checked``: the
@@ -211,6 +217,24 @@ def with_evidence(findings: list[Finding], read: Callable[[str], str | None]) ->
             cache[finding.file] = read(finding.file)
         content = cache[finding.file]
         found = content is not None and locate(content, finding.quote, finding.line) is not None
+        update: dict[str, Any] = {"evidence": "verified" if found else "unverified"}
+        if not found and finding.blocking_level:
+            update["validated"] = False
+            if finding.confidence == "high":
+                update["confidence"] = "medium"
+        checked.append(finding.model_copy(update=update))
+    return checked
+
+
+def with_screen_evidence(
+    findings: list[Finding], read: Callable[[str], str | None]
+) -> list[Finding]:
+    """A design review's findings: ``verified`` when the file a finding names is in the reviewed
+    commit (the change request needs an owner to go to), ``unverified`` and lowered like any
+    other finding when it is not."""
+    checked: list[Finding] = []
+    for finding in findings:
+        found = read(finding.file) is not None
         update: dict[str, Any] = {"evidence": "verified" if found else "unverified"}
         if not found and finding.blocking_level:
             update["validated"] = False

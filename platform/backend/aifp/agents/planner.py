@@ -366,10 +366,12 @@ E2E_RULES = """
   and at the release's end they are recorded as its demo. Its spec says to read the screens'
   code and each feature's `SCREENS.md` first and find elements by the exact names written
   there, never by names guessed from the acceptance criteria.
-- {when_design}, one task (role `uiux`, task_type `design_ui`) reviews {whose} screens against
-  their design spec and the design review checklist (alignment, control heights, states,
-  responsive, contrast, consistency) and polishes them, asking the owner of anything outside
-  its paths for the change. It depends on the frontend tasks of those screens, owns
+- {when_design}, one task (role `uiux`, task_type `design_ui`) reviews {whose} screens in a
+  browser, at desktop and phone width, against their design spec, the design review checklist
+  (alignment, control heights, states, responsive, contrast, consistency) and the screen review
+  standard (every screen's loading, empty, error and success state; no generic patterns), and
+  polishes them, reporting what is outside its paths as findings for the owners to fix. It
+  depends on the frontend tasks of those screens, owns
   `frontend/src/features/**`,
   `frontend/src/components/**` and `frontend/src/styles/**`, keeps every label and test id,
   writes or updates each feature's `SCREENS.md` (every screen's route and exact headings,

@@ -59,10 +59,28 @@ class BrowserRun(Protocol):
     ) -> dict[str, Any]: ...
 
 
+class BrowserLook(Protocol):
+    """Opens the work directory's application in a browser in ``ref`` and carries out ``steps``
+    (:meth:`aifp.gates.runner.GateRunner.browser_for_tool`, injected like :class:`BrowserRun`).
+    Returns plain data, :func:`aifp.tools.browser_tools.summarize` reads it."""
+
+    async def __call__(
+        self,
+        ref: SandboxRef,
+        *,
+        steps: list[dict[str, Any]],
+        viewport: str,
+        sign_in: bool,
+        timeout_s: int,
+        agent_execution_id: UUID | None,
+    ) -> dict[str, Any]: ...
+
+
 @dataclass
 class ExecAccess:
     """One attempt's sandbox, opened lazily on the first command and closed with the attempt.
-    ``e2e`` runs the end-to-end tests in it (``e2e.run``); None where the runtime has none."""
+    ``e2e`` runs the end-to-end tests in it (``e2e.run``) and ``browser`` opens the application
+    in a browser (``browser.check``); None where the runtime has none."""
 
     sandboxes: SandboxService
     store: ObjectStore | None
@@ -78,6 +96,7 @@ class ExecAccess:
     # stack root -> digest of the manifests its dependencies were last installed from
     installed: dict[str, str] = field(default_factory=dict)
     e2e: BrowserRun | None = None
+    browser: BrowserLook | None = None
 
     async def sandbox(self) -> SandboxRef:
         if self.ref is None:
