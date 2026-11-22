@@ -226,7 +226,9 @@ agents:
     tools: ["@read", fs.apply_patch, fs.write_new, "@exec", e2e.run, "@probe", "@control"]
   code_review:
     # v2: the production checklist (standards/review.md) with its minimum severities.
-    version: 2
+    # v3: every finding quotes its line; the task's risk areas first; every listed reference
+    # rendered (an 18,000-token playbook budget instead of 6,000).
+    version: 3
     name: Code Reviewer
     kind: judge
     tier: t2_balanced
@@ -258,7 +260,9 @@ agents:
     write_scope: ["README.md", "docs/**", "**/*.md"]
   security:
     # v2: the production checklist, and findings in the code review's shape.
-    version: 2
+    # v3: every finding quotes its line; the race-condition reference is rendered (a
+    # 9,000-token playbook budget instead of 6,000).
+    version: 3
     name: Security Reviewer
     kind: judge
     tier: t3_reasoning

@@ -27,7 +27,7 @@ from pathlib import Path
 from uuid import UUID
 
 from aifp.workspace import alembic
-from aifp.workspace.paths import check_relative
+from aifp.workspace.paths import PathPolicyError, check_relative
 from aifp.workspace.projection import COMMIT_MESSAGE, PROJECTION_DIR
 
 GIT_TIMEOUT_S = 120.0
@@ -707,6 +707,47 @@ class WorkspaceService:
                 continue
             size = int(header[2])
             contents[header[0].decode()] = out[at : at + size]
+            at += size + 1
+        return contents
+
+    async def read_files(
+        self,
+        org_id: UUID,
+        project_id: UUID,
+        commit: str,
+        paths: Sequence[str],
+        *,
+        max_bytes: int = 2 * 1024 * 1024,
+    ) -> dict[str, bytes]:
+        """Files of a commit by path (``git cat-file --batch`` of ``<commit>:<path>``). A path
+        that is not a file in the commit, is not a valid workspace path or is larger than
+        ``max_bytes`` is left out."""
+        wanted: list[str] = []
+        for path in dict.fromkeys(paths):
+            try:
+                if check_relative(path) == path:
+                    wanted.append(path)
+            except PathPolicyError:
+                continue
+        if not wanted:
+            return {}
+        repo = self.repo_dir(org_id, project_id)
+        names = "".join(f"{commit}:{path}\n" for path in wanted)
+        out = await self.git_bytes(repo, "cat-file", "--batch", stdin=names.encode("utf-8"))
+        contents: dict[str, bytes] = {}
+        at = 0
+        for path in wanted:  # one answer per name, in order
+            if at >= len(out):
+                break
+            newline = out.index(b"\n", at)
+            header = out[at:newline].split()
+            at = newline + 1
+            # "<id> <type> <size>" and the content, or "<name> missing".
+            if len(header) != 3 or not header[2].isdigit() or header[1] == b"missing":
+                continue
+            size = int(header[2])
+            if header[1] == b"blob" and size <= max_bytes:
+                contents[path] = out[at : at + size]
             at += size + 1
         return contents
 

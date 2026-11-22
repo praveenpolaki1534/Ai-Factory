@@ -203,8 +203,10 @@ Rules:
   (`docs/database/schema.md`), API integration, a security review, the deployment files and the
   documentation. Your first tasks then wait for the design.
 - Give every implementation task an honest `estimate.complexity` (`s`, `m` or `l`). The
-  platform adds a code review after each one sized `m` or `l`; do not add review tasks for
-  those yourself.
+  platform adds a code review after each one sized `m` or `l`, and after any task that touches
+  sign-in, permissions, money, existing data, file transfer, secrets or calls to other
+  services, whatever its size; do not add review tasks for those yourself. Say in a task's
+  title and spec what it touches.
 - `checkpoints` may be empty; the platform adds the final checkpoint and validates it with
   `compile`, `unit_tests` and `backend_start` (plus `build` and `frontend_start` when the plan
   has frontend work) unless you give it other gates.
@@ -662,15 +664,23 @@ async def _starter_kit(
     return kit, kits.variables(project.name, str(about).split(". ")[0], roles)
 
 
+def feature_text(feature: features.Feature) -> str:
+    """A feature as the risk classifier reads it (V9): its title, story and criteria."""
+    return "\n".join(
+        [feature.title, feature.description or "", *(text for _, text in feature.criteria)]
+    )
+
+
 def _without_platform_fields(answer: Any) -> Any:
     """The planner's graph without the fields only the platform sets (a task's ``kit``,
-    ``sprint`` and ``document``)."""
+    ``sprint``, ``document`` and ``risk``)."""
     if isinstance(answer, dict):
         for task in answer.get("tasks") or []:
             if isinstance(task, dict):
                 task.pop("kit", None)
                 task.pop("sprint", None)
                 task.pop("document", None)
+                task.pop("risk", None)
     return answer
 
 
@@ -875,6 +885,8 @@ class Planner:
                         write_scopes=role_scopes(),
                         required=[f.key for f in planned],  # V3: every feature gets a task
                         kit=kit_plan(*kit) if kit else None,  # V14: start from the kit
+                        # V9: a feature's wording counts towards its tasks' risk.
+                        requirement_text={f.key: feature_text(f) for f in planned},
                     ),
                     # The release's sprints and their checkpoints (aifp.orchestrator.sprints).
                     sprints,

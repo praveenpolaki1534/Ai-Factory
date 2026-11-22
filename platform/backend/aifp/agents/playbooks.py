@@ -12,9 +12,10 @@ Pipeline for a role:
 4. assemble ``common/platform-rules.md`` (with ``{role}``), ``roles/<role>.md``, the selected
    sections and the glossary; HTML comments in the platform's own files are notes for their
    maintainers (a standard's sources, for example) and are never rendered;
-5. enforce the 6,000-token L1 budget (07 §5.3): sources are listed by priority and each is kept
-   while it still fits, so a large source cannot crowd out every later one; platform text alone
-   over budget is an error. The rendered ``sources`` say which were included.
+5. enforce the role's L1 budget (07 §5.3; 6,000 tokens, more for the two reviewers, see
+   :data:`ROLE_L1_BUDGETS`): sources are listed by priority and each is kept while it still
+   fits, so a large source cannot crowd out every later one; platform text alone over budget is
+   an error. The rendered ``sources`` say which were included.
 
 L1 holds no project data (07 §3.1), so the same role always renders the same bytes and its
 prefix is cacheable across projects. ``sha256`` is stored on every agent execution (04 §6.4).
@@ -34,6 +35,13 @@ import yaml
 from aifp.llm.tokens import DEFAULT_HEURISTIC
 
 L1_TOKEN_BUDGET = 6_000
+# The two judges read their references instead of writing code, and a reference the budget
+# drops is a check the reviewer never makes: at 6,000 tokens the code reviewer lost five of its
+# nine sources (the validation contract, API compatibility, coupling and both verification
+# audits) and the security reviewer its race-condition reference. Their whole listed set fits
+# in these budgets (tests/unit/test_agents.py fails when a reviewer's source is dropped). L1 is
+# the cached prefix, so the larger playbook is paid for in full once per cache window.
+ROLE_L1_BUDGETS: dict[str, int] = {"code_review": 18_000, "security": 9_000}
 _HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 _FENCE = re.compile(r"^\s*(```|~~~)")
 _COMMENT = re.compile(r"[ \t]*<!--.*?-->[ \t]*\n?", re.DOTALL)
@@ -53,6 +61,12 @@ GLOSSARY = (
     "Glob = `fs.list`, Edit = `fs.apply_patch`, Write = `fs.write_new`, Bash = `exec.run` "
     "(when available). The platform commits, merges and runs gates after your `task.report`.\n"
 )
+
+
+def l1_budget(role: str) -> int:
+    """The L1 token budget of ``role``'s playbook: what the loader renders within, and the
+    ceiling the context builder allows for it."""
+    return ROLE_L1_BUDGETS.get(role, L1_TOKEN_BUDGET)
 
 
 class PlaybookError(Exception):
@@ -190,14 +204,15 @@ class PlaybookLoader:
         def tokens(text: str) -> int:
             return DEFAULT_HEURISTIC.text_tokens(len(text))
 
-        if tokens(assemble([])) > L1_TOKEN_BUDGET:
-            msg = f"platform playbook for {role} exceeds {L1_TOKEN_BUDGET} tokens"
+        budget = l1_budget(role)
+        if tokens(assemble([])) > budget:
+            msg = f"platform playbook for {role} exceeds {budget} tokens"
             raise PlaybookError(msg)
         # Sources are listed by priority: keep each one that still fits, skip the rest.
         chosen: list[str] = []
         kept: list[bool] = []
         for _, body in parts:
-            fits = tokens(assemble([*chosen, body])) <= L1_TOKEN_BUDGET
+            fits = tokens(assemble([*chosen, body])) <= budget
             if fits:
                 chosen.append(body)
             kept.append(fits)

@@ -50,7 +50,7 @@ from aifp.agents import codecontext, org_playbooks, plugin_calls
 from aifp.agents.definitions import AgentDef
 from aifp.agents.guards import LoopGuard
 from aifp.agents.history import Fit, HistoryManager, clear
-from aifp.agents.playbooks import PlaybookLoader
+from aifp.agents.playbooks import PlaybookLoader, l1_budget
 from aifp.agents.store import ExecutionStore
 from aifp.brand import service as brand_service
 from aifp.brand import styles as brand_styles
@@ -572,6 +572,7 @@ class AgentRuntime:
             max_tokens=MAX_OUTPUT_TOKENS,
             tools=specs,
             bp1_ttl=bp1_ttl,
+            l1_ceiling=l1_budget(ctx.definition.role),
         )
         result = AttemptResult(Outcome.FAILED, manifest=built.manifest)
         history = HistoryManager.of(
@@ -689,6 +690,7 @@ class AgentRuntime:
                         max_input_tokens=CONTEXT_WINDOW,
                         max_tokens=MAX_OUTPUT_TOKENS,
                         tools=specs,
+                        l1_ceiling=l1_budget(ctx.definition.role),
                         cap=int(history.c_total * 0.7),
                         bp1_ttl=bp1_ttl,
                     )

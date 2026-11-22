@@ -3356,9 +3356,11 @@ class GateRunner:
         return outcome
 
     async def _reviews(self, org: UUID, project: UUID, run_id: UUID) -> GateOutcome:
-        """``code_review`` at a checkpoint: the run's reviews, each at its latest verdict. It
-        fails while a review still has blocking findings, and does not run when nothing was
-        reviewed. The verdicts were computed from the reviewers' findings (04 §11.5)."""
+        """``code_review`` at a checkpoint: the run's reviews, each at its latest verdict: the
+        code reviewer's (``code_review``) and the security reviewer's (``security_review``,
+        recorded under its own gate type so the two can be told apart). It fails while a
+        review still has blocking findings, and does not run when nothing was reviewed. The
+        verdicts were computed from the reviewers' findings (04 §11.5)."""
         async with (
             self.sessions() as session,
             tenant_transaction(session, user_id=None, org_id=org),
@@ -3368,7 +3370,8 @@ class GateRunner:
                     text(
                         "SELECT DISTINCT ON (g.task_id) g.status, g.result, t.task_key "
                         "FROM quality_gate_results g JOIN execution_tasks t ON t.id = g.task_id "
-                        "WHERE g.project_id = :p AND g.run_id = :r AND g.gate_type = 'code_review' "
+                        "WHERE g.project_id = :p AND g.run_id = :r "
+                        "AND g.gate_type IN ('code_review', 'security_review') "
                         "AND g.scope = 'task' ORDER BY g.task_id, g.created_at DESC, g.id DESC"
                     ),
                     {"p": project, "r": run_id},
