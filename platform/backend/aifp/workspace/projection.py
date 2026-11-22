@@ -28,6 +28,12 @@ from typing import Any
 
 PROJECTION_DIR = ".ai-factory"
 COMMIT_MESSAGE = "chore(ai-factory): update project context"
+# The documents the platform generates beside the projection (G-17,
+# :mod:`aifp.exports.appdocs`): written at a run's final checkpoint by
+# :meth:`aifp.workspace.service.WorkspaceService.commit_generated`, which writes nothing else.
+GENERATED_DOCS = ("docs/API.md", "docs/DATA_MODEL.md", "docs/RELEASE_NOTES.md")
+GENERATED_PATHS = frozenset(GENERATED_DOCS)
+DOCS_COMMIT_MESSAGE = "docs(ai-factory): update generated documentation"
 DONE = frozenset({"completed", "skipped"})
 
 

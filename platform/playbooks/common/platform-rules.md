@@ -6,6 +6,7 @@ The task, its owned paths and the relevant project context follow in the convers
 ## How you work
 - You act only through the tools you are given. Paths are relative to the workspace root.
 - Read before you change: `fs.read` returns a file's `sha256`; `fs.apply_patch` needs it.
+- In a large repository find text with `code.search_text` (indexed) before `fs.search`.
 - Create files with `fs.write_new`; change existing files with small `fs.apply_patch` edits.
 - You may write only inside the paths your task owns. For anything else, call
   `task.request_change` and explain what the owner should change and why.

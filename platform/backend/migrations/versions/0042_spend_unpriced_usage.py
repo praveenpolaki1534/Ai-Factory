@@ -13,7 +13,7 @@ Both become optional:
 Session rows carry ``metadata.cost_basis``: ``imputed`` (list price of a call the subscription
 paid for) or ``unknown``. No column changes for that.
 
-Revision ID: 0039_spend_unpriced_usage
+Revision ID: 0042_spend_unpriced_usage
 Revises: 0038_audit_anchors
 Create Date: 2026-11-23
 """
@@ -24,8 +24,8 @@ from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "0039_spend_unpriced_usage"
-down_revision: str | None = "0038_audit_anchors"
+revision: str = "0042_spend_unpriced_usage"
+down_revision: str | None = "0041_review_security_review_gate"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

@@ -16,7 +16,7 @@ model was asked about, and the specification's quality.
 - ``project_scopes.quality``: the approved specification's quality (deterministic checks, and
   the scores and gaps of one model call), shown with the scope; it never blocks.
 
-Revision ID: 0039_reqplan_questions
+Revision ID: 0040_reqplan_questions
 Revises: 0038_audit_anchors
 Create Date: 2026-11-23
 """
@@ -29,8 +29,8 @@ from alembic import op
 
 from migrations.sql import tenant_project_columns, tenant_rls
 
-revision: str = "0039_reqplan_questions"
-down_revision: str | None = "0038_audit_anchors"
+revision: str = "0040_reqplan_questions"
+down_revision: str | None = "0039_memory_learning_kind"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

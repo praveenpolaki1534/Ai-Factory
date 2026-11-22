@@ -14,7 +14,12 @@ vulnerable dependencies.
    advisories without a severity are warnings. When the audit cannot run, the gate says so and is
    at most ``warn``: it never reports dependencies as checked when they were not.
 
-gitleaks, SAST and the ``security`` role's own findings join in the full gate (P8).
+4. **Pinned scanners** (G-21), optional: Semgrep with the platform's own local rules and
+   gitleaks, in their own sandbox image without network (:mod:`aifp.gates.scanners`). Their
+   high-confidence findings block as code findings; when the image is not there they are
+   recorded as not run.
+
+The ``security`` role's own findings join in the full gate (P8).
 """
 
 from __future__ import annotations

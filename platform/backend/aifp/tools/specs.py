@@ -1,8 +1,9 @@
 """Tool definitions (04 §8.1): input models, side effects, permissions, limits.
 
 Implemented now: the workspace tools (``fs.*``, ``git.diff``, ``git.log``), the project-memory
-tools (``context.*``, 14 §3), the code index (``code.search_symbols``, ``code.get_symbol``,
-``code.related``, 14 §7-§8), ``exec.run``, ``exec.logs``, ``e2e.run`` (the project's
+tools (``context.*``, 14 §3), the code index (``code.search_symbols``,
+``code.search_text``, ``code.get_symbol``, ``code.related``, 14 §7-§8), ``exec.run``,
+``exec.logs``, ``e2e.run`` (the project's
 end-to-end tests in a browser, :mod:`aifp.tools.e2e_tools`) and ``browser.check`` (a few steps
 in the running application and the screen they end on, :mod:`aifp.tools.browser_tools`; all
 four offered only on isolated sandboxes, :data:`EXEC_TOOLS`) and the control tools
@@ -135,6 +136,20 @@ class SearchSymbolsIn(_Input):
     )
     path: str = Field(
         default="", max_length=1024, description="Only symbols in this file or directory."
+    )
+    limit: int = Field(default=20, ge=1, le=50)
+
+
+class SearchTextIn(_Input):
+    query: str = Field(
+        min_length=1,
+        max_length=200,
+        description="Words to find in file contents: an identifier, an error message, a "
+        "configuration key, a route. Every word must be in the same place; each also matches as "
+        "the start of a longer word (order finds orders and orderService).",
+    )
+    path: str = Field(
+        default="", max_length=1024, description="Only matches in this file or directory."
     )
     limit: int = Field(default=20, ge=1, le=50)
 
@@ -529,6 +544,17 @@ TOOLS: dict[str, ToolDef] = {
             "dotted names rank first, then prefixes and parts of names. Includes your own "
             "uncommitted changes.",
             SearchSymbolsIn,
+            "read",
+            "index.read",
+            parallel_safe=True,
+        ),
+        ToolDef(
+            "code.search_text",
+            "Find lines by their words across the project's files, ranked, with file and line, "
+            "from the full-text index (vendored, generated, binary and very large files are not "
+            "in it). Prefer it to fs.search on a large repository: fs.search reads every file "
+            "and is for an exact piece of text. Includes your own uncommitted changes.",
+            SearchTextIn,
             "read",
             "index.read",
             parallel_safe=True,

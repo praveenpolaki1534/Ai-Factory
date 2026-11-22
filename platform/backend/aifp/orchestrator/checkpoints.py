@@ -40,9 +40,15 @@ fixed. Only in a plan with a ``final`` checkpoint, which alone decides such a ru
     counted (:func:`aifp.jobs.queue.defer`: 30 s doubling to 5 minutes, for up to an hour of
     such trouble in a row; then the checkpoint fails with the reason).
 
-  Gates that already passed on the same commit at a checkpoint of the run are not run again:
-  their pass is stored for this checkpoint citing the same evidence
+  Gates that already passed on the same commit at a checkpoint of the run, or on a commit of
+  the run with the same tree (a merge commit that changes nothing), are not run again: their
+  pass is stored for this checkpoint citing the same evidence
   (:func:`aifp.gates.runner.reusable`).
+
+  The generated documentation (``docs/API.md``, ``docs/DATA_MODEL.md``,
+  ``docs/RELEASE_NOTES.md``) is committed with the projection, before the gates. At the
+  ``final`` checkpoint the release report is recorded after them, under the commit, for the
+  export's ``delivery/`` folder (:mod:`aifp.orchestrator.release`, G-17).
 
   A failure (``fail`` or ``not_run``) opens a ``known_issue`` (``checkpoint:<name>``) in project
   memory; the checkpoint's next pass resolves it (14 §5), so later attempts see what is broken.
@@ -78,7 +84,7 @@ from aifp.gates.runner import GateOutcome, GateRunner, reusable
 from aifp.jobs import queue
 from aifp.jobs.queue import Job
 from aifp.jobs.worker import Handler, JobContext, PermanentJobError, TransientInfraError
-from aifp.orchestrator import projection, remember
+from aifp.orchestrator import projection, release, remember
 from aifp.orchestrator.fingerprint import error_fingerprint
 from aifp.orchestrator.grants import debug_grants
 from aifp.orchestrator.models import ExecutionRun, ExecutionTask
@@ -411,10 +417,22 @@ async def gate_run(job: Job, ctx: JobContext) -> None:
     if context is not None:
         # `.ai-factory/` is projected before the gates, so the validated commit is the tagged one.
         await projection.write(ctx.app_sessions, workspace, org, run, context)
+    # The generated documentation, in the commit the gates validate (G-17). At every checkpoint,
+    # as the projection: checkpoints that come due together then still validate one head, and
+    # the final one reuses what the last sprint's proved on it.
+    generated = (
+        await release.write_documents(ctx.app_sessions, workspace, org, run_id)
+        if context is not None
+        else None
+    )
     head = await workspace.ensure_run_branch(org, project_id, run_no)
+    # Results are bound to the commit's tree as well (G-18): a merge commit with the same files
+    # as a validated commit reuses its results.
+    tree = await workspace.tree_of(workspace.run_worktree(org, project_id, run_no), head)
     async with ctx.app_sessions() as session, tenant_transaction(session, user_id=None, org_id=org):
-        # Gates that passed on this commit at a checkpoint of the run stand (evidence cited).
-        reuse = await reusable(session, run_id, head, checkpoint["gates"])
+        # Gates that passed on this commit or tree at a checkpoint of the run stand (evidence
+        # cited).
+        reuse = await reusable(session, run_id, head, checkpoint["gates"], tree)
     # A gate that hit infrastructure trouble runs again once within this delivery; still
     # failing, the job comes back later (below).
     outcomes = await gates.run_settled(
@@ -431,6 +449,7 @@ async def gate_run(job: Job, ctx: JobContext) -> None:
         checkpoint_name=None if name == "final" else name,
         advisory=frozenset() if observing else OPTIONAL_GATES,
         reuse=reuse,
+        tree_sha=tree,
     )
     errors = [o for o in outcomes if o.status == "error"]
     if errors:
@@ -465,6 +484,23 @@ async def gate_run(job: Job, ctx: JobContext) -> None:
     summary: dict[str, str] = {o.gate_type: o.status for o in outcomes}
     tag = f"aif/cp/{run_no}/{name}"
     main_sha: str | None = None
+    # The release report of this check, whatever its result: stored under the commit (G-17).
+    report = (
+        await release.record(
+            ctx.app_sessions,
+            workspace,
+            ctx.services.get("object_store"),
+            org,
+            run_id,
+            head=head,
+            outcomes=outcomes,
+            passed=not failed and not not_run,
+            story_proof=story_verification(outcomes),
+            generated=generated,
+        )
+        if name == "final" and not observing
+        else None
+    )
     if not failed and not not_run and not observing:
         # An earlier attempt of this job may have tagged it already; tags are immutable.
         with contextlib.suppress(WorkspaceError):
@@ -489,6 +525,11 @@ async def gate_run(job: Job, ctx: JobContext) -> None:
             return
         state["gates"] = summary
         state["commit"] = head
+        if report is not None:
+            state["release"] = {
+                "verdict": report["verdict"]["status"],
+                "open_items": len(report["verdict"]["open_items"]),
+            }
         if (proof := story_verification(outcomes)) is not None:
             state["stories"] = proof
         if observing:

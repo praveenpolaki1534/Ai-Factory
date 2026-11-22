@@ -1,0 +1,112 @@
+# The platform's own Semgrep rules for generated JavaScript and TypeScript (G-21). No registry
+# rule is used. `confidence: HIGH` with `severity: ERROR` blocks the security gate; everything
+# else warns (aifp.gates.scanners.parse_semgrep).
+rules:
+  - id: aifp-js-sql-string-format
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      SQL built by string concatenation or a template: a value in the text becomes part of the
+      statement (SQL injection). Pass values as query parameters.
+    metadata:
+      confidence: HIGH
+      cwe: "CWE-89"
+      category: security
+    patterns:
+      - pattern-either:
+          - pattern: $DB.query(`...${$X}...`, ...)
+          - pattern: $DB.query("..." + $X, ...)
+          - pattern: $DB.execute(`...${$X}...`, ...)
+          - pattern: $DB.execute("..." + $X, ...)
+          - pattern: $DB.$queryRawUnsafe(`...${$X}...`, ...)
+          - pattern: $DB.$executeRawUnsafe(`...${$X}...`, ...)
+      - pattern-regex: (?i)\b(select|insert\s+into|update|delete\s+from|drop|alter)\b
+
+  - id: aifp-js-command-from-values
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      A command built from values runs through the shell: a value with a shell character runs
+      another command. Use execFile or spawn with an argument list.
+    metadata:
+      confidence: HIGH
+      cwe: "CWE-78"
+      category: security
+    patterns:
+      - pattern-either:
+          - pattern: child_process.exec($CMD, ...)
+          - pattern: child_process.execSync($CMD, ...)
+          - pattern: '$CP.spawn($CMD, ..., {..., shell: true, ...})'
+          - pattern: '$CP.spawnSync($CMD, ..., {..., shell: true, ...})'
+      - pattern-not: child_process.exec("...", ...)
+      - pattern-not: child_process.execSync("...", ...)
+      - pattern-not: '$CP.spawn("...", ..., {..., shell: true, ...})'
+      - pattern-not: '$CP.spawnSync("...", ..., {..., shell: true, ...})'
+
+  - id: aifp-js-eval-request-data
+    languages: [javascript, typescript]
+    severity: ERROR
+    mode: taint
+    message: >-
+      Request data reaches eval, new Function or the vm module: whoever sends the request runs
+      code on the server. Parse the value (JSON.parse, Number) instead.
+    metadata:
+      confidence: HIGH
+      cwe: "CWE-95"
+      category: security
+    pattern-sources:
+      - pattern: $REQ.body
+      - pattern: $REQ.query
+      - pattern: $REQ.params
+      - pattern: $REQ.headers
+      - pattern: $REQ.cookies
+    pattern-sinks:
+      - pattern: eval(...)
+      - pattern: new Function(...)
+      - pattern: vm.runInNewContext(...)
+      - pattern: vm.runInThisContext(...)
+
+  - id: aifp-js-eval-dynamic
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      eval of a value that is not a literal. If any part of it can come from a user, it runs
+      their code; parse the value instead.
+    metadata:
+      confidence: MEDIUM
+      cwe: "CWE-95"
+      category: security
+    patterns:
+      - pattern: eval($X)
+      - pattern-not: eval("...")
+
+  - id: aifp-js-tls-verification-disabled
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      TLS certificate verification is switched off: the connection can be read and changed by
+      anyone on the path. Remove it (give the CA when the server uses its own).
+    metadata:
+      confidence: HIGH
+      cwe: "CWE-295"
+      category: security
+    pattern-either:
+      - pattern: '{..., rejectUnauthorized: false, ...}'
+      - pattern: process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0"
+      - pattern: process.env.NODE_TLS_REJECT_UNAUTHORIZED = 0
+
+  - id: aifp-js-jwt-hardcoded-secret
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      A JSON Web Token is signed or checked with a secret written in the code: everyone who can
+      read the repository can forge tokens. Read the secret from the environment.
+    metadata:
+      confidence: HIGH
+      cwe: "CWE-798"
+      category: security
+    pattern-either:
+      - pattern: jwt.sign($PAYLOAD, "...", ...)
+      - pattern: jwt.verify($TOKEN, "...", ...)
+      - pattern: jsonwebtoken.sign($PAYLOAD, "...", ...)
+      - pattern: jsonwebtoken.verify($TOKEN, "...", ...)

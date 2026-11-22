@@ -1,0 +1,18 @@
+#!/bin/sh
+# The `security` gate's gitleaks run (G-21): the work directory's files as they are (not the
+# history), gitleaks' built-in rules, the JSON report on stdout with the matched text redacted.
+# gitleaks' own exit code says whether it found something; the gate reads the report instead.
+# No report at all (gitleaks could not run) prints nothing: the gate records "not run".
+report="$(mktemp /tmp/aifp-gitleaks.XXXXXX)"
+gitleaks detect --no-git --source "${1:-.}" \
+  --report-format json --report-path "$report" \
+  --redact --no-banner --no-color --log-level error --exit-code 0 --max-target-megabytes 1 \
+  >/dev/null 2>&1
+status=$?
+if [ -s "$report" ]; then
+  cat "$report"
+elif [ "$status" -eq 0 ]; then
+  echo "[]"
+fi
+rm -f "$report"
+exit 0

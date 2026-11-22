@@ -6,6 +6,12 @@ exported version:
 
 - the **phase demo** recorded by the story tests in a browser (:mod:`aifp.gates.e2e`): one video
   clip per user story and the screenshot of each step, named after the story;
+- the **release report** (G-17, :mod:`aifp.exports.release_report`): ``RELEASE_REPORT.md``
+  and its JSON twin, what the version's final check established: the verdict and the rule that
+  decided it, every gate with what it proved, the stories verified in a browser, the open
+  review and security findings, and what was not checked. Recorded when the final checkpoint
+  ran; a version that never had one (a sprint's checkpoint, an older delivery) has none, and
+  the README says so;
 - the **production readiness report**: ``READINESS.md`` with the score, the target, the
   automatic review's rounds and every check with its result (pass, warn or fail) and findings,
   plus the raw scorecard and review state as JSON;
@@ -30,7 +36,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from aifp.exports import rules
+from aifp.exports import release_report, rules
 
 ROOT = "delivery"
 # Used instead when the exported code has a folder of that name of its own.
@@ -55,6 +61,8 @@ class DeliveryInputs:
     scorecard: Mapping[str, Any] | None = None
     readiness: Mapping[str, Any] | None = None  # the readiness loop's state, for this version
     target: float = 8.5
+    # The release report recorded at the version's final check (None when it had none).
+    release_report: Mapping[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -221,12 +229,29 @@ def readme_markdown(
         + (f", built by run #{inputs.run_no}" if inputs.run_no is not None else "")
         + ".",
         "",
+    ]
+    if inputs.release_report:
+        verdict = (inputs.release_report.get("verdict") or {}).get("label")
+        lines += [
+            f"- `{release_report.MD_NAME}`: what the final check established"
+            + (f" (verdict: {_one_line(verdict)})" if verdict else "")
+            + ", gate by gate, and what was not checked",
+            f"- `{release_report.JSON_NAME}`: the same, as data",
+        ]
+    lines += [
         "- `READINESS.md`: the production readiness score, the target and every check",
         "- `readiness/scorecard.json`, `readiness/review.json`: the same, as data",
     ]
     tests = _tests(inputs.demo)
     if tests:
         lines.append("- `demos/`: the phase demo, a video per user story and its step screenshots")
+    if not inputs.release_report:
+        lines += [
+            "",
+            "No release report is on record for this version: it is written when a run's final "
+            "checkpoint is checked, and this version did not come from one (or came from one "
+            "before the report existed).",
+        ]
     lines += ["", "## Phase demo", ""]
     if not tests:
         lines += [
@@ -282,7 +307,18 @@ def text_files(
 ) -> list[tuple[str, bytes]]:
     """The folder's text files, each scanned with the export's credential rules: one a rule
     fires on is left out (and named in the README, which is scanned last)."""
-    candidates = [
+    candidates: list[tuple[str, str]] = []
+    if inputs.release_report:
+        # The report as it was recorded, with the version it became (not known at the check).
+        report = {**inputs.release_report, "version_no": version_no}
+        candidates += [
+            (f"{root}/{release_report.MD_NAME}", release_report.markdown(report)),
+            (
+                f"{root}/{release_report.JSON_NAME}",
+                json.dumps(report, indent=2, sort_keys=True) + "\n",
+            ),
+        ]
+    candidates += [
         (
             f"{root}/READINESS.md",
             readiness_markdown(inputs, version_no=version_no, commit=commit),

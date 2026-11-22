@@ -12,6 +12,10 @@ Ranking (14 §8 ``S_symbol``): 1.0 exact qualified name, 0.85 dotted suffix
 (``OrderService.create``), 0.7 exact name, 0.65 the name in another case, 0.4 prefix, 0.3 part
 of the name, 0.2 every query word in the name, signature or docstring. Ties prefer non-test
 code, shorter qualified names, then path and line.
+
+:func:`search_text` (G-19) finds lines by their words in the full-text index of file contents
+(``code_file_chunks``, :mod:`aifp.indexing.fulltext`), with the same overlay: files the worktree
+changed are searched in the worktree, the others in the index.
 """
 
 from __future__ import annotations
@@ -28,7 +32,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from aifp.core.db import tenant_transaction
-from aifp.indexing import index, jobs
+from aifp.indexing import fulltext, index, jobs
 from aifp.indexing.extract import MAX_PARSE_BYTES, FileFacts, analyse, parseable
 from aifp.indexing.index import IndexRow
 from aifp.indexing.symbols import Symbol
@@ -104,7 +108,9 @@ async def view(
     head = await workspace.rev_parse(workspace.repo_dir(org_id, project_id), ref)
     async with sessions() as session, tenant_transaction(session, user_id=None, org_id=org_id):
         row = await index.find(session, project_id, ref)
-        if head is not None and (row is None or row.ref_name != ref or row.head != head):
+        if head is not None and (
+            row is None or row.ref_name != ref or row.head != head or not row.text
+        ):
             await jobs.request_update(
                 session, organization_id=org_id, project_id=project_id, ref=ref
             )
@@ -345,3 +351,114 @@ async def get(
         )
         members = [_row(row) for row in rows]
     return matches, members
+
+
+# --- full-text search over file contents (G-19) -------------------------------------------------
+
+TEXT_CANDIDATES = 120  # matching chunks read from the index per query
+TEXT_OVERLAY_FILES = 400  # changed worktree files read per query
+TEXT_PER_FILE = 3  # hits shown per file, so one long file does not fill the answer
+
+
+@dataclass(frozen=True, slots=True)
+class TextHit:
+    path: str
+    line: int
+    text: str
+    score: float
+    is_test: bool
+    source: Literal["index", "worktree"]
+
+    def brief(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"path": self.path, "line": self.line, "text": self.text}
+        if self.source == "worktree":
+            out["changed"] = True  # differs from the indexed run branch
+        return out
+
+
+def _text_order(hit: TextHit) -> tuple[float, bool, str, int]:
+    return (-hit.score, hit.is_test, hit.path, hit.line)
+
+
+def rank_text(hits: Iterable[TextHit], limit: int) -> list[TextHit]:
+    """The best ``limit`` hits: the query as written first, then the lines with most of its
+    words, code before tests, at most :data:`TEXT_PER_FILE` per file."""
+    kept: list[TextHit] = []
+    per_file: dict[str, int] = {}
+    for hit in sorted(hits, key=_text_order):
+        if per_file.get(hit.path, 0) >= TEXT_PER_FILE:
+            continue
+        per_file[hit.path] = per_file.get(hit.path, 0) + 1
+        kept.append(hit)
+        if len(kept) >= limit:
+            break
+    return kept
+
+
+def overlay_text(root: Path, paths: Sequence[str], query: str, wanted: list[str]) -> list[TextHit]:
+    """Hits in the worktree's own versions of ``paths`` (changed since the index, or every file
+    when there is no index), cut and matched as the index would (:mod:`.fulltext`)."""
+    found: list[TextHit] = []
+    for path in paths:
+        try:
+            target = resolve(root, path)
+            if not target.is_file() or target.stat().st_size > MAX_PARSE_BYTES:
+                continue
+            data = target.read_bytes()
+        except (PathPolicyError, OSError):
+            continue
+        facts = analyse(path, data, text_chunks=True)
+        for chunk in facts.chunks:
+            if not fulltext.matches(chunk.content, wanted):
+                continue
+            hit = fulltext.best_line(chunk.content, chunk.start_line, query, wanted)
+            if hit is not None:
+                found.append(
+                    TextHit(path, hit.line, hit.text, hit.score, facts.is_test, "worktree")
+                )
+    return found
+
+
+async def search_text(
+    sessions: async_sessionmaker[AsyncSession],
+    org_id: UUID,
+    v: View,
+    root: Path,
+    query: str,
+    *,
+    path: str = "",
+    limit: int = 20,
+) -> tuple[list[TextHit], int]:
+    """Lines of the project's files that hold the query's words (every word, each as a whole
+    word or the start of one), best first, and how many places matched (index matches counted
+    up to :data:`TEXT_CANDIDATES`). The index answers for the run branch; files the worktree
+    changed are read from the worktree instead, so a hit is always a line the agent can read."""
+    wanted = fulltext.terms(query)
+    if not wanted:
+        return [], 0
+    changed = [p for p in v.present if _in_path(p, path) and not is_secret(p)]
+    hits = await asyncio.to_thread(overlay_text, root, changed[:TEXT_OVERLAY_FILES], query, wanted)
+    if v.index is not None:
+        async with sessions() as session, tenant_transaction(session, user_id=None, org_id=org_id):
+            rows = await session.execute(
+                text(
+                    """
+                    SELECT c.start_line, c.content, f.path, f.is_test
+                    FROM code_file_chunks c JOIN code_files f ON f.id = c.file_id,
+                         to_tsquery('simple', :q) AS q
+                    WHERE c.index_id = :i AND NOT (f.path = ANY(CAST(:hidden AS text[])))
+                      AND (:path = '' OR f.path = :path OR f.path LIKE :under ESCAPE '\\')
+                      AND c.tsv @@ q
+                    ORDER BY ts_rank(c.tsv, q) DESC, f.is_test, f.path, c.start_line
+                    LIMIT :cap
+                    """
+                ),
+                {**_scope(v, path), "q": fulltext.tsquery(wanted), "cap": TEXT_CANDIDATES},
+            )
+            for row in rows:
+                hit = fulltext.best_line(row.content, row.start_line, query, wanted)
+                if hit is not None:
+                    hits.append(
+                        TextHit(row.path, hit.line, hit.text, hit.score, row.is_test, "index")
+                    )
+    return rank_text(hits, limit), len(hits)

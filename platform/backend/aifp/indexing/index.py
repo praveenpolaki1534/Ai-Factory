@@ -4,15 +4,18 @@
 
 1. **Base.** The ref's own ``codebase_indexes`` row; for a run branch without one, the project's
    previous run index, which this run takes over (one active run per project, so it is unused).
-   When the base commit is gone from the repository (a recreated workspace), it rebuilds fully.
+   When the base commit is gone from the repository (a recreated workspace), it rebuilds fully;
+   so does an index built before file contents were indexed (no ``text_chunks`` in its stats),
+   once, so every file's text is searchable and not only the files changed since.
 2. **Changes.** ``git diff --name-status`` between the base commit and the head, or every file
    for a full build. Secret files (``.env``, keys) are never read or recorded.
 3. **Analysis.** Changed blobs are read from git objects (never from a worktree another task may
    be writing) and analysed in a thread (:mod:`aifp.indexing.extract`).
 4. **Write.** One transaction under the project's advisory lock: the base row must be unchanged
    (else the update starts over); deleted files go, changed files are updated in place (so edges
-   into them stay valid) with new symbols and ``imports`` edges, and the row moves to the head
-   with fresh stats. Readers always see an index that matches its head commit.
+   into them stay valid) with new symbols, new full-text chunks (``code_file_chunks``,
+   :mod:`aifp.indexing.fulltext`) and ``imports`` edges, and the row moves to the head with
+   fresh stats. Readers always see an index that matches its head commit.
 5. **Edges** (:mod:`aifp.indexing.graph`). Edges into a deleted file become unresolved and keep
    their target; when files are added, unresolved project imports are resolved again. Naming
    ``tests`` edges are recomputed for the whole index, since they depend only on paths.
@@ -47,6 +50,7 @@ log = get_logger(__name__)
 
 MAX_ROUNDS = 3
 BLOB_BATCH = 500
+CHUNK_BATCH = 500  # full-text chunks per INSERT
 RUN_REF_PREFIX = "aif/run/"
 Mode = Literal["full", "incremental", "unchanged", "no_ref"]
 
@@ -57,6 +61,7 @@ class IndexRow:
     ref_name: str
     head: str
     status: str
+    text: bool = True  # its files' contents are in the full-text index (built since G-19)
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,7 +85,8 @@ async def find(session: AsyncSession, project_id: UUID, ref: str) -> IndexRow | 
     row = (
         await session.execute(
             text(
-                "SELECT id, ref_name, head_commit_sha, status FROM codebase_indexes "
+                "SELECT id, ref_name, head_commit_sha, status, "
+                "jsonb_exists(stats, 'text_chunks') FROM codebase_indexes "
                 "WHERE project_id = :p AND (ref_name = :r OR (:rolling AND ref_name LIKE :prefix)) "
                 "ORDER BY ref_name = :r DESC, updated_at DESC LIMIT 1"
             ),
@@ -92,7 +98,7 @@ async def find(session: AsyncSession, project_id: UUID, ref: str) -> IndexRow | 
             },
         )
     ).one_or_none()
-    return None if row is None else IndexRow(row[0], row[1], row[2], row[3])
+    return None if row is None else IndexRow(row[0], row[1], row[2], row[3], bool(row[4]))
 
 
 async def update(
@@ -110,10 +116,14 @@ async def update(
             return result
         async with sessions() as session, tenant_transaction(session, user_id=None, org_id=org_id):
             base = await find(session, project_id, ref)
-        if base is not None and base.ref_name == ref and base.head == head:
+        if base is not None and base.ref_name == ref and base.head == head and base.text:
             return result if result.mode != "no_ref" else UpdateResult("unchanged", base.id, head)
         old = None
-        if base is not None and await workspace.rev_parse(repo, base.head) is not None:
+        if (
+            base is not None
+            and base.text
+            and await workspace.rev_parse(repo, base.head) is not None
+        ):
             old = base.head
         started = time.monotonic()
         plan = await _plan(workspace, org_id, project_id, old, head)
@@ -165,7 +175,7 @@ async def _plan(
 
 def _analyse(entry: TreeFile, contents: dict[str, bytes]) -> FileFacts:
     data = contents.get(entry.blob) if entry.size <= MAX_READ_BYTES else None
-    return analyse(entry.path, data, size=entry.size, blob=entry.blob)
+    return analyse(entry.path, data, size=entry.size, blob=entry.blob, text_chunks=True)
 
 
 async def _apply(
@@ -250,6 +260,8 @@ async def _apply(
                       'indexed_files', count(*) FILTER (WHERE indexed),
                       'parse_errors', count(*) FILTER (WHERE parse_status = 'error'),
                       'symbols', (SELECT count(*) FROM code_symbols WHERE index_id = :i),
+                      'text_chunks',
+                        (SELECT count(*) FROM code_file_chunks WHERE index_id = :i),
                       'edges', (SELECT count(*) FROM code_edges WHERE index_id = :i),
                       'duration_ms', CAST(:ms AS integer),
                       'last_update', CAST(:last AS jsonb)
@@ -296,6 +308,9 @@ async def _clear(session: AsyncSession, index_id: UUID, plan: _Plan) -> dict[str
         await session.execute(
             text("DELETE FROM code_edges WHERE src_file_id = ANY(:ids)"), {"ids": kept}
         )
+        await session.execute(
+            text("DELETE FROM code_file_chunks WHERE file_id = ANY(:ids)"), {"ids": kept}
+        )
     return existing
 
 
@@ -308,11 +323,13 @@ async def _write_files(
     existing: dict[str, UUID],
 ) -> dict[str, UUID]:
     """Insert new files, update changed ones in place (incoming edges keep pointing at them),
-    and insert every analysed file's symbols. Returns the analysed files' ids."""
+    and insert every analysed file's symbols and full-text chunks. Returns the analysed files'
+    ids."""
     ids: dict[str, UUID] = {}
     new: list[dict[str, object]] = []
     changed: list[dict[str, object]] = []
     symbols: list[dict[str, object]] = []
+    chunks: list[dict[str, object]] = []
     for fact in facts:
         file_id = existing.get(fact.path) or uuid7()
         ids[fact.path] = file_id
@@ -355,6 +372,7 @@ async def _write_files(
             }
             for symbol in fact.symbols
         )
+        chunks.extend(chunk_rows(org_id, project_id, index_id, file_id, fact))
     if new:
         await session.execute(
             text(
@@ -388,7 +406,35 @@ async def _write_files(
             ),
             symbols,
         )
+    for batch in batched(chunks, CHUNK_BATCH):
+        # The database makes each chunk's tsvector from its content (a generated column).
+        await session.execute(
+            text(
+                "INSERT INTO code_file_chunks (organization_id, project_id, index_id, file_id, "
+                "start_line, end_line, content) VALUES (:o, :p, :i, :f, :start, :end, :content)"
+            ),
+            list(batch),
+        )
     return ids
+
+
+def chunk_rows(
+    org_id: UUID, project_id: UUID, index_id: UUID, file_id: UUID, fact: FileFacts
+) -> list[dict[str, object]]:
+    """The ``code_file_chunks`` rows of one analysed file: none for a file that is not indexed
+    (vendored, generated, binary, oversized), whose chunks the analysis leaves empty."""
+    return [
+        {
+            "o": org_id,
+            "p": project_id,
+            "i": index_id,
+            "f": file_id,
+            "start": chunk.start_line,
+            "end": chunk.end_line,
+            "content": chunk.content,
+        }
+        for chunk in fact.chunks
+    ]
 
 
 async def _reresolve(

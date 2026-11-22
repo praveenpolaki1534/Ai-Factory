@@ -180,6 +180,11 @@ class Settings(BaseSettings):
     gate_accessibility_blocking: list[Literal["critical", "serious", "moderate", "minor"]] = [
         "critical"
     ]
+    # G-21: the sandbox-runner's image key of the pinned scanners (Semgrep and gitleaks,
+    # platform/sandbox-images/scanners; `scanners` in the runner's default image map). Empty =
+    # the `security` gate does not run them. Set it once the image is built on the sandbox host;
+    # a host that does not list the image leaves them "not run" with the reason.
+    security_scanner_image: str = Field(default="", max_length=64)
 
     # --- nightly golden build (aifp.orchestrator.golden) ---
     # A small fixed project built end to end every night from the fastapi-react kit, so a broken

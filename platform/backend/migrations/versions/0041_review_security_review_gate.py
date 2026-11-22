@@ -7,7 +7,7 @@ task lists it and no sandbox command runs for it, so only the two checks on
 ``quality_gate_results`` change: the gate names (named by 0021) and the gates that may record
 a result without a sandbox command (0017), whose evidence here is the reviewer's findings.
 
-Revision ID: 0039_review_security_review_gate
+Revision ID: 0041_review_security_review_gate
 Revises: 0038_audit_anchors
 Create Date: 2026-11-23
 """
@@ -18,8 +18,8 @@ from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "0039_review_security_review_gate"
-down_revision: str | None = "0038_audit_anchors"
+revision: str = "0041_review_security_review_gate"
+down_revision: str | None = "0040_reqplan_questions"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

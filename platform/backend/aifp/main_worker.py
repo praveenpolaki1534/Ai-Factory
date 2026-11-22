@@ -430,6 +430,7 @@ def build_worker(
         sandboxes,
         store=object_store,
         accessibility_blocking=webaudit.blocking_impacts(settings.gate_accessibility_blocking),
+        scanner_image=settings.security_scanner_image or None,
     )
     if sandboxes is not None:  # previews run in the same sandbox backend as the gates
         services["previews"] = preview_service.PreviewManager(

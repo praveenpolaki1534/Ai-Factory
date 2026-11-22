@@ -1,0 +1,157 @@
+# The platform's own Semgrep rules for generated Python code (G-21). No registry rule is used.
+# `confidence: HIGH` with `severity: ERROR` blocks the security gate; everything else warns
+# (aifp.gates.scanners.parse_semgrep). A rule is HIGH only when the pattern is wrong wherever it
+# appears in application code.
+rules:
+  - id: aifp-python-sql-string-format
+    languages: [python]
+    severity: ERROR
+    message: >-
+      SQL built by string formatting: a value in the text becomes part of the statement (SQL
+      injection). Pass values as bound parameters (text("... WHERE id = :id"), {"id": value}).
+    metadata:
+      confidence: HIGH
+      cwe: "CWE-89"
+      category: security
+    patterns:
+      - pattern-either:
+          - pattern: $DB.execute(f"...{$X}...", ...)
+          - pattern: $DB.execute("..." % $X, ...)
+          - pattern: $DB.execute("...".format(...), ...)
+          - pattern: $DB.execute("..." + $X, ...)
+          - pattern: $DB.executemany(f"...{$X}...", ...)
+          - pattern: $DB.$RUN(text(f"...{$X}..."), ...)
+          - pattern: $DB.$RUN(text("..." % $X), ...)
+          - pattern: $DB.$RUN(text("...".format(...)), ...)
+          - pattern: $DB.$RUN(text("..." + $X), ...)
+          - pattern: $DB.$RUN(sqlalchemy.text(f"...{$X}..."), ...)
+      - pattern-regex: (?i)\b(select|insert\s+into|update|delete\s+from|drop|alter)\b
+
+  - id: aifp-python-subprocess-shell
+    languages: [python]
+    severity: ERROR
+    message: >-
+      A command built from values runs through the shell: a value with a shell character runs
+      another command. Pass the command as a list and leave the shell out.
+    metadata:
+      confidence: HIGH
+      cwe: "CWE-78"
+      category: security
+    patterns:
+      - pattern-either:
+          - pattern: subprocess.$RUN($CMD, ..., shell=True, ...)
+          - pattern: asyncio.create_subprocess_shell($CMD, ...)
+          - pattern: os.system($CMD)
+          - pattern: os.popen($CMD, ...)
+      - pattern-not: subprocess.$RUN("...", ..., shell=True, ...)
+      - pattern-not: asyncio.create_subprocess_shell("...", ...)
+      - pattern-not: os.system("...")
+      - pattern-not: os.popen("...", ...)
+
+  - id: aifp-python-subprocess-shell-literal
+    languages: [python]
+    severity: WARNING
+    message: >-
+      A fixed command runs through the shell (shell=True). Pass it as a list without the shell.
+    metadata:
+      confidence: MEDIUM
+      cwe: "CWE-78"
+      category: security
+    pattern: subprocess.$RUN("...", ..., shell=True, ...)
+
+  - id: aifp-python-eval-request-data
+    languages: [python]
+    severity: ERROR
+    mode: taint
+    message: >-
+      Request data reaches eval, exec or compile: whoever sends the request runs code on the
+      server. Parse the value (json.loads, ast.literal_eval, int) instead.
+    metadata:
+      confidence: HIGH
+      cwe: "CWE-95"
+      category: security
+    pattern-sources:
+      - pattern: $REQ.query_params
+      - pattern: $REQ.path_params
+      - pattern: $REQ.headers
+      - pattern: $REQ.cookies
+      - pattern: $REQ.json()
+      - pattern: $REQ.body()
+      - pattern: $REQ.form()
+      - pattern: flask.request.$ANY
+      - pattern: request.args
+      - pattern: request.form
+      - pattern: request.json
+      - pattern: request.data
+      - pattern: request.GET
+      - pattern: request.POST
+    pattern-sinks:
+      - pattern: eval(...)
+      - pattern: exec(...)
+      - pattern: compile(...)
+
+  - id: aifp-python-eval-dynamic
+    languages: [python]
+    severity: WARNING
+    message: >-
+      eval or exec of a value that is not a literal. If any part of it can come from a user,
+      a file or the network, it runs their code; parse the value instead.
+    metadata:
+      confidence: MEDIUM
+      cwe: "CWE-95"
+      category: security
+    patterns:
+      - pattern-either:
+          - pattern: eval($X, ...)
+          - pattern: exec($X, ...)
+      - pattern-not: eval("...", ...)
+      - pattern-not: exec("...", ...)
+
+  - id: aifp-python-tls-verification-disabled
+    languages: [python]
+    severity: ERROR
+    message: >-
+      TLS certificate verification is switched off: the connection can be read and changed by
+      anyone on the path. Remove verify=False (give the CA bundle when the server uses its own).
+    metadata:
+      confidence: HIGH
+      cwe: "CWE-295"
+      category: security
+    pattern-either:
+      - pattern: requests.$METHOD(..., verify=False, ...)
+      - pattern: httpx.$METHOD(..., verify=False, ...)
+      - pattern: aiohttp.TCPConnector(..., ssl=False, ...)
+      - pattern: aiohttp.TCPConnector(..., verify_ssl=False, ...)
+      - pattern: ssl._create_unverified_context(...)
+      - pattern: $CTX.verify_mode = ssl.CERT_NONE
+
+  - id: aifp-python-jwt-hardcoded-secret
+    languages: [python]
+    severity: ERROR
+    message: >-
+      A JSON Web Token is signed or checked with a secret written in the code: everyone who can
+      read the repository can forge tokens. Read the secret from the application's settings.
+    metadata:
+      confidence: HIGH
+      cwe: "CWE-798"
+      category: security
+    pattern-either:
+      - pattern: jwt.encode($PAYLOAD, "...", ...)
+      - pattern: jwt.encode($PAYLOAD, key="...", ...)
+      - pattern: jwt.decode($TOKEN, "...", ...)
+      - pattern: jwt.decode($TOKEN, key="...", ...)
+
+  - id: aifp-python-jwt-signature-not-verified
+    languages: [python]
+    severity: ERROR
+    message: >-
+      A JSON Web Token is decoded without checking its signature: any token is accepted,
+      whoever made it. Verify the signature with the application's key and algorithm.
+    metadata:
+      confidence: HIGH
+      cwe: "CWE-347"
+      category: security
+    pattern-either:
+      - pattern: 'jwt.decode(..., options={..., "verify_signature": False, ...}, ...)'
+      - pattern: jwt.decode(..., verify=False, ...)
+      - pattern: jwt.get_unverified_claims(...)
