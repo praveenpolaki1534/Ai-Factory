@@ -997,9 +997,11 @@ Jira Cloud, Azure DevOps, Linear, Trello and GitHub Projects ([17 §6](17_EXTEND
 | GET | `/projects/{project_id}/integration` | proj:viewer | `{bound, id, connection_id, provider, connection_name, connection_status, resource_id, resource_name, states: [{id, name, category}], status_map, last_pulled_at, items}` (`{bound: false}` without a binding) |
 | PUT | `/projects/{project_id}/integration` | project:manage_sources | `{connection_id, resource_id, status_map?}`. Binding to a new resource queues a pull, and `status_map` maps `planned`, `in_progress`, `in_review` and `done` to a state id or null. `409` when the connection is not connected; `422` for a resource it does not reach or an unknown state |
 | DELETE | `/projects/{project_id}/integration` | project:manage_sources | `204` |
-| POST | `/projects/{project_id}/integration/pull` | project:manage_sources | `202 {queued}`: `integration_pull` (deduplicated per project) |
+| POST | `/projects/{project_id}/integration/pull` | project:manage_sources | `202 {queued}`: `integration_pull` (deduplicated per project). The worker also queues it every `AIFP_INTEGRATION_PULL_INTERVAL_MIN` minutes (the binding's `auto_pull_minutes`; E8) |
+| GET | `/projects/{project_id}/integration/exportable` | proj:viewer | `{items: [{id, req_key, kind: user_story \| functional, title, criteria}]}`: the top-level stories and functional requirements the bound tool does not have yet (E8) |
+| POST | `/projects/{project_id}/integration/export` | project:manage_sources | `{requirement_ids}` (1 to 20) → `202 {queued}`: `integration_export` creates them as items with their acceptance criteria and links them like pulled items. `409` without a connected binding; `422` for a requirement that is not exportable |
 | GET | `/projects/{project_id}/integration/items` | proj:viewer | `{items: [{id, key, url, item_type, title, status, quarantined, scan, requirement_id, req_key, last_run_id, updated_at}]}` |
-| GET | `/projects/{project_id}/integration/history` | proj:viewer | `{items: [{id, action: pull \| transition \| comment, outcome: ok \| failed \| skipped, external_item_id, item_key, run_id, state, detail, error, created_at}]}`, newest first, at most 100 |
+| GET | `/projects/{project_id}/integration/history` | proj:viewer | `{items: [{id, action: pull \| transition \| comment \| create, outcome: ok \| failed \| skipped, external_item_id, item_key, run_id, state, detail, error, created_at}]}`, newest first, at most 100 |
 
 - **Signing in** (E7). The callback is `GET /integrations/oauth/callback`, not part of the contract.
 

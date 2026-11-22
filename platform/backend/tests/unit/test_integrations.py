@@ -449,3 +449,96 @@ async def test_a_provider_url_that_resolves_inside_is_refused() -> None:
     )
     with pytest.raises(ProviderError, match="the provider URL is not allowed"):
         await client.account()
+
+
+# --- creating items from the platform's stories (E8) -----------------------------------------
+
+STORY = providers.Story(
+    "US-0003",
+    "Leave balances",
+    "Show each employee's balance.",
+    ["Per leave type", "Updated nightly"],
+)
+
+
+async def test_jira_creates_a_story_with_its_criteria() -> None:
+    site = Provider({
+        ("GET", "/rest/api/3/issue/createmeta/100/issuetypes"): {"issueTypes": [
+            {"id": "1", "name": "Task"}, {"id": "2", "name": "Story"},
+            {"id": "3", "name": "Sub-task", "subtask": True}]},
+        ("POST", "/rest/api/3/issue"): {"id": "10050", "key": "HR-50"},
+    })  # fmt: skip
+    item = await site.client(JIRA).create("100", STORY, None)
+    assert (item.external_id, item.key, item.item_type) == ("10050", "HR-50", "story")
+    assert item.url == "https://acme.atlassian.net/browse/HR-50"
+    fields = site.bodies()[-1]["fields"]
+    assert (fields["project"], fields["issuetype"], fields["summary"]) == (
+        {"id": "100"}, {"id": "2"}, "Leave balances",
+    )  # fmt: skip
+    kinds = [b["type"] for b in fields["description"]["content"]]
+    assert kinds == ["paragraph", "heading", "bulletList", "paragraph"]
+    assert item.criteria == ["Per leave type", "Updated nightly"]
+
+
+async def test_azure_devops_picks_the_process_story_type() -> None:
+    org = Provider({
+        ("GET", "/acme/p-guid/_apis/wit/workitemtypes"): {"value": [
+            {"name": "Bug"}, {"name": "Product Backlog Item"}, {"name": "Task"}]},
+        ("POST", "/acme/p-guid/_apis/wit/workitems/$Product Backlog Item"): {
+            "id": 77, "rev": 1, "fields": {"System.State": "New"}},
+    })  # fmt: skip
+    item = await org.client(ADO).create("p-guid", STORY, None)
+    assert (item.key, item.status, item.item_type) == ("#77", "New", "story")
+    patch = org.bodies()[-1]
+    assert [op["path"] for op in patch] == [
+        "/fields/System.Title",
+        "/fields/System.Description",
+        "/fields/Microsoft.VSTS.Common.AcceptanceCriteria",
+    ]
+    assert patch[2]["value"] == "<ul><li>Per leave type</li><li>Updated nightly</li></ul>"
+    basic = Provider(
+        {
+            ("GET", "/acme/p-guid/_apis/wit/workitemtypes"): {"value": [{"name": "Issue"}]},
+            ("POST", "/acme/p-guid/_apis/wit/workitems/$Issue"): {"id": 78, "fields": {}},
+        }
+    )
+    await basic.client(ADO).create("p-guid", STORY, None)
+    described = basic.bodies()[-1]
+    assert len(described) == 2  # Basic's Issue: the criteria go in the description
+    assert "<li>Updated nightly</li>" in described[1]["value"]
+
+
+async def test_linear_trello_and_github_create_items() -> None:
+    linear = Provider({("GQL", "Create"): {"data": {"issueCreate": {"success": True, "issue": {
+        "id": "i9", "identifier": "ENG-40", "url": "https://linear.app/x/ENG-40",
+        "updatedAt": "2026-11-21", "state": {"name": "Todo"}}}}}})  # fmt: skip
+    item = await linear.client(LINEAR).create("t1", STORY, None)
+    assert (item.key, item.status) == ("ENG-40", "Todo")
+    body = linear.bodies()[-1]["variables"]["body"]
+    assert "Acceptance criteria:\n- Per leave type\n- Updated nightly" in body
+    assert body.endswith("Written in AI Factory (US-0003).")
+
+    checklist = "f" * 24
+    trello = Provider({
+        ("POST", "/1/cards"): {"id": CARD, "idShort": 12, "shortUrl": "https://trello.com/c/y"},
+        ("POST", "/1/checklists"): {"id": checklist},
+        ("POST", f"/1/checklists/{checklist}/checkItems"): {"id": "x"},
+    })  # fmt: skip
+    planned = State(LIST_TODO, "To Do", "todo")
+    card = await trello.client(TRELLO).create(BOARD, STORY, planned)
+    assert (card.key, card.status) == ("#12", "To Do")
+    bodies = trello.bodies()
+    assert bodies[0]["idList"] == LIST_TODO
+    assert bodies[1] == {"idCard": CARD, "name": "Acceptance criteria"}
+    assert [b["name"] for b in bodies[2:]] == ["Per leave type", "Updated nightly"]
+
+    github = Provider({
+        ("GQL", "Create"): {"data": {"addProjectV2DraftIssue": {"projectItem": {
+            "id": "PVTI_9", "updatedAt": "2026-11-21"}}}},
+        ("GQL", "Move"): {"data": {"updateProjectV2ItemFieldValue": {"projectV2Item": {
+            "id": "PVTI_9"}}}},
+    })  # fmt: skip
+    todo = State("o1", "Todo", "todo", {"field_id": "F1"})
+    draft = await github.client(GITHUB).create("PVT_1", STORY, todo)
+    assert (draft.external_id, draft.key, draft.status) == ("PVTI_9", "draft", "Todo")
+    assert github.bodies()[-1]["variables"]["option"] == "o1"  # placed in the planned column

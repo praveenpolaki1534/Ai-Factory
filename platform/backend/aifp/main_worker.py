@@ -73,6 +73,7 @@ from aifp.gates.runner import GateRunner
 from aifp.iam import audit_retention, idempotency
 from aifp.indexing import jobs as indexing_jobs
 from aifp.integrations import jobs as integration_jobs
+from aifp.integrations import service as integration_service
 from aifp.jobs.queue import JOB_WAKEUP_CHANNEL, JOB_WAKEUP_KEY
 from aifp.jobs.worker import (
     Handler,
@@ -498,6 +499,7 @@ def build_worker(
             quota_resume_task(settings),
             sandbox_orphans_task(sandbox),
             orchestrator_golden.schedule_task(settings),  # the nightly golden build
+            integration_pull_task(settings),  # 17 §6 (E8): bound projects kept in sync
         ),
         config=WorkerConfig(
             concurrency=settings.worker_concurrency,
@@ -510,6 +512,19 @@ def build_worker(
             lanes=worker_lanes(settings),
             infra_give_up_s=settings.infra_give_up_s,
         ),
+    )
+
+
+def integration_pull_task(settings: Settings) -> MaintenanceTask:
+    """17 §6 (E8): every minute, queue a pull for each bound project not pulled for
+    ``AIFP_INTEGRATION_PULL_INTERVAL_MIN`` minutes (0: never)."""
+    minutes = settings.integration_pull_interval_min
+
+    async def run(session: AsyncSession) -> int:
+        return await integration_service.queue_due_pulls(session, minutes)
+
+    return MaintenanceTask(
+        name="integration_pulls", lock_key=0x41494650_000E, interval_s=60.0, run=run, routine=True
     )
 
 

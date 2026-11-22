@@ -270,6 +270,8 @@ class Settings(BaseSettings):
     oauth_github_client_secret: SecretStr | None = None
     # Trello has no OAuth 2 app: its sign-in page hands a token to the browser for this API key.
     trello_api_key: str | None = None
+    # How often a bound project's items are pulled without being asked (E8); 0 turns it off.
+    integration_pull_interval_min: int = Field(default=30, ge=0, le=1440)
 
     # --- sealed credentials (09 SC-14/SC-17, 12 §8-9) ---
     # RSA-3072+ KEK. The api reads only the public key (seal); only the worker reads private keys

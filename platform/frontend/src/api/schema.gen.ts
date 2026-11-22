@@ -2100,6 +2100,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/integration/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Export
+         * @description ``project:manage_sources``: create these requirements as items in the bound tool.
+         */
+        post: operations["export_api_v1_projects__project_id__integration_export_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/integration/exportable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Exportable
+         * @description The stories and functional requirements the bound tool does not have yet.
+         */
+        get: operations["list_exportable_api_v1_projects__project_id__integration_exportable_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/integration/history": {
         parameters: {
             query?: never;
@@ -4127,6 +4167,12 @@ export interface components {
         };
         /** BindingOut */
         BindingOut: {
+            /**
+             * Auto Pull Minutes
+             * @description How often the items are pulled without being asked; 0: never
+             * @default 0
+             */
+            auto_pull_minutes: number;
             /** Bound */
             bound: boolean;
             /** Connection Id */
@@ -5581,6 +5627,30 @@ export interface components {
              */
             justification: string;
         };
+        /** ExportableListOut */
+        ExportableListOut: {
+            /** Items */
+            items: components["schemas"]["ExportableOut"][];
+        };
+        /** ExportableOut */
+        ExportableOut: {
+            /** Criteria */
+            criteria: number;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "user_story" | "functional";
+            /** Req Key */
+            req_key: string;
+            /** Title */
+            title: string;
+        };
         /** ExternalItemListOut */
         ExternalItemListOut: {
             /** Items */
@@ -6158,6 +6228,16 @@ export interface components {
         ImproveTestingIn: {
             /** Target Line Coverage Pct */
             target_line_coverage_pct?: number | null;
+        };
+        /** IntegrationExportIn */
+        IntegrationExportIn: {
+            /** Requirement Ids */
+            requirement_ids: string[];
+        };
+        /** IntegrationExportOut */
+        IntegrationExportOut: {
+            /** Queued */
+            queued: number;
         };
         /** IntegrationSignInOut */
         IntegrationSignInOut: {
@@ -9617,7 +9697,7 @@ export interface components {
              * Action
              * @enum {string}
              */
-            action: "pull" | "transition" | "comment";
+            action: "pull" | "transition" | "comment" | "create";
             /**
              * Created At
              * Format: date-time
@@ -15182,6 +15262,72 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    export_api_v1_projects__project_id__integration_export_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IntegrationExportIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntegrationExportOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_exportable_api_v1_projects__project_id__integration_exportable_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExportableListOut"];
+                };
             };
             /** @description Validation Error */
             422: {

@@ -34,9 +34,10 @@ from aifp.core.provider_http import ProviderError
 from aifp.core.sealing import KeyRing, UnsealError
 from aifp.events.service import emit
 from aifp.integrations import oauth, providers
-from aifp.integrations.providers import Credential, Item, ItemRef, State
+from aifp.integrations.providers import Credential, Item, ItemRef, State, Story
 from aifp.integrations.service import (
     CHECK_JOB,
+    EXPORT_JOB,
     OAUTH_JOB,
     PULL_JOB,
     QUEUE,
@@ -695,9 +696,117 @@ async def integration_oauth(job: Job, ctx: JobContext) -> None:
     log.info("integration.signed_in", provider=provider, connection_id=str(connection_id))
 
 
+# --- items created in the tool (E8) ---------------------------------------------------------
+
+
+async def integration_export(job: Job, ctx: JobContext) -> None:
+    """Create an item in the bound project or board for each requirement, with its acceptance
+    criteria, and link it like a pulled item: its status then follows the runs that build it.
+    One history row per item; a retry skips the requirements that already have one."""
+    org = _org(job)
+    project_id = UUID(str(job.payload["project_id"]))
+    binding_id = UUID(str(job.payload["binding_id"]))
+    wanted = [str(i) for i in job.payload.get("requirement_ids") or []]
+    requested_by = job.payload.get("requested_by")
+    user_id = UUID(str(requested_by)) if requested_by else None
+    async with ctx.app_sessions() as s, tenant_transaction(s, user_id=None, org_id=org):
+        binding = (
+            await s.execute(
+                text(
+                    "SELECT b.connection_id, b.resource_id, b.states, b.status_map, c.provider "
+                    "FROM integration_bindings b JOIN integration_connections c "
+                    "ON c.id = b.connection_id WHERE b.id = :b AND b.project_id = :p"
+                ),
+                {"b": binding_id, "p": project_id},
+            )
+        ).one_or_none()
+        if binding is None:
+            return  # unbound since it was queued
+        rows = (
+            await s.execute(
+                text(
+                    "SELECT id, req_key, title, description FROM project_requirements "
+                    "WHERE project_id = :p AND id = ANY(CAST(:ids AS uuid[])) ORDER BY req_key"
+                ),
+                {"p": project_id, "ids": wanted},
+            )
+        ).all()
+        criteria: dict[Any, list[str]] = {}
+        for c in await s.execute(
+            text(
+                "SELECT parent_id, title FROM project_requirements "
+                "WHERE parent_id = ANY(CAST(:ids AS uuid[])) ORDER BY req_key"
+            ),
+            {"ids": wanted},
+        ):
+            criteria.setdefault(c.parent_id, []).append(c.title)
+    planned_id = (binding.status_map or {}).get("planned")
+    planned = next(
+        (State.of(st) for st in binding.states or [] if str(st.get("id")) == str(planned_id)), None
+    )
+
+    async def record(requirement: Any, outcome: str, error: str | None, item_id: UUID | None,
+                     key: str | None) -> None:  # fmt: skip
+        async with ctx.app_sessions() as s, tenant_transaction(s, user_id=None, org_id=org):
+            await _event(s, org=org, project_id=project_id, connection_id=binding.connection_id,
+                         action="create", outcome=outcome, item_id=item_id, error=error,
+                         detail={"requirement": requirement.req_key, "key": key},
+                         user_id=user_id)  # fmt: skip
+
+    credential = await _credential(ctx, org, binding.connection_id)
+    if isinstance(credential, str):
+        for requirement in rows:
+            await record(requirement, "failed", credential, None, None)
+        return
+    client = _client(ctx, credential)
+    for requirement in rows:
+        async with ctx.app_sessions() as s, tenant_transaction(s, user_id=None, org_id=org):
+            done = await s.scalar(
+                text(
+                    "SELECT 1 FROM external_items WHERE requirement_id = :r "
+                    "AND connection_id = :c LIMIT 1"
+                ),
+                {"r": requirement.id, "c": binding.connection_id},
+            )
+        if done:
+            continue
+        story = Story(
+            requirement.req_key,
+            requirement.title,
+            requirement.description or "",
+            criteria.get(requirement.id, []),
+        )
+        try:
+            item = await client.create(binding.resource_id, story, planned)
+        except ProviderError as exc:
+            if exc.retryable and not _last(job):
+                raise  # what was created is linked, and skipped on the retry
+            await record(requirement, "failed", exc.message, None, None)
+            continue
+        async with ctx.app_sessions() as s, tenant_transaction(s, user_id=None, org_id=org):
+            item_id = await s.scalar(
+                text(
+                    "INSERT INTO external_items (id, organization_id, project_id, connection_id, "
+                    "external_id, item_key, url, item_type, title, status, revision, extra, "
+                    "scan, requirement_id) VALUES (:id, :o, :p, :c, :x, :key, :url, :type, "
+                    ":title, :status, :rev, CAST(:extra AS jsonb), CAST(:scan AS jsonb), :r) "
+                    "ON CONFLICT (project_id, connection_id, external_id) DO NOTHING RETURNING id"
+                ),
+                {"id": uuid7(), "o": org, "p": project_id, "c": binding.connection_id,
+                 "x": item.external_id, "key": item.key[:200], "url": item.url,
+                 "type": item.item_type, "title": item.title, "status": item.status,
+                 "rev": item.revision, "extra": json.dumps(item.extra),
+                 "scan": json.dumps({"verdict": "clean", "source": "platform"}),
+                 "r": requirement.id},
+            )  # fmt: skip
+        await record(requirement, "ok", None, item_id, item.key)
+    log.info("integration.exported", project_id=str(project_id), requirements=len(rows))
+
+
 HANDLERS: dict[str, Handler] = {
     CHECK_JOB: integration_check,
     PULL_JOB: integration_pull,
     STATUS_JOB: integration_status,
     OAUTH_JOB: integration_oauth,
+    EXPORT_JOB: integration_export,
 }

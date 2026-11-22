@@ -3,7 +3,7 @@
  * mapping of the platform's states onto the tool's, and the history of what went back. Selected
  * items become a feature run: their stories plan it, and their status follows it.
  */
-import { ExternalLink, Hammer, KanbanSquare, Link2Off, RefreshCw } from "lucide-react";
+import { ExternalLink, Hammer, KanbanSquare, Link2Off, RefreshCw, Send } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 
@@ -24,6 +24,9 @@ import {
   useBinding,
   useBindingActions,
   useConnections,
+  type Sent,
+  useExport,
+  useExportable,
   useHistory,
   useItems,
 } from "@/features/integrations/queries";
@@ -188,6 +191,9 @@ function Bound({ projectId, binding, writer, pulling, setPulling }: BoundProps) 
               {binding.last_pulled_at
                 ? `${String(binding.items)} items, pulled ${formatDateTime(binding.last_pulled_at)}`
                 : "Pulling its items…"}
+              {binding.last_pulled_at && binding.auto_pull_minutes > 0
+                ? `; pulled again every ${String(binding.auto_pull_minutes)} minutes`
+                : ""}
             </p>
           </div>
           {writer ? (
@@ -237,6 +243,11 @@ function Bound({ projectId, binding, writer, pulling, setPulling }: BoundProps) 
         items={items.data?.items}
         writer={writer}
         loading={items.isPending}
+      />
+      <SendStories
+        projectId={projectId}
+        tool={providerLabel(binding.provider ?? "")}
+        writer={writer}
       />
       <History events={history.data?.items ?? []} stateName={stateName} />
     </>
@@ -416,7 +427,93 @@ const ACTIONS: Record<SyncEvent["action"], string> = {
   pull: "Pulled",
   transition: "Moved",
   comment: "Commented on",
+  create: "Created",
 };
+
+/** The project's own stories, sent to the tool as new items (E8): their status then follows
+ * the runs that build them, as a pulled item's does. */
+function SendStories({
+  projectId,
+  tool,
+  writer,
+}: {
+  projectId: string;
+  tool: string;
+  writer: boolean;
+}) {
+  const [sent, setSent] = useState<Sent | null>(null);
+  const exportable = useExportable(projectId, true, sent);
+  const send = useExport(projectId);
+  const [chosen, setChosen] = useState<Set<string>>(new Set());
+  const items = exportable.data?.items ?? [];
+  const pending = sent ? sent.ids.filter((id) => items.some((i) => i.id === id)) : [];
+  if (exportable.isPending || items.length === 0) return null;
+  const toggle = (id: string) => {
+    const next = new Set(chosen);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    setChosen(next);
+  };
+  const picked = items.filter((i) => chosen.has(i.id));
+  return (
+    <section aria-label="Send stories" className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="text-lg font-semibold">Stories {tool} does not have</h2>
+          <p className="text-sm text-muted-foreground">
+            Written here, for example by the requirements analyst for a feature. Sent ones become
+            items in {tool}, with their acceptance criteria.
+          </p>
+        </div>
+        {writer ? (
+          <Button
+            size="sm"
+            disabled={picked.length === 0 || picked.length > 20 || send.isPending}
+            onClick={() => {
+              const ids = picked.map((i) => i.id);
+              send.mutate(ids, {
+                onSuccess: () => {
+                  setSent({ ids, at: Date.now() });
+                  setChosen(new Set());
+                },
+              });
+            }}
+          >
+            <Send aria-hidden="true" className="size-4" />
+            {`Send ${String(picked.length)} to ${tool}`}
+          </Button>
+        ) : null}
+      </div>
+      {send.error ? <ProblemAlert error={send.error} /> : null}
+      {pending.length > 0 ? (
+        <p role="status" className="text-sm text-muted-foreground">
+          Sent {pending.length} to {tool}: they leave this list once created, and a failure shows in
+          the history.
+        </p>
+      ) : null}
+      <ul className="divide-y divide-border rounded-md border border-border text-sm">
+        {items.map((item) => (
+          <li key={item.id} className="flex items-center gap-2 p-2">
+            <input
+              type="checkbox"
+              aria-label={`Send ${item.req_key}`}
+              disabled={!writer || pending.includes(item.id)}
+              checked={chosen.has(item.id)}
+              onChange={() => {
+                toggle(item.id);
+              }}
+            />
+            <span className="font-mono text-xs text-muted-foreground">{item.req_key}</span>
+            <span className="flex-1">{item.title}</span>
+            <span className="text-xs text-muted-foreground">
+              {item.criteria} criteri{item.criteria === 1 ? "on" : "a"}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
 
 function History({
   events,

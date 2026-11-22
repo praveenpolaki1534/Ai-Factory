@@ -740,3 +740,120 @@ async def oauth_status(
     if row is None:
         raise not_found()
     return dict(row._mapping)
+
+
+# --- keeping in sync both ways (E8) ---------------------------------------------------------
+
+EXPORT_JOB = "integration_export"
+EXPORTED_KINDS = ("user_story", "functional")
+MAX_EXPORT = 20
+DUE_PULLS_PER_RUN = 50
+
+
+async def exportable(session: AsyncSession, project_id: UUID) -> list[dict[str, Any]]:
+    """The project's stories and functional requirements the bound tool does not have yet:
+    top-level, not rejected or superseded, and not one of its items."""
+    rows = await session.execute(
+        text(
+            "SELECT r.id, r.req_key, r.kind, r.title, (SELECT count(*) FROM project_requirements "
+            "c WHERE c.parent_id = r.id) AS criteria FROM project_requirements r "
+            "JOIN integration_bindings b ON b.project_id = r.project_id "
+            "WHERE r.project_id = :p AND r.parent_id IS NULL AND r.kind = ANY(:kinds) "
+            "AND r.req_status NOT IN ('rejected', 'superseded', 'duplicate') "
+            "AND NOT EXISTS (SELECT 1 FROM external_items e WHERE e.requirement_id = r.id "
+            "AND e.connection_id = b.connection_id) ORDER BY r.req_key LIMIT 200"
+        ),
+        {"p": project_id, "kinds": list(EXPORTED_KINDS)},
+    )
+    return [dict(r._mapping) for r in rows]
+
+
+async def queue_export(
+    session: AsyncSession,
+    access: ProjectAccess,
+    *,
+    requirement_ids: list[UUID],
+    user_id: UUID,
+    meta: RequestMeta,
+) -> int:
+    """Queue the creation of items in the bound tool for these requirements; returns how many."""
+    require(access, ProjectPermission.MANAGE_SOURCES)
+    project = access.project
+    binding = await get_binding(session, project.id)
+    if binding is None:
+        raise conflict(
+            "Bind the project to a project or board first", ProblemCode.INVALID_STATE_TRANSITION
+        )
+    if binding.connection_status != "connected":
+        raise conflict(
+            "The project's connection is not connected", ProblemCode.INVALID_STATE_TRANSITION
+        )
+    wanted = list(dict.fromkeys(requirement_ids))
+    if not wanted or len(wanted) > MAX_EXPORT:
+        raise field_error(
+            "requirement_ids", f"Send between 1 and {MAX_EXPORT} requirements", "invalid_value"
+        )
+    allowed = {r["id"] for r in await exportable(session, project.id)}
+    refused = [str(i) for i in wanted if i not in allowed]
+    if refused:
+        raise field_error(
+            "requirement_ids",
+            "Only this project's stories and functional requirements that the tool does not "
+            f"have yet can be sent ({', '.join(refused[:3])})",
+            "invalid_value",
+        )
+    await enqueue(
+        session,
+        job_type=EXPORT_JOB,
+        payload={"project_id": str(project.id), "binding_id": str(binding.id),
+                 "requirement_ids": [str(i) for i in wanted], "requested_by": str(user_id)},
+        organization_id=project.organization_id,
+        queue=QUEUE,
+        max_attempts=3,
+    )  # fmt: skip
+    await audit.record(
+        session,
+        action="integration.export_requested",
+        meta=meta,
+        actor_id=user_id,
+        organization_id=project.organization_id,
+        project_id=project.id,
+        target_type="integration_connection",
+        target_id=binding.connection_id,
+        details={"requirements": len(wanted)},
+    )
+    return len(wanted)
+
+
+async def queue_due_pulls(session: AsyncSession, interval_minutes: int) -> int:
+    """Pull every bound project whose last pull, successful or not, is older than the interval
+    (``aifp_system``; a maintenance task of the worker). A pull already queued is not queued
+    again."""
+    if interval_minutes <= 0:
+        return 0
+    rows = await session.execute(
+        text(
+            "SELECT b.organization_id, b.project_id, b.id FROM integration_bindings b "
+            "JOIN integration_connections c ON c.id = b.connection_id "
+            "JOIN projects p ON p.id = b.project_id "
+            "WHERE c.status = 'connected' AND p.deleted_at IS NULL AND NOT EXISTS ("
+            "SELECT 1 FROM integration_sync_events e WHERE e.project_id = b.project_id "
+            "AND e.action = 'pull' AND e.created_at > now() - make_interval(mins => :m)) "
+            "ORDER BY b.last_pulled_at NULLS FIRST LIMIT :n"
+        ),
+        {"m": interval_minutes, "n": DUE_PULLS_PER_RUN},
+    )
+    queued = 0
+    for org, project_id, binding_id in rows:
+        if await enqueue(
+            session,
+            job_type=PULL_JOB,
+            payload={"project_id": str(project_id), "binding_id": str(binding_id),
+                     "requested_by": None},
+            organization_id=org,
+            queue=QUEUE,
+            dedupe_key=f"integration-pull:{project_id}",
+            max_attempts=3,
+        ):  # fmt: skip
+            queued += 1
+    return queued

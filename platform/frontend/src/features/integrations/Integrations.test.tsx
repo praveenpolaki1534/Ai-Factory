@@ -25,6 +25,8 @@ const PROJECT_OPS = [
   "GET /api/v1/projects/{project_id}/integration/items",
   "GET /api/v1/projects/{project_id}/integration/history",
   "POST /api/v1/projects/{project_id}/features",
+  "GET /api/v1/projects/{project_id}/integration/exportable",
+  "POST /api/v1/projects/{project_id}/integration/export",
 ];
 const CONNECTIONS = `/api/v1/orgs/${TEST_ORG}/integrations`;
 // Built at runtime so secret scanners do not flag a token-shaped literal.
@@ -192,6 +194,7 @@ function projectRoutes(binding: unknown, role = "editor") {
     },
     [`GET ${CONNECTIONS}`]: { status: 200, body: { items: [connection()] } },
     [`GET ${BASE}/integration`]: { status: 200, body: binding },
+    [`GET ${BASE}/integration/exportable`]: { status: 200, body: { items: [] } },
     [`GET ${BASE}/integration/items`]: {
       status: 200,
       body: {
@@ -302,6 +305,50 @@ describe("Work Items", () => {
       within(history).getByText(/Pulled 2 items: 1 new, 0 changed, 1 held/),
     ).toBeInTheDocument();
     expect(screen.getByLabelText("In review (when the run completes)")).toHaveValue("5");
+  });
+
+  it("sends the project's own stories to the tool", async () => {
+    let sent = false;
+    const requests = stubApi({
+      ...projectRoutes({ ...BOUND, auto_pull_minutes: 30 }),
+      [`GET ${BASE}/integration/exportable`]: () => ({
+        status: 200,
+        body: {
+          items: sent
+            ? []
+            : [
+                {
+                  id: "r9",
+                  req_key: "US-0009",
+                  kind: "user_story",
+                  title: "Leave balances",
+                  criteria: 2,
+                },
+              ],
+        },
+      }),
+      [`POST ${BASE}/integration/export`]: () => {
+        sent = true;
+        return { status: 202, body: { queued: 1 } };
+      },
+    });
+    renderAt(
+      `/projects/${PROJECT}/work-items`,
+      "/projects/:projectId/work-items",
+      <WorkItemsPage />,
+    );
+    expect(await screen.findByText(/pulled again every 30 minutes/)).toBeInTheDocument();
+    const section = await screen.findByRole("region", { name: "Send stories" });
+    expect(within(section).getByText("2 criteria")).toBeInTheDocument();
+    const button = within(section).getByRole("button", { name: "Send 0 to Jira Cloud" });
+    expect(button).toBeDisabled();
+    fireEvent.click(within(section).getByLabelText("Send US-0009"));
+    fireEvent.click(within(section).getByRole("button", { name: "Send 1 to Jira Cloud" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("region", { name: "Send stories" })).toBeNull();
+    });
+    const post = requests.find((r) => r.method === "POST" && r.path.endsWith("/export"));
+    expect(JSON.parse(post?.body ?? "{}")).toEqual({ requirement_ids: ["r9"] });
   });
 
   it("lets viewers look without acting", async () => {

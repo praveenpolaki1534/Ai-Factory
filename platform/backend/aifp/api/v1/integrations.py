@@ -189,6 +189,9 @@ class BindingOut(BaseModel):
     status_map: dict[str, str | None] = {}
     last_pulled_at: datetime | None = None
     items: int = 0
+    auto_pull_minutes: int = Field(
+        default=0, description="How often the items are pulled without being asked; 0: never"
+    )
 
 
 def _binding(b: service.Binding | None) -> BindingOut:
@@ -223,7 +226,7 @@ class ExternalItemListOut(BaseModel):
 
 class SyncEventOut(BaseModel):
     id: UUID
-    action: Literal["pull", "transition", "comment"]
+    action: Literal["pull", "transition", "comment", "create"]
     outcome: Literal["ok", "failed", "skipped"]
     external_item_id: UUID | None
     item_key: str | None
@@ -239,11 +242,16 @@ class SyncEventListOut(BaseModel):
 
 
 @router.get("/projects/{project_id}/integration", response_model=BindingOut)
-async def get_binding(project_id: UUID, db: DbDep, principal: PrincipalDep) -> BindingOut:
+async def get_binding(
+    project_id: UUID, db: DbDep, principal: PrincipalDep, settings: SettingsDep
+) -> BindingOut:
     async with tenant_transaction(db, user_id=principal.user_id):
         access = await load_access(db, user_id=principal.user_id, project_id=project_id)
         require(access, ProjectPermission.VIEW)
-        return _binding(await service.get_binding(db, project_id))
+        out = _binding(await service.get_binding(db, project_id))
+    if out.bound:
+        out.auto_pull_minutes = settings.integration_pull_interval_min
+    return out
 
 
 @router.put("/projects/{project_id}/integration", response_model=BindingOut)
@@ -434,3 +442,55 @@ async def sign_in_callback(
     if state_id is None:
         return RedirectResponse(f"{page}?oauth_error=invalid", status.HTTP_303_SEE_OTHER)
     return RedirectResponse(f"{page}?oauth={state_id}", status.HTTP_303_SEE_OTHER)
+
+
+# --- sending the platform's stories to the tool (E8) ----------------------------------------
+
+
+class ExportableOut(BaseModel):
+    id: UUID
+    req_key: str
+    kind: Literal["user_story", "functional"]
+    title: str
+    criteria: int
+
+
+class ExportableListOut(BaseModel):
+    items: list[ExportableOut]
+
+
+class IntegrationExportIn(RequestModel):
+    requirement_ids: list[UUID] = Field(min_length=1, max_length=20)
+
+
+class IntegrationExportOut(BaseModel):
+    queued: int
+
+
+@router.get("/projects/{project_id}/integration/exportable", response_model=ExportableListOut)
+async def list_exportable(
+    project_id: UUID, db: DbDep, principal: PrincipalDep
+) -> ExportableListOut:
+    """The stories and functional requirements the bound tool does not have yet."""
+    async with tenant_transaction(db, user_id=principal.user_id):
+        access = await load_access(db, user_id=principal.user_id, project_id=project_id)
+        require(access, ProjectPermission.VIEW)
+        rows = await service.exportable(db, project_id)
+    return ExportableListOut(items=[ExportableOut.model_validate(r) for r in rows])
+
+
+@router.post(
+    "/projects/{project_id}/integration/export",
+    response_model=IntegrationExportOut,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def export(
+    project_id: UUID, body: IntegrationExportIn, db: DbDep, principal: PrincipalDep, meta: MetaDep
+) -> IntegrationExportOut:
+    """``project:manage_sources``: create these requirements as items in the bound tool."""
+    async with tenant_transaction(db, user_id=principal.user_id):
+        access = await load_access(db, user_id=principal.user_id, project_id=project_id)
+        queued = await service.queue_export(
+            db, access, requirement_ids=body.requirement_ids, user_id=principal.user_id, meta=meta
+        )
+    return IntegrationExportOut(queued=queued)

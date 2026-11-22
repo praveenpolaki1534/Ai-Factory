@@ -1,6 +1,6 @@
 # 17 · Extend Existing Application (Mode D)
 
-> **Status:** E1–E7 built on `platform/extend-app` · **Owner:** platform · **Last updated:** 2026-11-21
+> **Status:** E1–E8 built on `platform/extend-app` · **Owner:** platform · **Last updated:** 2026-11-21
 > **Applies to:** `platform/` · Requirements prefix `FR-EXT-nn`
 
 AI Factory's fourth capability. The user imports an application they already run (an HRMS, LMS, CRM, ERP, …) from a Git repository or a ZIP. The platform understands it, then builds new features **inside** it: in its architecture, with its components, in its look, without disturbing what already works. It never builds a separate application beside it and never rewrites what works.
@@ -191,6 +191,8 @@ The request itself is the approval. It is an explicit action by a maintainer wit
    - Every other item becomes a requirement: a user story for a story, otherwise a functional requirement. Its description keeps the item's key and link, and its acceptance criteria become child requirements.
    - Criteria come from Azure DevOps' acceptance-criteria field, a Trello checklist named for them, or a description's "Acceptance criteria" section (bullets, checkboxes, numbered items or Given/When/Then lines). Jira's document format and Azure DevOps' HTML are read as text.
    - A changed item updates its requirement and adds new criteria. Nothing is deleted.
+   - From E8, bound projects are also pulled without being asked, every `AIFP_INTEGRATION_PULL_INTERVAL_MIN` minutes (§16).
+   - From E8, the project's own stories (written here, for example by the requirements analyst) can be sent to the tool as new items with their criteria, linked like pulled ones (§16).
 4. **Build.** Selected items start a feature run (`POST /features` with `external_item_ids`, at most 20). Its stories are the items' requirements and criteria, with no model call (§5.1 step 4), on any project, not only an extend project.
 5. **Status back** (`integration_status`):
    - When the run starts, each item moves to the state mapped to *in progress*. When it completes, to the one mapped to *in review*. Each move gets a comment linking the run's page.
@@ -237,6 +239,7 @@ Every feature can still be developed without any integration.
 | **E5** | Project-management integrations: connect, bind, pull as requirements, build from items, status and comments back with a history | FR-EXT-12, 13, 14 |
 | **E6** | What E4 left out: the branch picker at import, a feature in layered sprints, the design review of its screens | FR-EXT-04, 09 (sprints) |
 | **E7** | Signing in to the project-management tools with OAuth (Trello through its authorization page), with refresh | FR-EXT-12 |
+| **E8** | Sync both ways without webhooks: scheduled pulls, and the platform's stories sent to the tool as items | FR-EXT-13, 14 |
 
 ## 9. E1 status (2026-11-21, branch `platform/extend-app`)
 
@@ -479,7 +482,34 @@ E7 adds signing in to the project-management tools, the item E5 left for the org
 
 **Found and fixed while testing:** the sign-in status query shared the connections' query key prefix. Refreshing the connections once signed in refetched the status forever.
 
-**Not in this slice:** provider webhooks (a pull is still on request), GitHub App installations (an OAuth app's token is used), and Jira Data Center or Azure DevOps Server on private networks.
+**Not in this slice:** provider webhooks (from E8 pulls are also scheduled, §16), GitHub App installations (an OAuth app's token is used), and Jira Data Center or Azure DevOps Server on private networks.
+
+## 16. E8 status (2026-11-21, branch `platform/extend-app`)
+
+E8 keeps the platform and the tool in sync both ways, without webhooks. Webhooks would need the platform reachable from the internet and per-tool setup.
+
+**Done**
+- **Pulls without being asked:** the worker's maintenance task `integration_pulls` runs every minute. It queues a pull for each bound project with a connected connection whose last pull, successful or not, is older than `AIFP_INTEGRATION_PULL_INTERVAL_MIN` (default 30; 0 turns it off). A pull already queued is not queued twice. The binding's `auto_pull_minutes` says so on the Work Items page.
+- **Stories sent to the tool** (`POST /projects/{id}/integration/export`, the `integration_export` job). A project's top-level user stories and functional requirements that the tool does not have yet become items, with their acceptance criteria:
+  - Jira: a Story (else a Task) with the criteria as a list;
+  - Azure DevOps: the process's story type, with the acceptance criteria field (in the description for Basic's Issue);
+  - Linear: an issue with a Markdown list;
+  - Trello: a card in the list mapped to *planned*, with an "Acceptance criteria" checklist;
+  - GitHub Projects: a draft item placed in the *planned* status.
+
+  Each one is linked like a pulled item: its status follows the runs that build it, and pulling never duplicates it. Each item has one `create` history row (migration `0042_integration_create`), and a retry skips the stories already created.
+- Web UI on Work Items: the pull interval, and **Stories <tool> does not have**, whose selected stories are sent and leave the list once they are items.
+
+**Evidence**
+- `tests/unit/test_integrations.py`: `create` for the five tools (the issue type or process type chosen, the criteria in each tool's form, Trello's planned list and checklist, GitHub's draft placed in its column).
+- `tests/integration/test_integrations.py`, the stand-in Jira:
+  - a story written on the platform with two criteria is the only one to send, and a pulled one is refused;
+  - it is created as a Story with its criteria and linked to its requirement, with its `create` history row;
+  - nothing is created twice, whether sent again (`422`) or the job is run again;
+  - the scheduler queues no pull right after one, none with the interval at 0, one once the interval has passed, and no second while it is queued.
+- `Integrations.test.tsx`: the pull interval, and sending a story until it leaves the list.
+
+**Not in this slice:** provider webhooks; deleting or closing items in the tool when their requirement is rejected; items created for acceptance criteria on their own.
 
 ---
 Related: [02 PRD](02_PRODUCT_REQUIREMENTS.md) · [13 API §2.17](13_API_SPECIFICATION.md#217-features-modernization-migration-p6) · [14 Project Context](14_PROJECT_CONTEXT_MANAGEMENT.md) · [15 Migration Engine, Part B](15_MIGRATION_ENGINE.md) · [09 Security](09_SECURITY_ARCHITECTURE.md)

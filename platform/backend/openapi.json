@@ -1581,6 +1581,12 @@
       },
       "BindingOut": {
         "properties": {
+          "auto_pull_minutes": {
+            "default": 0,
+            "description": "How often the items are pulled without being asked; 0: never",
+            "title": "Auto Pull Minutes",
+            "type": "integer"
+          },
           "bound": {
             "title": "Bound",
             "type": "boolean"
@@ -6021,6 +6027,60 @@
         "title": "ExportOverrideIn",
         "type": "object"
       },
+      "ExportableListOut": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ExportableOut"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "ExportableListOut",
+        "type": "object"
+      },
+      "ExportableOut": {
+        "properties": {
+          "criteria": {
+            "title": "Criteria",
+            "type": "integer"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "user_story",
+              "functional"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "req_key": {
+            "title": "Req Key",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "req_key",
+          "kind",
+          "title",
+          "criteria"
+        ],
+        "title": "ExportableOut",
+        "type": "object"
+      },
       "ExternalItemListOut": {
         "properties": {
           "items": {
@@ -7759,6 +7819,39 @@
           }
         },
         "title": "ImproveTestingIn",
+        "type": "object"
+      },
+      "IntegrationExportIn": {
+        "additionalProperties": false,
+        "properties": {
+          "requirement_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Requirement Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "requirement_ids"
+        ],
+        "title": "IntegrationExportIn",
+        "type": "object"
+      },
+      "IntegrationExportOut": {
+        "properties": {
+          "queued": {
+            "title": "Queued",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "queued"
+        ],
+        "title": "IntegrationExportOut",
         "type": "object"
       },
       "IntegrationSignInOut": {
@@ -18284,7 +18377,8 @@
             "enum": [
               "pull",
               "transition",
-              "comment"
+              "comment",
+              "create"
             ],
             "title": "Action",
             "type": "string"
@@ -28835,6 +28929,104 @@
           }
         },
         "summary": "Put Binding",
+        "tags": [
+          "integrations"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/integration/export": {
+      "post": {
+        "description": "``project:manage_sources``: create these requirements as items in the bound tool.",
+        "operationId": "export_api_v1_projects__project_id__integration_export_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IntegrationExportIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntegrationExportOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Export",
+        "tags": [
+          "integrations"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/integration/exportable": {
+      "get": {
+        "description": "The stories and functional requirements the bound tool does not have yet.",
+        "operationId": "list_exportable_api_v1_projects__project_id__integration_exportable_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExportableListOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Exportable",
         "tags": [
           "integrations"
         ]

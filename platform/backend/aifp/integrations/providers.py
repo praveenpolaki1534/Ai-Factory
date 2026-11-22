@@ -18,7 +18,7 @@ from __future__ import annotations
 import base64
 import html
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, ClassVar, Protocol
 from urllib.parse import quote, urlsplit
 
@@ -122,6 +122,34 @@ class Item:
 
 
 @dataclass(frozen=True, slots=True)
+class Story:
+    """A requirement of the platform to create as an item in the tool (E8)."""
+
+    key: str  # the requirement's key, US-0003
+    title: str
+    description: str
+    criteria: list[str]
+
+    def markdown(self) -> str:
+        """The description with its criteria, for tools that read Markdown."""
+        parts = [self.description.strip()] if self.description.strip() else []
+        if self.criteria:
+            parts.append("Acceptance criteria:\n" + "\n".join(f"- {c}" for c in self.criteria))
+        parts.append(f"Written in AI Factory ({self.key}).")
+        return "\n\n".join(parts)
+
+    def html(self, *, with_criteria: bool) -> str:
+        body = f"<div>{html.escape(self.description.strip())}</div>" if self.description else ""
+        if with_criteria and self.criteria:
+            items = "".join(f"<li>{html.escape(c)}</li>" for c in self.criteria)
+            body += f"<h3>Acceptance criteria</h3><ul>{items}</ul>"
+        return body + f"<p>Written in AI Factory ({html.escape(self.key)}).</p>"
+
+    def criteria_html(self) -> str:
+        return "<ul>" + "".join(f"<li>{html.escape(c)}</li>" for c in self.criteria) + "</ul>"
+
+
+@dataclass(frozen=True, slots=True)
 class ItemRef:
     """What a status update or comment needs of a stored item."""
 
@@ -139,6 +167,25 @@ class Client(Protocol):
     async def items(self, resource_id: str, limit: int = MAX_ITEMS) -> list[Item]: ...
     async def transition(self, resource_id: str, item: ItemRef, state: State) -> None: ...
     async def comment(self, resource_id: str, item: ItemRef, text: str, link: str) -> None: ...
+    async def create(self, resource_id: str, story: Story, planned: State | None) -> Item: ...
+
+
+def _created(story: Story, external_id: str, key: str, url: str | None, item_type: str,
+             status: str | None, revision: str | None, extra: dict[str, Any] | None = None
+             ) -> Item:  # fmt: skip
+    return Item(
+        external_id=external_id,
+        key=key,
+        url=url,
+        item_type=item_type,
+        title=_title(story.title),
+        description=_description(story.markdown()),
+        criteria=list(story.criteria),
+        status=status,
+        parent_external_id=None,
+        revision=revision,
+        extra=extra or {},
+    )
 
 
 def _safe(value: str, what: str) -> str:
@@ -328,6 +375,48 @@ class Jira:
             raise ProviderError(f"no transition of {item.key} leads to {state.name}")
         await self.http.call("POST", path, json_body={"transition": {"id": str(chosen["id"])}})
 
+    async def create(self, resource_id: str, story: Story, planned: State | None) -> Item:
+        project = quote(_safe(resource_id, "project"))
+        types = await self.http.call("GET", f"rest/api/3/issue/createmeta/{project}/issuetypes")
+        listed = [t for t in (types or {}).get("issueTypes") or (types or {}).get("values") or []
+                  if isinstance(t, dict) and not t.get("subtask")]  # fmt: skip
+        chosen = next(
+            (t for name in ("Story", "Task") for t in listed if t.get("name") == name),
+            listed[0] if listed else None,
+        )
+        if chosen is None:
+            raise ProviderError("the Jira project has no issue type to create items with")
+
+        def text_(value: str) -> list[dict[str, Any]]:
+            return [{"type": "text", "text": value}]
+
+        content: list[dict[str, Any]] = []
+        if story.description.strip():
+            content.append({"type": "paragraph", "content": text_(story.description.strip())})
+        if story.criteria:
+            content.append(
+                {"type": "heading", "attrs": {"level": 3}, "content": text_("Acceptance criteria")}
+            )
+            content.append({"type": "bulletList", "content": [
+                {"type": "listItem", "content": [
+                    {"type": "paragraph", "content": [{"type": "text", "text": c}]}]}
+                for c in story.criteria]})  # fmt: skip
+        content.append({"type": "paragraph", "content": [
+            {"type": "text", "text": f"Written in AI Factory ({story.key})."}]})  # fmt: skip
+        made = await self.http.call(
+            "POST",
+            "rest/api/3/issue",
+            json_body={"fields": {
+                "project": {"id": resource_id},
+                "summary": _title(story.title),
+                "issuetype": {"id": str(chosen["id"])},
+                "description": {"type": "doc", "version": 1, "content": content},
+            }},
+        ) or {}  # fmt: skip
+        key = str(made.get("key") or made.get("id"))
+        return _created(story, str(made["id"]), key, f"{self.site}/browse/{key}",
+                        _jira_type(str(chosen.get("name") or "")), None, None)  # fmt: skip
+
     async def comment(self, resource_id: str, item: ItemRef, text: str, link: str) -> None:
         paragraph = [
             {"type": "text", "text": f"{text} "},
@@ -459,6 +548,38 @@ class AzureDevOps:
             content_type="application/json-patch+json",
         )
 
+    async def create(self, resource_id: str, story: Story, planned: State | None) -> Item:
+        project = quote(_safe(resource_id, "project"))
+        kinds = await self.http.call("GET", f"{project}/_apis/wit/workitemtypes", params=self.API)
+        names = {str(k.get("name")) for k in (kinds or {}).get("value") or []}
+        kind = next(
+            (n for n in ("User Story", "Product Backlog Item", "Requirement", "Issue")
+             if n in names),
+            None,
+        )  # fmt: skip
+        if kind is None:
+            raise ProviderError("the Azure DevOps project has no story work item type")
+        # The Basic process's Issue has no acceptance criteria field: they go in the description.
+        has_criteria = kind != "Issue"
+        patch = [
+            {"op": "add", "path": "/fields/System.Title", "value": _title(story.title)},
+            {"op": "add", "path": "/fields/System.Description",
+             "value": story.html(with_criteria=not has_criteria)},
+        ]  # fmt: skip
+        if has_criteria and story.criteria:
+            patch.append({"op": "add", "path": "/fields/Microsoft.VSTS.Common.AcceptanceCriteria",
+                          "value": story.criteria_html()})  # fmt: skip
+        made = await self.http.call(
+            "POST", f"{project}/_apis/wit/workitems/${quote(kind)}", params=self.API,
+            json_body=patch, content_type="application/json-patch+json",
+        ) or {}  # fmt: skip
+        number = str(made["id"])
+        fields = made.get("fields") or {}
+        return _created(story, number, f"#{number}",
+                        f"{self.organization_url}/_workitems/edit/{number}",
+                        _ADO_TYPES.get(kind.lower(), "story"), fields.get("System.State"),
+                        str(made.get("rev") or "") or None)  # fmt: skip
+
     async def comment(self, resource_id: str, item: ItemRef, text: str, link: str) -> None:
         project = quote(_safe(resource_id, "project"))
         target = quote(_safe(item.external_id, "work item"))
@@ -554,6 +675,20 @@ class Linear:
         if not (data.get("issueUpdate") or {}).get("success"):
             raise ProviderError(f"Linear did not move {item.key} to {state.name}")
 
+    async def create(self, resource_id: str, story: Story, planned: State | None) -> Item:
+        data = await self.http.graphql(
+            "mutation Create($team: String!, $title: String!, $body: String!) { "
+            "issueCreate(input: {teamId: $team, title: $title, description: $body}) { "
+            "success issue { id identifier url updatedAt state { name } } } }",
+            {"team": resource_id, "title": _title(story.title), "body": story.markdown()},
+        )
+        made = (data.get("issueCreate") or {}).get("issue") or {}
+        if not made.get("id"):
+            raise ProviderError("Linear did not create the issue")
+        return _created(story, str(made["id"]), str(made.get("identifier") or made["id"]),
+                        made.get("url"), "issue", (made.get("state") or {}).get("name"),
+                        made.get("updatedAt"))  # fmt: skip
+
     async def comment(self, resource_id: str, item: ItemRef, text: str, link: str) -> None:
         data = await self.http.graphql(
             "mutation Comment($id: String!, $body: String!) { "
@@ -647,6 +782,36 @@ class Trello:
             "PUT", f"cards/{_trello_id(item.external_id, 'card')}",
             json_body={"idList": _trello_id(state.id, "list")},
         )  # fmt: skip
+
+    async def create(self, resource_id: str, story: Story, planned: State | None) -> Item:
+        board = _trello_id(resource_id, "board")
+        target = planned
+        if target is None:
+            lists = await self.states(board)
+            target = lists[0] if lists else None
+        if target is None:
+            raise ProviderError("the Trello board has no list to add the card to")
+        description = "\n\n".join(
+            [x for x in (story.description.strip(), f"Written in AI Factory ({story.key}).") if x]
+        )
+        card = await self.http.call(
+            "POST", "cards",
+            json_body={"idList": _trello_id(target.id, "list"), "name": _title(story.title),
+                       "desc": description},
+        ) or {}  # fmt: skip
+        card_id = _trello_id(str(card.get("id") or ""), "card")
+        if story.criteria:
+            checklist = await self.http.call(
+                "POST", "checklists", json_body={"idCard": card_id, "name": "Acceptance criteria"}
+            ) or {}  # fmt: skip
+            checklist_id = _trello_id(str(checklist.get("id") or ""), "checklist")
+            for criterion in story.criteria:
+                await self.http.call(
+                    "POST", f"checklists/{checklist_id}/checkItems", json_body={"name": criterion}
+                )
+        return _created(story, card_id, f"#{card.get('idShort') or card_id[:8]}",
+                        card.get("shortUrl"), "card", target.name,
+                        card.get("dateLastActivity"))  # fmt: skip
 
     async def comment(self, resource_id: str, item: ItemRef, text: str, link: str) -> None:
         await self.http.call(
@@ -774,6 +939,23 @@ class GitHubProjects:
             {"project": resource_id, "item": item.external_id, "field": field_id,
              "option": state.id},
         )  # fmt: skip
+
+    async def create(self, resource_id: str, story: Story, planned: State | None) -> Item:
+        data = await self.http.graphql(
+            "mutation Create($project: ID!, $title: String!, $body: String!) { "
+            "addProjectV2DraftIssue(input: {projectId: $project, title: $title, body: $body}) { "
+            "projectItem { id updatedAt } } }",
+            {"project": resource_id, "title": _title(story.title), "body": story.markdown()},
+        )
+        made = (data.get("addProjectV2DraftIssue") or {}).get("projectItem") or {}
+        if not made.get("id"):
+            raise ProviderError("GitHub did not add the draft item")
+        item = _created(story, str(made["id"]), "draft", None, "item", None,
+                        made.get("updatedAt"), {"content_id": None})  # fmt: skip
+        if planned is not None:
+            await self.transition(resource_id, ItemRef(item.external_id, item.key), planned)
+            item = replace(item, status=planned.name)
+        return item
 
     async def comment(self, resource_id: str, item: ItemRef, text: str, link: str) -> None:
         subject = item.extra.get("content_id")

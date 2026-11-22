@@ -19,8 +19,19 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from aifp.agents import feature_stories
 from aifp.core.db import tenant_transaction
 from aifp.core.sealing import keyring_from_pems
-from aifp.integrations.jobs import integration_check, integration_pull, integration_status
-from aifp.integrations.service import CHECK_JOB, PULL_JOB, STATUS_JOB
+from aifp.integrations.jobs import (
+    integration_check,
+    integration_export,
+    integration_pull,
+    integration_status,
+)
+from aifp.integrations.service import (
+    CHECK_JOB,
+    EXPORT_JOB,
+    PULL_JOB,
+    STATUS_JOB,
+    queue_due_pulls,
+)
 from aifp.jobs.queue import Job
 from aifp.jobs.worker import JobContext
 from aifp.orchestrator import tick
@@ -51,6 +62,7 @@ class FakeJira:
         self.issues: list[dict[str, Any]] = []
         self.transitions: list[tuple[str, str]] = []
         self.comments: list[tuple[str, str]] = []
+        self.created: list[dict[str, Any]] = []
         self.calls = 0
 
     def issue(self, number: int, summary: str, kind: str, *body: str, updated: str = "1") -> None:
@@ -89,6 +101,16 @@ class FakeJira:
             key = path.split("/")[-2]
             self.transitions.append((key, json.loads(request.content)["transition"]["id"]))
             return httpx.Response(204)
+        if path == "/rest/api/3/issue/createmeta/100/issuetypes":
+            return httpx.Response(
+                200,
+                json={"issueTypes": [{"id": "9", "name": "Task"}, {"id": "7", "name": "Story"}]},
+            )
+        if path == "/rest/api/3/issue" and method == "POST":
+            fields = json.loads(request.content)["fields"]
+            self.created.append(fields)
+            number = 100 + len(self.created)
+            return httpx.Response(201, json={"id": str(20000 + number), "key": f"HR-{number}"})
         if path.endswith("/comment"):
             body = json.loads(request.content)["body"]["content"][0]["content"]
             self.comments.append((path.split("/")[-2], body[0]["text"] + body[1]["text"]))
@@ -305,6 +327,79 @@ async def test_a_jira_project_feeds_features_and_hears_back(
     after = {i["key"]: i for i in (await user.get(f"{url}/items")).json()["items"]}
     assert (after["HR-7"]["status"], after["HR-7"]["last_run_id"]) == ("In Review", str(run_id))
 
+    # --- E8: a story written in the platform goes to the tool, and its status follows it too
+    written = await user.post(
+        f"{base}/requirements",
+        json={"kind": "user_story", "title": "Leave balances", "description": "Per employee."},
+    )
+    assert written.status_code == 201, written.text
+    story_id = written.json()["id"]
+    for criterion in ("Per leave type", "Updated nightly"):
+        made = await user.post(
+            f"{base}/requirements",
+            json={"kind": "acceptance_criterion", "title": criterion, "parent_id": story_id},
+        )
+        assert made.status_code == 201, made.text
+    exportable = (await user.get(f"{url}/exportable")).json()["items"]
+    keys = {e["req_key"]: e for e in exportable}
+    assert set(keys) == {"US-0002"}  # the pulled ones are the tool's already
+    assert keys["US-0002"]["criteria"] == 2
+    held_back = await user.post(
+        f"{url}/export", json={"requirement_ids": [items["HR-7"]["requirement_id"]]}
+    )
+    assert held_back.status_code == 422, held_back.text
+    sent = await editor.post(f"{url}/export", json={"requirement_ids": [story_id]})
+    assert (sent.status_code, sent.json()) == (202, {"queued": 1})
+    export_id, export_payload = await job(EXPORT_JOB)
+    await integration_export(
+        Job(export_id, org, "ingestion", EXPORT_JOB, export_payload, 0, 3, 0), ctx
+    )
+    [created] = jira.created
+    assert (created["summary"], created["issuetype"], created["project"]) == (
+        "Leave balances", {"id": "7"}, {"id": "100"},
+    )  # fmt: skip
+    listed = [b["content"] for b in created["description"]["content"] if b["type"] == "bulletList"]
+    assert len(listed[0]) == 2
+    linked = {i["key"]: i for i in (await user.get(f"{url}/items")).json()["items"]}
+    assert linked["HR-101"]["requirement_id"] == story_id
+    assert linked["HR-101"]["req_key"] == "US-0002"
+    assert (await user.get(f"{url}/exportable")).json()["items"] == []
+    again = await editor.post(f"{url}/export", json={"requirement_ids": [story_id]})
+    assert again.status_code == 422  # the tool has it now
+    creates = [h for h in (await user.get(f"{url}/history")).json()["items"]
+               if h["action"] == "create"]  # fmt: skip
+    assert [(h["outcome"], h["item_key"], h["detail"]["requirement"]) for h in creates] == [
+        ("ok", "HR-101", "US-0002")
+    ]
+    # Running the job again creates nothing twice.
+    await integration_export(
+        Job(export_id, org, "ingestion", EXPORT_JOB, export_payload, 0, 3, 0), ctx
+    )
+    assert len(jira.created) == 1
+
+    # --- E8: bound projects are pulled without being asked, once the interval has passed
+    async with system_sessions() as s, s.begin():
+        assert await queue_due_pulls(s, 30) == 0  # pulled a moment ago
+    await owner_sql(
+        owner,
+        "UPDATE integration_sync_events SET created_at = now() - interval '31 minutes' "
+        "WHERE project_id = :p AND action = 'pull'",
+        {"p": project},
+    )
+    async with system_sessions() as s, s.begin():
+        assert await queue_due_pulls(s, 0) == 0  # turned off
+        assert await queue_due_pulls(s, 30) == 1
+    async with system_sessions() as s, s.begin():
+        assert await queue_due_pulls(s, 30) == 0  # one is queued already
+    [(scheduled,)] = await owner_sql(
+        owner,
+        "SELECT payload FROM jobs WHERE job_type = :t AND status = 'queued'",
+        {"t": PULL_JOB},
+    )
+    assert scheduled == {"project_id": str(project), "binding_id": state["id"],
+                         "requested_by": None}  # fmt: skip
+    assert (await user.get(url)).json()["auto_pull_minutes"] == 30
+
     # --- the history is append-only for the api's role; removing the connection unbinds
     denied = await owner_sql(
         owner,
@@ -319,4 +414,4 @@ async def test_a_jira_project_feeds_features_and_hears_back(
     [(left,)] = await owner_sql(
         owner, "SELECT count(*) FROM project_requirements WHERE project_id = :p", {"p": project}
     )
-    assert left == 5  # what was pulled stays
+    assert left == 8  # what was pulled, and what was written here, stays

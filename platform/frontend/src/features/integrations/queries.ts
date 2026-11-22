@@ -284,3 +284,59 @@ export function useSignIn(orgId: string, signInId: string | null) {
 export function goTo(url: string): void {
   window.location.assign(url);
 }
+
+// --- sending the platform's stories to the tool (E8) -------------------------------------------
+
+export type Exportable = Schemas["ExportableOut"];
+
+/** Stories sent to the tool, and when (the list is followed for a minute at most). */
+export interface Sent {
+  ids: string[];
+  at: number;
+}
+
+/** The project's stories the bound tool does not have yet; followed while sent ones are still
+ * on it. Once they are gone, the items and the history are fetched again. */
+export function useExportable(projectId: string, enabled: boolean, sent: Sent | null) {
+  const client = useQueryClient();
+  const waiting = (items: Exportable[] | undefined) =>
+    sent !== null && (items ?? []).some((i) => sent.ids.includes(i.id));
+  return useQuery({
+    // Not under the items key: refreshing the items must not fetch this list again.
+    queryKey: [...keys.binding(projectId), "exportable"],
+    queryFn: async ({ signal }) => {
+      const page = await call(
+        api.GET("/api/v1/projects/{project_id}/integration/exportable", {
+          params: { path: { project_id: projectId } },
+          signal,
+        }),
+      );
+      if (sent !== null && !waiting(page.items)) {
+        void client.invalidateQueries({ queryKey: keys.items(projectId), exact: true });
+        void client.invalidateQueries({ queryKey: keys.history(projectId), exact: true });
+      }
+      return page;
+    },
+    enabled: enabled && projectId !== "",
+    refetchInterval: (query) =>
+      sent !== null && waiting(query.state.data?.items) && Date.now() - sent.at < 60_000
+        ? 3000
+        : false,
+  });
+}
+
+export function useExport(projectId: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (requirementIds: string[]) =>
+      call(
+        api.POST("/api/v1/projects/{project_id}/integration/export", {
+          params: { path: { project_id: projectId } },
+          body: { requirement_ids: requirementIds },
+        }),
+      ),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: keys.binding(projectId) });
+    },
+  });
+}
