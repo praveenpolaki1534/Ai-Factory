@@ -429,7 +429,10 @@ def run():
         context.route("**/*", guard)
         page = context.new_page()
         page.on("console", lambda m: note("console_errors", m.text) if m.type == "error" else None)
-        context.on("weberror", lambda e: note("page_errors", e.error))
+        # On each page: the context's own "weberror" event fails inside the synchronous API of
+        # this Playwright version (found by running against a browser).
+        page.on("pageerror", lambda e: note("page_errors", e))
+        context.on("page", lambda p: p.on("pageerror", lambda e: note("page_errors", e)))
         page.on("dialog", lambda d: (note("dialogs", "%s: %s" % (d.type, d.message)), d.dismiss()))
 
         def failed(request):
