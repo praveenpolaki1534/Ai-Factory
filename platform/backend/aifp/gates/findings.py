@@ -36,7 +36,9 @@ from uuid import UUID
 Severity = Literal["error", "warning", "info"]
 Status = Literal["open", "fixed", "listed"]
 
-REVIEW_GATE = "code_review"
+# The security reviewer's results are ``security_review``; those stored before that type existed
+# are ``code_review`` rows of a task of the security role.
+REVIEW_GATES = frozenset({"code_review", "security_review"})
 SECURITY_ROLE = "security"
 CODE_REVIEW = "code_review"
 SECURITY_REVIEW = "security_review"
@@ -136,9 +138,11 @@ def blockers(result: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def source_of(row: GateRow) -> str:
-    if row.gate_type != REVIEW_GATE:
+    if row.gate_type not in REVIEW_GATES:
         return GATE_PREFIX + row.gate_type
-    return SECURITY_REVIEW if row.task_role == SECURITY_ROLE else CODE_REVIEW
+    if row.gate_type == SECURITY_REVIEW or row.task_role == SECURITY_ROLE:
+        return SECURITY_REVIEW
+    return CODE_REVIEW
 
 
 def _shape(
@@ -216,7 +220,7 @@ def _latest(row: GateRow, checkpoints: dict[str, Any]) -> list[Finding]:
             if (f := _shape(row, b, n, fallback=fallback, status=status)) is not None
         ]
         reason = _text(row.result.get("reason"), SUMMARY_MAX)
-        if not out and reason is not None and row.gate_type != REVIEW_GATE:
+        if not out and reason is not None and row.gate_type not in REVIEW_GATES:
             # A gate that failed or warned without naming a blocker still says why.
             out.append(
                 Finding(
@@ -231,7 +235,7 @@ def _latest(row: GateRow, checkpoints: dict[str, Any]) -> list[Finding]:
                     commit_sha=row.commit_sha,
                 )
             )
-    if row.gate_type == REVIEW_GATE:
+    if row.gate_type in REVIEW_GATES:
         metrics = row.result.get("metrics")
         others = _dicts(metrics.get("non_blocking")) if isinstance(metrics, dict) else []
         for n, stored in enumerate(others, start=len(found) + 1):
@@ -298,7 +302,7 @@ def collect(
     checkpoints = checkpoints or {}
     checks: dict[tuple[str, str, str | None, UUID | None], list[GateRow]] = {}
     for row in rows:
-        if row.gate_type == REVIEW_GATE and row.scope != "task":
+        if row.gate_type in REVIEW_GATES and row.scope != "task":
             continue
         checks.setdefault(_check(row), []).append(row)
     found: list[Finding] = []

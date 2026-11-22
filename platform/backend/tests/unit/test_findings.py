@@ -48,7 +48,11 @@ def blocker(summary: str = "tests fail", **more: Any) -> dict[str, Any]:
 
 def reviewed(*found: dict[str, Any], commit: str = "a" * 40) -> dict[str, Any]:
     """What the executor stores for a review report: the gate result v2 of its outcome."""
-    parsed = review.parse({"findings": list(found)})
+    # The executor checks each quote against the file first; here every finding is evidenced.
+    parsed = [
+        f.model_copy(update={"evidence": "verified"})
+        for f in review.parse({"findings": list(found)})
+    ]
     return review.outcome(parsed, reviewed_commit=commit).result_v2()
 
 
@@ -211,7 +215,7 @@ def test_a_reviews_blocking_findings_are_open_and_the_others_listed() -> None:
         12,
         "add the tax",
     )
-    assert first.extra == {"validated": False}
+    assert first.extra == {"validated": False, "evidence": "verified"}
     assert (first.task_id, first.task_key) == (REVIEW_TASK, "review.orders")
 
 
@@ -356,3 +360,17 @@ def test_the_task_filter_keeps_one_tasks_findings() -> None:
     )
     kept = [f for f in found if findings.matches(f, severity=None, source=None, task_id=other)]
     assert [f.summary for f in kept] == ["theirs"]
+
+
+def test_a_security_review_stored_under_its_own_gate_type_is_a_security_finding() -> None:
+    from dataclasses import replace
+
+    stored = review_row(1, reviewed(finding()))
+    own_type = replace(stored, gate_type="security_review", task_role="security")
+    assert findings.source_of(own_type) == findings.SECURITY_REVIEW
+    assert findings.source_of(replace(own_type, task_role=None)) == findings.SECURITY_REVIEW
+    # Stored before the type existed: a code_review row of a task of the security role.
+    assert findings.source_of(replace(stored, task_role="security")) == findings.SECURITY_REVIEW
+    assert findings.source_of(stored) == findings.CODE_REVIEW
+    [listed] = findings.collect([own_type], [])
+    assert listed.source == findings.SECURITY_REVIEW
