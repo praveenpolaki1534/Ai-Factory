@@ -38,6 +38,9 @@ import {
   useExportable,
   useHistory,
   useItems,
+  REGISTERS_WEBHOOKS,
+  type Registering,
+  useRegistration,
   useWebhookActions,
   WEBHOOK_HELP,
 } from "@/features/integrations/queries";
@@ -584,7 +587,13 @@ function InstantUpdates({
   binding: Binding;
   writer: boolean;
 }) {
-  const { create, remove } = useWebhookActions(projectId);
+  const { create, remove, register } = useWebhookActions(projectId);
+  const [asked, setAsked] = useState<Registering | null>(null);
+  useRegistration(projectId, asked);
+  const registering =
+    asked !== null &&
+    !binding.webhook_error &&
+    (binding.webhook_registered_at ?? null) === asked.before;
   const [shown, setShown] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const tool = providerLabel(binding.provider ?? "");
@@ -608,6 +617,18 @@ function InstantUpdates({
         Instant updates
       </p>
       {create.error ? <ProblemAlert error={create.error} /> : null}
+      {register.error ? <ProblemAlert error={register.error} /> : null}
+      {registering ? (
+        <p role="status" className="text-sm text-muted-foreground">
+          Registering the webhook in {tool}…
+        </p>
+      ) : null}
+      {!registering && binding.webhook_error ? (
+        <p role="alert" className="text-sm text-destructive">
+          {tool} did not take the webhook: {binding.webhook_error}. Make a URL and paste it there
+          instead.
+        </p>
+      ) : null}
       {remove.error ? <ProblemAlert error={remove.error} /> : null}
       {shown ? (
         <div className="space-y-2 rounded-md border border-border p-3">
@@ -634,6 +655,9 @@ function InstantUpdates({
       ) : null}
       {on ? (
         <p className="text-sm text-muted-foreground">
+          {binding.webhook_registered && binding.webhook_registered_at
+            ? `Registered in ${tool} ${formatDateTime(binding.webhook_registered_at)}: `
+            : ""}
           {tool} can call AI Factory when its items change.{" "}
           {binding.webhook_calls > 0 && binding.last_webhook_at
             ? `${String(binding.webhook_calls)} call${binding.webhook_calls === 1 ? "" : "s"}, the last ${formatDateTime(binding.last_webhook_at)}.`
@@ -648,6 +672,23 @@ function InstantUpdates({
       )}
       {writer ? (
         <div className="flex flex-wrap gap-2">
+          {REGISTERS_WEBHOOKS.has(binding.provider ?? "") ? (
+            <Button
+              size="sm"
+              disabled={register.isPending || registering}
+              onClick={() => {
+                const before = binding.webhook_registered_at ?? null;
+                register.mutate(undefined, {
+                  onSuccess: () => {
+                    setShown(null);
+                    setAsked({ before, at: Date.now() });
+                  },
+                });
+              }}
+            >
+              Register it in {tool}
+            </Button>
+          ) : null}
           <Button size="sm" variant="outline" disabled={create.isPending} onClick={make}>
             {on ? "Make a new URL" : "Make a webhook URL"}
           </Button>

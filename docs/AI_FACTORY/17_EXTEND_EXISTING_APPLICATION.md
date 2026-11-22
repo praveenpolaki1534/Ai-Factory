@@ -1,6 +1,6 @@
 # 17 · Extend Existing Application (Mode D)
 
-> **Status:** E1–E11 built on `platform/extend-app` · **Owner:** platform · **Last updated:** 2026-11-21
+> **Status:** E1–E12 built on `platform/extend-app` · **Owner:** platform · **Last updated:** 2026-11-21
 > **Applies to:** `platform/` · Requirements prefix `FR-EXT-nn`
 
 AI Factory's fourth capability. The user imports an application they already run (an HRMS, LMS, CRM, ERP, …) from a Git repository or a ZIP. The platform understands it, then builds new features **inside** it: in its architecture, with its components, in its look, without disturbing what already works. It never builds a separate application beside it and never rewrites what works.
@@ -193,7 +193,7 @@ The request itself is the approval. It is an explicit action by a maintainer wit
    - Criteria come from Azure DevOps' acceptance-criteria field, a Trello checklist named for them, or a description's "Acceptance criteria" section (bullets, checkboxes, numbered items or Given/When/Then lines). Jira's document format and Azure DevOps' HTML are read as text.
    - A changed item updates its requirement and adds new criteria. Nothing is deleted.
    - From E8, bound projects are also pulled without being asked, every `AIFP_INTEGRATION_PULL_INTERVAL_MIN` minutes (§16).
-   - From E9, the tool can call a webhook URL when its items change, and each call queues a pull (§17).
+   - From E9, the tool can call a webhook URL when its items change, and each call queues a pull (§17). From E12, the platform registers that webhook in the tool itself (§20).
    - From E8, the project's own stories (written here, for example by the requirements analyst) can be sent to the tool as new items with their criteria, linked like pulled ones (§16).
 4. **Build.** Selected items start a feature run (`POST /features` with `external_item_ids`, at most 20). Its stories are the items' requirements and criteria, with no model call (§5.1 step 4), on any project, not only an extend project.
 5. **Status back** (`integration_status`):
@@ -245,6 +245,7 @@ Every feature can still be developed without any integration.
 | **E9** | Instant updates: a webhook URL per binding whose calls queue a pull | FR-EXT-13 |
 | **E10** | Push onto the latest code (three-way); the pull request's link in the tool | FR-EXT-11, 14 |
 | **E11** | Self-hosted tools: Jira Data Center, Azure DevOps Server, private networks behind an operator's opt-in | FR-EXT-12 |
+| **E12** | Webhooks registered in the tool by the platform (and removed with it) | FR-EXT-13 |
 
 ## 9. E1 status (2026-11-21, branch `platform/extend-app`)
 
@@ -542,7 +543,7 @@ E9 gets a tool's changes as they happen, through a webhook. A call only triggers
 - `Integrations.test.tsx`: making the URL, shown once with the tool's instructions, copied; the calls shown with Turn off.
 
 **Not in this slice:**
-- Registering the webhook in the tool from the platform: each tool has its own API and permissions, and Trello's is API-only.
+- Registering the webhook in the tool from the platform (built in E12, §20).
 - Verifying each tool's request signature: the URL's secret is the credential, and a call triggers nothing but a pull.
 
 ## 18. E10 status (2026-11-23, branch `platform/extend-app`)
@@ -588,6 +589,33 @@ E11 connects the tools companies run themselves.
   - self-hosted URLs (http refused without the opt-in, the context path and collection kept);
   - a private address refused without the opt-in and allowed with it.
 - `Integrations.test.tsx`: the Jira Data Center fields.
+
+## 20. E12 status (2026-11-23, branch `platform/extend-app`)
+
+E12 registers the webhook in the tool, so nobody copies a URL.
+
+**Done**
+- **Register it in <tool>** (`POST /projects/{id}/integration/webhook/register`, the `integration_webhook` job; migration `0045_webhook_registration`):
+  - the worker makes the secret itself, so even the person never sees it, and keeps its hash before registering (Trello calls the URL before it accepts it);
+  - it registers through the tool's API and keeps what the tool calls the webhook. A registration replaces the platform's earlier webhook, and turning it off removes it from the tool too.
+- **Per tool:**
+  - Trello: a board webhook (Trello's only way).
+  - Linear: a team webhook for issues (a workspace administrator's key).
+  - Azure DevOps and Server: service-hook subscriptions for work item created and updated.
+  - Jira Cloud and Data Center with a token: the webhooks API, filtered to the project, without bodies (a Jira administrator's token).
+  - Jira Cloud signed in with OAuth: a dynamic webhook. Those lapse after 30 days, so the pull renews them after 20.
+  - GitHub: an organization webhook for project items (the token needs `admin:org_hook`; GitHub sends no events for user-owned projects, and says so).
+- A failed registration leaves no URL behind and records why. The panel shows registering, registered with when, or the reason (with the manual URL as the way out).
+- A unit test now guards every migration's revision id against alembic's 32-character column. This bug was found here: a longer id fails only when the upgrade records it.
+
+**Evidence**
+- `tests/unit/test_integrations.py`: registering and removing in Trello, Linear and Azure DevOps (both subscriptions); Jira's admin API, and the dynamic API with its renewal; GitHub's organization webhook, and the refusal for a user's project.
+- `tests/integration/test_integrations.py`, the stand-in Jira:
+  - registered with the project filter, the binding saying when, and the registered URL called;
+  - turning it off removes it from Jira, and the URL stops answering;
+  - a refusing token leaves no URL and records the 403.
+- `tests/unit/test_migration_ids.py`: revision ids within 32 characters, and one head.
+- `Integrations.test.tsx`: registering, registered, and a refusal.
 
 ---
 Related: [02 PRD](02_PRODUCT_REQUIREMENTS.md) · [13 API §2.17](13_API_SPECIFICATION.md#217-features-modernization-migration-p6) · [14 Project Context](14_PROJECT_CONTEXT_MANAGEMENT.md) · [15 Migration Engine, Part B](15_MIGRATION_ENGINE.md) · [09 Security](09_SECURITY_ARCHITECTURE.md)

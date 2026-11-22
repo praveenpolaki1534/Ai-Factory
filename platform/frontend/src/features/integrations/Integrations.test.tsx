@@ -29,6 +29,7 @@ const PROJECT_OPS = [
   "POST /api/v1/projects/{project_id}/integration/export",
   "POST /api/v1/projects/{project_id}/integration/webhook",
   "DELETE /api/v1/projects/{project_id}/integration/webhook",
+  "POST /api/v1/projects/{project_id}/integration/webhook/register",
 ];
 const CONNECTIONS = `/api/v1/orgs/${TEST_ORG}/integrations`;
 // Built at runtime so secret scanners do not flag a token-shaped literal.
@@ -392,6 +393,44 @@ describe("Work Items", () => {
     expect(await within(panel).findByRole("button", { name: /Copied/ })).toBeInTheDocument();
     expect(await within(panel).findByText(/No call yet/)).toBeInTheDocument();
     expect(within(panel).getByRole("button", { name: "Make a new URL" })).toBeInTheDocument();
+  });
+
+  it("registers the webhook in the tool, or says why it could not", async () => {
+    let asked = 0;
+    stubApi({
+      ...projectRoutes(BOUND),
+      [`GET ${BASE}/integration`]: () => ({
+        status: 200,
+        body:
+          asked === 0
+            ? BOUND
+            : asked === 1
+              ? {
+                  ...BOUND,
+                  webhook_created_at: "2026-11-23T10:00:00Z",
+                  webhook_registered: true,
+                  webhook_registered_at: "2026-11-23T10:00:01Z",
+                  webhook_calls: 0,
+                }
+              : { ...BOUND, webhook_error: "the provider refused the credential (403)" },
+      }),
+      [`POST ${BASE}/integration/webhook/register`]: () => {
+        asked += 1;
+        return { status: 202, body: { queued: true } };
+      },
+    });
+    renderAt(
+      `/projects/${PROJECT}/work-items`,
+      "/projects/:projectId/work-items",
+      <WorkItemsPage />,
+    );
+    const panel = await screen.findByRole("region", { name: "Instant updates" });
+    fireEvent.click(within(panel).getByRole("button", { name: "Register it in Jira Cloud" }));
+    expect(await within(panel).findByText(/Registered in Jira Cloud/)).toBeInTheDocument();
+    fireEvent.click(within(panel).getByRole("button", { name: "Register it in Jira Cloud" }));
+    expect(await within(panel).findByRole("alert")).toHaveTextContent(
+      "Jira Cloud did not take the webhook: the provider refused the credential (403)",
+    );
   });
 
   it("says how often the tool calls", async () => {

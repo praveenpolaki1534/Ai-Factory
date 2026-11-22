@@ -2212,6 +2212,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/integration/webhook/register": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Register Webhook
+         * @description ``project:manage_sources``: register a new webhook in the bound tool (E12).
+         */
+        post: operations["register_webhook_api_v1_projects__project_id__integration_webhook_register_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/knowledge": {
         parameters: {
             query?: never;
@@ -4241,6 +4261,19 @@ export interface components {
              * @description When the webhook URL was made; null without one (E9)
              */
             webhook_created_at?: string | null;
+            /**
+             * Webhook Error
+             * @description Why the last registration in the tool failed
+             */
+            webhook_error?: string | null;
+            /**
+             * Webhook Registered
+             * @description The platform registered the webhook in the tool (E12)
+             * @default false
+             */
+            webhook_registered: boolean;
+            /** Webhook Registered At */
+            webhook_registered_at?: string | null;
         };
         /**
          * BranchesIn
@@ -10538,6 +10571,11 @@ export interface components {
              */
             url: string;
         };
+        /** WebhookRegistrationOut */
+        WebhookRegistrationOut: {
+            /** Queued */
+            queued: boolean;
+        };
         /** ApproveIn */
         aifp__api__v1__inbox__ApproveIn: {
             /** Increase Usd */
@@ -15540,6 +15578,37 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    register_webhook_api_v1_projects__project_id__integration_webhook_register_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebhookRegistrationOut"];
+                };
             };
             /** @description Validation Error */
             422: {

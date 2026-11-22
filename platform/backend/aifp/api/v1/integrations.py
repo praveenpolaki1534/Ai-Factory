@@ -201,6 +201,13 @@ class BindingOut(BaseModel):
     )
     last_webhook_at: datetime | None = None
     webhook_calls: int = 0
+    webhook_registered: bool = Field(
+        default=False, description="The platform registered the webhook in the tool (E12)"
+    )
+    webhook_registered_at: datetime | None = None
+    webhook_error: str | None = Field(
+        default=None, description="Why the last registration in the tool failed"
+    )
 
 
 def _binding(b: service.Binding | None) -> BindingOut:
@@ -573,3 +580,22 @@ async def receive_webhook(
     if request.method == "HEAD":
         return Response(status_code=status.HTTP_200_OK)
     return Response(status_code=status.HTTP_202_ACCEPTED)
+
+
+class WebhookRegistrationOut(BaseModel):
+    queued: bool
+
+
+@router.post(
+    "/projects/{project_id}/integration/webhook/register",
+    response_model=WebhookRegistrationOut,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def register_webhook(
+    project_id: UUID, db: DbDep, principal: PrincipalDep, meta: MetaDep
+) -> WebhookRegistrationOut:
+    """``project:manage_sources``: register a new webhook in the bound tool (E12)."""
+    async with tenant_transaction(db, user_id=principal.user_id):
+        access = await load_access(db, user_id=principal.user_id, project_id=project_id)
+        await service.queue_webhook_registration(db, access, user_id=principal.user_id, meta=meta)
+    return WebhookRegistrationOut(queued=True)

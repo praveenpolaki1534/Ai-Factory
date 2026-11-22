@@ -373,8 +373,56 @@ export function useWebhookActions(projectId: string) {
       mutationFn: () => request<null>("DELETE", projectPath(projectId, "/integration/webhook")),
       onSuccess: refresh,
     }),
+    register: useMutation({
+      mutationFn: () =>
+        call(
+          api.POST("/api/v1/projects/{project_id}/integration/webhook/register", {
+            params: { path: { project_id: projectId } },
+          }),
+        ),
+      onSuccess: refresh,
+    }),
   };
 }
+
+/** A registration asked for at ``at``, while the binding still says what it said before. */
+export interface Registering {
+  before: string | null;
+  at: number;
+}
+
+/** The binding, followed while the worker registers its webhook in the tool (a minute at
+ * most): until the registration time changes or an error comes back. */
+export function useRegistration(projectId: string, asked: Registering | null) {
+  return useQuery({
+    queryKey: keys.binding(projectId),
+    queryFn: ({ signal }) =>
+      call(
+        api.GET("/api/v1/projects/{project_id}/integration", {
+          params: { path: { project_id: projectId } },
+          signal,
+        }),
+      ),
+    enabled: asked !== null && projectId !== "",
+    refetchInterval: (query) => {
+      const binding = query.state.data;
+      const failed = Boolean(binding?.webhook_error);
+      const settled =
+        failed || (binding?.webhook_registered_at ?? null) !== (asked?.before ?? null);
+      return asked !== null && !settled && Date.now() - asked.at < 60_000 ? 2000 : false;
+    },
+  });
+}
+
+/** The tools whose webhook the platform registers itself (E12). */
+export const REGISTERS_WEBHOOKS = new Set([
+  "jira",
+  "jira_dc",
+  "azure_devops",
+  "linear",
+  "trello",
+  "github_projects",
+]);
 
 /** Where each tool takes a webhook URL. */
 export const WEBHOOK_HELP: Record<string, string> = {

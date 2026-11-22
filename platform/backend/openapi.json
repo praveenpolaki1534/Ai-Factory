@@ -1747,6 +1747,36 @@
             ],
             "description": "When the webhook URL was made; null without one (E9)",
             "title": "Webhook Created At"
+          },
+          "webhook_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the last registration in the tool failed",
+            "title": "Webhook Error"
+          },
+          "webhook_registered": {
+            "default": false,
+            "description": "The platform registered the webhook in the tool (E12)",
+            "title": "Webhook Registered",
+            "type": "boolean"
+          },
+          "webhook_registered_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Webhook Registered At"
           }
         },
         "required": [
@@ -20824,6 +20854,19 @@
         "title": "WebhookOut",
         "type": "object"
       },
+      "WebhookRegistrationOut": {
+        "properties": {
+          "queued": {
+            "title": "Queued",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "queued"
+        ],
+        "title": "WebhookRegistrationOut",
+        "type": "object"
+      },
       "aifp__api__v1__inbox__ApproveIn": {
         "additionalProperties": false,
         "properties": {
@@ -29308,6 +29351,50 @@
           }
         },
         "summary": "Create Webhook",
+        "tags": [
+          "integrations"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/integration/webhook/register": {
+      "post": {
+        "description": "``project:manage_sources``: register a new webhook in the bound tool (E12).",
+        "operationId": "register_webhook_api_v1_projects__project_id__integration_webhook_register_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookRegistrationOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Register Webhook",
         "tags": [
           "integrations"
         ]

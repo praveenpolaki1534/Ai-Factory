@@ -278,6 +278,9 @@ class Binding:
     webhook_created_at: datetime | None
     last_webhook_at: datetime | None
     webhook_calls: int
+    webhook_registered: bool
+    webhook_registered_at: datetime | None
+    webhook_error: str | None
 
 
 async def get_binding(session: AsyncSession, project_id: UUID) -> Binding | None:
@@ -288,7 +291,8 @@ async def get_binding(session: AsyncSession, project_id: UUID) -> Binding | None
                 "b.resource_name, b.states, b.status_map, b.last_pulled_at, "
                 "(SELECT count(*) FROM external_items e WHERE e.project_id = b.project_id "
                 "AND e.connection_id = b.connection_id), b.created_at, "
-                "b.webhook_created_at, b.last_webhook_at, b.webhook_calls "
+                "b.webhook_created_at, b.last_webhook_at, b.webhook_calls, "
+                "b.webhook_remote_id IS NOT NULL, b.webhook_registered_at, b.webhook_error "
                 "FROM integration_bindings b JOIN integration_connections c "
                 "ON c.id = b.connection_id WHERE b.project_id = :p"
             ),
@@ -926,17 +930,40 @@ async def delete_webhook(
 ) -> None:
     require(access, ProjectPermission.MANAGE_SOURCES)
     project = access.project
+    before = (
+        await session.execute(
+            text(
+                "SELECT id, resource_id, resource_name, webhook_remote_id FROM "
+                "integration_bindings WHERE project_id = :p"
+            ),
+            {"p": project.id},
+        )
+    ).one_or_none()
     done = await session.execute(
         text(
             "UPDATE integration_bindings SET webhook_token_hash = NULL, webhook_created_at = NULL, "
-            "last_webhook_at = NULL, webhook_calls = 0 WHERE project_id = :p "
-            "AND webhook_token_hash IS NOT NULL RETURNING connection_id"
+            "last_webhook_at = NULL, webhook_calls = 0, webhook_remote_id = NULL, "
+            "webhook_registered_at = NULL, webhook_error = NULL WHERE project_id = :p "
+            "AND (webhook_token_hash IS NOT NULL OR webhook_remote_id IS NOT NULL) "
+            "RETURNING connection_id"
         ),
         {"p": project.id},
     )
     row = done.one_or_none()
     if row is None:
         raise not_found()
+    if before is not None and before.webhook_remote_id:
+        # E12: the webhook the platform registered is removed from the tool too.
+        await enqueue(
+            session,
+            job_type=WEBHOOK_JOB,
+            payload={"project_id": str(project.id), "binding_id": str(before.id),
+                     "action": "unregister", "remote_id": before.webhook_remote_id,
+                     "resource": {"id": before.resource_id, "name": before.resource_name}},
+            organization_id=project.organization_id,
+            queue=QUEUE,
+            max_attempts=3,
+        )  # fmt: skip
     await audit.record(
         session,
         action="integration.webhook_removed",
@@ -998,3 +1025,50 @@ async def receive_webhook(
             max_attempts=3,
         )  # fmt: skip
     return True
+
+
+# --- webhooks registered in the tool (E12) --------------------------------------------------
+
+WEBHOOK_JOB = "integration_webhook"
+
+
+async def queue_webhook_registration(
+    session: AsyncSession, access: ProjectAccess, *, user_id: UUID, meta: RequestMeta
+) -> None:
+    """Queue the registration of a new webhook in the bound tool: the worker makes the secret,
+    so nobody sees it, and replaces the earlier webhook."""
+    require(access, ProjectPermission.MANAGE_SOURCES)
+    project = access.project
+    binding = await get_binding(session, project.id)
+    if binding is None:
+        raise conflict(
+            "Bind the project to a project or board first", ProblemCode.INVALID_STATE_TRANSITION
+        )
+    if binding.connection_status != "connected":
+        raise conflict(
+            "The project's connection is not connected", ProblemCode.INVALID_STATE_TRANSITION
+        )
+    await session.execute(
+        text("UPDATE integration_bindings SET webhook_error = NULL WHERE id = :id"),
+        {"id": binding.id},
+    )
+    await enqueue(
+        session,
+        job_type=WEBHOOK_JOB,
+        payload={"project_id": str(project.id), "binding_id": str(binding.id),
+                 "action": "register"},
+        organization_id=project.organization_id,
+        queue=QUEUE,
+        dedupe_key=f"integration-webhook:{project.id}",
+        max_attempts=3,
+    )  # fmt: skip
+    await audit.record(
+        session,
+        action="integration.webhook_registration_requested",
+        meta=meta,
+        actor_id=user_id,
+        organization_id=project.organization_id,
+        project_id=project.id,
+        target_type="integration_connection",
+        target_id=binding.connection_id,
+    )

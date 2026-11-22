@@ -170,6 +170,8 @@ class Client(Protocol):
     async def transition(self, resource_id: str, item: ItemRef, state: State) -> None: ...
     async def comment(self, resource_id: str, item: ItemRef, text: str, link: str) -> None: ...
     async def create(self, resource_id: str, story: Story, planned: State | None) -> Item: ...
+    async def register_webhook(self, resource: Resource, url: str) -> str: ...
+    async def unregister_webhook(self, resource: Resource, remote_id: str) -> None: ...
 
 
 def _created(story: Story, external_id: str, key: str, url: str | None, item_type: str,
@@ -279,6 +281,9 @@ def _jira_type(name: str) -> str:
     return "item"
 
 
+JIRA_EVENTS = ("jira:issue_created", "jira:issue_updated", "jira:issue_deleted")
+
+
 class Jira:
     provider = "jira"
     api = "rest/api/3"
@@ -287,6 +292,7 @@ class Jira:
     def __init__(self, credential: Credential, http: Http) -> None:
         self.site = (credential.base_url or "").rstrip("/")
         self.http = http
+        self.signed_in = credential.oauth
 
     @staticmethod
     def headers(credential: Credential) -> dict[str, str]:
@@ -424,6 +430,67 @@ class Jira:
         key = str(made.get("key") or made.get("id"))
         return _created(story, str(made["id"]), key, f"{self.site}/browse/{key}",
                         _jira_type(str(chosen.get("name") or "")), None, None)  # fmt: skip
+
+    async def register_webhook(self, resource: Resource, url: str) -> str:
+        project = _safe(resource.id, "project")
+        if self.signed_in:
+            # An OAuth app's dynamic webhook (Jira Cloud): it lapses after 30 days unless renewed.
+            made = await self.http.call(
+                "POST",
+                f"{self.api}/webhook",
+                json_body={
+                    "url": url,
+                    "webhooks": [
+                        {"events": list(JIRA_EVENTS), "jqlFilter": f"project = {project}"}
+                    ],
+                },
+            ) or {}  # fmt: skip
+            results = made.get("webhookRegistrationResult") or []
+            created = next(
+                (r.get("createdWebhookId") for r in results if r.get("createdWebhookId")), None
+            )
+            if created is None:
+                errors = [e for r in results for e in r.get("errors") or []]
+                raise ProviderError(
+                    f"Jira did not register the webhook ({'; '.join(errors)[:200]})"
+                )
+            return f"dynamic:{created}"
+        # A token's account: the admin webhooks API (a Jira administrator's token).
+        made = await self.http.call(
+            "POST",
+            "rest/webhooks/1.0/webhook",
+            json_body={
+                "name": "AI Factory",
+                "url": url,
+                "events": list(JIRA_EVENTS),
+                "filters": {"issue-related-events-section": f"project = {project}"},
+                "excludeBody": True,
+            },
+        ) or {}  # fmt: skip
+        location = str(made.get("self") or "")
+        remote = location.rstrip("/").rsplit("/", 1)[-1] if location else str(made.get("id") or "")
+        if not remote:
+            raise ProviderError("Jira did not say which webhook it created")
+        return f"admin:{remote}"
+
+    async def unregister_webhook(self, resource: Resource, remote_id: str) -> None:
+        kind, _, number = remote_id.partition(":")
+        if kind == "dynamic":
+            await self.http.call(
+                "DELETE", f"{self.api}/webhook", json_body={"webhookIds": [int(number)]}
+            )
+        else:
+            await self.http.call(
+                "DELETE", f"rest/webhooks/1.0/webhook/{quote(_safe(number, 'webhook'))}"
+            )
+
+    async def renew_webhook(self, remote_id: str) -> None:
+        """A dynamic webhook lapses after 30 days: renewing it starts them again."""
+        kind, _, number = remote_id.partition(":")
+        if kind == "dynamic":
+            await self.http.call(
+                "PUT", f"{self.api}/webhook/refresh", json_body={"webhookIds": [int(number)]}
+            )
 
     async def comment(self, resource_id: str, item: ItemRef, text: str, link: str) -> None:
         paragraph = [
@@ -701,6 +768,29 @@ class AzureDevOps:
                         _ADO_TYPES.get(kind.lower(), "story"), fields.get("System.State"),
                         str(made.get("rev") or "") or None)  # fmt: skip
 
+    async def register_webhook(self, resource: Resource, url: str) -> str:
+        made: list[str] = []
+        for event in ("workitem.created", "workitem.updated"):
+            answer = await self.http.call(
+                "POST", "_apis/hooks/subscriptions", params=self.API,
+                json_body={"publisherId": "tfs", "eventType": event, "resourceVersion": "1.0",
+                           "consumerId": "webHooks", "consumerActionId": "httpRequest",
+                           "publisherInputs": {"projectId": resource.id},
+                           "consumerInputs": {"url": url}},
+            ) or {}  # fmt: skip
+            if not answer.get("id"):
+                raise ProviderError("Azure DevOps did not create the service hook")
+            made.append(str(answer["id"]))
+        return ",".join(made)
+
+    async def unregister_webhook(self, resource: Resource, remote_id: str) -> None:
+        for subscription in [x for x in remote_id.split(",") if x]:
+            await self.http.call(
+                "DELETE",
+                f"_apis/hooks/subscriptions/{quote(_safe(subscription, 'subscription'))}",
+                params=self.API,
+            )
+
     async def comment(self, resource_id: str, item: ItemRef, text: str, link: str) -> None:
         project = quote(_safe(resource_id, "project"))
         target = quote(_safe(item.external_id, "work item"))
@@ -809,6 +899,24 @@ class Linear:
         return _created(story, str(made["id"]), str(made.get("identifier") or made["id"]),
                         made.get("url"), "issue", (made.get("state") or {}).get("name"),
                         made.get("updatedAt"))  # fmt: skip
+
+    async def register_webhook(self, resource: Resource, url: str) -> str:
+        data = await self.http.graphql(
+            "mutation Hook($url: String!, $team: String!) { webhookCreate(input: {url: $url, "
+            'teamId: $team, resourceTypes: ["Issue"], label: "AI Factory"}) { '
+            "success webhook { id } } }",
+            {"url": url, "team": resource.id},
+        )
+        made = (data.get("webhookCreate") or {}).get("webhook") or {}
+        if not made.get("id"):
+            raise ProviderError("Linear did not create the webhook (a workspace admin's key can)")
+        return str(made["id"])
+
+    async def unregister_webhook(self, resource: Resource, remote_id: str) -> None:
+        await self.http.graphql(
+            "mutation Unhook($id: String!) { webhookDelete(id: $id) { success } }",
+            {"id": remote_id},
+        )
 
     async def comment(self, resource_id: str, item: ItemRef, text: str, link: str) -> None:
         data = await self.http.graphql(
@@ -934,6 +1042,17 @@ class Trello:
                         card.get("shortUrl"), "card", target.name,
                         card.get("dateLastActivity"))  # fmt: skip
 
+    async def register_webhook(self, resource: Resource, url: str) -> str:
+        made = await self.http.call(
+            "POST", "webhooks",
+            json_body={"callbackURL": url, "idModel": _trello_id(resource.id, "board"),
+                       "description": "AI Factory"},
+        ) or {}  # fmt: skip
+        return _trello_id(str(made.get("id") or ""), "webhook")
+
+    async def unregister_webhook(self, resource: Resource, remote_id: str) -> None:
+        await self.http.call("DELETE", f"webhooks/{_trello_id(remote_id, 'webhook')}")
+
     async def comment(self, resource_id: str, item: ItemRef, text: str, link: str) -> None:
         await self.http.call(
             "POST", f"cards/{_trello_id(item.external_id, 'card')}/actions/comments",
@@ -969,10 +1088,47 @@ class GitHubProjects:
 
     def __init__(self, credential: Credential, http: Http) -> None:
         self.http = http
+        # Webhooks are REST, beside the GraphQL API.
+        self.rest = Http(
+            "https://api.github.com", self.headers(credential), transport=http.transport,
+            resolver=http.resolver,
+        )  # fmt: skip
 
     @staticmethod
     def headers(credential: Credential) -> dict[str, str]:
         return {"Authorization": f"Bearer {credential.token}"}
+
+    @staticmethod
+    def _owner(resource: Resource) -> str:
+        owner = resource.name.split(":", 1)[0].strip()
+        if not owner or ":" not in resource.name:
+            raise ProviderError("the project's owner is not known")
+        return _safe(owner, "owner")
+
+    async def register_webhook(self, resource: Resource, url: str) -> str:
+        owner = self._owner(resource)
+        try:
+            made = await self.rest.call(
+                "POST", f"orgs/{quote(owner)}/hooks",
+                json_body={"name": "web", "active": True, "events": ["projects_v2_item"],
+                           "config": {"url": url, "content_type": "json"}},
+            ) or {}  # fmt: skip
+        except ProviderError as exc:
+            if exc.status == 404:
+                raise ProviderError(
+                    "GitHub sends project events for organization projects only, and the token "
+                    "needs the admin:org_hook scope"
+                ) from None
+            raise
+        if not made.get("id"):
+            raise ProviderError("GitHub did not create the webhook")
+        return f"{owner}/{made['id']}"
+
+    async def unregister_webhook(self, resource: Resource, remote_id: str) -> None:
+        owner, _, hook = remote_id.partition("/")
+        await self.rest.call(
+            "DELETE", f"orgs/{quote(_safe(owner, 'owner'))}/hooks/{quote(_safe(hook, 'hook'))}"
+        )
 
     async def account(self) -> Account:
         data = await self.http.graphql("query { viewer { id login name } }")

@@ -26,12 +26,14 @@ from aifp.integrations.jobs import (
     integration_export,
     integration_pull,
     integration_status,
+    integration_webhook,
 )
 from aifp.integrations.service import (
     CHECK_JOB,
     EXPORT_JOB,
     PULL_JOB,
     STATUS_JOB,
+    WEBHOOK_JOB,
     queue_due_pulls,
 )
 from aifp.jobs.queue import Job
@@ -65,6 +67,9 @@ class FakeJira:
         self.transitions: list[tuple[str, str]] = []
         self.comments: list[tuple[str, str]] = []
         self.created: list[dict[str, Any]] = []
+        self.hooks: list[dict[str, Any]] = []
+        self.hooks_removed = 0
+        self.hooks_refused = False
         self.calls = 0
 
     def issue(self, number: int, summary: str, kind: str, *body: str, updated: str = "1") -> None:
@@ -113,6 +118,14 @@ class FakeJira:
             self.created.append(fields)
             number = 100 + len(self.created)
             return httpx.Response(201, json={"id": str(20000 + number), "key": f"HR-{number}"})
+        if path == "/rest/webhooks/1.0/webhook" and method == "POST":
+            if self.hooks_refused:
+                return httpx.Response(403, json={"errorMessages": ["admins only"]})
+            self.hooks.append(json.loads(request.content))
+            return httpx.Response(201, json={"self": f"{SITE}/rest/webhooks/1.0/webhook/7"})
+        if path == "/rest/webhooks/1.0/webhook/7" and method == "DELETE":
+            self.hooks_removed += 1
+            return httpx.Response(204)
         if path.endswith("/comment"):
             body = json.loads(request.content)["body"]["content"][0]["content"]
             self.comments.append((path.split("/")[-2], body[0]["text"] + body[1]["text"]))
@@ -474,6 +487,47 @@ async def test_a_jira_project_feeds_features_and_hears_back(
         {"p": project},
     )  # fmt: skip
     assert urlsplit(last).path.rsplit("/", 1)[-1].encode() not in bytes(hashed)  # only its hash
+
+    # --- E12: the webhook registered in Jira by the platform; nobody sees its secret
+    users.app.state.webhook_limiter = TokenBucketLimiter(120, per_seconds=60)
+    await owner_sql(
+        owner, "UPDATE jobs SET status = 'succeeded' WHERE job_type = :t", {"t": WEBHOOK_JOB}
+    )
+    asked = await editor.post(f"{url}/webhook/register")
+    assert (asked.status_code, asked.json()) == (202, {"queued": True})
+    register_id, register_payload = await job(WEBHOOK_JOB)
+    await integration_webhook(
+        Job(register_id, org, "ingestion", WEBHOOK_JOB, register_payload, 0, 3, 0), ctx
+    )
+    [hook] = jira.hooks
+    assert hook["filters"] == {"issue-related-events-section": "project = 100"}
+    assert hook["url"].startswith(f"{ORIGIN}/api/v1/integrations/webhooks/{project}/")
+    registered = (await user.get(url)).json()
+    assert (registered["webhook_registered"], registered["webhook_error"]) == (True, None)
+    assert registered["webhook_registered_at"] is not None
+    tool = httpx.AsyncClient(transport=httpx.ASGITransport(app=users.app), base_url="http://tool")
+    async with tool:
+        assert (await tool.post(urlsplit(hook["url"]).path)).status_code == 202
+        # Turning it off removes it from Jira too.
+        assert (await editor.delete(f"{url}/webhook")).status_code == 204
+        assert (await tool.post(urlsplit(hook["url"]).path)).status_code == 404
+    remove_id, remove_payload = await job(WEBHOOK_JOB)
+    assert remove_payload["action"] == "unregister"
+    await integration_webhook(
+        Job(remove_id, org, "ingestion", WEBHOOK_JOB, remove_payload, 0, 3, 0), ctx
+    )
+    assert jira.hooks_removed == 1
+    # A token that may not create webhooks says so, and leaves no URL behind.
+    jira.hooks_refused = True
+    assert (await editor.post(f"{url}/webhook/register")).status_code == 202
+    refused_id, refused_payload = await job(WEBHOOK_JOB)
+    await integration_webhook(
+        Job(refused_id, org, "ingestion", WEBHOOK_JOB, refused_payload, 0, 3, 0), ctx
+    )
+    told = (await user.get(url)).json()
+    assert told["webhook_registered"] is False
+    assert told["webhook_created_at"] is None
+    assert told["webhook_error"].startswith("the provider refused the credential (403)")
 
     # --- the history is append-only for the api's role; removing the connection unbinds
     denied = await owner_sql(

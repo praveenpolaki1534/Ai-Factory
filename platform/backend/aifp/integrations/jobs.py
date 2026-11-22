@@ -42,9 +42,11 @@ from aifp.integrations.service import (
     PULL_JOB,
     QUEUE,
     STATUS_JOB,
+    WEBHOOK_JOB,
     code_aad,
     refresh_aad,
     token_aad,
+    webhook_url,
 )
 from aifp.jobs.queue import Job, enqueue
 from aifp.jobs.worker import Handler, JobContext, PermanentJobError
@@ -449,6 +451,7 @@ async def integration_pull(job: Job, ctx: JobContext) -> None:
         await failed(credential)
         return
     client = _client(ctx, credential)
+    await _renew_webhook(ctx, org, binding_id, client)
     try:
         states = await client.states(binding.resource_id)
         items = await client.items(binding.resource_id)
@@ -811,10 +814,125 @@ async def integration_export(job: Job, ctx: JobContext) -> None:
     log.info("integration.exported", project_id=str(project_id), requirements=len(rows))
 
 
+# --- webhooks registered in the tool (E12) --------------------------------------------------
+
+# Jira Cloud's dynamic webhooks lapse after 30 days; they are renewed after this many.
+RENEW_AFTER_DAYS = 20
+
+
+async def integration_webhook(job: Job, ctx: JobContext) -> None:
+    """Register the binding's webhook in the tool (a secret the worker makes, its hash kept
+    first: Trello calls the URL before it accepts it), or remove one the platform registered."""
+    org = _org(job)
+    project_id = UUID(str(job.payload["project_id"]))
+    binding_id = UUID(str(job.payload["binding_id"]))
+    action = str(job.payload.get("action") or "register")
+    settings = ctx.services.get("settings")
+    async with ctx.app_sessions() as s, tenant_transaction(s, user_id=None, org_id=org):
+        binding = (
+            await s.execute(
+                text(
+                    "SELECT b.connection_id, b.resource_id, b.resource_name, b.webhook_remote_id "
+                    "FROM integration_bindings b WHERE b.id = :b AND b.project_id = :p"
+                ),
+                {"b": binding_id, "p": project_id},
+            )
+        ).one_or_none()
+    if binding is None:
+        return
+
+    async def save(changes: str, values: dict[str, Any]) -> None:
+        async with ctx.app_sessions() as s, tenant_transaction(s, user_id=None, org_id=org):
+            await s.execute(
+                text(f"UPDATE integration_bindings SET {changes} WHERE id = :b"),  # noqa: S608
+                {"b": binding_id, **values},
+            )
+
+    credential = await _credential(ctx, org, binding.connection_id)
+    if isinstance(credential, str):
+        if action == "register":
+            await save("webhook_error = :e", {"e": credential[:500]})
+        return
+    client = _client(ctx, credential)
+    if action == "unregister":
+        resource = job.payload.get("resource") or {}
+        try:
+            await client.unregister_webhook(
+                providers.Resource(str(resource.get("id")), str(resource.get("name") or "")),
+                str(job.payload.get("remote_id") or ""),
+            )
+        except ProviderError as exc:
+            if exc.retryable and not _last(job):
+                raise
+            log.info("integration.webhook_not_removed", error=exc.message)
+        return
+    resource = providers.Resource(binding.resource_id, binding.resource_name)
+    if binding.webhook_remote_id:
+        try:
+            await client.unregister_webhook(resource, binding.webhook_remote_id)
+        except ProviderError as exc:
+            log.info("integration.old_webhook_not_removed", error=exc.message)
+    secret, hashed = oauth.new_state()
+    await save(
+        "webhook_token_hash = :h, webhook_created_at = now(), last_webhook_at = NULL, "
+        "webhook_calls = 0, webhook_remote_id = NULL, webhook_registered_at = NULL, "
+        "webhook_error = NULL",
+        {"h": hashed},
+    )
+    if settings is None:
+        await save("webhook_error = :e", {"e": "this worker has no settings"})
+        return
+    url = webhook_url(settings, project_id, secret)
+    try:
+        remote = await client.register_webhook(resource, url)
+    except ProviderError as exc:
+        if exc.retryable and not _last(job):
+            raise
+        await save(
+            "webhook_token_hash = NULL, webhook_created_at = NULL, webhook_error = :e",
+            {"e": exc.message[:500]},
+        )
+        return
+    await save(
+        "webhook_remote_id = :r, webhook_registered_at = now(), webhook_error = NULL",
+        {"r": remote[:500]},
+    )
+    log.info("integration.webhook_registered", project_id=str(project_id))
+
+
+async def _renew_webhook(ctx: JobContext, org: UUID, binding_id: UUID, client: Any) -> None:
+    """Renew a Jira Cloud dynamic webhook before it lapses (from the pull, E12)."""
+    async with ctx.app_sessions() as s, tenant_transaction(s, user_id=None, org_id=org):
+        row = (
+            await s.execute(
+                text(
+                    "SELECT webhook_remote_id FROM integration_bindings WHERE id = :b "
+                    "AND webhook_remote_id LIKE 'dynamic:%' AND webhook_registered_at < "
+                    "now() - make_interval(days => :d)"
+                ),
+                {"b": binding_id, "d": RENEW_AFTER_DAYS},
+            )
+        ).one_or_none()
+    renew = getattr(client, "renew_webhook", None)
+    if row is None or renew is None:
+        return
+    try:
+        await renew(row.webhook_remote_id)
+    except ProviderError as exc:
+        log.info("integration.webhook_not_renewed", error=exc.message)
+        return
+    async with ctx.app_sessions() as s, tenant_transaction(s, user_id=None, org_id=org):
+        await s.execute(
+            text("UPDATE integration_bindings SET webhook_registered_at = now() WHERE id = :b"),
+            {"b": binding_id},
+        )
+
+
 HANDLERS: dict[str, Handler] = {
     CHECK_JOB: integration_check,
     PULL_JOB: integration_pull,
     STATUS_JOB: integration_status,
     OAUTH_JOB: integration_oauth,
     EXPORT_JOB: integration_export,
+    WEBHOOK_JOB: integration_webhook,
 }

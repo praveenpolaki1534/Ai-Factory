@@ -639,3 +639,95 @@ async def test_private_addresses_only_with_the_operators_opt_in() -> None:
     checked = await allowed._check()
     assert checked.addresses == ("10.20.30.40",)
     assert checked.private_allowed
+
+
+# --- webhooks registered in the tool (E12) -----------------------------------------------------
+
+HOOK = "https://factory.example.test/api/v1/integrations/webhooks/p1/" + "s" * 43
+
+
+async def test_webhooks_are_registered_and_removed_in_each_tool() -> None:
+    trello = Provider({
+        ("POST", "/1/webhooks"): {"id": "9" * 24},
+        ("DELETE", f"/1/webhooks/{'9' * 24}"): {},
+    })  # fmt: skip
+    board = providers.Resource(BOARD, "Roadmap", None, "board")
+    assert await trello.client(TRELLO).register_webhook(board, HOOK) == "9" * 24
+    assert trello.bodies()[0] == {
+        "callbackURL": HOOK,
+        "idModel": BOARD,
+        "description": "AI Factory",
+    }
+    await trello.client(TRELLO).unregister_webhook(board, "9" * 24)
+    assert trello.requests[-1].method == "DELETE"
+
+    linear = Provider({
+        ("GQL", "Hook"): {"data": {"webhookCreate": {"success": True, "webhook": {"id": "w1"}}}},
+        ("GQL", "Unhook"): {"data": {"webhookDelete": {"success": True}}},
+    })  # fmt: skip
+    team = providers.Resource("t1", "Engineering", "ENG", "team")
+    assert await linear.client(LINEAR).register_webhook(team, HOOK) == "w1"
+    assert linear.bodies()[0]["variables"] == {"url": HOOK, "team": "t1"}
+    await linear.client(LINEAR).unregister_webhook(team, "w1")
+
+    ado = Provider({
+        ("POST", "/acme/_apis/hooks/subscriptions"): lambda r: httpx.Response(
+            200, json={"id": "sub-" + json.loads(r.content)["eventType"]}
+        ),
+        ("DELETE", "/acme/_apis/hooks/subscriptions/sub-workitem.created"): {},
+        ("DELETE", "/acme/_apis/hooks/subscriptions/sub-workitem.updated"): {},
+    })  # fmt: skip
+    project = providers.Resource("p-guid", "HRMS")
+    remote = await ado.client(ADO).register_webhook(project, HOOK)
+    assert remote == "sub-workitem.created,sub-workitem.updated"
+    body = ado.bodies()[0]
+    assert (body["publisherInputs"], body["consumerInputs"]) == ({"projectId": "p-guid"},
+                                                                 {"url": HOOK})  # fmt: skip
+    await ado.client(ADO).unregister_webhook(project, remote)
+    assert [r.method for r in ado.requests[-2:]] == ["DELETE", "DELETE"]
+
+
+async def test_jira_registers_through_the_api_its_credential_allows() -> None:
+    site = Provider({
+        ("POST", "/rest/webhooks/1.0/webhook"): {
+            "self": "https://acme.atlassian.net/rest/webhooks/1.0/webhook/7"},
+        ("DELETE", "/rest/webhooks/1.0/webhook/7"): httpx.Response(204),
+    })  # fmt: skip
+    project = providers.Resource("100", "HRMS", "HR")
+    assert await site.client(JIRA).register_webhook(project, HOOK) == "admin:7"
+    sent = site.bodies()[0]
+    assert sent["filters"] == {"issue-related-events-section": "project = 100"}
+    assert sent["excludeBody"] is True
+    await site.client(JIRA).unregister_webhook(project, "admin:7")
+    # A signed-in app: Jira Cloud's dynamic webhooks, renewed before they lapse.
+    app = Provider({
+        ("POST", "/ex/jira/c-2/rest/api/3/webhook"): {
+            "webhookRegistrationResult": [{"createdWebhookId": 1001}]},
+        ("PUT", "/ex/jira/c-2/rest/api/3/webhook/refresh"): {},
+        ("DELETE", "/ex/jira/c-2/rest/api/3/webhook"): httpx.Response(202),
+    })  # fmt: skip
+    signed_in = app.client(
+        Credential("jira", "https://acme.atlassian.net", None, TOKEN, oauth=True,
+                   api_base="https://api.atlassian.com/ex/jira/c-2")
+    )  # fmt: skip
+    assert await signed_in.register_webhook(project, HOOK) == "dynamic:1001"
+    assert app.bodies()[0]["webhooks"][0]["jqlFilter"] == "project = 100"
+    assert isinstance(signed_in, providers.Jira)
+    await signed_in.renew_webhook("dynamic:1001")
+    assert app.bodies()[-1] == {"webhookIds": [1001]}
+    await signed_in.unregister_webhook(project, "dynamic:1001")
+
+
+async def test_github_registers_organization_webhooks_only() -> None:
+    org = Provider({
+        ("POST", "/orgs/acme/hooks"): {"id": 55},
+        ("DELETE", "/orgs/acme/hooks/55"): httpx.Response(204),
+        ("POST", "/orgs/mia/hooks"): httpx.Response(404),
+    })  # fmt: skip
+    client = org.client(GITHUB)
+    platform = providers.Resource("PVT_2", "acme: Platform", "#3")
+    assert await client.register_webhook(platform, HOOK) == "acme/55"
+    assert org.bodies()[0]["events"] == ["projects_v2_item"]
+    await client.unregister_webhook(platform, "acme/55")
+    with pytest.raises(ProviderError, match="organization projects only"):
+        await client.register_webhook(providers.Resource("PVT_1", "mia: HR roadmap"), HOOK)
