@@ -24,6 +24,7 @@ from aifp.core.sealing import keyring_from_pems
 from aifp.integrations.jobs import (
     integration_check,
     integration_export,
+    integration_notes,
     integration_pull,
     integration_status,
     integration_webhook,
@@ -31,6 +32,7 @@ from aifp.integrations.jobs import (
 from aifp.integrations.service import (
     CHECK_JOB,
     EXPORT_JOB,
+    NOTES_JOB,
     PULL_JOB,
     STATUS_JOB,
     WEBHOOK_JOB,
@@ -528,6 +530,22 @@ async def test_a_jira_project_feeds_features_and_hears_back(
     assert told["webhook_registered"] is False
     assert told["webhook_created_at"] is None
     assert told["webhook_error"].startswith("the provider refused the credential (403)")
+
+    # --- E13: a requirement rejected here; its item in Jira hears about it, once
+    rejected = await user.patch(
+        f"{base}/requirements/{items['HR-8']['requirement_id']}", json={"req_status": "rejected"}
+    )
+    assert rejected.status_code == 200, rejected.text
+    notes_id, notes_payload = await job(NOTES_JOB)
+    notes_job = Job(notes_id, org, "ingestion", NOTES_JOB, notes_payload, 0, 5, 0)
+    await integration_notes(notes_job, ctx)
+    key, said = jira.comments[-1]
+    assert key == "HR-8"
+    assert said.startswith("HR-8 (REQ-0001) was rejected in AI Factory, so it will not be built")
+    assert said.endswith(f"/projects/{project}/requirements")
+    calls = jira.calls
+    await integration_notes(notes_job, ctx)
+    assert jira.calls == calls  # told once
 
     # --- the history is append-only for the api's role; removing the connection unbinds
     denied = await owner_sql(

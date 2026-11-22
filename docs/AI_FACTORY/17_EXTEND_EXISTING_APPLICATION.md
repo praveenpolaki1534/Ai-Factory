@@ -1,6 +1,6 @@
 # 17 · Extend Existing Application (Mode D)
 
-> **Status:** E1–E12 built on `platform/extend-app` · **Owner:** platform · **Last updated:** 2026-11-21
+> **Status:** E1–E13 built on `platform/extend-app` · **Owner:** platform · **Last updated:** 2026-11-21
 > **Applies to:** `platform/` · Requirements prefix `FR-EXT-nn`
 
 AI Factory's fourth capability. The user imports an application they already run (an HRMS, LMS, CRM, ERP, …) from a Git repository or a ZIP. The platform understands it, then builds new features **inside** it: in its architecture, with its components, in its look, without disturbing what already works. It never builds a separate application beside it and never rewrites what works.
@@ -246,6 +246,7 @@ Every feature can still be developed without any integration.
 | **E10** | Push onto the latest code (three-way); the pull request's link in the tool | FR-EXT-11, 14 |
 | **E11** | Self-hosted tools: Jira Data Center, Azure DevOps Server, private networks behind an operator's opt-in | FR-EXT-12 |
 | **E12** | Webhooks registered in the tool by the platform (and removed with it) | FR-EXT-13 |
+| **E13** | A rejected requirement told to its item in the tool | FR-EXT-14 |
 
 ## 9. E1 status (2026-11-21, branch `platform/extend-app`)
 
@@ -515,7 +516,7 @@ E8 keeps the platform and the tool in sync both ways, without webhooks. Webhooks
   - the scheduler queues no pull right after one, none with the interval at 0, one once the interval has passed, and no second while it is queued.
 - `Integrations.test.tsx`: the pull interval, and sending a story until it leaves the list.
 
-**Not in this slice:** provider webhooks (built in E9, §17); deleting or closing items in the tool when their requirement is rejected; items created for acceptance criteria on their own.
+**Not in this slice:** provider webhooks (built in E9, §17); deleting or closing items in the tool when their requirement is rejected (from E13 they get a comment, §21); items created for acceptance criteria on their own.
 
 ## 17. E9 status (2026-11-22, branch `platform/extend-app`)
 
@@ -616,6 +617,18 @@ E12 registers the webhook in the tool, so nobody copies a URL.
   - a refusing token leaves no URL and records the 403.
 - `tests/unit/test_migration_ids.py`: revision ids within 32 characters, and one head.
 - `Integrations.test.tsx`: registering, registered, and a refusal.
+
+## 21. E13 status (2026-11-23, branch `platform/extend-app`)
+
+**Done**
+- **A rejected requirement, told to the tool** (the `integration_notes` job):
+  - a requirement rejected on the platform, superseded, or found a duplicate (directly or by resolving its conflict group) gets a comment on its pulled or sent item: it will not be built from AI Factory, with a link to the requirements;
+  - it is sent once per item, as the history records. Nothing is moved: the tool's own workflow decides what becomes of the item.
+- The Work Items history reads comments as what they were about: a run, "pushed to <branch>", or "rejected here". Created items name their requirement.
+
+**Evidence**
+- `tests/integration/test_integrations.py`: rejecting the pulled task's requirement comments on its Jira issue with the requirement's key and link, and running the job again sends nothing.
+- `Integrations.test.tsx`: a rejection in the history.
 
 ---
 Related: [02 PRD](02_PRODUCT_REQUIREMENTS.md) · [13 API §2.17](13_API_SPECIFICATION.md#217-features-modernization-migration-p6) · [14 Project Context](14_PROJECT_CONTEXT_MANAGEMENT.md) · [15 Migration Engine, Part B](15_MIGRATION_ENGINE.md) · [09 Security](09_SECURITY_ARCHITECTURE.md)

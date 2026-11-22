@@ -38,9 +38,11 @@ from aifp.integrations.providers import Credential, Item, ItemRef, State, Story
 from aifp.integrations.service import (
     CHECK_JOB,
     EXPORT_JOB,
+    NOTES_JOB,
     OAUTH_JOB,
     PULL_JOB,
     QUEUE,
+    REJECTED_STATUSES,
     STATUS_JOB,
     WEBHOOK_JOB,
     code_aad,
@@ -928,6 +930,82 @@ async def _renew_webhook(ctx: JobContext, org: UUID, binding_id: UUID, client: A
         )
 
 
+# --- a rejected requirement, told to the tool (E13) -----------------------------------------
+
+
+async def integration_notes(job: Job, ctx: JobContext) -> None:
+    """Comment on each item whose requirement was rejected, superseded or found a duplicate
+    here: it will not be built from this project. Once per item (the history says so); nothing is
+    moved, so the tool's own workflow decides what happens to it."""
+    org = _org(job)
+    project_id = UUID(str(job.payload["project_id"]))
+    settings = ctx.services.get("settings")
+    base_url = str(getattr(settings, "app_base_url", "") or "http://localhost:5173").rstrip("/")
+    async with ctx.app_sessions() as s, tenant_transaction(s, user_id=None, org_id=org):
+        binding = (
+            await s.execute(
+                text(
+                    "SELECT connection_id, resource_id FROM integration_bindings "
+                    "WHERE project_id = :p"
+                ),
+                {"p": project_id},
+            )
+        ).one_or_none()
+        if binding is None:
+            return
+        rows = (
+            await s.execute(
+                text(
+                    "SELECT e.id, e.external_id, e.item_key, e.extra, r.req_key, r.req_status "
+                    "FROM external_items e JOIN project_requirements r ON r.id = e.requirement_id "
+                    "WHERE e.project_id = :p AND e.connection_id = :c "
+                    "AND r.req_status = ANY(:statuses) AND NOT EXISTS (SELECT 1 FROM "
+                    "integration_sync_events v WHERE v.external_item_id = e.id "
+                    "AND v.action = 'comment' AND v.state = 'rejected' AND v.outcome = 'ok')"
+                ),
+                {"p": project_id, "c": binding.connection_id,
+                 "statuses": list(REJECTED_STATUSES)},
+            )
+        ).all()  # fmt: skip
+    if not rows:
+        return
+    credential = await _credential(ctx, org, binding.connection_id)
+    if isinstance(credential, str):
+        return
+    client = _client(ctx, credential)
+    link = f"{base_url}/projects/{project_id}/requirements"
+    for row in rows:
+        reason = {"superseded": "superseded by another requirement",
+                  "duplicate": "a duplicate of another requirement"}.get(row.req_status,
+                                                                          "rejected")  # fmt: skip
+        error: str | None = None
+        try:
+            await client.comment(
+                binding.resource_id,
+                ItemRef(row.external_id, row.item_key, dict(row.extra or {})),
+                f"{row.item_key} ({row.req_key}) was {reason} in AI Factory, so it will not be "
+                "built from there. The requirements:",
+                link,
+            )
+        except ProviderError as exc:
+            if exc.retryable and not _last(job):
+                raise  # the comments sent are recorded, and skipped on the retry
+            error = exc.message
+        async with ctx.app_sessions() as s, tenant_transaction(s, user_id=None, org_id=org):
+            await _event(
+                s,
+                org=org,
+                project_id=project_id,
+                connection_id=binding.connection_id,
+                action="comment",
+                outcome="failed" if error else "ok",
+                item_id=row.id,
+                state="rejected",
+                detail={"requirement": row.req_key, "req_status": row.req_status},
+                error=error,
+            )
+
+
 HANDLERS: dict[str, Handler] = {
     CHECK_JOB: integration_check,
     PULL_JOB: integration_pull,
@@ -935,4 +1013,5 @@ HANDLERS: dict[str, Handler] = {
     OAUTH_JOB: integration_oauth,
     EXPORT_JOB: integration_export,
     WEBHOOK_JOB: integration_webhook,
+    NOTES_JOB: integration_notes,
 }

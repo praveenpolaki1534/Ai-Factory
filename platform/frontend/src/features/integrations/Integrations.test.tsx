@@ -233,6 +233,18 @@ function projectRoutes(binding: unknown, role = "editor") {
             created_at: "2026-11-21T10:05:00Z",
           },
           {
+            id: "s3",
+            action: "comment",
+            outcome: "ok",
+            external_item_id: "i-HR-8",
+            item_key: "HR-8",
+            run_id: null,
+            state: "rejected",
+            detail: {},
+            error: null,
+            created_at: "2026-11-21T10:06:00Z",
+          },
+          {
             id: "s1",
             action: "pull",
             outcome: "ok",
@@ -308,6 +320,7 @@ describe("Work Items", () => {
     );
     const history = await screen.findByRole("region", { name: "History" });
     expect(within(history).getByText(/Moved HR-7 to In Progress/)).toBeInTheDocument();
+    expect(within(history).getByText(/Commented on HR-8: rejected here/)).toBeInTheDocument();
     expect(
       within(history).getByText(/Pulled 2 items: 1 new, 0 changed, 1 held/),
     ).toBeInTheDocument();

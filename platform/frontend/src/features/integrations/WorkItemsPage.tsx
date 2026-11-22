@@ -438,6 +438,14 @@ function ItemsTable({
   );
 }
 
+/** What a comment sent to the tool was about: a run, a push, or a rejected requirement. */
+function commentNote(state: string | null): string {
+  if (!state) return "";
+  if (state === "rejected") return ": rejected here";
+  if (state.startsWith("pushed:")) return `: pushed to ${state.slice("pushed:".length)}`;
+  return ` (run ${state})`;
+}
+
 const ACTIONS: Record<SyncEvent["action"], string> = {
   pull: "Pulled",
   transition: "Moved",
@@ -543,6 +551,10 @@ function History({
       <h2 className="text-lg font-semibold">History</h2>
       <ul className="divide-y divide-border rounded-md border border-border text-sm">
         {events.map((event) => {
+          const text = (key: string) => {
+            const value = event.detail[key];
+            return typeof value === "string" ? value : "";
+          };
           const count = (key: string) => {
             const value = event.detail[key];
             return String(typeof value === "number" ? value : 0);
@@ -552,7 +564,9 @@ function History({
               ? `${count("items")} items: ${count("created")} new, ${count("updated")} changed, ${count("held")} held`
               : event.action === "transition"
                 ? `${event.item_key ?? ""} to ${stateName(event.state)}`
-                : `${event.item_key ?? ""} (run ${event.state ?? ""})`;
+                : event.action === "create"
+                  ? `${event.item_key ?? ""} from ${text("requirement")}`
+                  : `${event.item_key ?? ""}${commentNote(event.state)}`;
           return (
             <li key={event.id} className="flex flex-wrap items-center justify-between gap-2 p-2">
               <span>

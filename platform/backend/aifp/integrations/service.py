@@ -1072,3 +1072,27 @@ async def queue_webhook_registration(
         target_type="integration_connection",
         target_id=binding.connection_id,
     )
+
+
+# --- a rejected requirement, told to the tool (E13) -----------------------------------------
+
+NOTES_JOB = "integration_notes"
+REJECTED_STATUSES = ("rejected", "superseded", "duplicate")
+
+
+async def queue_rejection_notes(
+    session: AsyncSession, *, organization_id: UUID, project_id: UUID
+) -> None:
+    """Queue a comment on each item of the project's tool whose requirement was rejected here
+    and that has not been told yet (one job per project at a time)."""
+    if await get_binding(session, project_id) is None:
+        return
+    await enqueue(
+        session,
+        job_type=NOTES_JOB,
+        payload={"project_id": str(project_id)},
+        organization_id=organization_id,
+        queue=QUEUE,
+        dedupe_key=f"integration-notes:{project_id}",
+        max_attempts=5,
+    )
