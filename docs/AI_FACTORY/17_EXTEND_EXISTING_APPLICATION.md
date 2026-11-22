@@ -1,6 +1,6 @@
 # 17 · Extend Existing Application (Mode D)
 
-> **Status:** E1–E9 built on `platform/extend-app` · **Owner:** platform · **Last updated:** 2026-11-21
+> **Status:** E1–E10 built on `platform/extend-app` · **Owner:** platform · **Last updated:** 2026-11-21
 > **Applies to:** `platform/` · Requirements prefix `FR-EXT-nn`
 
 AI Factory's fourth capability. The user imports an application they already run (an HRMS, LMS, CRM, ERP, …) from a Git repository or a ZIP. The platform understands it, then builds new features **inside** it: in its architecture, with its components, in its look, without disturbing what already works. It never builds a separate application beside it and never rewrites what works.
@@ -242,6 +242,7 @@ Every feature can still be developed without any integration.
 | **E7** | Signing in to the project-management tools with OAuth (Trello through its authorization page), with refresh | FR-EXT-12 |
 | **E8** | Sync both ways without webhooks: scheduled pulls, and the platform's stories sent to the tool as items | FR-EXT-13, 14 |
 | **E9** | Instant updates: a webhook URL per binding whose calls queue a pull | FR-EXT-13 |
+| **E10** | Push onto the latest code (three-way); the pull request's link in the tool | FR-EXT-11, 14 |
 
 ## 9. E1 status (2026-11-21, branch `platform/extend-app`)
 
@@ -364,7 +365,7 @@ Every feature can still be developed without any integration.
 - **Sprints for a feature run** (built in E6, §14).
 - **A design-consistency review** (built in E6 as a review by the code reviewer, §14).
 - **A branch picker at import** (built in E6 through the Git hosts' APIs, §14).
-- **Rebasing a pushed branch onto newer upstream commits.** The branch is based on the imported commit; the provider's pull request shows any conflicts.
+- **Rebasing a pushed branch onto newer upstream commits** (built in E10 as pushing onto the latest code, §18).
 
 ## 13. E5 status (2026-11-21, branch `platform/extend-app`)
 
@@ -541,6 +542,28 @@ E9 gets a tool's changes as they happen, through a webhook. A call only triggers
 **Not in this slice:**
 - Registering the webhook in the tool from the platform: each tool has its own API and permissions, and Trello's is API-only.
 - Verifying each tool's request signature: the URL's secret is the credential, and a call triggers nothing but a pull.
+
+## 18. E10 status (2026-11-23, branch `platform/extend-app`)
+
+E10 closes two gaps that grow with time between the import and the delivery.
+
+**Done**
+- **Push onto the latest code** (`onto: latest` on `POST /projects/{id}/runs/{run_id}/push`):
+  - the branch starts at the latest commit of the imported branch (the repository's default without one);
+  - the change since the import is applied three-way, the imported commit's files being the common ancestor;
+  - a conflict is refused with "the change conflicts with the latest commit of the branch: push it onto the commit the application was imported from instead" (exit 95), and nothing is pushed. An unfetchable branch is exit 94;
+  - `onto: imported` stays the default. The Source repository panel offers the choice.
+- **The pull request in the tool:** after a successful push of a run built from items of the project's tool, each item gets a comment with the branch and the pull request's link (`integration_status`, event `pushed`). It is sent once per pushed branch, and nothing is moved.
+
+**Evidence**
+- `tests/integration/test_source_push.py` runs the real push script against a local upstream that moved on after the import:
+  - the branch's parent is the new head, and it holds both the feature and the upstream's change;
+  - the comment job is queued with the branch and the link;
+  - an unknown `onto` is refused;
+  - an upstream edit of the same lines is refused with the exit-95 message, and no branch appears.
+- `tests/integration/test_integrations.py`: the stand-in Jira item gets the pull request's comment, nothing is moved, and running the job again sends nothing.
+- `tests/unit/test_extend_delivery.py`: the new exit codes, and the status job's name kept equal across the two layers.
+- `PushPanel.test.tsx`: the choice sent with the push.
 
 ---
 Related: [02 PRD](02_PRODUCT_REQUIREMENTS.md) · [13 API §2.17](13_API_SPECIFICATION.md#217-features-modernization-migration-p6) · [14 Project Context](14_PROJECT_CONTEXT_MANAGEMENT.md) · [15 Migration Engine, Part B](15_MIGRATION_ENGINE.md) · [09 Security](09_SECURITY_ARCHITECTURE.md)

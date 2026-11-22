@@ -59,6 +59,7 @@ COMMENTS = {
     "completed": "AI Factory finished run #{run} for {key}. The change report and the result are "
     "on the run's page, where the change can be pushed to a branch:",
     "failed": "AI Factory's run #{run} stopped before finishing {key}. Details:",
+    "pushed": "AI Factory pushed run #{run} for {key} to the branch {branch}. The pull request:",
 }
 
 
@@ -542,6 +543,10 @@ async def integration_status(job: Job, ctx: JobContext) -> None:
         (State.of(st) for st in binding.states or [] if str(st.get("id")) == str(target_id)), None
     )
     link = f"{base_url}/projects/{run.project_id}/office"
+    branch = str(job.payload.get("branch") or "")
+    if event == "pushed":
+        # E10: the pull request's link (else the run's page); one comment per pushed branch.
+        link = str(job.payload.get("link") or link)
     credential = await _credential(ctx, org, binding.connection_id)
     client = None if isinstance(credential, str) else _client(ctx, credential)
 
@@ -567,7 +572,7 @@ async def integration_status(job: Job, ctx: JobContext) -> None:
         steps: list[tuple[str, str]] = []
         if target is not None:
             steps.append(("transition", target.id))
-        steps.append(("comment", event))
+        steps.append(("comment", f"pushed:{branch}" if event == "pushed" else event))
         for action, state in steps:
             async with ctx.app_sessions() as s, tenant_transaction(s, user_id=None, org_id=org):
                 if await _done(s, run_id, row.id, action, state):
@@ -580,7 +585,7 @@ async def integration_status(job: Job, ctx: JobContext) -> None:
                     await client.transition(binding.resource_id, ref, target)
                 else:
                     text_ = COMMENTS.get(event, COMMENTS["failed"]).format(
-                        key=row.item_key, run=run.run_no
+                        key=row.item_key, run=run.run_no, branch=branch
                     )
                     await client.comment(binding.resource_id, ref, text_, link)
             except ProviderError as exc:

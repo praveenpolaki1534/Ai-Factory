@@ -13955,6 +13955,16 @@
             "title": "Include Context",
             "type": "boolean"
           },
+          "onto": {
+            "default": "imported",
+            "description": "The commit the branch starts from: the one the application was imported from, or the latest of its branch, with the change merged three-way (E10)",
+            "enum": [
+              "imported",
+              "latest"
+            ],
+            "title": "Onto",
+            "type": "string"
+          },
           "token": {
             "format": "password",
             "maxLength": 4096,
@@ -14045,6 +14055,15 @@
             "default": false,
             "title": "Include Context",
             "type": "boolean"
+          },
+          "onto": {
+            "default": "imported",
+            "enum": [
+              "imported",
+              "latest"
+            ],
+            "title": "Onto",
+            "type": "string"
           },
           "repository": {
             "anyOf": [

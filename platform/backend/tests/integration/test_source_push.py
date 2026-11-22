@@ -23,7 +23,7 @@ from aifp.jobs.queue import Job
 from aifp.jobs.worker import JobContext
 from aifp.sandbox.client import ExecResult
 from aifp.sources import git
-from aifp.sources.push import PUSH_JOB, source_push
+from aifp.sources.push import INTEGRATION_STATUS_JOB, PUSH_JOB, source_push
 from aifp.sources.service import IMPORT_JOB, source_import
 from aifp.workspace.service import WorkspaceService
 from tests.integration.conftest import OBJECT_ROOT, Users, add_org_member, owner_sql
@@ -226,7 +226,7 @@ async def test_a_completed_feature_is_pushed_to_a_new_branch(
     await source_push(Job(push_job, user.org_id, "ingestion", PUSH_JOB, push_payload, 0, 3, 0), ctx)
     [call] = pusher.calls
     assert call["argv"][3:6] == ["aifp-push", "token", REPO_URL]
-    assert call["argv"][6:] == [upstream_sha, "ai-factory/feature-1", "main"]
+    assert call["argv"][6:] == [upstream_sha, "ai-factory/feature-1", "main", "imported"]
     assert TOKEN not in " ".join(call["argv"])  # the token is on stdin only
     assert call["stdin"] == f"x-access-token\n{TOKEN}\n"
     assert ".ai-factory" not in call["patch"]
@@ -269,3 +269,64 @@ async def test_a_completed_feature_is_pushed_to_a_new_branch(
     assert refused["status"] == "failed"
     assert refused["error"].startswith("a branch of that name already exists")
     assert run_git(upstream, "rev-parse", "refs/heads/ai-factory/feature-1") == pushed
+
+    # --- E10: onto the latest commit of the branch. The upstream moved on after the import; the
+    # change is merged three-way onto its new head.
+    readme = upstream / "README.md"
+    readme.write_text(readme.read_text("utf-8") + "\nMoved on after the import.\n", "utf-8")
+    run_git(upstream, "commit", "--quiet", "-am", "Upstream moves on")
+    moved = run_git(upstream, "rev-parse", "HEAD")
+    # The run built items of the project's tool: they will hear about the pull request.
+    await owner_sql(
+        owner,
+        "UPDATE execution_runs SET params = params || CAST(:x AS jsonb) WHERE id = :r",
+        {"x": '{"external_items": [{"id": "i1", "key": "HR-7"}]}', "r": run_id},
+    )
+    await owner_sql(owner, "DELETE FROM jobs WHERE job_type = :t", {"t": PUSH_JOB})
+    latest = {**body, "branch": "ai-factory/feature-1-latest", "onto": "latest"}
+    queued_latest = await user.post(push_url, json=latest)
+    assert queued_latest.status_code == 202, queued_latest.text
+    assert queued_latest.json()["onto"] == "latest"
+    [(latest_job, latest_payload)] = await owner_sql(
+        owner, "SELECT id, payload FROM jobs WHERE job_type = :t", {"t": PUSH_JOB}
+    )
+    await source_push(
+        Job(latest_job, user.org_id, "ingestion", PUSH_JOB, latest_payload, 0, 3, 0), ctx
+    )
+    assert pusher.calls[-1]["argv"][-1] == "latest"
+    merged = (await user.get(push_url)).json()
+    assert (merged["status"], merged["onto"]) == ("pushed", "latest"), merged
+    head = run_git(upstream, "rev-parse", "refs/heads/ai-factory/feature-1-latest")
+    assert run_git(upstream, "rev-parse", f"{head}^") == moved  # on the new head
+    assert "def pin_note" in run_git(upstream, "show", f"{head}:app/notes.py")
+    assert "Moved on after the import." in run_git(upstream, "show", f"{head}:README.md")
+    [(told,)] = await owner_sql(
+        owner,
+        "SELECT payload FROM jobs WHERE job_type = :t AND dedupe_key LIKE :k",
+        {"t": INTEGRATION_STATUS_JOB, "k": f"integration-status:{run_id}:pushed:%"},
+    )
+    assert (told["event"], told["branch"]) == ("pushed", "ai-factory/feature-1-latest")
+    assert told["link"] == merged["compare_url"]
+
+    # Something else than the two choices is refused.
+    bad = await user.post(push_url, json={**body, "branch": "x", "onto": "elsewhere"})
+    assert bad.status_code == 422
+
+    # A change the latest commit conflicts with is refused, and says what to do.
+    notes = upstream / "app" / "notes.py"
+    notes.write_text(notes.read_text("utf-8") + "\n\n# the upstream's own ending\n", "utf-8")
+    run_git(upstream, "commit", "--quiet", "-am", "Upstream edits the same place")
+    await owner_sql(owner, "DELETE FROM jobs WHERE job_type = :t", {"t": PUSH_JOB})
+    conflicting = {**body, "branch": "ai-factory/feature-1-conflict", "onto": "latest"}
+    assert (await user.post(push_url, json=conflicting)).status_code == 202
+    [(conflict_job, conflict_payload)] = await owner_sql(
+        owner, "SELECT id, payload FROM jobs WHERE job_type = :t", {"t": PUSH_JOB}
+    )
+    await source_push(
+        Job(conflict_job, user.org_id, "ingestion", PUSH_JOB, conflict_payload, 0, 3, 0), ctx
+    )
+    clash = (await user.get(push_url)).json()
+    assert clash["status"] == "failed"
+    assert clash["error"].startswith("the change conflicts with the latest commit of the branch")
+    branches = run_git(upstream, "branch", "--list", "ai-factory/feature-1-conflict")
+    assert branches == ""  # nothing pushed

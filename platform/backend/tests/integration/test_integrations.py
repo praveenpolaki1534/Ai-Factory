@@ -329,6 +329,31 @@ async def test_a_jira_project_feeds_features_and_hears_back(
     after = {i["key"]: i for i in (await user.get(f"{url}/items")).json()["items"]}
     assert (after["HR-7"]["status"], after["HR-7"]["last_run_id"]) == ("In Review", str(run_id))
 
+    # E10: once the run's change is pushed, the item gets the pull request's link, once.
+    compare = "https://github.com/acme/hrms/compare/main...ai-factory/feature-1?expand=1"
+    pushed_job = Job(
+        0,
+        org,
+        "ingestion",
+        STATUS_JOB,
+        {"run_id": str(run_id), "event": "pushed", "branch": "ai-factory/feature-1",
+         "link": compare},
+        0,
+        5,
+        0,
+    )  # fmt: skip
+    await integration_status(pushed_job, ctx)
+    key, said = jira.comments[-1]
+    assert key == "HR-7"
+    assert said == (
+        f"AI Factory pushed run #1 for HR-7 to the branch ai-factory/feature-1. "
+        f"The pull request: {compare}"
+    )
+    assert jira.transitions[-1] == ("HR-7", "31")  # a push moves nothing
+    calls = jira.calls
+    await integration_status(pushed_job, ctx)
+    assert jira.calls == calls
+
     # --- E8: a story written in the platform goes to the tool, and its status follows it too
     written = await user.post(
         f"{base}/requirements",

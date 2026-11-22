@@ -34,6 +34,7 @@ export function PushPanel({ projectId, runId, runNo }: Props) {
   const [username, setUsername] = useState("");
   const [token, setToken] = useState("");
   const [includeContext, setIncludeContext] = useState(false);
+  const [latest, setLatest] = useState(false);
   if (!shown || !served) return null;
   const current = status.data;
   const maintainer = project.my_role === "maintainer";
@@ -47,6 +48,7 @@ export function PushPanel({ projectId, runId, runNo }: Props) {
         username: username.trim() || null,
         token,
         include_context: includeContext,
+        onto: latest ? "latest" : "imported",
       },
       {
         onSettled: () => {
@@ -189,6 +191,21 @@ export function PushPanel({ projectId, runId, runNo }: Props) {
               }}
             />
             Include <code className="text-xs">.ai-factory/</code> (the knowledge base and plans)
+          </label>
+          <label className="flex items-start gap-2 text-sm">
+            <input
+              type="checkbox"
+              className="mt-1"
+              checked={latest}
+              onChange={(e) => {
+                setLatest(e.target.checked);
+              }}
+            />
+            <span>
+              Build the branch on the repository's latest code, merging the change in, instead of
+              the commit it was imported from. Use it when the repository moved on; a change that
+              conflicts is refused.
+            </span>
           </label>
           <div className="flex flex-wrap gap-2">
             <Button type="submit" size="sm" disabled={push.isPending || !token}>

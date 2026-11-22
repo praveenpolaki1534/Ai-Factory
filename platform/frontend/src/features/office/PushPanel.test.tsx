@@ -93,7 +93,10 @@ describe("push to the source repository", () => {
     const token = within(region).getByLabelText("Access token");
     expect(token).toHaveAttribute("type", "password");
     fireEvent.change(token, { target: { value: "github_pat_secret" } });
-    fireEvent.click(within(region).getByRole("checkbox"));
+    const [context, latest] = within(region).getAllByRole("checkbox");
+    if (!context || !latest) throw new Error("the two choices are missing");
+    fireEvent.click(context);
+    fireEvent.click(latest);
     fireEvent.click(push);
     expect(await within(region).findByText(/Pushing to/)).toBeInTheDocument();
     const sent = requests.find((r) => r.method === "POST");
@@ -102,6 +105,7 @@ describe("push to the source repository", () => {
       username: null,
       token: "github_pat_secret",
       include_context: true,
+      onto: "latest",
     });
   });
 

@@ -313,6 +313,11 @@ class PushIn(RequestModel):
     include_context: bool = Field(
         default=False, description="Push .ai-factory/ (the knowledge base, plans) as well"
     )
+    onto: Literal["imported", "latest"] = Field(
+        default="imported",
+        description="The commit the branch starts from: the one the application was imported "
+        "from, or the latest of its branch, with the change merged three-way (E10)",
+    )
 
 
 class PushOut(BaseModel):
@@ -325,6 +330,7 @@ class PushOut(BaseModel):
     )
     error: str | None = None
     include_context: bool = False
+    onto: Literal["imported", "latest"] = "imported"
     requested_at: datetime | None = None
     finished_at: datetime | None = None
 
@@ -362,6 +368,7 @@ async def push_run(
             username=body.username,
             token=body.token.get_secret_value(),
             include_context=body.include_context,
+            onto=body.onto,
             sealer=request.app.state.sealer,
             allowed_hosts=settings.git_allowed_hosts,
             user_id=principal.user_id,

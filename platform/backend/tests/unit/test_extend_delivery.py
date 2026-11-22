@@ -10,6 +10,7 @@ from typing import Any
 
 from aifp.agents import feature_stories, modernize
 from aifp.agents.planner import role_scopes, with_final_gates
+from aifp.integrations import service as integration_service
 from aifp.knowledge import checks
 from aifp.migration import change_report
 from aifp.orchestrator.models import ExecutionRun
@@ -208,7 +209,10 @@ def test_the_pushed_commit_and_the_pull_request_link() -> None:
     )
     other = git.GitUrl("https://git.example.com/acme/hrms", "git.example.com", "generic_git")
     assert git.compare_url(other, "f", None) is None
-    assert set(git.PUSH_EXIT) == {91, 92, 93}
+    assert set(git.PUSH_EXIT) == {91, 92, 93, 94, 95}
+    assert "latest commit of the branch" in git.PUSH_EXIT[95]
+    # The push queues the integrations' status job by name (the layers cannot import each other).
+    assert push.INTEGRATION_STATUS_JOB == integration_service.STATUS_JOB
 
 
 def test_the_change_report_says_what_is_left_and_how_to_get_it() -> None:

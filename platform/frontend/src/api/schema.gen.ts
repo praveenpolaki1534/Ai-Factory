@@ -8132,6 +8132,13 @@ export interface components {
              */
             include_context: boolean;
             /**
+             * Onto
+             * @description The commit the branch starts from: the one the application was imported from, or the latest of its branch, with the change merged three-way (E10)
+             * @default imported
+             * @enum {string}
+             */
+            onto: "imported" | "latest";
+            /**
              * Token
              * Format: password
              */
@@ -8159,6 +8166,12 @@ export interface components {
              * @default false
              */
             include_context: boolean;
+            /**
+             * Onto
+             * @default imported
+             * @enum {string}
+             */
+            onto: "imported" | "latest";
             /** Repository */
             repository?: string | null;
             /** Requested At */

@@ -48,6 +48,11 @@ from aifp.workspace.service import WorkspaceError, WorkspaceService
 log = structlog.get_logger(__name__)
 
 PUSH_JOB = "source_push"
+# aifp.integrations.service.STATUS_JOB, by name: the run's items in the project's tool hear about
+# the pull request (E10). The sources layer cannot import the integrations layer beside it; a
+# unit test keeps the two names equal.
+INTEGRATION_STATUS_JOB = "integration_status"
+ONTO = ("imported", "latest")
 TOKEN_PURPOSE = "git_push_token"  # noqa: S105 - an AAD label, not a secret
 CONTEXT_DIR = ".ai-factory"
 PUSH_TIMEOUT_S = 600
@@ -98,6 +103,7 @@ async def request_push(
     token: str | None,
     include_context: bool,
     sealer: sealing.Sealer | None,
+    onto: str = "imported",
     allowed_hosts: list[str],
     user_id: UUID,
     meta: RequestMeta,
@@ -139,6 +145,10 @@ async def request_push(
         raise field_error("branch", "The branch name is not valid", "invalid_value")
     if not token:
         raise field_error("token", "A token that can write to the repository is needed", "missing")
+    if onto not in ONTO:
+        raise field_error(
+            "onto", "Push onto the imported commit or the latest one", "invalid_value"
+        )
     if sealer is None:
         raise problem(
             ProblemCode.GIT_URL_REJECTED,
@@ -154,6 +164,7 @@ async def request_push(
         "branch": chosen,
         "repository": repo.url,
         "include_context": include_context,
+        "onto": onto,
         "requested_by": str(user_id),
         "requested_at": datetime.now(UTC).isoformat(),
     }
@@ -166,6 +177,7 @@ async def request_push(
             "run_id": str(run_id),
             "branch": chosen,
             "include_context": include_context,
+            "onto": onto,
             "token": {
                 "ciphertext": base64.b64encode(sealed.ciphertext).decode(),
                 "nonce": base64.b64encode(sealed.nonce).decode(),
@@ -188,7 +200,12 @@ async def request_push(
         target_type="execution_run",
         target_id=run_id,
         # The repository and branch only, never the token.
-        details={"repo_url": repo.url, "branch": chosen, "include_context": include_context},
+        details={
+            "repo_url": repo.url,
+            "branch": chosen,
+            "include_context": include_context,
+            "onto": onto,
+        },
     )
     return push
 
@@ -222,6 +239,7 @@ async def source_push(job: Job, ctx: JobContext) -> None:
     run_id = UUID(str(job.payload["run_id"]))
     branch = str(job.payload["branch"])
     include_context = bool(job.payload.get("include_context"))
+    onto = str(job.payload.get("onto") or "imported")
     workspace: WorkspaceService = ctx.services["workspace"]
     settings = ctx.services.get("settings")
     last_attempt = job.attempts + 1 >= job.max_attempts
@@ -321,9 +339,9 @@ async def source_push(job: Job, ctx: JobContext) -> None:
     await asyncio.to_thread(
         (work / "message.txt").write_text, message(request, int(run.run_no)), "utf-8"
     )
-    ref = [source.requested_ref] if source.requested_ref else []
     argv = ["sh", "-c", git.PUSH_SCRIPT, "aifp-push", "token", repo.url,
-            str(source.resolved_commit_sha), branch, *ref]  # fmt: skip
+            str(source.resolved_commit_sha), branch, source.requested_ref or "",
+            onto if onto in ONTO else "imported"]  # fmt: skip
     try:
         result = await client.import_exec(work, argv, stdin=stdin, timeout_s=PUSH_TIMEOUT_S)
     except SandboxUnavailableError as exc:
@@ -346,14 +364,28 @@ async def source_push(job: Job, ctx: JobContext) -> None:
         await finish({"status": "failed", "error": reason[:300]})
         return
     pushed = ((result.stdout or "").strip().splitlines() or [""])[-1].strip()
+    compare = git.compare_url(repo, branch, source.requested_ref)
     await finish(
         {
             "status": "pushed",
             "commit": pushed if len(pushed) == 40 else None,
-            "compare_url": git.compare_url(repo, branch, source.requested_ref),
+            "compare_url": compare,
             "error": None,
         }
     )
+    if (run.params or {}).get("external_items"):
+        # E10: the items the run built, in the project's tool, get the pull request's link.
+        async with ctx.app_sessions() as s, tenant_transaction(s, user_id=None, org_id=org):
+            await enqueue(
+                s,
+                job_type=INTEGRATION_STATUS_JOB,
+                payload={"run_id": str(run_id), "event": "pushed", "branch": branch,
+                         "link": compare},
+                organization_id=org,
+                queue="ingestion",
+                dedupe_key=f"integration-status:{run_id}:pushed:{branch}",
+                max_attempts=5,
+            )  # fmt: skip
 
 
 HANDLERS: dict[str, Handler] = {PUSH_JOB: source_push}
