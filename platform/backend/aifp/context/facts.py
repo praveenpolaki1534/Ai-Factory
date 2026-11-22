@@ -768,6 +768,12 @@ async def gather(
     )
 
 
+def _written_here(entry: Any) -> bool:
+    """Whether a memory entry is this writer's own (its source is the code index)."""
+    refs = getattr(entry, "source_refs", None) or []
+    return any(isinstance(r, dict) and r.get("type") == "code_index" for r in refs)
+
+
 async def refresh(
     session: AsyncSession,
     *,
@@ -777,7 +783,8 @@ async def refresh(
     stacks: Sequence[StackFact] = (),
 ) -> list[str]:
     """Bring ``project_summary`` and ``convention`` up to date with the index of ``ref``; returns
-    the kinds that got a new version (none when nothing changed). ``stacks`` is empty when the
+    the kinds that got a new version (none when nothing changed). An entry this writer did
+    not write is left as it is. ``stacks`` is empty when the
     caller has no checked-out tree (after an import): the entries then name no commands until
     the next checkpoint writes them with its worktree's."""
     facts = await gather(session, project_id, ref, stacks)
@@ -791,6 +798,10 @@ async def refresh(
         if not content.strip():
             continue
         before = await memory.current(session, project_id, kind)
+        if before is not None and not _written_here(before):
+            # A summary or conventions somebody else wrote (a person, an analysis, an import)
+            # says more than the index can observe: it is never replaced by this writer.
+            continue
         entry = await memory.put(
             session,
             organization_id=organization_id,
