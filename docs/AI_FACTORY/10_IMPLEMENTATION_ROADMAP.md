@@ -1787,6 +1787,24 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - The existing strict-reviewer test now uses a `security` finding.
     - The new test fails against the old executor. All 6 review-gate tests pass.
   - **Not done:** a review is still not limited to the task's change and its earlier blockers; it may raise new findings in every round until the limit.
+- **Status (2026-11-23), slice 22 of P10, "the host's room counts its sandboxes, not its attempts" (08 §A6; the load test's throughput cap):**
+  - **The problem:** new attempts started only while the running attempts stayed below the runner's capacity less the reserve (10 − 4 = 6). Attempts that never held a sandbox still took a slot.
+    - The load test's own data: only 85 of 222 attempts opened a sandbox, on their first command 15 to 55 s in.
+    - The requirements, architecture, review, documentation and database roles almost never opened one.
+    - At each minute, 5.1 attempts ran on average but only 3.1 task sandboxes were open.
+  - **Done:** `SandboxHealth.room`, used by `host_limit`. The lower of two limits wins:
+    - the task slots (capacity less reserve) less the runner's live sandboxes (`sandboxes` in `GET /v1/health`, every kind and every worker's);
+    - the capacity less the attempts running in every organization, so attempts that have not opened their sandbox yet cannot overcommit the host without bound.
+    - Attempts dispatched since the runner last answered count as one sandbox each until the next answer (at most 15 s), so a burst of ticks cannot overshoot.
+    - Without the runner's live count (an older runner, or it did not answer), the attempts are counted against the task slots as before.
+    - An attempt that borrows the reserve waits in the runner's line (429s are asked again), and a long wait holds dispatch, so the change brings back none of the old 429 failures.
+  - **Tests:** `test_dispatch_hold.py`, 8 pass.
+    - Live sandboxes rather than attempts: 7 attempts with 3 sandboxes leave room for 3, where counting attempts left none.
+    - Dispatched attempts count until the runner's next answer.
+    - Gates and previews holding the reserve leave no room.
+    - The attempt ceiling caps attempts that have no sandbox yet.
+    - Without a live count, attempts are counted. The earlier host-limit test still passes on that path.
+  - **Not done:** not measured under load yet. A second 10-build run would show the new concurrency, and it needs the user's go-ahead because it uses the account's plan. The runner's line has no priority for gate and preview sandboxes; the reserve is now soft.
 
 ## 5. Milestones
 

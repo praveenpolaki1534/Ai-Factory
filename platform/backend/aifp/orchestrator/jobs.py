@@ -15,8 +15,9 @@ Before each tick it asks ``services["sandbox_health"]``
 (:class:`aifp.sandbox.health.SandboxHealth`) whether new task attempts should wait for the
 sandboxes; the reason goes to the tick as its dispatch hold. It also caps the run's new
 attempts by what the sandbox host can still take (:func:`host_limit`): its task slots (its
-capacity less the sandboxes kept for checkpoint gates and previews) less the attempts running
-on it in every organization. A full host holds dispatch with "waiting for sandbox capacity".
+capacity less the sandboxes kept for checkpoint gates and previews) less its live sandboxes,
+and its capacity less the attempts running on it in every organization
+(:meth:`SandboxHealth.room`). A full host holds dispatch with "waiting for sandbox capacity".
 """
 
 from __future__ import annotations
@@ -57,10 +58,10 @@ _RUNNING = text("SELECT count(*) FROM execution_tasks WHERE status = 'running'")
 
 
 async def host_limit(ctx: JobContext) -> int | None:
-    """The task attempts the sandbox host can still take, across every organization: its task
-    slots (:meth:`SandboxHealth.task_slots`) less the attempts running in all organizations
-    (counted with the system role, at most every two seconds per worker); None without a known
-    host capacity. Never fails the tick."""
+    """The task attempts the sandbox host can still take, across every organization
+    (:meth:`SandboxHealth.room`: its live sandboxes against its task slots, and the attempts
+    running in all organizations against its capacity, counted with the system role at most
+    every two seconds per worker); None without a known host capacity. Never fails the tick."""
     health = ctx.services.get("sandbox_health")
     if not isinstance(health, SandboxHealth) or ctx.system_sessions is None:
         return None
@@ -71,10 +72,7 @@ async def host_limit(ctx: JobContext) -> int | None:
             return int(await session.scalar(_RUNNING) or 0)
 
     try:
-        slots = await health.task_slots()
-        if slots is None:
-            return None
-        return slots - await health.running_tasks(count)
+        return await health.room(count)
     except Exception as exc:  # a capacity check must not stop the orchestrator
         log.warning("orchestrator.host_limit_failed", error=type(exc).__name__)
         return None

@@ -150,3 +150,68 @@ async def test_the_orchestrator_caps_new_attempts_by_the_hosts_free_slots(tmp_pa
     )
     assert await jobs.host_limit(ctx) == 1  # 10 - 3 reserved - 6 running
     assert await jobs.host_limit(JobContext(app_sessions=None)) is None  # type: ignore[arg-type]
+
+
+async def test_room_counts_the_hosts_live_sandboxes_not_the_attempts(tmp_path: Path) -> None:
+    """The 10-build load test ran at most 8 attempts on a host of 10 that held 0 to 7 sandboxes:
+    most attempts were with the model, and many never open a sandbox at all."""
+    clock = Clock()
+    usage: dict[str, Any] = {"sandboxes": 3, "capacity": 10, "waiting": 0}
+    asked: list[int] = []
+    health = SandboxHealth(runner(tmp_path, usage, asked), reserved=4, clock=clock)
+    running = [7]
+
+    async def count() -> int:
+        return running[0]
+
+    # 7 attempts hold 3 sandboxes: counting attempts (6 slots) would start none.
+    assert await health.room(count) == 3  # min(6 slots - 3 live, 10 capacity - 7 running)
+
+    # Dispatched attempts count as sandboxes until the runner answers again, so the ticks
+    # between two answers cannot overshoot.
+    running[0] = 2
+    clock.now += 2  # the running attempts are counted again
+    assert await health.room(count) == 3  # min(6 - 3, 10 - 2)
+    health.started(2)
+    assert await health.room(count) == 1  # min(6 - 3 - 2, 10 - 4)
+    health.started(1)
+    assert await health.room(count) == 0
+    usage["sandboxes"] = 4  # the runner's next answer: one of the three opened its sandbox
+    clock.now += POLL_S
+    assert await health.room(count) == 2  # min(6 - 4, 10 - 2)
+    assert len(asked) == 2
+
+    # Gates and previews holding the reserve leave no room, however few attempts run.
+    usage["sandboxes"] = 7
+    clock.now += POLL_S
+    assert await health.room(count) == -1
+
+    # Attempts that have not opened a sandbox yet never exceed the host's capacity.
+    usage["sandboxes"] = 0
+    running[0] = 10
+    clock.now += POLL_S
+    assert await health.room(count) == 0  # min(6 - 0, 10 - 10)
+
+
+async def test_room_counts_the_attempts_without_the_runners_live_count(tmp_path: Path) -> None:
+    clock = Clock()
+    usage: dict[str, Any] = {"capacity": 10, "waiting": 0}  # an older runner: no live count
+
+    async def five() -> int:
+        return 5
+
+    health = SandboxHealth(runner(tmp_path, usage, []), reserved=4, clock=clock)
+    assert await health.room(five) == 1  # 6 slots - 5 running
+
+    # The runner stops answering: the last capacity stands, the attempts are counted.
+    failing = RunnerSandbox(
+        "http://runner:8100",
+        key_id="worker",
+        secret="s" * 40,
+        workspace_root=tmp_path,
+        transport=httpx.MockTransport(lambda _: httpx.Response(503)),
+    )
+    health.client = failing
+    clock.now += POLL_S
+    assert await health.room(five) == 1
+    assert await SandboxHealth(LocalProcessSandbox()).room(five) is None

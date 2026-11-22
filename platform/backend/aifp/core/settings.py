@@ -170,9 +170,10 @@ class Settings(BaseSettings):
     # waits up to sandbox_quota_wait_s for one to close.
     # 12: one checkpoint alone opens the backend's, the frontend's and a database sandbox.
     org_max_concurrent_sandboxes: int = Field(default=12, ge=1, le=1000)
-    # P8: task attempts start only while the sandbox host has room for them: its capacity
-    # (the runner's /v1/health) less this many sandboxes kept for checkpoint gates and previews,
-    # which unblock whole builds, across every organization.
+    # P8: task attempts start only while the sandbox host has room for them: its live sandboxes
+    # stay below its capacity (the runner's /v1/health) less this many sandboxes kept for
+    # checkpoint gates and previews, which unblock whole builds, across every organization
+    # (and the running attempts below the capacity; aifp.sandbox.health).
     sandbox_reserved_slots: int = Field(default=4, ge=0, le=1000)
     sandbox_quota_wait_s: int = Field(default=600, ge=1, le=86_400)
     # The axe-core impacts that fail the `accessibility` gate where it may block (a test run that

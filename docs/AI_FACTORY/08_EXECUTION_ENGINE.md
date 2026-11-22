@@ -185,9 +185,13 @@ Claim ordering requirement (implemented in 05's claim query): `priority DESC`, t
 | Active runs per project | 1 (feature/modernize runs queue behind an active build) |
 | Async agent slots per worker process | 16 (`AIFP_WORKER_CONCURRENCY`; orchestrators and control jobs have lanes of their own) |
 | Sandboxes per organization / per project | 6 / 3 (C11) |
-| Running tasks on the sandbox host (all organizations) | the runner's capacity less `AIFP_SANDBOX_RESERVED_SLOTS` (4) |
+| Running tasks on the sandbox host (all organizations) | new attempts start while the host's live sandboxes stay below its capacity less `AIFP_SANDBOX_RESERVED_SLOTS` (4), and the running attempts below its capacity |
 
-**P8 resilience.** An organization's running-task slots are shared max-min fair between its running runs (each gets up to an equal share of what they want; what one does not need goes to the others; an odd slot goes to the run with fewer tasks running, then the older one), decided under the organization's dispatch lock. Task attempts also start only while the sandbox host has room: the runner's capacity (`GET /v1/health`) less the sandboxes kept for checkpoint gates and previews, less the attempts running in every organization. Worker lanes (`aifp.jobs.worker.Lane`) give the run orchestrators (`AIFP_WORKER_ORCHESTRATOR_SLOTS`, 32) and short control jobs (planning, triage, scope, classification, indexing: `AIFP_WORKER_CONTROL_SLOTS`, 6) slots of their own, so they never starve agent attempts and checkpoint gates, nor are starved by them.
+**P8 resilience.** An organization's running-task slots are shared max-min fair between its running runs (each gets up to an equal share of what they want; what one does not need goes to the others; an odd slot goes to the run with fewer tasks running, then the older one), decided under the organization's dispatch lock. Task attempts also start only while the sandbox host has room (`SandboxHealth.room`, P10 slice 22). Two limits apply and the lower wins:
+- **Sandboxes:** the runner's live sandboxes (`GET /v1/health`, every kind and every worker's) stay below its capacity less the sandboxes kept for checkpoint gates and previews. An attempt dispatched since the runner last answered counts as one sandbox until the next answer.
+- **Attempts:** the attempts running in every organization stay below the full capacity.
+
+An attempt opens its sandbox only on its first command, and many roles never run one. So counting sandboxes rather than attempts lets the host fill. An attempt that borrows the reserve for a moment waits in the runner's line; a long wait holds dispatch. Without the runner's live count, the attempts are counted against the capacity less the reserve. Worker lanes (`aifp.jobs.worker.Lane`) give the run orchestrators (`AIFP_WORKER_ORCHESTRATOR_SLOTS`, 32) and short control jobs (planning, triage, scope, classification, indexing: `AIFP_WORKER_CONTROL_SLOTS`, 6) slots of their own, so they never starve agent attempts and checkpoint gates, nor are starved by them.
 
 ### A6.3 Orchestrator tick
 
