@@ -175,8 +175,9 @@ def test_react_vite_adapter_and_frontend_discovery(tmp_path: Path) -> None:
     (tmp_path / "package.json").write_text(manifest.read_text(encoding="utf-8"), encoding="utf-8")
     assert frontend(tmp_path) == Stack(found.adapter, ".")
 
-    # Through the organisation's dependency cache (test_npm_install_cache).
-    assert adapter.install_cmd(web)[4:] == [
+    # Through the organisation's dependency cache, without lifecycle scripts
+    # (test_npm_install_cache).
+    assert adapter.install_cmd(web)[-5:] == [
         "npm",
         "install",
         "--no-package-lock",
@@ -184,7 +185,7 @@ def test_react_vite_adapter_and_frontend_discovery(tmp_path: Path) -> None:
         "--no-fund",
     ]
     (web / "package-lock.json").write_text("{}", encoding="utf-8")
-    assert adapter.install_cmd(web)[4:] == [
+    assert adapter.install_cmd(web)[-5:] == [
         "npm",
         "ci",
         "--prefer-offline",

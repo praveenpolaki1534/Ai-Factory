@@ -10,7 +10,9 @@
 3. Stop conditions (04 §7.3):
 
    - a valid ``task.report`` → ``reported``. The report's ``changed_files`` must equal the worktree
-     diff; an invalid report is returned to the model once, a second one is ``output_invalid``;
+     diff; an invalid report is returned to the model once, a second one is ``output_invalid``.
+     A report whose manifests add a dependency from outside the package registry is handed
+     back until they do not (:mod:`aifp.agents.dependency_check`);
    - ``human.ask`` → ``needs_human_input``; ``task.request_change`` → ``change_request``;
    - 40 tool turns → ``turn_limit``; two nudges without tool calls → ``no_report``; output cut off
      twice → ``output_truncated``; a refusal after fallbacks → ``provider_refusal``;
@@ -46,7 +48,7 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from aifp.agents import codecontext, org_playbooks, plugin_calls
+from aifp.agents import codecontext, dependency_check, org_playbooks, plugin_calls
 from aifp.agents.definitions import AgentDef
 from aifp.agents.guards import LoopGuard
 from aifp.agents.history import Fit, HistoryManager, clear
@@ -352,6 +354,8 @@ class AgentRuntime:
             agent_execution_id=ctx.execution_id,
             workdir=ctx.worktree.path,
             e2e=gates.e2e_for_tool,
+            # What the attempt's installs compare its manifests with (G-20).
+            base_text=lambda path: dependency_check.base_text(self.workspace, ctx.worktree, path),
         )
 
     async def _context_items(self, ctx: AttemptContext) -> list[ContextItem]:
@@ -861,6 +865,28 @@ class AgentRuntime:
                         is_error=True,
                     )
                     return "invalid_report"
+                sources = await dependency_check.refused(
+                    self.workspace, ctx.worktree, actual, report
+                )
+                if sources:
+                    results[i] = ToolResult(
+                        calls[i].id,
+                        calls[i].name,
+                        {
+                            "error": "dependency_sources",
+                            "message": dependency_check.message(sources),
+                        },
+                        is_error=True,
+                        error_code="dependency_sources",
+                    )
+                    await store.message(
+                        "tool_result",
+                        results[i].content,
+                        tool_name=calls[i].name,
+                        tool_call_id=calls[i].id,
+                        is_error=True,
+                    )
+                    return "self_check"  # handed back, not a failure: fixed in this attempt
                 weakened = await self._integrity(ctx, result)
                 if weakened:
                     results[i] = ToolResult(

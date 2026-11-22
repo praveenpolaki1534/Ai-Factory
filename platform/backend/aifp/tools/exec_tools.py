@@ -11,6 +11,13 @@ out of the tool list on the local development backend, so the model never sees t
   attempt's own empty PostgreSQL database in the stack's environment (``DATABASE_URL``).
 - ``exec.logs`` pages through that archive by byte range; commands of other projects are not
   visible (the row must belong to this project, and RLS scopes it to the tenant).
+- **Before an install** (gap analysis G-20) the stack's npm and pip manifests are read against
+  what they were at the attempt's base (:func:`aifp.adapters.manifests.refused_sources`): an
+  entry the attempt added that names a URL, a git reference, a local path or another index is
+  not installed. The install does not run, and the command's result says which entries and
+  why (``dependency_install_failed``, status ``refused``). After an install that ran, the
+  packages the manifests name that the base did not are stored on the install's evidence row
+  (``sandbox_execs.reports``: ``{"kind": "new_dependencies", "packages": [...]}``).
 """
 
 from __future__ import annotations
@@ -18,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import tempfile
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -25,7 +33,7 @@ from uuid import UUID
 
 from sqlalchemy import text
 
-from aifp.adapters import ADAPTERS, Stack, detect, exec_commands, frontend
+from aifp.adapters import ADAPTERS, Stack, detect, exec_commands, frontend, manifests
 from aifp.adapters.base import uses_database_service
 from aifp.core.db import tenant_transaction
 from aifp.core.objectstore import ObjectStore, project_key
@@ -40,6 +48,9 @@ TAIL_BYTES = 12 * 1024
 INSTALL_TIMEOUT_S = 1200
 # The files a stack's dependencies are installed from: a change to one means a new install.
 MANIFESTS = ("requirements.txt", "pyproject.toml", "package.json", "package-lock.json")
+MAX_MANIFEST_BYTES = 2 * 1024 * 1024
+# A work-directory path -> the file's text at the attempt's base, or None when it was not there.
+BaseText = Callable[[str], Awaitable[str | None]]
 
 
 class BrowserRun(Protocol):
@@ -78,6 +89,30 @@ class ExecAccess:
     # stack root -> digest of the manifests its dependencies were last installed from
     installed: dict[str, str] = field(default_factory=dict)
     e2e: BrowserRun | None = None
+    # Reads a file as it was before the attempt (the agent runtime gives it): what tells the
+    # attempt's own manifest entries from the ones the project had. None: sources not judged.
+    base_text: BaseText | None = None
+
+    async def manifest_changes(self, stack: Stack) -> tuple[list[manifests.Refusal], list[Any]]:
+        """For a stack's manifests: the entries the attempt added that do not come from the
+        registry, and the packages they name that the base did not."""
+        if self.base_text is None:
+            return [], []
+        refused: list[manifests.Refusal] = []
+        new: list[Any] = []
+        root = stack.path(self.workdir)
+        for name in MANIFESTS:
+            path = root / name
+            text_now = await asyncio.to_thread(_read, path)
+            if text_now is None:
+                continue
+            relative = name if stack.root in {"", "."} else f"{stack.root.strip('/')}/{name}"
+            before = await self.base_text(relative)
+            if before == text_now:
+                continue
+            refused += manifests.refused_sources(relative, text_now, before)
+            new += manifests.new_packages(relative, text_now, before)
+        return refused, new
 
     async def sandbox(self) -> SandboxRef:
         if self.ref is None:
@@ -134,7 +169,22 @@ class ExecAccess:
             digest = await asyncio.to_thread(_manifest_digest, root)
             if self.installed.get(stack.root) == digest:
                 continue
-            _, result = await self.sandboxes.exec(
+            refused, new = await self.manifest_changes(stack)
+            if refused:
+                # Not installed: an entry the attempt wrote names a source outside the registry.
+                self.installed[stack.root] = digest  # not asked again until a manifest changes
+                failed.append(
+                    {
+                        "command": command[-6:],
+                        "cwd": stack.root,
+                        "status": "refused",
+                        "exit_code": None,
+                        "output": manifests.message(refused),
+                        "refused": [r.as_dict() for r in refused[:20]],
+                    }
+                )
+                continue
+            exec_id, result = await self.sandboxes.exec(
                 ref,
                 command,
                 origin="agent_tool",
@@ -145,6 +195,10 @@ class ExecAccess:
                 image=stack.adapter.image,
             )
             self.installed[stack.root] = digest  # a failed install is not repeated unchanged
+            if new and result.status == "exited" and result.exit_code == 0:
+                await self.sandboxes.add_report(
+                    ref, exec_id, {"kind": "new_dependencies", "packages": new[:200]}
+                )
             if result.status != "exited" or result.exit_code != 0:
                 failed.append(
                     {
@@ -181,6 +235,15 @@ def unavailable(exc: Exception) -> FileOpError:
         f"the sandbox is unavailable, try again: {exc}"[:500],
         {"infrastructure": True},
     )
+
+
+def _read(path: Path) -> str | None:
+    try:
+        if not path.is_file() or path.stat().st_size > MAX_MANIFEST_BYTES:
+            return None
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
 
 
 def _manifest_digest(root: Path) -> str:

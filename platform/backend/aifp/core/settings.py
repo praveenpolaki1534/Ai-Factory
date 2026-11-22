@@ -254,6 +254,11 @@ class Settings(BaseSettings):
     # outage) never counts: a task attempt or a job it ends comes back after 30 s, doubling to
     # 5 minutes. Only this long of it in a row fails the task (infra_exhausted) or kills the job.
     infra_give_up_s: int = Field(default=3600, ge=60, le=86_400)
+    # npm installs of the stacks verified to build without them run with lifecycle scripts
+    # disabled (`--ignore-scripts`, then `npm rebuild` of the packages known to need theirs):
+    # a package's install script is code from the registry that runs with the install's
+    # network. False returns those stacks to plain `npm ci` / `npm install`.
+    npm_ignore_scripts: bool = True
 
     # --- sealed credentials (09 SC-14/SC-17, 12 §8-9) ---
     # RSA-3072+ KEK. The api reads only the public key (seal); only the worker reads private keys

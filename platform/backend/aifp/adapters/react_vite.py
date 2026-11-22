@@ -2,7 +2,8 @@
 
 - detect: a ``package.json`` whose dependencies include both ``react`` and ``vite``;
 - install: ``npm ci`` with a lockfile, else ``npm install`` (only in an isolated sandbox
-  with the egress proxy, profile ``npm``), through the dependency cache (``node.npm_install``);
+  with the egress proxy, profile ``npm``), through the dependency cache (``node.npm_install``),
+  with lifecycle scripts disabled and esbuild's run afterwards (``ignore_install_scripts``);
 - compile: ``tsc --noEmit``; build: ``npm run build``;
 - tests: ``vitest run`` with a JUnit report;
 - dev server: ``npm run dev`` on 127.0.0.1 with a strict port; the start probe is ``GET /``.
@@ -31,6 +32,10 @@ class ReactViteAdapter:
     exec_commands = frozenset({"node", "npm", "npx"})
     egress_profile = "npm"
     build_dir = "dist"
+    # On: the packages of a React/Vite frontend (the starter kit's, and what its tools pull in)
+    # need no install script but esbuild's, which :data:`aifp.adapters.node.SCRIPT_PACKAGES`
+    # runs. The project's own ``prepare``/``postinstall`` do not run either.
+    ignore_install_scripts = True
 
     def detect(self, root: Path) -> bool:
         manifest = root / "package.json"
@@ -50,7 +55,8 @@ class ReactViteAdapter:
         return {"react", "vite"} <= names
 
     def install_cmd(self, root: Path) -> list[str] | None:
-        return npm_install(root)  # through the organisation's dependency cache
+        # Through the organisation's dependency cache.
+        return npm_install(root, ignore_scripts=self.ignore_install_scripts)
 
     def compile_cmd(self) -> list[str]:
         return ["npx", "--no-install", "tsc", "--noEmit", "-p", "."]

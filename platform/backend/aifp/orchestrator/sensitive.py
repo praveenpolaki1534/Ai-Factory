@@ -32,19 +32,19 @@ that an earlier validated version had, that were then removed, and that come bac
 (``earlier``: the manifest at that version). A changed range within one major, a new package and
 a removed one are not reported.
 
-Both are regular expressions and small parsers over text the agent wrote, not an execution of
-it: a migration that builds its SQL at run time is not seen, and an unknown type change is
-reported rather than assumed safe.
+The manifests are read by :mod:`aifp.adapters.manifests`. Both detectors are regular expressions
+and small parsers over text the agent wrote, not an execution of it: a migration that builds
+its SQL at run time is not seen, and an unknown type change is reported rather than assumed
+safe.
 """
 
 from __future__ import annotations
 
-import json
 import re
-import tomllib
 from dataclasses import dataclass
 from fnmatch import fnmatch
-from typing import Any
+
+from aifp.adapters.manifests import dependencies, ecosystem_of
 
 # --- destructive database changes ----------------------------------------------------------------
 
@@ -456,15 +456,7 @@ def destructive_operations(path: str, text: str, before: str | None = None) -> l
 
 # --- major dependency upgrades -------------------------------------------------------------------
 
-NPM, PIP, COMPOSER, NUGET = "npm", "pip", "composer", "nuget"
-_NPM_SECTIONS = ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies")
 _VERSION = re.compile(r"(\d+)(?:\.(\d+|[xX*]))?(?:\.(\d+|[xX*]))?")
-_PIP_LINE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*(.*)$")
-_CSPROJ = re.compile(
-    r"<PackageReference\b(?=[^>]*\bInclude\s*=\s*\"([^\"]+)\")"
-    r"(?:(?=[^>]*\bVersion\s*=\s*\"([^\"]+)\")[^>]*>|[^>]*>\s*<Version>([^<]+)</Version>)",
-    re.IGNORECASE | re.DOTALL,
-)
 
 
 @dataclass(frozen=True, slots=True, order=True)
@@ -476,20 +468,6 @@ class Change:
 
     def as_dict(self) -> dict[str, str]:
         return {"ecosystem": self.ecosystem, "name": self.name, "from": self.old, "to": self.new}
-
-
-def ecosystem_of(path: str) -> str | None:
-    """The package ecosystem of a manifest path, or ``None`` when it is not a manifest."""
-    name = path.rsplit("/", 1)[-1]
-    if name == "package.json":
-        return NPM
-    if name == "composer.json":
-        return COMPOSER
-    if name == "pyproject.toml" or re.fullmatch(r"requirements[\w.-]*\.txt", name):
-        return PIP
-    if name.endswith(".csproj"):
-        return NUGET
-    return None
 
 
 def breaking_version(spec: str) -> tuple[int, int] | None:
@@ -504,94 +482,6 @@ def breaking_version(spec: str) -> tuple[int, int] | None:
     major = int(match.group(1))
     minor = match.group(2)
     return (major, 0) if major else (0, int(minor) if minor and minor.isdigit() else 0)
-
-
-def _json_deps(
-    text: str, sections: tuple[str, ...], *, skip: re.Pattern[str] | None = None
-) -> dict[str, str]:
-    try:
-        data = json.loads(text)
-    except ValueError:
-        return {}
-    found: dict[str, str] = {}
-    for section in sections:
-        deps = data.get(section) if isinstance(data, dict) else None
-        if not isinstance(deps, dict):
-            continue
-        for name, spec in deps.items():
-            if isinstance(spec, str) and not (skip and skip.match(str(name))):
-                found.setdefault(str(name), spec)
-    return found
-
-
-def _pip_name(name: str) -> str:
-    return re.sub(r"[-_.]+", "-", name).lower()
-
-
-def _requirement(line: str) -> tuple[str, str] | None:
-    line = line.split(" #", 1)[0].split(";", 1)[0].strip()
-    if not line or line.startswith(("#", "-", "git+", "http:", "https:", ".", "/")) or "@" in line:
-        return None
-    match = _PIP_LINE.match(line)
-    if match is None:
-        return None
-    return _pip_name(match.group(1)), match.group(2).strip()
-
-
-def _toml_deps(text: str) -> dict[str, str]:
-    try:
-        data = tomllib.loads(text)
-    except (tomllib.TOMLDecodeError, ValueError):
-        return {}
-    found: dict[str, str] = {}
-    project = data.get("project") if isinstance(data.get("project"), dict) else {}
-    listed: list[Any] = list(project.get("dependencies") or [])
-    optional = project.get("optional-dependencies")
-    if isinstance(optional, dict):
-        listed += [d for group in optional.values() if isinstance(group, list) for d in group]
-    groups = data.get("dependency-groups")
-    if isinstance(groups, dict):
-        listed += [d for group in groups.values() if isinstance(group, list) for d in group]
-    for item in listed:
-        parsed = _requirement(item) if isinstance(item, str) else None
-        if parsed is not None:
-            found.setdefault(*parsed)
-    poetry = (
-        ((data.get("tool") or {}).get("poetry") or {}) if isinstance(data.get("tool"), dict) else {}
-    )
-    tables = [poetry.get("dependencies"), poetry.get("dev-dependencies")]
-    tables += [
-        g.get("dependencies") for g in (poetry.get("group") or {}).values() if isinstance(g, dict)
-    ]
-    for table in tables:
-        if not isinstance(table, dict):
-            continue
-        for name, spec in table.items():
-            if name == "python":
-                continue
-            version = spec.get("version") if isinstance(spec, dict) else spec
-            if isinstance(version, str):
-                found.setdefault(_pip_name(str(name)), version)
-    return found
-
-
-def dependencies(path: str, text: str) -> dict[str, str]:
-    """``{package: version range}`` of a manifest; empty for text that does not parse."""
-    ecosystem = ecosystem_of(path)
-    if ecosystem == NPM:
-        return _json_deps(text, _NPM_SECTIONS)
-    if ecosystem == COMPOSER:
-        platform = re.compile(r"^(?:php|hhvm|composer-(?:plugin|runtime)-api|(?:ext|lib)-.+)$")
-        return _json_deps(text, ("require", "require-dev"), skip=platform)
-    if ecosystem == NUGET:
-        return {
-            m.group(1): (m.group(2) or m.group(3) or "").strip() for m in _CSPROJ.finditer(text)
-        }
-    if ecosystem == PIP and path.endswith(".toml"):
-        return _toml_deps(text)
-    if ecosystem == PIP:
-        return dict(filter(None, (_requirement(line) for line in text.splitlines())))
-    return {}
 
 
 def dependency_changes(
@@ -615,3 +505,15 @@ def dependency_changes(
         elif before is not None and name in old:
             found.add(Change(ecosystem, name, f"{old[name]} (removed, added again)", spec))
     return sorted(found)
+
+
+__all__ = [
+    "Change",
+    "Operation",
+    "breaking_version",
+    "dependencies",
+    "dependency_changes",
+    "destructive_operations",
+    "ecosystem_of",
+    "is_migration",
+]

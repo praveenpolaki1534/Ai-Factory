@@ -73,7 +73,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from aifp.adapters import kits
-from aifp.agents import sensitive_diff
+from aifp.agents import dependency_check, sensitive_diff
 from aifp.agents.definitions import (
     AgentDef,
     definition_id,
@@ -1456,6 +1456,12 @@ class TaskExecutor:
                 )
                 return commit
             gates_passed = tuple(o.gate_type for o in outcomes if o.status in {"pass", "warn"})
+        if commit is not None and commit != worktree.base_commit and result.report is not None:
+            # What the task's manifests bring in new, kept with its result (G-20): the record a
+            # release report lists new dependencies from.
+            added = await dependency_check.new_dependencies(self.workspace, worktree, commit)
+            if added:
+                result.report = {**result.report, "new_dependencies": added}
         # The receipt (08 §A14): from here on a lost worker's job finishes this attempt from the
         # stored report and commit instead of running the model again.
         await self._write_receipt(org, ctx.execution_id, result.report or {}, commit)
