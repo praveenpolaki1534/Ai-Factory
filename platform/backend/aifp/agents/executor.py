@@ -91,7 +91,7 @@ from aifp.core.db import tenant_transaction
 from aifp.core.ids import uuid7
 from aifp.core.logging import get_logger
 from aifp.events import service as events
-from aifp.gates import contract, review
+from aifp.gates import contract, review, review_check
 from aifp.gates.runner import GateRunner
 from aifp.indexing import jobs as indexing_jobs
 from aifp.jobs.queue import Job
@@ -1119,9 +1119,12 @@ class TaskExecutor:
     async def _review(
         self, org: UUID, ctx: AttemptContext, result: AttemptResult, worktree: Worktree
     ) -> str | None:
-        """A reviewer's report becomes the ``code_review`` gate result (04 §11.5): the code
-        reviewer's, and the security reviewer's, whose findings have the same shape (04 §11.6).
-        Blocking findings go to the files' owners as a change request; the review task waits for
+        """A reviewer's report becomes a review gate result (04 §11.5): ``code_review`` for
+        the code reviewer, ``security_review`` for the security reviewer, whose findings have
+        the same shape (04 §11.6). Each finding's quote is checked against the file at the
+        reviewed commit, and the ones that would block get a second opinion that sees only the
+        claim and the code (:mod:`aifp.gates.review`, :mod:`aifp.gates.review_check`). What
+        still blocks goes to the files' owners as a change request; the review task waits for
         their fixes and then reviews again."""
         payload = (result.report or {}).get("role_payload") or {}
         try:
@@ -1131,7 +1134,26 @@ class TaskExecutor:
             result.error_message = f"the review report is invalid: {exc}"[:1000]
             await self._failed(org, ctx, result)
             return None
-        outcome = review.outcome(findings, reviewed_commit=worktree.base_commit)
+        role = ctx.definition.role
+        sources = await self._reviewed_files(
+            org, ctx.project_id, worktree.base_commit, [f.file for f in findings]
+        )
+        findings = review.with_evidence(findings, sources.get)
+        findings = await review_check.confirm(
+            findings,
+            llm=getattr(self.runtime, "llm", None),
+            sources=sources,
+            organization_id=org,
+            project_id=ctx.project_id,
+            run_id=ctx.run_id,
+            task_id=ctx.task_id,
+            agent_role=role,
+        )
+        outcome = review.outcome(
+            findings,
+            reviewed_commit=worktree.base_commit,
+            gate_type=review.GATE_TYPES.get(role, "code_review"),
+        )
         made = sum(
             1
             for h in (ctx.spec or {}).get("change_requests") or []
@@ -1140,7 +1162,7 @@ class TaskExecutor:
         if (
             outcome.status == "fail"
             and made >= followups.MAX_CHANGE_REQUESTS
-            and ctx.definition.role not in STRICT_REVIEWERS
+            and role not in STRICT_REVIEWERS
         ):
             # The owners already fixed what this review asked for, as often as a task may ask: a
             # reviewer that finds something new after every fix would otherwise fail the build.
@@ -1168,6 +1190,18 @@ class TaskExecutor:
         result.change_request = review.change_request(findings)
         await self._request_change(org, ctx, result)
         return None
+
+    async def _reviewed_files(
+        self, org: UUID, project_id: UUID, commit: str, paths: list[str]
+    ) -> dict[str, str | None]:
+        """The text of the files the findings name, at the reviewed commit (None for a path
+        that is not a file there): what the findings' quotes are checked against."""
+        wanted = list(dict.fromkeys(paths))
+        found = await self.workspace.read_files(org, project_id, commit, wanted)
+        return {
+            path: found[path].decode("utf-8", "replace") if path in found else None
+            for path in wanted
+        }
 
     async def _failed(
         self,

@@ -1,6 +1,8 @@
-"""The ``code_review`` gate end to end (04 §11.5, 08 §B2): a reviewer's blocking finding fails
-the gate and goes to the file's owner as a fix; after the fix the reviewer looks again and the
-gate passes. Scripted agents; no real model is called."""
+"""The review gates end to end (04 §11.5, 08 §B2): a reviewer's blocking finding fails the
+gate and goes to the file's owner as a fix; after the fix the reviewer looks again and the
+gate passes. Scripted agents; no real model is called: the second opinion on a blocking
+finding (aifp.gates.review_check) gets the script's default text, which is not a valid
+answer, so the finding blocks as the reviewer said."""
 
 from __future__ import annotations
 
@@ -37,6 +39,7 @@ BLOCKING = {
     "category": "correctness",
     "file": "app/api/routes.py",
     "line": 1,
+    "quote": "ROUTES = []",
     "summary": "ROUTES is empty, so no route is ever served",
     "suggested_fix": "Add 'jobs' to ROUTES.",
 }
@@ -65,12 +68,13 @@ def review(summary: str, findings: list[dict[str, Any]] | None) -> list[Any]:
     ]
 
 
-async def review_gates(w: World) -> list[tuple[Any, ...]]:
+async def review_gates(w: World, gate: str = "code_review") -> list[tuple[Any, ...]]:
     rows = await owner_sql(
         w.owner_url,
         "SELECT attempt, status, blocking, scope, cardinality(evidence_exec_ids), "
         "jsonb_array_length(result->'blockers') FROM quality_gate_results "
-        "WHERE gate_type = 'code_review' AND scope = 'task' ORDER BY created_at",
+        "WHERE gate_type = :gate AND scope = 'task' ORDER BY created_at",
+        {"gate": gate},
     )
     return [tuple(r) for r in rows]
 
@@ -149,7 +153,12 @@ async def test_a_security_reviewer_blocks_like_a_code_reviewer(world: World) -> 
     }
     w.provider.turns = [review("One hole.", [hole])]
     assert await w.execute("security-review") is Outcome.CHANGE_REQUEST
-    assert await review_gates(w) == [(1, "fail", True, "task", 0, 1)]
+    # Recorded under its own gate type, not as a code review.
+    assert await review_gates(w, "security_review") == [(1, "fail", True, "task", 0, 1)]
+    assert await review_gates(w) == []
+    # The checkpoint's code_review gate still counts it.
+    open_ = await final_review(w)
+    assert (open_.status, open_.metrics["review_tasks"]) == ("fail", ["security-review"])
     reviewer = await w.task("security-review")
     assert (reviewer.status, reviewer.wait_reason) == ("waiting", "change_request")
     follow = await w.task("cr-security-review-1")
@@ -272,7 +281,34 @@ async def test_past_the_fix_rounds_a_code_review_warns_and_a_security_review_sti
     await w.execute("security-review")
     rows = await owner_sql(
         w.owner_url,
-        "SELECT t.task_key, g.status FROM quality_gate_results g JOIN execution_tasks t "
-        "ON t.id = g.task_id WHERE g.gate_type = 'code_review' ORDER BY t.task_key",
+        "SELECT t.task_key, g.gate_type, g.status FROM quality_gate_results g "
+        "JOIN execution_tasks t ON t.id = g.task_id "
+        "WHERE g.gate_type IN ('code_review', 'security_review') ORDER BY t.task_key",
     )
-    assert [tuple(r) for r in rows] == [("review", "warn"), ("security-review", "fail")]
+    assert [tuple(r) for r in rows] == [
+        ("review", "code_review", "warn"),
+        ("security-review", "security_review", "fail"),
+    ]
+
+
+async def test_a_blocking_finding_whose_quote_is_not_in_the_file_only_warns(
+    world: World,  # noqa: F811
+) -> None:
+    w = world
+    await plan(w, task("api", owned_paths=["app/api/**"]), REVIEW)
+    w.provider.turns = [
+        [("fs.write_new", {"path": "app/api/routes.py", "content": ROUTES})],
+        [report("Routes.", ["app/api/routes.py"])],
+    ]
+    assert await w.execute("api") is Outcome.REPORTED
+    await w.tick()
+
+    w.provider.turns = [review("One defect.", [{**BLOCKING, "quote": "ROUTES = None"}])]
+    assert await w.execute("review") is Outcome.REPORTED  # no fix cycle starts
+    assert await review_gates(w) == [(1, "warn", False, "task", 0, 0)]
+    [row] = await owner_sql(
+        w.owner_url,
+        "SELECT result->'metrics'->'non_blocking'->0 FROM quality_gate_results "
+        "WHERE gate_type = 'code_review' AND scope = 'task'",
+    )
+    assert (row[0]["evidence"], row[0]["confidence"]) == ("unverified", "medium")

@@ -14,7 +14,8 @@ Gate results with ``status = 'pass'``:
   has no test run, report or log of its own;
 - ``nonzero_exit``: the result's own exit code is not 0 (``regression_tests`` excepted: it passes
   with the baseline's known failures, and blocks on anything new);
-- ``judgement_without_evidence``: ``requirements_coverage``, ``code_review`` or ``security``
+- ``judgement_without_evidence``: ``requirements_coverage``, ``code_review``,
+  ``security_review`` or ``security``
   (allowed to pass without an exec) with no exec, report, test run or metrics either.
 
 Test runs with ``status = 'passed'``:
@@ -38,7 +39,7 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-JUDGEMENT_GATES = frozenset({"requirements_coverage", "code_review", "security"})
+JUDGEMENT_GATES = frozenset({"requirements_coverage", "code_review", "security_review", "security"})
 KNOWN_FAILURES_GATES = frozenset({"regression_tests"})
 
 _GATES = """

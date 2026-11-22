@@ -39,6 +39,7 @@ from decimal import Decimal
 from typing import Any
 
 from aifp.agents.guards import LoopGuard
+from aifp.agents.playbooks import l1_budget
 from aifp.agents.runtime import (
     CONTEXT_WINDOW,
     MAX_OUTPUT_TOKENS,
@@ -166,6 +167,7 @@ class SessionAgentRuntime(AgentRuntime):
             max_input_tokens=CONTEXT_WINDOW,
             max_tokens=MAX_OUTPUT_TOKENS,
             tools=specs,
+            l1_ceiling=l1_budget(ctx.definition.role),
         )
         tool_ctx = ToolContext(
             workspace=self.workspace,

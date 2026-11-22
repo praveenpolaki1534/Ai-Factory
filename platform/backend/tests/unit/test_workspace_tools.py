@@ -202,6 +202,44 @@ def workspace() -> Iterator[WorkspaceService]:
         shutil.rmtree(root, onexc=_force_remove)
 
 
+async def test_files_are_read_by_path_at_a_commit(workspace: WorkspaceService) -> None:
+    await workspace.ensure_repo(ORG, PROJECT)
+    await workspace.ensure_run_branch(ORG, PROJECT, 1)
+    tree = await workspace.add_worktree(
+        ORG, PROJECT, run_no=1, task_id=uuid4(), task_key="items", attempt=1
+    )
+    (tree.path / "app").mkdir()
+    (tree.path / "app" / "items.py").write_bytes(b"ITEMS = []\n")
+    (tree.path / "app" / "my notes.txt").write_bytes(b"a path with a space\n")
+    first = await workspace.commit_attempt(
+        tree, role="backend_dev", title="Items", task_id=uuid4(), attempt=1
+    )
+    (tree.path / "app" / "items.py").write_bytes(b"ITEMS = ['later']\n")
+    second = await workspace.commit_attempt(
+        tree, role="backend_dev", title="More", task_id=uuid4(), attempt=1
+    )
+    assert first is not None
+    assert second is not None
+    wanted = [
+        "app/gone.py",  # not in the commit
+        "app/items.py",
+        "app",  # a directory
+        "../outside.py",  # not a workspace path
+        "app/my notes.txt",
+        "app/missing file.txt",
+        "app/items.py",  # asked twice
+    ]
+    found = await workspace.read_files(ORG, PROJECT, first, wanted)
+    assert found == {
+        "app/items.py": b"ITEMS = []\n",
+        "app/my notes.txt": b"a path with a space\n",
+    }
+    later = await workspace.read_files(ORG, PROJECT, second, ["app/items.py"])
+    assert later == {"app/items.py": b"ITEMS = ['later']\n"}
+    assert await workspace.read_files(ORG, PROJECT, second, ["app/items.py"], max_bytes=4) == {}
+    assert await workspace.read_files(ORG, PROJECT, second, []) == {}
+
+
 async def test_repo_run_branch_attempts_commits_and_merges(workspace: WorkspaceService) -> None:
     repo = await workspace.ensure_repo(ORG, PROJECT)
     assert repo == workspace.root / str(ORG) / str(PROJECT) / "repo"
