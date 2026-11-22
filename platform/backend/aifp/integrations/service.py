@@ -267,6 +267,9 @@ class Binding:
     last_pulled_at: datetime | None
     items: int
     created_at: datetime
+    webhook_created_at: datetime | None
+    last_webhook_at: datetime | None
+    webhook_calls: int
 
 
 async def get_binding(session: AsyncSession, project_id: UUID) -> Binding | None:
@@ -276,7 +279,8 @@ async def get_binding(session: AsyncSession, project_id: UUID) -> Binding | None
                 "SELECT b.id, b.connection_id, c.provider, c.name, c.status, b.resource_id, "
                 "b.resource_name, b.states, b.status_map, b.last_pulled_at, "
                 "(SELECT count(*) FROM external_items e WHERE e.project_id = b.project_id "
-                "AND e.connection_id = b.connection_id), b.created_at "
+                "AND e.connection_id = b.connection_id), b.created_at, "
+                "b.webhook_created_at, b.last_webhook_at, b.webhook_calls "
                 "FROM integration_bindings b JOIN integration_connections c "
                 "ON c.id = b.connection_id WHERE b.project_id = :p"
             ),
@@ -857,3 +861,132 @@ async def queue_due_pulls(session: AsyncSession, interval_minutes: int) -> int:
         ):  # fmt: skip
             queued += 1
     return queued
+
+
+# --- instant updates through webhooks (E9) --------------------------------------------------
+
+WEBHOOK_PATH = "/api/v1/integrations/webhooks"
+# A burst of calls (a tool sends one per field changed) is one pull: none is queued within this
+# many seconds of the last one.
+WEBHOOK_QUIET_S = 30
+
+
+def webhook_url(settings: Settings, project_id: UUID, secret: str) -> str:
+    return f"{settings.app_base_url.rstrip('/')}{WEBHOOK_PATH}/{project_id}/{secret}"
+
+
+async def create_webhook(
+    session: AsyncSession,
+    access: ProjectAccess,
+    *,
+    settings: Settings,
+    user_id: UUID,
+    meta: RequestMeta,
+) -> tuple[str, datetime]:
+    """A new webhook URL for the project's binding (replacing any earlier one); the URL is
+    returned once, only its secret's hash is kept."""
+    require(access, ProjectPermission.MANAGE_SOURCES)
+    project = access.project
+    binding = await get_binding(session, project.id)
+    if binding is None:
+        raise conflict(
+            "Bind the project to a project or board first", ProblemCode.INVALID_STATE_TRANSITION
+        )
+    secret, hashed = oauth.new_state()
+    created = await session.scalar(
+        text(
+            "UPDATE integration_bindings SET webhook_token_hash = :h, webhook_created_at = now(), "
+            "last_webhook_at = NULL, webhook_calls = 0 WHERE id = :id RETURNING webhook_created_at"
+        ),
+        {"h": hashed, "id": binding.id},
+    )
+    await audit.record(
+        session,
+        action="integration.webhook_created",
+        meta=meta,
+        actor_id=user_id,
+        organization_id=project.organization_id,
+        project_id=project.id,
+        target_type="integration_connection",
+        target_id=binding.connection_id,
+    )
+    return webhook_url(settings, project.id, secret), created
+
+
+async def delete_webhook(
+    session: AsyncSession, access: ProjectAccess, *, user_id: UUID, meta: RequestMeta
+) -> None:
+    require(access, ProjectPermission.MANAGE_SOURCES)
+    project = access.project
+    done = await session.execute(
+        text(
+            "UPDATE integration_bindings SET webhook_token_hash = NULL, webhook_created_at = NULL, "
+            "last_webhook_at = NULL, webhook_calls = 0 WHERE project_id = :p "
+            "AND webhook_token_hash IS NOT NULL RETURNING connection_id"
+        ),
+        {"p": project.id},
+    )
+    row = done.one_or_none()
+    if row is None:
+        raise not_found()
+    await audit.record(
+        session,
+        action="integration.webhook_removed",
+        meta=meta,
+        actor_id=user_id,
+        organization_id=project.organization_id,
+        project_id=project.id,
+        target_type="integration_connection",
+        target_id=row.connection_id,
+    )
+
+
+async def receive_webhook(
+    session: AsyncSession, project_id: UUID, secret: str, *, check_only: bool = False
+) -> bool:
+    """A tool called the project's webhook URL: queue a pull (none within
+    :data:`WEBHOOK_QUIET_S` of the last one). False for a URL that is not the project's.
+    ``check_only`` (a tool's ``HEAD`` before it saves the URL): whether it is, nothing more."""
+    if check_only:
+        known = await session.scalar(
+            text(
+                "SELECT 1 FROM integration_bindings WHERE project_id = :p "
+                "AND webhook_token_hash = :h"
+            ),
+            {"p": project_id, "h": oauth.state_hash(secret)},
+        )
+        return known is not None
+    row = (
+        await session.execute(
+            text(
+                "UPDATE integration_bindings b SET last_webhook_at = now(), "
+                "webhook_calls = b.webhook_calls + 1 FROM integration_connections c "
+                "WHERE c.id = b.connection_id AND b.project_id = :p "
+                "AND b.webhook_token_hash = :h RETURNING b.id, b.organization_id, c.status"
+            ),
+            {"p": project_id, "h": oauth.state_hash(secret)},
+        )
+    ).one_or_none()
+    if row is None:
+        return False
+    if row.status != "connected":
+        return True  # heard; the connection must be fixed before anything can be pulled
+    recent = await session.scalar(
+        text(
+            "SELECT 1 FROM integration_sync_events WHERE project_id = :p AND action = 'pull' "
+            "AND created_at > now() - make_interval(secs => :quiet) LIMIT 1"
+        ),
+        {"p": project_id, "quiet": WEBHOOK_QUIET_S},
+    )
+    if not recent:
+        await enqueue(
+            session,
+            job_type=PULL_JOB,
+            payload={"project_id": str(project_id), "binding_id": str(row.id),
+                     "requested_by": None},
+            organization_id=row.organization_id,
+            queue=QUEUE,
+            dedupe_key=f"integration-pull:{project_id}",
+            max_attempts=3,
+        )  # fmt: skip
+    return True

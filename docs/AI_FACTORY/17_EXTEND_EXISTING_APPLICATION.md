@@ -1,6 +1,6 @@
 # 17 · Extend Existing Application (Mode D)
 
-> **Status:** E1–E8 built on `platform/extend-app` · **Owner:** platform · **Last updated:** 2026-11-21
+> **Status:** E1–E9 built on `platform/extend-app` · **Owner:** platform · **Last updated:** 2026-11-21
 > **Applies to:** `platform/` · Requirements prefix `FR-EXT-nn`
 
 AI Factory's fourth capability. The user imports an application they already run (an HRMS, LMS, CRM, ERP, …) from a Git repository or a ZIP. The platform understands it, then builds new features **inside** it: in its architecture, with its components, in its look, without disturbing what already works. It never builds a separate application beside it and never rewrites what works.
@@ -192,6 +192,7 @@ The request itself is the approval. It is an explicit action by a maintainer wit
    - Criteria come from Azure DevOps' acceptance-criteria field, a Trello checklist named for them, or a description's "Acceptance criteria" section (bullets, checkboxes, numbered items or Given/When/Then lines). Jira's document format and Azure DevOps' HTML are read as text.
    - A changed item updates its requirement and adds new criteria. Nothing is deleted.
    - From E8, bound projects are also pulled without being asked, every `AIFP_INTEGRATION_PULL_INTERVAL_MIN` minutes (§16).
+   - From E9, the tool can call a webhook URL when its items change, and each call queues a pull (§17).
    - From E8, the project's own stories (written here, for example by the requirements analyst) can be sent to the tool as new items with their criteria, linked like pulled ones (§16).
 4. **Build.** Selected items start a feature run (`POST /features` with `external_item_ids`, at most 20). Its stories are the items' requirements and criteria, with no model call (§5.1 step 4), on any project, not only an extend project.
 5. **Status back** (`integration_status`):
@@ -240,6 +241,7 @@ Every feature can still be developed without any integration.
 | **E6** | What E4 left out: the branch picker at import, a feature in layered sprints, the design review of its screens | FR-EXT-04, 09 (sprints) |
 | **E7** | Signing in to the project-management tools with OAuth (Trello through its authorization page), with refresh | FR-EXT-12 |
 | **E8** | Sync both ways without webhooks: scheduled pulls, and the platform's stories sent to the tool as items | FR-EXT-13, 14 |
+| **E9** | Instant updates: a webhook URL per binding whose calls queue a pull | FR-EXT-13 |
 
 ## 9. E1 status (2026-11-21, branch `platform/extend-app`)
 
@@ -509,7 +511,36 @@ E8 keeps the platform and the tool in sync both ways, without webhooks. Webhooks
   - the scheduler queues no pull right after one, none with the interval at 0, one once the interval has passed, and no second while it is queued.
 - `Integrations.test.tsx`: the pull interval, and sending a story until it leaves the list.
 
-**Not in this slice:** provider webhooks; deleting or closing items in the tool when their requirement is rejected; items created for acceptance criteria on their own.
+**Not in this slice:** provider webhooks (built in E9, §17); deleting or closing items in the tool when their requirement is rejected; items created for acceptance criteria on their own.
+
+## 17. E9 status (2026-11-22, branch `platform/extend-app`)
+
+E9 gets a tool's changes as they happen, through a webhook. A call only triggers a pull: what changed is read from the tool as before, never from the call. This needs AI Factory reachable from the internet; the scheduled pull (§16) covers the rest.
+
+**Done**
+- **A webhook URL per binding** (migration `0043_integration_webhooks`), made by an editor or maintainer on Work Items:
+  - `<app>/api/v1/integrations/webhooks/<project id>/<secret>`, shown once; only the secret's hash is kept;
+  - a new URL replaces the old one, and the URL can be turned off.
+- **The receiver** (`POST` and `HEAD`, outside the API contract) runs without a session; the secret in the URL is the credential.
+  - A known URL counts the call and queues a pull: none within 30 seconds of the last pull, and never two at once, so a burst of changes is one pull. It answers `202`.
+  - The body is not read. `HEAD`, which some tools send before saving a URL, only checks it (`200`).
+  - Anything else is `404`, whatever was wrong. Calls are limited to 120 a minute per project (`429`).
+- The binding shows when the URL was made, how many calls came and the last one.
+- Web UI: **Instant updates** on the Work Items binding card, with the URL shown once, Copy, where each tool takes it, the calls so far, a new URL and Turn off.
+
+**Evidence**
+- `tests/integration/test_integrations.py`:
+  - the URL made by an editor, with the project and the app's origin;
+  - `HEAD` 200 without counting; two calls (one with no JSON at all) `202` but one queued pull;
+  - a wrong secret or an unknown project `404`;
+  - the calls counted and the last one recorded;
+  - a new URL ending the old one, turning off ending both (and `404` when there is none);
+  - the rate limit `429`, and only the hash stored.
+- `Integrations.test.tsx`: making the URL, shown once with the tool's instructions, copied; the calls shown with Turn off.
+
+**Not in this slice:**
+- Registering the webhook in the tool from the platform: each tool has its own API and permissions, and Trello's is API-only.
+- Verifying each tool's request signature: the URL's secret is the credential, and a call triggers nothing but a pull.
 
 ---
 Related: [02 PRD](02_PRODUCT_REQUIREMENTS.md) · [13 API §2.17](13_API_SPECIFICATION.md#217-features-modernization-migration-p6) · [14 Project Context](14_PROJECT_CONTEXT_MANAGEMENT.md) · [15 Migration Engine, Part B](15_MIGRATION_ENGINE.md) · [09 Security](09_SECURITY_ARCHITECTURE.md)

@@ -1654,6 +1654,18 @@
             ],
             "title": "Last Pulled At"
           },
+          "last_webhook_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Webhook At"
+          },
           "provider": {
             "anyOf": [
               {
@@ -1716,6 +1728,24 @@
             "default": {},
             "title": "Status Map",
             "type": "object"
+          },
+          "webhook_calls": {
+            "default": 0,
+            "title": "Webhook Calls",
+            "type": "integer"
+          },
+          "webhook_created_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the webhook URL was made; null without one (E9)",
+            "title": "Webhook Created At"
           }
         },
         "required": [
@@ -20750,6 +20780,26 @@
         "title": "VersionQueuedOut",
         "type": "object"
       },
+      "WebhookOut": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "url": {
+            "description": "Shown once: paste it into the tool's webhook settings",
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "created_at"
+        ],
+        "title": "WebhookOut",
+        "type": "object"
+      },
       "aifp__api__v1__inbox__ApproveIn": {
         "additionalProperties": false,
         "properties": {
@@ -29156,6 +29206,84 @@
           }
         },
         "summary": "Pull",
+        "tags": [
+          "integrations"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/integration/webhook": {
+      "delete": {
+        "operationId": "delete_webhook_api_v1_projects__project_id__integration_webhook_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Webhook",
+        "tags": [
+          "integrations"
+        ]
+      },
+      "post": {
+        "description": "``project:manage_sources``: a new webhook URL, replacing any earlier one.",
+        "operationId": "create_webhook_api_v1_projects__project_id__integration_webhook_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Webhook",
         "tags": [
           "integrations"
         ]

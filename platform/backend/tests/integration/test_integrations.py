@@ -11,13 +11,15 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 from typing import Any
-from uuid import UUID
+from urllib.parse import urlsplit
+from uuid import UUID, uuid4
 
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from aifp.agents import feature_stories
 from aifp.core.db import tenant_transaction
+from aifp.core.ratelimit import TokenBucketLimiter
 from aifp.core.sealing import keyring_from_pems
 from aifp.integrations.jobs import (
     integration_check,
@@ -37,7 +39,7 @@ from aifp.jobs.worker import JobContext
 from aifp.orchestrator import tick
 from aifp.orchestrator.models import ExecutionRun
 from aifp.orchestrator.states import RunStatus
-from tests.integration.conftest import Users, add_org_member, owner_sql
+from tests.integration.conftest import ORIGIN, Users, add_org_member, owner_sql
 from tests.integration.test_budget_gateway import (  # noqa: F401 - fixtures
     app_sessions,
     system_sessions,
@@ -399,6 +401,54 @@ async def test_a_jira_project_feeds_features_and_hears_back(
     assert scheduled == {"project_id": str(project), "binding_id": state["id"],
                          "requested_by": None}  # fmt: skip
     assert (await user.get(url)).json()["auto_pull_minutes"] == 30
+
+    # --- E9: a webhook URL the tool calls; each call queues a pull, the body is never read
+    await owner_sql(
+        owner, "UPDATE jobs SET status = 'succeeded' WHERE job_type = :t", {"t": PULL_JOB}
+    )
+    assert (await user.get(url)).json()["webhook_created_at"] is None
+    made_hook = await editor.post(f"{url}/webhook")
+    assert made_hook.status_code == 201, made_hook.text
+    hook = made_hook.json()["url"]
+    assert hook.startswith(f"{ORIGIN}/api/v1/integrations/webhooks/{project}/")
+    path = urlsplit(hook).path
+    tool = httpx.AsyncClient(transport=httpx.ASGITransport(app=users.app), base_url="http://tool")
+    async with tool:
+        assert (await tool.head(path)).status_code == 200  # some tools check the URL first
+        called = await tool.post(path, json={"webhookEvent": "jira:issue_updated", "x": "y" * 50})
+        assert called.status_code == 202, called.text
+        again = await tool.post(path, content=b"not even json")
+        assert again.status_code == 202
+        wrong = await tool.post(path[:-4] + "abcd")
+        assert wrong.status_code == 404
+        other = await tool.post(f"/api/v1/integrations/webhooks/{uuid4()}/{'x' * 43}")
+        assert other.status_code == 404
+        [(queued,)] = await owner_sql(
+            owner,
+            "SELECT count(*) FROM jobs WHERE job_type = :t AND status = 'queued'",
+            {"t": PULL_JOB},
+        )
+        assert queued == 1  # two calls, one pull
+        heard = (await user.get(url)).json()
+        assert heard["webhook_calls"] == 2
+        assert heard["last_webhook_at"] is not None
+        # A new URL replaces the old one; turning it off ends both.
+        renewed = (await editor.post(f"{url}/webhook")).json()["url"]
+        assert (await tool.post(path)).status_code == 404
+        assert (await editor.delete(f"{url}/webhook")).status_code == 204
+        assert (await tool.post(urlsplit(renewed).path)).status_code == 404
+        assert (await user.get(url)).json()["webhook_created_at"] is None
+        assert (await editor.delete(f"{url}/webhook")).status_code == 404
+        # Calls are limited per project.
+        users.app.state.webhook_limiter = TokenBucketLimiter(1, per_seconds=60)
+        last = (await editor.post(f"{url}/webhook")).json()["url"]
+        assert (await tool.post(urlsplit(last).path)).status_code == 202
+        assert (await tool.post(urlsplit(last).path)).status_code == 429
+    [(hashed,)] = await owner_sql(
+        owner, "SELECT webhook_token_hash FROM integration_bindings WHERE project_id = :p",
+        {"p": project},
+    )  # fmt: skip
+    assert urlsplit(last).path.rsplit("/", 1)[-1].encode() not in bytes(hashed)  # only its hash
 
     # --- the history is append-only for the api's role; removing the connection unbinds
     denied = await owner_sql(

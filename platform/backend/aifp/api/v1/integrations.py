@@ -36,8 +36,9 @@ from aifp.api.deps import (
     current_principal,
 )
 from aifp.api.v1.schemas import RequestModel
-from aifp.core.db import tenant_transaction
-from aifp.core.errors import ProblemError
+from aifp.core.db import project_org, tenant_transaction
+from aifp.core.errors import ProblemCode, ProblemError, problem
+from aifp.core.ratelimit import TokenBucketLimiter
 from aifp.iam.policy import ProjectPermission
 from aifp.iam.service import Principal
 from aifp.integrations import service
@@ -192,6 +193,11 @@ class BindingOut(BaseModel):
     auto_pull_minutes: int = Field(
         default=0, description="How often the items are pulled without being asked; 0: never"
     )
+    webhook_created_at: datetime | None = Field(
+        default=None, description="When the webhook URL was made; null without one (E9)"
+    )
+    last_webhook_at: datetime | None = None
+    webhook_calls: int = 0
 
 
 def _binding(b: service.Binding | None) -> BindingOut:
@@ -494,3 +500,73 @@ async def export(
             db, access, requirement_ids=body.requirement_ids, user_id=principal.user_id, meta=meta
         )
     return IntegrationExportOut(queued=queued)
+
+
+# --- instant updates through webhooks (E9) --------------------------------------------------
+
+
+class WebhookOut(BaseModel):
+    url: str = Field(description="Shown once: paste it into the tool's webhook settings")
+    created_at: datetime
+
+
+@router.post(
+    "/projects/{project_id}/integration/webhook",
+    response_model=WebhookOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_webhook(
+    project_id: UUID, db: DbDep, principal: PrincipalDep, settings: SettingsDep, meta: MetaDep
+) -> WebhookOut:
+    """``project:manage_sources``: a new webhook URL, replacing any earlier one."""
+    async with tenant_transaction(db, user_id=principal.user_id):
+        access = await load_access(db, user_id=principal.user_id, project_id=project_id)
+        url, created = await service.create_webhook(
+            db, access, settings=settings, user_id=principal.user_id, meta=meta
+        )
+    return WebhookOut(url=url, created_at=created)
+
+
+@router.delete("/projects/{project_id}/integration/webhook", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_webhook(
+    project_id: UUID, db: DbDep, principal: PrincipalDep, meta: MetaDep
+) -> Response:
+    async with tenant_transaction(db, user_id=principal.user_id):
+        access = await load_access(db, user_id=principal.user_id, project_id=project_id)
+        await service.delete_webhook(db, access, user_id=principal.user_id, meta=meta)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.api_route(
+    "/integrations/webhooks/{project_id}/{secret}",
+    methods=["POST", "HEAD"],
+    include_in_schema=False,
+)
+async def receive_webhook(
+    project_id: UUID,
+    secret: str,
+    request: Request,
+    db: DbDep,
+) -> Response:
+    """Called by the tool, without a session: the secret in the URL is the credential. A known
+    URL queues a pull (202, or 200 for the ``HEAD`` some tools send first to check it); the
+    body is never read. Anything else is 404, whatever was wrong."""
+    unknown = Response(status_code=status.HTTP_404_NOT_FOUND)
+    if not 20 <= len(secret) <= 100:
+        return unknown
+    limiter: TokenBucketLimiter = request.app.state.webhook_limiter
+    if not limiter.hit(str(project_id)).allowed:
+        raise problem(ProblemCode.RATE_LIMITED, 429, "Too many calls; the next pull is queued")
+    async with tenant_transaction(db, user_id=None):
+        org = await project_org(db, project_id)
+    if org is None:
+        return unknown
+    async with tenant_transaction(db, user_id=None, org_id=org):
+        heard = await service.receive_webhook(
+            db, project_id, secret, check_only=request.method == "HEAD"
+        )
+    if not heard:
+        return unknown
+    if request.method == "HEAD":
+        return Response(status_code=status.HTTP_200_OK)
+    return Response(status_code=status.HTTP_202_ACCEPTED)

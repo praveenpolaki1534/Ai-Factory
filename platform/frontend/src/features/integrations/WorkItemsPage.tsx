@@ -3,7 +3,16 @@
  * mapping of the platform's states onto the tool's, and the history of what went back. Selected
  * items become a feature run: their stories plan it, and their status follows it.
  */
-import { ExternalLink, Hammer, KanbanSquare, Link2Off, RefreshCw, Send } from "lucide-react";
+import {
+  Copy,
+  ExternalLink,
+  Hammer,
+  KanbanSquare,
+  Link2Off,
+  RefreshCw,
+  Send,
+  Webhook,
+} from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 
@@ -11,7 +20,7 @@ import { canTry, useEndpoint } from "@/api/capabilities";
 import { WaitingOnBackend } from "@/components/EndpointGate";
 import { EmptyState, ProblemAlert, Skeleton, StatusBadge } from "@/components/status";
 import { Button } from "@/components/ui/button";
-import { Card, Field, Select } from "@/components/ui/field";
+import { Card, Field, Input, Select } from "@/components/ui/field";
 import { projectUrl } from "@/app/shell/current-project";
 import { canControlRuns } from "@/features/execution/queries";
 import {
@@ -29,6 +38,8 @@ import {
   useExportable,
   useHistory,
   useItems,
+  useWebhookActions,
+  WEBHOOK_HELP,
 } from "@/features/integrations/queries";
 import { useProject } from "@/features/projects/queries";
 import { useSession } from "@/features/session/org-context";
@@ -237,6 +248,7 @@ function Bound({ projectId, binding, writer, pulling, setPulling }: BoundProps) 
         {binding.states.length > 0 ? (
           <StatusMapping projectId={projectId} binding={binding} writer={writer} />
         ) : null}
+        <InstantUpdates projectId={projectId} binding={binding} writer={writer} />
       </Card>
       <ItemsTable
         projectId={projectId}
@@ -558,5 +570,105 @@ function History({
         })}
       </ul>
     </section>
+  );
+}
+
+/** A webhook URL the tool calls when its items change (E9): each call queues a pull. It needs
+ * AI Factory reachable from the internet; the scheduled pull covers the rest. */
+function InstantUpdates({
+  projectId,
+  binding,
+  writer,
+}: {
+  projectId: string;
+  binding: Binding;
+  writer: boolean;
+}) {
+  const { create, remove } = useWebhookActions(projectId);
+  const [shown, setShown] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const tool = providerLabel(binding.provider ?? "");
+  const on = binding.webhook_created_at !== null && binding.webhook_created_at !== undefined;
+  const make = () => {
+    create.mutate(undefined, {
+      onSuccess: (made) => {
+        setShown(made.url);
+        setCopied(false);
+      },
+    });
+  };
+  return (
+    <div
+      className="space-y-2 border-t border-border pt-3"
+      aria-label="Instant updates"
+      role="region"
+    >
+      <p className="flex items-center gap-2 text-sm font-medium">
+        <Webhook aria-hidden="true" className="size-4" />
+        Instant updates
+      </p>
+      {create.error ? <ProblemAlert error={create.error} /> : null}
+      {remove.error ? <ProblemAlert error={remove.error} /> : null}
+      {shown ? (
+        <div className="space-y-2 rounded-md border border-border p-3">
+          <p className="text-sm">
+            Paste this URL into {tool}. It is shown once; make a new one if it is lost.
+          </p>
+          <div className="flex gap-2">
+            <Input aria-label="Webhook URL" readOnly value={shown} className="font-mono text-xs" />
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                void navigator.clipboard.writeText(shown).then(() => {
+                  setCopied(true);
+                });
+              }}
+            >
+              <Copy aria-hidden="true" className="size-4" />
+              {copied ? "Copied" : "Copy"}
+            </Button>
+          </div>
+          <p className="text-xs text-muted-foreground">{WEBHOOK_HELP[binding.provider ?? ""]}</p>
+        </div>
+      ) : null}
+      {on ? (
+        <p className="text-sm text-muted-foreground">
+          {tool} can call AI Factory when its items change.{" "}
+          {binding.webhook_calls > 0 && binding.last_webhook_at
+            ? `${String(binding.webhook_calls)} call${binding.webhook_calls === 1 ? "" : "s"}, the last ${formatDateTime(binding.last_webhook_at)}.`
+            : "No call yet."}
+        </p>
+      ) : (
+        <p className="text-sm text-muted-foreground">
+          Get {tool}'s changes as they happen: it calls a webhook URL, and each call pulls the
+          items. AI Factory must be reachable from the internet; otherwise the scheduled pull keeps
+          them in sync.
+        </p>
+      )}
+      {writer ? (
+        <div className="flex flex-wrap gap-2">
+          <Button size="sm" variant="outline" disabled={create.isPending} onClick={make}>
+            {on ? "Make a new URL" : "Make a webhook URL"}
+          </Button>
+          {on ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={remove.isPending}
+              onClick={() => {
+                remove.mutate(undefined, {
+                  onSuccess: () => {
+                    setShown(null);
+                  },
+                });
+              }}
+            >
+              Turn off
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
   );
 }

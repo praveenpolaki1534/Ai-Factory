@@ -2191,6 +2191,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/integration/webhook": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Webhook
+         * @description ``project:manage_sources``: a new webhook URL, replacing any earlier one.
+         */
+        post: operations["create_webhook_api_v1_projects__project_id__integration_webhook_post"];
+        /** Delete Webhook */
+        delete: operations["delete_webhook_api_v1_projects__project_id__integration_webhook_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/knowledge": {
         parameters: {
             query?: never;
@@ -4190,6 +4211,8 @@ export interface components {
             items: number;
             /** Last Pulled At */
             last_pulled_at?: string | null;
+            /** Last Webhook At */
+            last_webhook_at?: string | null;
             /** Provider */
             provider?: ("jira" | "azure_devops" | "linear" | "trello" | "github_projects") | null;
             /** Resource Id */
@@ -4208,6 +4231,16 @@ export interface components {
             status_map: {
                 [key: string]: string | null;
             };
+            /**
+             * Webhook Calls
+             * @default 0
+             */
+            webhook_calls: number;
+            /**
+             * Webhook Created At
+             * @description When the webhook URL was made; null without one (E9)
+             */
+            webhook_created_at?: string | null;
         };
         /**
          * BranchesIn
@@ -10479,6 +10512,19 @@ export interface components {
              */
             status: "queued";
         };
+        /** WebhookOut */
+        WebhookOut: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Url
+             * @description Shown once: paste it into the tool's webhook settings
+             */
+            url: string;
+        };
         /** ApproveIn */
         aifp__api__v1__inbox__ApproveIn: {
             /** Increase Usd */
@@ -15421,6 +15467,66 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["PullOut"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_webhook_api_v1_projects__project_id__integration_webhook_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebhookOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_webhook_api_v1_projects__project_id__integration_webhook_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

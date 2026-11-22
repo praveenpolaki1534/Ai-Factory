@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { createMemoryRouter, RouterProvider } from "react-router";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { IntegrationsPage } from "@/features/integrations/IntegrationsPage";
 import { WorkItemsPage } from "@/features/integrations/WorkItemsPage";
@@ -27,6 +27,8 @@ const PROJECT_OPS = [
   "POST /api/v1/projects/{project_id}/features",
   "GET /api/v1/projects/{project_id}/integration/exportable",
   "POST /api/v1/projects/{project_id}/integration/export",
+  "POST /api/v1/projects/{project_id}/integration/webhook",
+  "DELETE /api/v1/projects/{project_id}/integration/webhook",
 ];
 const CONNECTIONS = `/api/v1/orgs/${TEST_ORG}/integrations`;
 // Built at runtime so secret scanners do not flag a token-shaped literal.
@@ -349,6 +351,62 @@ describe("Work Items", () => {
     });
     const post = requests.find((r) => r.method === "POST" && r.path.endsWith("/export"));
     expect(JSON.parse(post?.body ?? "{}")).toEqual({ requirement_ids: ["r9"] });
+  });
+
+  it("makes a webhook URL, shows it once and says how the tool takes it", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    let made = false;
+    const hook = `http://testserver/api/v1/integrations/webhooks/${PROJECT}/${"s".repeat(43)}`;
+    stubApi({
+      ...projectRoutes(BOUND),
+      [`GET ${BASE}/integration`]: () => ({
+        status: 200,
+        body: made
+          ? { ...BOUND, webhook_created_at: "2026-11-22T10:00:00Z", webhook_calls: 0 }
+          : BOUND,
+      }),
+      [`POST ${BASE}/integration/webhook`]: () => {
+        made = true;
+        return { status: 201, body: { url: hook, created_at: "2026-11-22T10:00:00Z" } };
+      },
+    });
+    renderAt(
+      `/projects/${PROJECT}/work-items`,
+      "/projects/:projectId/work-items",
+      <WorkItemsPage />,
+    );
+    const panel = await screen.findByRole("region", { name: "Instant updates" });
+    expect(within(panel).getByText(/must be reachable from the internet/)).toBeInTheDocument();
+    fireEvent.click(within(panel).getByRole("button", { name: "Make a webhook URL" }));
+    expect(await within(panel).findByLabelText("Webhook URL")).toHaveValue(hook);
+    expect(within(panel).getByText(/Settings → System → WebHooks/)).toBeInTheDocument();
+    fireEvent.click(within(panel).getByRole("button", { name: /Copy/ }));
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith(hook);
+    });
+    expect(await within(panel).findByRole("button", { name: /Copied/ })).toBeInTheDocument();
+    expect(await within(panel).findByText(/No call yet/)).toBeInTheDocument();
+    expect(within(panel).getByRole("button", { name: "Make a new URL" })).toBeInTheDocument();
+  });
+
+  it("says how often the tool calls", async () => {
+    stubApi(
+      projectRoutes({
+        ...BOUND,
+        webhook_created_at: "2026-11-22T10:00:00Z",
+        last_webhook_at: "2026-11-22T11:00:00Z",
+        webhook_calls: 2,
+      }),
+    );
+    renderAt(
+      `/projects/${PROJECT}/work-items`,
+      "/projects/:projectId/work-items",
+      <WorkItemsPage />,
+    );
+    const panel = await screen.findByRole("region", { name: "Instant updates" });
+    expect(within(panel).getByText(/2 calls, the last/)).toBeInTheDocument();
+    expect(within(panel).getByRole("button", { name: "Turn off" })).toBeInTheDocument();
   });
 
   it("lets viewers look without acting", async () => {

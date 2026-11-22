@@ -340,3 +340,46 @@ export function useExport(projectId: string) {
     },
   });
 }
+
+// --- instant updates through webhooks (E9) -----------------------------------------------------
+
+export type Webhook = Schemas["WebhookOut"];
+
+export function useWebhookActions(projectId: string) {
+  const client = useQueryClient();
+  const refresh = () => void client.invalidateQueries({ queryKey: keys.binding(projectId) });
+  return {
+    create: useMutation({
+      mutationFn: () =>
+        call(
+          api.POST("/api/v1/projects/{project_id}/integration/webhook", {
+            params: { path: { project_id: projectId } },
+          }),
+        ),
+      onSuccess: refresh,
+    }),
+    remove: useMutation({
+      mutationFn: () => request<null>("DELETE", projectPath(projectId, "/integration/webhook")),
+      onSuccess: refresh,
+    }),
+  };
+}
+
+/** Where each tool takes a webhook URL. */
+export const WEBHOOK_HELP: Record<string, string> = {
+  jira:
+    "In Jira: Settings → System → WebHooks → Create a WebHook, with this URL and the issue " +
+    "created, updated and deleted events (a Jira administrator).",
+  azure_devops:
+    "In Azure DevOps: Project settings → Service hooks → + → Web Hooks, once for Work item " +
+    "created and once for Work item updated, with this URL.",
+  linear:
+    "In Linear: Settings → API → Webhooks → New webhook, with this URL and the Issues events " +
+    "(a workspace administrator).",
+  trello:
+    "Trello takes webhooks through its API only: POST https://api.trello.com/1/webhooks with " +
+    "this URL as callbackURL and the board's id as idModel.",
+  github_projects:
+    "On GitHub: the organization's Settings → Webhooks → Add webhook, with this URL, content " +
+    "type application/json and the Projects v2 items event.",
+};
