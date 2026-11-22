@@ -4,10 +4,11 @@ Implemented now: the workspace tools (``fs.*``, ``git.diff``, ``git.log``), the 
 tools (``context.*``, 14 §3), the code index (``code.search_symbols``, ``code.search_text``,
 ``code.get_symbol``, ``code.related``, 14 §7-§8), ``exec.run``, ``exec.logs`` and ``e2e.run``
 (the project's end-to-end tests in a browser, :mod:`aifp.tools.e2e_tools`; all three offered
-only on isolated sandboxes, :data:`EXEC_TOOLS`) and the control tools (``task.report``, ``task.request_change``,
-``human.ask``) that end or redirect an attempt, and ``doc.read_chunk`` over the uploaded
-documents. ``exec.start_service``, ``exec.stop_service``, ``http.request``, ``db.query``,
-``browser.check`` and ``web.research`` arrive with the container-runner and research slices.
+only on isolated sandboxes, :data:`EXEC_TOOLS`) and the control tools (``task.report``,
+``task.request_change``, ``human.ask``) that end or redirect an attempt, and
+``doc.read_chunk`` over the uploaded documents. ``exec.start_service``,
+``exec.stop_service``, ``http.request``, ``db.query``, ``browser.check`` and ``web.research``
+arrive with the container-runner and research slices.
 
 Descriptions are stable text: they are part of the cached prompt prefix (07 §3.1).
 """
