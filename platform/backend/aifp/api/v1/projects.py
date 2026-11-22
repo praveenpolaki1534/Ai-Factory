@@ -79,7 +79,8 @@ class ProjectSettings(RequestModel):
     """Known ProjectSettings keys (05 §4.2); unknown keys are rejected.
 
     Token limits (07 §7.2): ``max_tokens_per_task`` is the token limit of each new task's budget
-    (input plus output across its attempts, default 400,000); ``max_tokens_per_agent_role`` caps
+    (input plus output across its attempts; by default a ceiling scaled by the task's size and
+    type, 3,600,000 for a medium implementation task); ``max_tokens_per_agent_role`` caps
     the tokens of each listed role's tasks in one run (no limit by default). The map is replaced
     as a whole; ``{}`` removes every role limit.
     """

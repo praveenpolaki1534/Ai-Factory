@@ -3,6 +3,18 @@ database migrations (Prisma, Knex).
 
 ``npx --no-install`` keeps a missing tool a clear failure instead of a download: a sandbox has no
 network outside the install gate.
+
+**Lifecycle scripts** (gap analysis G-20). A package's ``preinstall``/``install``/``postinstall``
+script is code from the registry that runs during the install, with the registry network the
+install has; the project's own scripts (``prepare``, ``postinstall``) are code the agent wrote.
+An adapter that sets ``ignore_install_scripts`` installs with ``--ignore-scripts`` and then runs
+``npm rebuild`` for the packages of :data:`SCRIPT_PACKAGES` that are in the tree, the ones known
+to need their script (:data:`NPM_HARDENED`). It is a flag per adapter because it is only safe
+where the stack's packages are known: on for the React/Vite frontend, whose tree needs none but
+esbuild's (and esbuild gets it); off for the Node backends, where Prisma generates its client
+and native modules (bcrypt, better-sqlite3) fetch or build their binary in theirs, and which
+packages a generated backend uses is open. ``AIFP_NPM_IGNORE_SCRIPTS=false`` turns it off
+everywhere.
 """
 
 from __future__ import annotations
@@ -12,6 +24,7 @@ from pathlib import Path
 from typing import Literal
 
 from aifp.adapters.base import Migration, SuiteKind, TestCommand
+from aifp.core.settings import get_settings
 
 MAX_MANIFEST_BYTES = 1024 * 1024
 # The npm install through the organisation's dependency cache. The sandbox runner mounts that
@@ -52,6 +65,21 @@ fi
 ls -1t "$t"/*.tar 2>/dev/null | tail -n +9 | xargs -r rm -f
 find "$t" -name '.*' -type f -mmin +120 -delete 2>/dev/null
 exit 0
+"""
+# Packages whose install script is run after an install without scripts: esbuild's places its
+# native binary (Vite and Vitest need esbuild).
+SCRIPT_PACKAGES: tuple[str, ...] = ("esbuild",)
+# The install with scripts off, then the scripts of the named packages that are in the tree. Run
+# as ``sh -c NPM_HARDENED npm-hardened <package>... -- <npm argv>``: only constant names reach
+# the shell, never a name from a manifest.
+NPM_HARDENED = """
+keep=
+while [ "$1" != "--" ]; do keep="$keep $1"; shift; done
+shift
+"$@" --ignore-scripts || exit
+set --
+for p in $keep; do [ -d "node_modules/$p" ] && set -- "$@" "$p"; done
+[ $# -eq 0 ] || npm rebuild "$@"
 """
 SUITE_DIRS: dict[str, str] = {"api": "tests/api", "integration": "tests/integration"}
 KNEXFILES = ("knexfile.js", "knexfile.cjs", "knexfile.mjs", "knexfile.ts")
@@ -98,8 +126,11 @@ def dependencies(root: Path) -> set[str]:
     return names
 
 
-def npm_install(root: Path) -> list[str]:
-    """The dependency install of the Node project in ``root`` (:data:`NPM_INSTALL`)."""
+def npm_install(root: Path, *, ignore_scripts: bool = False) -> list[str]:
+    """The dependency install of the Node project in ``root`` (:data:`NPM_INSTALL`); with
+    ``ignore_scripts``, without lifecycle scripts except those of :data:`SCRIPT_PACKAGES`
+    (:data:`NPM_HARDENED`), unless ``AIFP_NPM_IGNORE_SCRIPTS`` is off. The command is part of
+    the dependency cache's key, so a tree installed one way is never restored for the other."""
     # A lockfile makes the install reproducible; without one npm resolves the ranges. With a
     # lockfile every package is named with its checksum, so `--prefer-offline` takes a cached
     # download as it is.
@@ -113,6 +144,8 @@ def npm_install(root: Path) -> list[str]:
         # version a range now asks for, and fail instead of asking the registry again. The
         # lists are revalidated (mostly unchanged answers); the packages come from the cache.
         argv = ["npm", "install", "--no-package-lock", "--no-audit", "--no-fund"]
+    if ignore_scripts and get_settings().npm_ignore_scripts:
+        argv = ["sh", "-c", NPM_HARDENED, "npm-hardened", *SCRIPT_PACKAGES, "--", *argv]
     return ["sh", "-c", NPM_INSTALL, "npm-install", *argv]
 
 
@@ -130,9 +163,11 @@ class NodeAdapter:
     exec_commands = frozenset({"node", "npm", "npx"})
     egress_profile = "npm"
     build_dir = "dist"
+    # Off: a backend's packages may need their install scripts (Prisma's client, native modules).
+    ignore_install_scripts = False
 
     def install_cmd(self, root: Path) -> list[str] | None:
-        return npm_install(root)
+        return npm_install(root, ignore_scripts=self.ignore_install_scripts)
 
     def compile_cmd(self) -> list[str]:
         return ["npx", "--no-install", "tsc", "--noEmit", "-p", "."]

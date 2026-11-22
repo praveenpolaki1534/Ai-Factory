@@ -1,6 +1,8 @@
 """Usage ledger writer: one ``model_usage`` row per transport call (05 §4.6, 06 §7.1, §12).
 
-Failed calls get a row too, priced at whatever usage the provider reported. The row stays
+Failed calls get a row too, priced at whatever usage the provider reported. A row whose cost
+is not known has ``cost_usd`` NULL, never zero, and a served model the registry does not know
+has no ``model_config_id`` (a Claude session's, :mod:`aifp.agents.session_gateway`). The row stays
 ``settlement_status = 'pending'`` until the budget manager settles its reservation (the
 reservation id is in ``metadata.reservation_id``, which the reaper uses to mark orphans
 ``settlement_missing``).
@@ -43,7 +45,7 @@ CACHE_READ_DIVISOR = 10
 @dataclass(frozen=True, slots=True)
 class UsageRow:
     organization_id: UUID
-    model_config_id: UUID
+    model_config_id: UUID | None  # None: the served model is not in the registry
     provider: str
     model: str
     tier: str
@@ -60,7 +62,7 @@ class UsageRow:
     retry_no: int = 0
     usage: Usage | None = None
     estimated_cost_usd: Decimal = Decimal(0)
-    cost_usd: Decimal = Decimal(0)
+    cost_usd: Decimal | None = Decimal(0)  # None: unknown (no registry price), never zero
     latency_ms: int | None = None
     error_code: str | None = None
     stop_reason: str | None = None
@@ -140,3 +142,28 @@ async def record_usage(session: AsyncSession, row: UsageRow) -> UUID:
         },
     )
     return usage_id
+
+
+# What the router's latency key is computed from: successful calls of the last hour, and only
+# models with enough of them for a median to mean something. Session rows are one row per attempt
+# (minutes), not a call's latency, so they are left out.
+LATENCY_WINDOW_S = 3600
+LATENCY_MIN_CALLS = 5
+_LATENCY = text(
+    "SELECT model_config_id, percentile_cont(0.5) WITHIN GROUP (ORDER BY latency_ms) AS p50 "
+    "FROM model_usage WHERE organization_id = :org AND status = 'success' "
+    "AND latency_ms IS NOT NULL AND model_config_id IS NOT NULL "
+    "AND provider <> 'claude_session' "
+    "AND created_at >= now() - make_interval(secs => :window) "
+    "GROUP BY model_config_id HAVING count(*) >= :calls"
+)
+
+
+async def recent_latency(session: AsyncSession, organization_id: UUID) -> dict[UUID, int]:
+    """The organization's recent median latency per model, in milliseconds (06 §6.7 step 6):
+    the snapshot :func:`aifp.llm.router.select` orders otherwise equal candidates by."""
+    rows = await session.execute(
+        _LATENCY,
+        {"org": organization_id, "window": LATENCY_WINDOW_S, "calls": LATENCY_MIN_CALLS},
+    )
+    return {row.model_config_id: round(row.p50) for row in rows}

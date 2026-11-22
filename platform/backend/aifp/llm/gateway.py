@@ -8,6 +8,9 @@ One :meth:`LLMGateway.call` is one model call for one agent attempt:
    estimate: heuristic input (07 §6) plus ``max_tokens`` output. A call that continues a
    conversation of a run's agent is estimated with the share of input the role's recent calls
    in that run read from the cache (:mod:`aifp.llm.cacheshare`); any other call as a cache miss.
+   Among candidates that are equal in every other respect the router prefers the one with the
+   lower recent median latency (:func:`aifp.llm.ledger.recent_latency`, read at most once a
+   minute per organization).
 2. **Call** through the :class:`~aifp.llm.resilient.ResilientCaller`: the routed model, then its
    fallback chain, with retries and the breaker. The :class:`~aifp.llm.caching.CachePlanner`
    fits the request's cache breakpoints to each model's caching capability first (07 §3.2-3.4).
@@ -38,6 +41,7 @@ from __future__ import annotations
 
 import asyncio
 import random
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
@@ -62,6 +66,7 @@ from aifp.llm.types import AllRoutesFailed, LLMError, LLMRequest, LLMResponse, R
 
 log = get_logger(__name__)
 ZERO = Decimal(0)
+LATENCY_TTL_S = 60.0  # how long an organization's latency snapshot is reused
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,7 +123,7 @@ class _Tally:
 
     def add(self, usage_id: UUID, row: ledger.UsageRow) -> None:
         self.usage_ids.append(usage_id)
-        self.cost += row.cost_usd
+        self.cost += row.cost_usd or ZERO
         self.tokens += row.budget_tokens  # cache reads at their price (ledger)
         self.reported = self.reported or row.usage is not None
 
@@ -150,6 +155,18 @@ class LLMGateway:
         self._sleep = sleep
         self._rng = rng
         self._heuristic = heuristic
+        self._latency: dict[UUID, tuple[float, dict[UUID, int]]] = {}
+
+    async def _recent_latency(self, session: AsyncSession, org: UUID) -> dict[UUID, int]:
+        """The organization's latency snapshot, read from the ledger once per
+        :data:`LATENCY_TTL_S`: the router stays pure, and a call does not pay for a query."""
+        cached = self._latency.get(org)
+        now = time.monotonic()
+        if cached is not None and now - cached[0] < LATENCY_TTL_S:
+            return cached[1]
+        snapshot = await ledger.recent_latency(session, org)
+        self._latency[org] = (now, snapshot)
+        return snapshot
 
     async def call(self, ctx: CallContext, request: LLMRequest) -> GatewayResult:
         est_input = self._heuristic.request_tokens(request)
@@ -189,6 +206,7 @@ class LLMGateway:
                 rules,
                 candidates,
                 view if ctx.budgets_enforced else None,
+                await self._recent_latency(session, org),
             )
             decision = plan.decision
             reservation = await budget.reserve(

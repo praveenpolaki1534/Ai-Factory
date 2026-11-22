@@ -99,14 +99,20 @@ async def test_the_planner_plans_on_the_session_with_repair_rounds(world: World)
     assert script.routes == [("t3_reasoning", "medium"), ("t3_reasoning", "high")]
 
     usage = await w.owner_sql(
-        "SELECT provider, cost_usd, settlement_status, metadata->>'billing', "
-        "metadata->>'task_type' FROM model_usage ORDER BY created_at"
+        "SELECT provider, cost_usd > 0, settlement_status, metadata->>'billing', "
+        "metadata->>'cost_basis', metadata->>'task_type' FROM model_usage ORDER BY created_at"
     )
+    # Imputed cost: the answer's tokens at the served model's list price (G-06).
     assert [tuple(u) for u in usage] == [
-        ("claude_session", 0, "settled", "subscription", "generate_task_graph"),
+        ("claude_session", True, "settled", "subscription", "imputed", "generate_task_graph"),
     ] * 2
     [calls] = await w.owner_sql(f"SELECT llm_calls FROM execution_runs WHERE id = '{run_id}'")
-    assert calls[0] == 0  # not counted towards max_llm_calls_per_run
+    assert calls[0] == 2  # each answer is one model call towards max_llm_calls_per_run
+    [project] = await w.owner_sql(
+        "SELECT spent_usd = (SELECT sum(cost_usd) FROM model_usage), reserved_usd "
+        "FROM budgets WHERE scope_type = 'project'"
+    )
+    assert tuple(project) == (True, 0)  # the budget spent what the ledger says; nothing held
 
 
 async def test_an_organization_on_its_api_key_plans_on_the_provider(world: World) -> None:  # noqa: F811

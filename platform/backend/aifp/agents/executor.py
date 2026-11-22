@@ -32,6 +32,13 @@
      task. A task that owns paths but changed nothing completes at its base commit. **A job that
      comes back to an execution with a receipt** (its worker died while landing) finishes the
      landing without the model: a merge already made is found, not repeated (08 §A14);
+   - a ``completed`` report whose diff needs a person's approval (a migration that destroys
+     data of an earlier validated version, a major dependency upgrade in a feature, modernize
+     or migrate run; :mod:`aifp.orchestrator.sensitive`): after the gates and the receipt,
+     before the merge, the approvals are raised, the task waits (``approval``) with its attempt
+     given back and the execution left open. Approved, the task's next job finds the receipt
+     and lands it as above, without the model; rejected, the task fails with the reason
+     (:mod:`aifp.orchestrator.approvals`);
    - a merge conflict: an ``integrator`` conflict-resolution task gets the attempt's diff and the
      task waits (``change_request``); it completes when the resolution merges (08 §A15.3). A
      merge that would leave the migrations with two Alembic heads is a conflict too
@@ -66,6 +73,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from aifp.adapters import kits
+from aifp.agents import dependency_check, sensitive_diff
 from aifp.agents.definitions import (
     AgentDef,
     definition_id,
@@ -98,7 +106,16 @@ from aifp.jobs.queue import Job
 from aifp.jobs.worker import Handler, JobContext, PermanentJobError
 from aifp.llm.gateway import LLMGateway
 from aifp.llm.types import BudgetDenied
-from aifp.orchestrator import budgets, followups, guards, questions, remember, service, tasktime
+from aifp.orchestrator import (
+    approvals,
+    budgets,
+    followups,
+    guards,
+    questions,
+    remember,
+    service,
+    tasktime,
+)
 from aifp.orchestrator.fingerprint import error_fingerprint
 from aifp.orchestrator.models import ExecutionRun, ExecutionTask, FileLease
 from aifp.orchestrator.service import TASK_EXECUTE_JOB, AttemptOutcome
@@ -536,7 +553,7 @@ class TaskExecutor:
                 org, run_id, task_id, attempt_no, infra_retry, checkpoint_depth=checkpoint_depth + 1
             )
         attempt_commit = await self._apply(org, ctx, result, worktree)
-        await self._finish_execution(org, execution_id, result, attempt_commit)
+        await self._finish_execution(org, execution_id, result, attempt_commit, held=result.held)
         await self.workspace.remove_worktree(org, project_id, worktree.path)
         return result.outcome
 
@@ -888,7 +905,8 @@ class TaskExecutor:
         await session.execute(
             text(
                 """
-                UPDATE agent_executions SET status = :status, completed_at = now(),
+                UPDATE agent_executions SET status = :status,
+                  completed_at = COALESCE(agent_executions.completed_at, now()),
                   input_tokens = u.input, output_tokens = u.output,
                   cache_read_input_tokens = u.cache_read,
                   cache_write_input_tokens = u.cache_write, cost_usd = u.cost
@@ -1502,13 +1520,103 @@ class TaskExecutor:
                 )
                 return commit
             gates_passed = tuple(o.gate_type for o in outcomes if o.status in {"pass", "warn"})
+        if commit is not None and commit != worktree.base_commit and result.report is not None:
+            # What the task's manifests bring in new, kept with its result (G-20): the record a
+            # release report lists new dependencies from.
+            added = await dependency_check.new_dependencies(self.workspace, worktree, commit)
+            if added:
+                result.report = {**result.report, "new_dependencies": added}
+        # A change that needs a person's approval is held before any receipt exists: a job that
+        # comes back to a receipt lands it, so the question must be asked first (G-14). If the
+        # worker dies between the two, the approved task runs its attempt again and is not
+        # asked twice for the same change.
+        held = await self._hold_for_approval(org, ctx, result, worktree, commit)
         # The receipt (08 §A14): from here on a lost worker's job finishes this attempt from the
         # stored report and commit instead of running the model again.
         await self._write_receipt(org, ctx.execution_id, result.report or {}, commit)
+        if held:
+            return commit  # lands from the receipt once the change is approved
         await self._land(org, ctx, result, worktree, commit, gates_passed)
         if gaps:
             await self._contract_followups(org, ctx, gaps)
         return commit
+
+    async def _hold_for_approval(
+        self,
+        org: UUID,
+        ctx: AttemptContext,
+        result: AttemptResult,
+        worktree: Worktree,
+        commit: str | None,
+    ) -> bool:
+        """Whether the attempt's diff needs an approval before it lands (G-14), raising it.
+
+        Nothing is read for a project with no earlier validated version in a build run: a new
+        project's first build never asks. Otherwise the changed migrations and manifests are
+        judged (:mod:`aifp.agents.sensitive_diff`), and for what they find the approvals are
+        raised and the task made to wait, in one transaction (run row, then task). The attempt
+        is given back and its execution stays open with the receipt the caller writes next, so
+        the approval's job lands this very commit."""
+        if commit is None or commit == worktree.base_commit:
+            return False
+        async with (
+            self.sessions() as session,
+            tenant_transaction(session, user_id=None, org_id=org),
+        ):
+            run = await session.scalar(select(ExecutionRun).where(ExecutionRun.id == ctx.run_id))
+            if run is None:
+                return False
+            context = await approvals.sensitive_context(session, run)
+        if not context.applies:
+            return False
+        migrations, upgrades = await sensitive_diff.findings(
+            self.workspace, worktree, commit, context
+        )
+        requests = approvals.task_approval_requests(
+            context, migrations=migrations, upgrades=upgrades
+        )
+        if not requests:
+            return False
+        async with (
+            self.sessions() as session,
+            tenant_transaction(session, user_id=None, org_id=org),
+        ):
+            run = await session.scalar(
+                select(ExecutionRun).where(ExecutionRun.id == ctx.run_id).with_for_update()
+            )
+            task = await session.scalar(
+                select(ExecutionTask).where(ExecutionTask.id == ctx.task_id).with_for_update()
+            )
+            if run is None or task is None or task.status != "running":
+                return False  # settled meanwhile (cancelled, fenced): the landing decides
+            pending = await approvals.request_task_approvals(
+                session, run, task, requests, execution_id=ctx.execution_id
+            )
+            if not pending:
+                return False  # approved for this task before: it lands
+            kinds = sorted({kind for kind, _, _ in requests})
+            await service.record_outcome(
+                session,
+                task,
+                AttemptOutcome(
+                    "waiting",
+                    wait_reason="approval",
+                    error_class=approvals.APPROVAL_REQUIRED,
+                    error={
+                        "message": "waiting for approval: " + ", ".join(kinds),
+                        "approval_ids": [str(a) for a in pending],
+                    },
+                    counted=False,
+                ),
+            )
+        result.held = True
+        log.info(
+            "executor.held_for_approval",
+            task=ctx.task_key,
+            approvals=len(pending),
+            kinds=kinds,
+        )
+        return True
 
     async def _contract_followups(
         self, org: UUID, ctx: AttemptContext, gaps: list[dict[str, Any]]
@@ -1796,8 +1904,17 @@ class TaskExecutor:
                 )
 
     async def _finish_execution(
-        self, org: UUID, execution_id: UUID, result: AttemptResult, attempt_commit: str | None
+        self,
+        org: UUID,
+        execution_id: UUID,
+        result: AttemptResult,
+        attempt_commit: str | None,
+        *,
+        held: bool = False,
     ) -> None:
+        """``held``: the attempt waits for an approval before it lands. Its figures are stored
+        and its clock stopped (the wait is not the task's time), but it stays ``running`` and
+        the task's current execution, which is what the receipt path looks for."""
         status = {
             Outcome.REPORTED: "reported",
             Outcome.NEEDS_HUMAN_INPUT: "needs_human_input",
@@ -1811,6 +1928,8 @@ class TaskExecutor:
             Outcome.CONTEXT_FULL: "interrupted",
             Outcome.CANCELLED: "cancelled",
         }[result.outcome]
+        if held:
+            status = "running"
         async with (
             self.sessions() as session,
             tenant_transaction(session, user_id=None, org_id=org),
@@ -1859,7 +1978,9 @@ class TaskExecutor:
                     "commit": attempt_commit,
                 },
             )
-            if status != "interrupted":  # a checkpoint stays current until its continuation
+            if status not in {"interrupted", "running"}:
+                # A checkpoint stays current until its continuation, a held attempt until its
+                # approval is decided.
                 await session.execute(
                     text(
                         "UPDATE execution_tasks SET current_agent_execution_id = NULL "

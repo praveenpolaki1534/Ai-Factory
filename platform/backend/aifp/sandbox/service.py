@@ -22,6 +22,7 @@ import time
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import text
@@ -328,6 +329,21 @@ class SandboxService:
             await session.execute(
                 text("UPDATE sandbox_execs SET log_ref = :log WHERE id = :id"),
                 {"id": exec_id, "log": log_ref},
+            )
+
+    async def add_report(self, ref: SandboxRef, exec_id: UUID, report: dict[str, Any]) -> None:
+        """Append a structured note to the exec's evidence row (``sandbox_execs.reports``): what
+        an install brought in new (``{"kind": "new_dependencies", "packages": [...]}``)."""
+        async with (
+            self.sessions() as session,
+            tenant_transaction(session, user_id=None, org_id=ref.organization_id),
+        ):
+            await session.execute(
+                text(
+                    "UPDATE sandbox_execs SET reports = reports || CAST(:report AS jsonb) "
+                    "WHERE id = :id"
+                ),
+                {"id": exec_id, "report": json.dumps([report])},
             )
 
     async def record_end(self, ref: SandboxRef, exec_id: UUID, result: ExecResult) -> None:

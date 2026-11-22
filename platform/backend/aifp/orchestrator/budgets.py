@@ -4,8 +4,11 @@ The gateway refuses a call that a budget has no room for (:class:`~aifp.llm.type
 with the policy and scope of the innermost exhausted budget). This module turns that refusal, and a
 budget already used up when the tick would plan or dispatch, into the state of the run:
 
-- **Task or retry budget** (400k tokens; retries ≤ 30% of it): the task is blocked
-  (``task_budget_exhausted`` / ``retry_budget_exhausted``, 07 §7.5), whatever the project policy.
+- **Task or retry budget** (the project's ``max_tokens_per_task``, else a ceiling by the task's
+  size and type, 3.6M counted tokens for a medium implementation task; retries may use 67% of
+  it: :mod:`aifp.llm.ceilings`): the task is blocked (``task_budget_exhausted`` /
+  ``retry_budget_exhausted``, 07 §7.5), whatever the project policy. A Claude session's turns
+  count against it like gateway calls (:mod:`aifp.agents.session_spend`).
 - **Project or run budget, policy** ``pause_for_approval`` (or ``downgrade_tier`` when no cheaper
   tier fits, 06 §6.8): one ``budget_overrun`` approval per run, with the spend, an estimate to
   completion and a suggested increase. The run waits in ``waiting_approval``; the task that was

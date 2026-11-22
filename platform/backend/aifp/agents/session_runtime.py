@@ -15,10 +15,17 @@ this runtime keeps everything else the API runtime does (:mod:`aifp.agents.runti
 
 What differs, because the session is not a gateway call:
 
-- **No budget reservation, routing or fallback.** The session is billed to the signed-in account,
-  so the attempt costs ``0`` USD here. Tokens are recorded: one ``model_usage`` row per attempt
-  with provider ``claude_session``, when the served model is in the registry.
-- **Not counted** towards ``max_llm_calls_per_run`` or ``max_tokens_per_agent_role``.
+- **No routing or fallback**, and the limits are checked at the boundary between model calls,
+  not before each one: the CLI runs the turn loop. Every model call of the session is still one
+  call for the platform (:mod:`aifp.agents.session_spend`): counted towards
+  ``max_llm_calls_per_run``, reserved on the budget chain (so the task's token ceiling, its
+  retry share, ``max_tokens_per_agent_role`` and the USD budgets apply) and settled with what it
+  used. A refusal ends the attempt as the API runtime's does: ``budget_denied``,
+  ``call_limit`` or ``role_token_limit``.
+- **Imputed cost.** The session is billed to the signed-in account; the attempt's cost here is
+  its tokens at the served model's list price. One ``model_usage`` row per attempt with provider
+  ``claude_session`` and ``metadata.cost_basis = "imputed"``; a served model without a registry
+  price gets its row with the cost unknown (NULL), never zero.
 - **The account's usage limit** ends the attempt as ``provider_quota``: the run pauses until
   someone resumes it after the limit resets (the same path as an API account without credit).
 - **History** is the CLI's: it compacts its own conversation, so there is no ``context_full``
@@ -64,10 +71,13 @@ from aifp.agents.session import (
     session_tool_name,
 )
 from aifp.agents.session_gateway import record_usage, routed_tier
+from aifp.agents.session_spend import RUN_GUARDS, Guards, SessionMeter
 from aifp.agents.store import ExecutionStore
 from aifp.context.builder import build_context
 from aifp.core.logging import get_logger
-from aifp.llm.types import Usage
+from aifp.llm.gateway import CallContext
+from aifp.llm.tokens import DEFAULT_HEURISTIC
+from aifp.llm.types import BudgetDenied, CallLimitReached, RoleTokenLimitReached, Usage
 from aifp.tools.exec_tools import ExecAccess
 from aifp.tools.gateway import ToolCall, ToolContext
 from aifp.tools.specs import EXEC_TOOLS, TOOLS, llm_tools
@@ -102,6 +112,8 @@ class _Attempt:
     usage: dict[str, Usage] = field(default_factory=dict)
     results: list[Usage] = field(default_factory=list)
     messages: int = 0
+    calls_seen: set[str] = field(default_factory=set)  # message ids: one model call each
+    meter: SessionMeter | None = None  # the calls' reservations (aifp.agents.session_spend)
     tool_messages: set[str] = field(default_factory=set)
     model: str | None = None
     error: str | None = None  # the last assistant error (authentication_failed, rate_limit, ...)
@@ -138,10 +150,18 @@ class _Attempt:
 
 
 class SessionAgentRuntime(AgentRuntime):
-    def __init__(self, *, backend: SessionBackend, poll_s: float = POLL_S, **kwargs: Any) -> None:
+    def __init__(
+        self,
+        *,
+        backend: SessionBackend,
+        poll_s: float = POLL_S,
+        spend_guards: Guards = RUN_GUARDS,
+        **kwargs: Any,
+    ) -> None:
         super().__init__(**kwargs)
         self.backend = backend
         self.poll_s = poll_s
+        self.spend_guards = spend_guards  # the run's call limit and the role's tokens
 
     async def _run_attempt(
         self,
@@ -211,6 +231,35 @@ class SessionAgentRuntime(AgentRuntime):
             tier=tier,
             effort=effort,
         )
+        attempt.meter = SessionMeter(
+            self.sessions,
+            CallContext(
+                organization_id=ctx.organization_id,
+                task_type=ctx.task_type,
+                project_id=ctx.project_id,
+                run_id=ctx.run_id,
+                task_id=ctx.task_id,
+                agent_execution_id=ctx.execution_id,
+                agent_role=ctx.definition.role,
+                complexity_score=ctx.complexity_score,
+                attempt_no=min(ctx.attempt_no, 3),
+            ),
+            guards=self.spend_guards,
+            tier=tier,
+        )
+        try:
+            # The first model call is admitted before the session exists: a run at its call
+            # limit, or a task with no budget left, starts no session at all.
+            await attempt.meter.open(
+                est_input_tokens=DEFAULT_HEURISTIC.text_tokens(
+                    sum(len(b.text or "") for b in built.system_blocks) + len(prompt)
+                )
+                + DEFAULT_HEURISTIC.tools_tokens(specs)
+            )
+        except (BudgetDenied, CallLimitReached, RoleTokenLimitReached) as exc:
+            self._refused(attempt, exc)
+            await self._record_usage(ctx, attempt)
+            return attempt.result
         lock = asyncio.Lock()  # the session may send a turn's tool calls at once
 
         async def call_tool(name: str, tool_input: dict[str, Any]) -> tuple[str, bool]:
@@ -330,6 +379,21 @@ class SessionAgentRuntime(AgentRuntime):
             attempt.messages += 1
         if turn.usage is not None:
             attempt.usage[key] = turn.usage
+        if key not in attempt.calls_seen and served_model(turn.model) is not None:
+            # A new assistant message is a new model call. The first was admitted when the
+            # attempt opened; each later one is admitted here, at the boundary between calls.
+            attempt.calls_seen.add(key)
+            # Once the attempt has ended the session is being interrupted: a call it still
+            # started is settled from the open hold when the attempt closes, not admitted.
+            if (
+                len(attempt.calls_seen) > 1
+                and attempt.meter is not None
+                and not attempt.ended.is_set()
+            ):
+                try:
+                    await attempt.meter.next_call(attempt.total(), turn.usage, attempt.model)
+                except (BudgetDenied, CallLimitReached, RoleTokenLimitReached) as exc:
+                    self._refused(attempt, exc)
         blocks: list[dict[str, Any]] = [{"type": "text", "text": t} for t in turn.text]
         blocks += [
             {"type": "tool_use", "data": {"id": u.id, "name": u.name, "input": u.input}}
@@ -362,6 +426,22 @@ class SessionAgentRuntime(AgentRuntime):
             )
 
     @staticmethod
+    def _refused(
+        attempt: _Attempt, exc: BudgetDenied | CallLimitReached | RoleTokenLimitReached
+    ) -> None:
+        """A limit refused the session's next model call: the attempt ends with the outcome and
+        error class the API runtime gives the same refusal, so the orchestrator blocks the task,
+        asks for the budget or pauses the run exactly as it does there."""
+        if isinstance(exc, BudgetDenied):
+            attempt.result.denied = exc
+            attempt.end(Outcome.BUDGET_DENIED, "budget_denied", exc.message)
+        elif isinstance(exc, RoleTokenLimitReached):
+            attempt.result.limited = exc
+            attempt.end(Outcome.ROLE_LIMIT, "cancelled", f"role_token_limit: {exc.message}")
+        else:
+            attempt.end(Outcome.CALL_LIMIT, "cancelled", f"call_limit: {exc.message}")
+
+    @staticmethod
     def _session_error(event: TurnEnd, attempt: _Attempt) -> None:
         detail = (event.detail or attempt.error or "the session failed")[:800]
         if attempt.error in {"rate_limit", "billing_error"} or event.api_status == 429:
@@ -379,9 +459,14 @@ class SessionAgentRuntime(AgentRuntime):
             attempt.end(Outcome.INFRA, "provider_transient", f"{PROVIDER}: {detail}")
 
     async def _record_usage(self, ctx: AttemptContext, attempt: _Attempt) -> None:
-        """The attempt's tokens as one ledger row at no cost; the route on the execution."""
+        """Settle the session's last reservation and write the attempt's tokens as one ledger
+        row at their imputed cost; the route on the execution. ``AttemptResult.cost_usd`` is
+        that cost, or 0 when it is unknown (the ledger row then holds NULL)."""
         model = attempt.model
-        attempt.result.cost_usd = Decimal(0)
+        spent = (
+            await attempt.meter.close(attempt.total(), model) if attempt.meter is not None else None
+        )
+        attempt.result.cost_usd = (spent.cost_usd if spent is not None else None) or Decimal(0)
         attempt.result.effort = attempt.effort
         attempt.result.route = {
             "model": model,
@@ -390,12 +475,12 @@ class SessionAgentRuntime(AgentRuntime):
             "reason_codes": [PROVIDER],
             "fallback_chain": [],
         }
-        if model is None or not (attempt.usage or attempt.results):
+        if not (attempt.usage or attempt.results):
             return
         recorded = await record_usage(
             self.sessions,
             organization_id=ctx.organization_id,
-            model=model,
+            model=model or PROVIDER,  # usage with no served model named: still a row
             usage=attempt.total(),
             status="success" if attempt.result.outcome is not Outcome.INFRA else "fatal_error",
             latency_ms=round((time.perf_counter() - attempt.started) * 1000),
@@ -408,9 +493,12 @@ class SessionAgentRuntime(AgentRuntime):
                 "agent_role": ctx.definition.role,
                 "task_type": ctx.task_type,
                 "model_messages": attempt.messages,
+                "model_calls": spent.calls if spent is not None else None,
             },
+            spent=spent,
         )
-        if recorded is None:
-            return
-        attempt.result.model_config_id, attempt.result.tier = recorded
-        attempt.result.route["tier"] = recorded[1]
+        attempt.result.model_config_id, attempt.result.tier = (
+            recorded.model_config_id,
+            recorded.tier,
+        )
+        attempt.result.route["tier"] = recorded.tier
