@@ -3607,7 +3607,8 @@
             "default": "token",
             "enum": [
               "token",
-              "oauth"
+              "oauth",
+              "github_app"
             ],
             "title": "Auth Kind",
             "type": "string"
@@ -7513,6 +7514,25 @@
           "token"
         ],
         "title": "GitAuthIn",
+        "type": "object"
+      },
+      "GitHubAppIn": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          }
+        },
+        "title": "GitHubAppIn",
         "type": "object"
       },
       "GitImportIn": {
@@ -17248,7 +17268,8 @@
           "kind": {
             "enum": [
               "oauth",
-              "trello"
+              "trello",
+              "github_app"
             ],
             "title": "Kind",
             "type": "string"
@@ -22453,6 +22474,67 @@
           }
         },
         "summary": "Create Connection",
+        "tags": [
+          "integrations"
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/integrations/github-app": {
+      "post": {
+        "description": "``org:manage_settings``: an installation under way; the browser goes to the app's\ninstallation page (``authorize_url``), followed like a sign-in.",
+        "operationId": "start_github_app_api_v1_orgs__org_id__integrations_github_app_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Org Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/GitHubAppIn"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignInStartOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Start Github App",
         "tags": [
           "integrations"
         ]

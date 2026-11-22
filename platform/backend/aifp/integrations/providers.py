@@ -68,6 +68,9 @@ class Credential:
     # the site (Jira Cloud: api.atlassian.com/ex/jira/<cloud id>).
     oauth: bool = False
     api_base: str | None = None
+    # A GitHub App installation (E14): whose projects the installation token reaches.
+    app_owner: str | None = None
+    app_owner_kind: str | None = None  # Organization | User
 
 
 def _bearer(credential: Credential) -> dict[str, str]:
@@ -1088,6 +1091,8 @@ class GitHubProjects:
 
     def __init__(self, credential: Credential, http: Http) -> None:
         self.http = http
+        self.app_owner = credential.app_owner
+        self.app_owner_kind = credential.app_owner_kind or "Organization"
         # Webhooks are REST, beside the GraphQL API.
         self.rest = Http(
             "https://api.github.com", self.headers(credential), transport=http.transport,
@@ -1130,12 +1135,37 @@ class GitHubProjects:
             "DELETE", f"orgs/{quote(_safe(owner, 'owner'))}/hooks/{quote(_safe(hook, 'hook'))}"
         )
 
+    def _owner_query(self) -> str:
+        return "organization" if self.app_owner_kind == "Organization" else "user"
+
     async def account(self) -> Account:
+        if self.app_owner:
+            # An installation token has no person behind it: the installation's owner.
+            data = await self.http.graphql(
+                f"query Owner($login: String!) {{ {self._owner_query()}(login: $login) "
+                "{ id login } }",
+                {"login": self.app_owner},
+            )
+            owner = data.get(self._owner_query()) or {}
+            return Account(str(owner.get("id") or ""), f"{owner.get('login')} (GitHub App)")
         data = await self.http.graphql("query { viewer { id login name } }")
         viewer = data.get("viewer") or {}
         return Account(str(viewer.get("id") or ""), str(viewer.get("login") or viewer.get("name")))
 
     async def resources(self) -> list[Resource]:
+        if self.app_owner:
+            data = await self.http.graphql(
+                f"query Projects($login: String!) {{ {self._owner_query()}(login: $login) "
+                "{ login projectsV2(first: 100) { " + self.PROJECTS + " } } }",
+                {"login": self.app_owner},
+            )
+            owner = data.get(self._owner_query()) or {}
+            return [
+                Resource(str(p["id"]), f"{owner.get('login')}: {p.get('title')}",
+                         f"#{p.get('number')}")
+                for p in (owner.get("projectsV2") or {}).get("nodes") or []
+                if isinstance(p, dict) and p.get("id")
+            ][:MAX_RESOURCES]  # fmt: skip
         data = await self.http.graphql(
             "query { viewer { login projectsV2(first: 50) { " + self.PROJECTS + " } "
             "organizations(first: 20) { nodes { login projectsV2(first: 50) { "

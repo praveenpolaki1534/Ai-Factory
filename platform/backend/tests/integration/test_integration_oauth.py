@@ -256,3 +256,144 @@ async def test_signing_in_to_jira_cloud(
     assert (told["status"], told["error"]) == (
         "failed", "The sign-in was cancelled or refused at the tool",
     )  # fmt: skip
+
+
+# --- installing the GitHub App (E14) -----------------------------------------------------------
+
+
+@pytest.fixture
+async def app_users(db_urls: tuple[str, str]) -> AsyncIterator[tuple[Users, str]]:
+    private_pem, public_pem = generate_key_pair_pem()
+    settings = make_settings(
+        db_urls[0],
+        master_public_key=SecretStr(public_pem),
+        master_key_id=1,
+        github_app_slug="ai-factory",
+        github_app_client_id="Iv1.app",
+    )
+    app = create_app(settings)
+    factory = Users(app)
+    try:
+        yield factory, private_pem
+    finally:
+        await factory.close()
+        await app.state.engine.dispose()
+
+
+class FakeGitHubApp:
+    def __init__(self) -> None:
+        self.minted = 0
+        self.graphql_auth: list[str] = []
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        where = request.url.host + request.url.path
+        if where == "github.com/login/oauth/access_token":
+            return httpx.Response(200, json={"access_token": "person-token"})
+        if where == "api.github.com/user/installations":
+            return httpx.Response(200, json={"installations": [{"id": 7}]})
+        if where == "api.github.com/app/installations/7":
+            assert request.headers["Authorization"].count(".") == 2  # the app's JWT
+            return httpx.Response(200, json={"account": {"login": "acme", "type": "Organization"}})
+        if where == "api.github.com/app/installations/7/access_tokens":
+            self.minted += 1
+            expires = "2030-01-01T00:00:00Z" if self.minted > 1 else "2020-01-01T00:00:00Z"
+            return httpx.Response(201, json={"token": f"ghs_{self.minted}", "expires_at": expires})
+        if where == "api.github.com/graphql":
+            self.graphql_auth.append(request.headers["Authorization"])
+            query = json.loads(request.content)["query"]
+            if query.startswith("query Owner"):
+                org = {"id": "O", "login": "acme"}
+                return httpx.Response(200, json={"data": {"organization": org}})
+            projects = {"nodes": [{"id": "PVT_9", "number": 4, "title": "Roadmap"}]}
+            org = {"login": "acme", "projectsV2": projects}
+            return httpx.Response(200, json={"data": {"organization": org}})
+        return httpx.Response(404)
+
+
+async def test_installing_the_github_app(
+    app_users: tuple[Users, str],
+    db_urls: tuple[str, str],
+    app_sessions: async_sessionmaker[AsyncSession],  # noqa: F811
+    system_sessions: async_sessionmaker[AsyncSession],  # noqa: F811
+) -> None:
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    users, private_pem = app_users
+    owner = db_urls[1]
+    user = await users.register("admin@app.test", "App Co")
+    org = user.org_id
+    github = FakeGitHubApp()
+    app_key = rsa.generate_private_key(public_exponent=65537, key_size=2048).private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    ).decode()  # fmt: skip
+    ctx = JobContext(
+        app_sessions=app_sessions,
+        system_sessions=system_sessions,
+        services={
+            "keyring": keyring_from_pems(private_pem, 1),
+            "settings": make_settings(
+                db_urls[0],
+                github_app_id=12345,
+                github_app_client_id="Iv1.app",
+                github_app_client_secret=SecretStr(SECRET),
+                github_app_private_key=SecretStr(app_key),
+            ),
+            "integration_transport": httpx.MockTransport(github.handler),
+        },
+    )
+
+    async def run(job_type: str, handler: Any) -> None:
+        rows = await owner_sql(
+            owner,
+            "SELECT id, payload FROM jobs WHERE job_type = :t AND status = 'queued' ORDER BY id",
+            {"t": job_type},
+        )
+        job_id, payload = rows[-1]
+        await owner_sql(owner, "UPDATE jobs SET status = 'succeeded' WHERE id = :i", {"i": job_id})
+        await handler(Job(job_id, org, "ingestion", job_type, payload, 0, 3, 0), ctx)
+
+    options = (await user.get("/api/v1/integrations/sign-in")).json()["items"]
+    assert [(o["provider"], o["kind"]) for o in options] == [("github_projects", "github_app")]
+    began = await user.post(f"/api/v1/orgs/{org}/integrations/github-app", json={})
+    assert began.status_code == 201, began.text
+    install = began.json()["authorize_url"]
+    assert install.startswith("https://github.com/apps/ai-factory/installations/new?state=")
+    state = install.split("state=", 1)[1]
+    callback = "/api/v1/integrations/github-app/callback"
+    page = f"{ORIGIN}/settings/integrations"
+    back = await user.get(
+        callback, params={"state": state, "code": CODE, "installation_id": 7,
+                          "setup_action": "install"},
+    )  # fmt: skip
+    assert back.headers["location"] == f"{page}?oauth={began.json()['id']}"
+    await run(OAUTH_JOB, integration_oauth)
+    done = (await user.get(f"/api/v1/orgs/{org}/integrations/oauth/{began.json()['id']}")).json()
+    assert (done["status"], done["error"]) == ("connected", None), done
+    await run(CHECK_JOB, integration_check)  # the first token had expired: minted again
+    [connection] = (await user.get(f"/api/v1/orgs/{org}/integrations")).json()["items"]
+    assert (connection["auth_kind"], connection["status"], connection["name"]) == (
+        "github_app", "connected", "GitHub: acme",
+    )  # fmt: skip
+    assert connection["account"]["name"] == "acme (GitHub App)"
+    assert connection["resources"] == [{"id": "PVT_9", "name": "acme: Roadmap", "key": "#4",
+                                        "kind": "project"}]  # fmt: skip
+    assert github.minted == 2
+    assert set(github.graphql_auth) == {"Bearer ghs_2"}
+    leaked = await owner_sql(
+        owner,
+        "SELECT count(*) FROM integration_connections WHERE row_to_json(integration_connections)"
+        "::text LIKE ANY(:t)",
+        {"t": ["%ghs_1%", "%ghs_2%", "%person-token%"]},
+    )
+    assert leaked[0][0] == 0
+
+    # An installation id that is not the installing person's is refused.
+    again = await user.post(f"/api/v1/orgs/{org}/integrations/github-app", json={})
+    forged_state = again.json()["authorize_url"].split("state=", 1)[1]
+    await user.get(callback, params={"state": forged_state, "code": CODE, "installation_id": 8})
+    await run(OAUTH_JOB, integration_oauth)
+    refused = (await user.get(f"/api/v1/orgs/{org}/integrations/oauth/{again.json()['id']}")).json()
+    assert refused["status"] == "failed"
+    assert "not one of yours" in refused["error"]

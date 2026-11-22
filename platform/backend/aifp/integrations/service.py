@@ -41,7 +41,7 @@ from aifp.iam import audit
 from aifp.iam.audit import RequestMeta
 from aifp.iam.policy import OrgPermission, ProjectPermission
 from aifp.iam.service import require_org
-from aifp.integrations import oauth, providers
+from aifp.integrations import github_app, oauth, providers
 from aifp.jobs.queue import enqueue
 from aifp.projects.service import ProjectAccess, require
 
@@ -589,6 +589,17 @@ def sign_in_options(settings: Settings) -> list[dict[str, Any]]:
         }
         for p in oauth.configured(settings)
     ]
+    if github_app.configured(settings):
+        out.append(
+            {
+                "provider": "github_projects",
+                "label": "GitHub (the AI Factory app)",
+                "kind": "github_app",
+                "base_url": None,
+                "authorize_url": None,
+                "api_key": None,
+            }
+        )
     trello = oauth.trello_authorize_url(settings)
     if trello:
         out.append(
@@ -672,6 +683,7 @@ async def finish_oauth(
     error: str | None,
     sealer: Sealer | None,
     meta: RequestMeta,
+    installation_id: int | None = None,
 ) -> UUID | None:
     """The tool sent the person back: check the state (theirs, unused, not expired), seal the
     code and queue its exchange. Returns the sign-in's id, or None for a state that is not one."""
@@ -686,7 +698,7 @@ async def finish_oauth(
     row = (
         await session.execute(
             text(
-                "SELECT id FROM integration_oauth_states WHERE id = :id AND user_id = :u "
+                "SELECT id, kind FROM integration_oauth_states WHERE id = :id AND user_id = :u "
                 "AND state_hash = :hash AND status = 'started' AND expires_at > now() FOR UPDATE"
             ),
             {"id": state_id, "u": user_id, "hash": oauth.state_hash(parts[2])},
@@ -694,6 +706,8 @@ async def finish_oauth(
     ).one_or_none()
     if row is None:
         return None
+    if row.kind == "github_app" and not installation_id:
+        error = error or "no installation"
     if error or not code:
         await session.execute(
             text(
@@ -714,10 +728,11 @@ async def finish_oauth(
     await session.execute(
         text(
             "UPDATE integration_oauth_states SET status = 'exchanging', code_ciphertext = :ct, "
-            "code_nonce = :nonce, code_wrapped_dek = :dek, code_kek_id = :kek WHERE id = :id"
+            "code_nonce = :nonce, code_wrapped_dek = :dek, code_kek_id = :kek, "
+            "installation_id = :inst WHERE id = :id"
         ),
         {"id": state_id, "ct": sealed.ciphertext, "nonce": sealed.nonce,
-         "dek": sealed.wrapped_dek, "kek": sealed.kek_id},
+         "dek": sealed.wrapped_dek, "kek": sealed.kek_id, "inst": installation_id},
     )  # fmt: skip
     await enqueue(
         session,
@@ -1096,3 +1111,43 @@ async def queue_rejection_notes(
         dedupe_key=f"integration-notes:{project_id}",
         max_attempts=5,
     )
+
+
+# --- installing the GitHub App (E14) --------------------------------------------------------
+
+
+async def start_github_app(
+    session: AsyncSession,
+    *,
+    user_id: UUID,
+    org_id: UUID,
+    name: str | None,
+    settings: Settings,
+    meta: RequestMeta,
+) -> tuple[UUID, str]:
+    """An installation under way: its id and the app's installation page."""
+    await require_org(session, user_id, org_id, OrgPermission.MANAGE_SETTINGS)
+    if not github_app.configured(settings):
+        raise field_error("provider", "This platform has no GitHub App", "invalid_value")
+    state_id = uuid7()
+    secret, hashed = oauth.new_state()
+    await session.execute(
+        text(
+            "INSERT INTO integration_oauth_states (id, organization_id, user_id, provider, name, "
+            "state_hash, code_verifier, status, kind, expires_at) VALUES (:id, :o, :u, "
+            "'github_projects', :name, :hash, '-', 'started', 'github_app', "
+            "now() + make_interval(secs => :ttl))"
+        ),
+        {"id": state_id, "o": org_id, "u": user_id, "name": (name or "").strip()[:100] or None,
+         "hash": hashed, "ttl": oauth.STATE_TTL.total_seconds()},
+    )  # fmt: skip
+    await audit.record(
+        session,
+        action="integration.github_app_install_started",
+        meta=meta,
+        actor_id=user_id,
+        organization_id=org_id,
+        target_type="integration_oauth_state",
+        target_id=state_id,
+    )
+    return state_id, github_app.install_url(settings, f"{org_id}.{state_id}.{secret}")

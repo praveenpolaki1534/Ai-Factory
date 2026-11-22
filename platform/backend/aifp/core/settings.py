@@ -16,7 +16,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import Field, SecretStr, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic.fields import FieldInfo
 from pydantic_settings import (
     BaseSettings,
@@ -268,6 +268,15 @@ class Settings(BaseSettings):
     oauth_linear_client_secret: SecretStr | None = None
     oauth_github_client_id: str | None = None
     oauth_github_client_secret: SecretStr | None = None
+    # The GitHub App (E14): installed by an organization, it reaches that organization's
+    # projects as the app. Its Setup URL is <app_base_url>/api/v1/integrations/github-app/callback
+    # with 'Request user authorization (OAuth) during installation'. The api needs the slug and
+    # client id; only the worker needs the id, the client secret and the private key.
+    github_app_id: int | None = None
+    github_app_slug: str | None = None
+    github_app_client_id: str | None = None
+    github_app_client_secret: SecretStr | None = None
+    github_app_private_key: SecretStr | None = None
     # Trello has no OAuth 2 app: its sign-in page hands a token to the browser for this API key.
     trello_api_key: str | None = None
     # How often a bound project's items are pulled without being asked (E8); 0 turns it off.
@@ -335,6 +344,28 @@ class Settings(BaseSettings):
     @property
     def api_reads_workspaces(self) -> bool:
         return self.api_workspace_mode == "local"
+
+    @field_validator(
+        "oauth_jira_client_id",
+        "oauth_jira_client_secret",
+        "oauth_azure_devops_client_id",
+        "oauth_azure_devops_client_secret",
+        "oauth_linear_client_id",
+        "oauth_linear_client_secret",
+        "oauth_github_client_id",
+        "oauth_github_client_secret",
+        "trello_api_key",
+        "github_app_id",
+        "github_app_slug",
+        "github_app_client_id",
+        "github_app_client_secret",
+        "github_app_private_key",
+        mode="before",
+    )
+    @classmethod
+    def _empty_is_unset(cls, value: Any) -> Any:
+        """An empty value, as ``.env.example`` lists these, is the setting left out (E14)."""
+        return None if isinstance(value, str) and not value.strip() else value
 
     @model_validator(mode="after")
     def _api_workspace_access(self) -> Settings:

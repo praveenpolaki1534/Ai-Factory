@@ -267,6 +267,19 @@ export function useStartSignIn(orgId: string) {
   });
 }
 
+/** Installing the GitHub App (E14): followed back from GitHub like a sign-in. */
+export function useInstallGitHubApp(orgId: string) {
+  return useMutation({
+    mutationFn: () =>
+      call(
+        api.POST("/api/v1/orgs/{org_id}/integrations/github-app", {
+          params: { path: { org_id: orgId } },
+          body: {},
+        }),
+      ),
+  });
+}
+
 /** A sign-in coming back from the tool, followed until the worker has exchanged its code. */
 export function useSignIn(orgId: string, signInId: string | null) {
   const client = useQueryClient();

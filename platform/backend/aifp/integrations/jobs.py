@@ -33,7 +33,7 @@ from aifp.core.netguard import system_resolver
 from aifp.core.provider_http import ProviderError
 from aifp.core.sealing import KeyRing, UnsealError
 from aifp.events.service import emit
-from aifp.integrations import oauth, providers
+from aifp.integrations import github_app, oauth, providers
 from aifp.integrations.providers import Credential, Item, ItemRef, State, Story
 from aifp.integrations.service import (
     CHECK_JOB,
@@ -80,6 +80,7 @@ def _last(job: Job) -> bool:
 
 _CONNECTION_SECRETS = (
     "SELECT provider, base_url, username, auth_kind, api_base_url, token_expires_at, "
+    "installation_id, installation_owner, installation_owner_kind, "
     "token_ciphertext, token_nonce, token_wrapped_dek, token_kek_id, refresh_ciphertext, "
     "refresh_nonce, refresh_wrapped_dek, refresh_kek_id FROM integration_connections "
     "WHERE id = :id AND organization_id = :o"
@@ -98,12 +99,10 @@ def _unseal(keyring: KeyRing, row: Any, prefix: str, associated: bytes) -> str:
 
 def _expiring(row: Any) -> bool:
     expires = row.token_expires_at
-    return (
-        row.auth_kind == "oauth"
-        and expires is not None
-        and row.refresh_kek_id is not None
-        and expires - datetime.now(UTC) < oauth.REFRESH_MARGIN
-    )
+    soon = expires is not None and expires - datetime.now(UTC) < oauth.REFRESH_MARGIN
+    if row.auth_kind == "github_app":
+        return soon  # minted again with the app's key (E14)
+    return row.auth_kind == "oauth" and soon and row.refresh_kek_id is not None
 
 
 async def _credential(ctx: JobContext, org: UUID, connection_id: UUID) -> Credential | str:
@@ -133,8 +132,10 @@ async def _credential(ctx: JobContext, org: UUID, connection_id: UUID) -> Creden
         row.base_url,
         row.username,
         token,
-        oauth=row.auth_kind == "oauth",
+        oauth=row.auth_kind in {"oauth", "github_app"},
         api_base=row.api_base_url,
+        app_owner=row.installation_owner,
+        app_owner_kind=row.installation_owner_kind,
     )
 
 
@@ -153,6 +154,8 @@ async def _refresh(ctx: JobContext, keyring: KeyRing, org: UUID, connection_id: 
             return "the connection is gone"
         if not _expiring(row):
             return row  # another job refreshed it while this one waited
+        if row.auth_kind == "github_app":
+            return await _remint(ctx, keyring, session, org, connection_id, row)
         client = oauth.client_id(settings, row.provider) if settings else None
         secret = oauth.client_secret(settings, row.provider) if settings else None
         if not client or not secret:
@@ -199,6 +202,48 @@ async def _refresh(ctx: JobContext, keyring: KeyRing, org: UUID, connection_id: 
         ).one()
     log.info("integration.token_refreshed", connection_id=str(connection_id))
     return fresh
+
+
+async def _remint(
+    ctx: JobContext,
+    keyring: KeyRing,
+    session: AsyncSession,
+    org: UUID,
+    connection_id: UUID,
+    row: Any,
+) -> Any:
+    """A GitHub App installation's token, minted again (E14); inside :func:`_refresh`'s lock."""
+    settings = ctx.services.get("settings")
+    if settings is None:
+        return "this worker has no settings"
+    try:
+        minted = await github_app.mint(
+            settings, int(row.installation_id),
+            transport=ctx.services.get("integration_transport"),
+            resolver=ctx.services.get("integration_resolver") or system_resolver,
+        )  # fmt: skip
+    except oauth.OAuthError as exc:
+        if exc.revoked:
+            await session.execute(
+                text(
+                    "UPDATE integration_connections SET status = 'failed', error = :e "
+                    "WHERE id = :id"
+                ),
+                {"id": connection_id, "e": exc.message[:500]},
+            )
+        return exc.message
+    sealed = keyring.sealer().seal(minted.token, token_aad(org, connection_id))
+    await session.execute(
+        text(
+            "UPDATE integration_connections SET token_ciphertext = :ct, token_nonce = :nonce, "
+            "token_wrapped_dek = :dek, token_kek_id = :kek, token_fingerprint = :fp, "
+            "token_expires_at = :expires WHERE id = :id"
+        ),
+        {"id": connection_id, "ct": sealed.ciphertext, "nonce": sealed.nonce,
+         "dek": sealed.wrapped_dek, "kek": sealed.kek_id, "fp": sealed.fingerprint,
+         "expires": minted.expires_at},
+    )  # fmt: skip
+    return (await session.execute(text(_CONNECTION_SECRETS), {"id": connection_id, "o": org})).one()
 
 
 def _client(ctx: JobContext, credential: Credential) -> providers.Client:
@@ -634,8 +679,8 @@ async def integration_oauth(job: Job, ctx: JobContext) -> None:
         state = (
             await session.execute(
                 text(
-                    "SELECT provider, name, base_url, user_id, code_verifier, status, "
-                    "code_ciphertext, code_nonce, code_wrapped_dek, code_kek_id "
+                    "SELECT provider, name, base_url, user_id, code_verifier, status, kind, "
+                    "installation_id, code_ciphertext, code_nonce, code_wrapped_dek, code_kek_id "
                     "FROM integration_oauth_states WHERE id = :id AND organization_id = :o"
                 ),
                 {"id": state_id, "o": org},
@@ -643,6 +688,9 @@ async def integration_oauth(job: Job, ctx: JobContext) -> None:
         ).one_or_none()
     if state is None or state.status != "exchanging" or state.code_kek_id is None:
         return  # gone, or done by an earlier delivery
+    if state.kind == "github_app":
+        await _install_github_app(job, ctx, org, state_id, state, keyring, settings, finish)
+        return
     provider = state.provider
     client = oauth.client_id(settings, provider)
     secret = oauth.client_secret(settings, provider)
@@ -707,6 +755,67 @@ async def integration_oauth(job: Job, ctx: JobContext) -> None:
         )
     await finish("connected", None, connection_id)
     log.info("integration.signed_in", provider=provider, connection_id=str(connection_id))
+
+
+async def _install_github_app(
+    job: Job,
+    ctx: JobContext,
+    org: UUID,
+    state_id: UUID,
+    state: Any,
+    keyring: KeyRing,
+    settings: Any,
+    finish: Any,
+) -> None:
+    """The GitHub App installed (E14): the installation is checked to be the person's, then its
+    first token minted and kept sealed as a connection."""
+    transport = ctx.services.get("integration_transport")
+    resolver = ctx.services.get("integration_resolver") or system_resolver
+    try:
+        code = _unseal(keyring, state, "code", code_aad(org, state_id))
+        await github_app.user_owns(
+            settings, code, int(state.installation_id), transport=transport, resolver=resolver
+        )
+        minted = await github_app.mint(
+            settings, int(state.installation_id), transport=transport, resolver=resolver
+        )
+    except (UnsealError, ValueError):
+        await finish("failed", "The installation could not be read; install again")
+        return
+    except oauth.OAuthError as exc:
+        if exc.retryable and not _last(job):
+            raise
+        await finish("failed", exc.message[:500])
+        return
+    connection_id = uuid7()
+    sealed = keyring.sealer().seal(minted.token, token_aad(org, connection_id))
+    async with ctx.app_sessions() as s, tenant_transaction(s, user_id=None, org_id=org):
+        await s.execute(
+            text(
+                "INSERT INTO integration_connections (id, organization_id, provider, name, "
+                "username, status, auth_kind, token_expires_at, token_ciphertext, token_nonce, "
+                "token_wrapped_dek, token_kek_id, token_fingerprint, installation_id, "
+                "installation_owner, installation_owner_kind, created_by) VALUES (:id, :o, "
+                "'github_projects', :name, :owner, 'checking', 'github_app', :expires, :ct, "
+                ":nonce, :dek, :kek, :fp, :inst, :owner, :kind, :by)"
+            ),
+            {"id": connection_id, "o": org,
+             "name": state.name or f"GitHub: {minted.owner}", "owner": minted.owner,
+             "expires": minted.expires_at, "ct": sealed.ciphertext, "nonce": sealed.nonce,
+             "dek": sealed.wrapped_dek, "kek": sealed.kek_id, "fp": sealed.fingerprint,
+             "inst": minted.id, "kind": minted.owner_kind, "by": state.user_id},
+        )  # fmt: skip
+        await enqueue(
+            s,
+            job_type=CHECK_JOB,
+            payload={"connection_id": str(connection_id)},
+            organization_id=org,
+            queue=QUEUE,
+            dedupe_key=f"integration-check:{connection_id}",
+            max_attempts=3,
+        )
+    await finish("connected", None, connection_id)
+    log.info("integration.github_app_installed", owner=minted.owner)
 
 
 # --- items created in the tool (E8) ---------------------------------------------------------

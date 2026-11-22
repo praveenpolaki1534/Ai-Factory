@@ -23,6 +23,7 @@ const OPS = [
   "GET /api/v1/integrations/sign-in",
   "POST /api/v1/orgs/{org_id}/integrations/oauth",
   "GET /api/v1/orgs/{org_id}/integrations/oauth/{state_id}",
+  "POST /api/v1/orgs/{org_id}/integrations/github-app",
 ];
 const BASE = `/api/v1/orgs/${TEST_ORG}/integrations`;
 const TRELLO_URL = "https://trello.com/1/authorize?key=trello-key";
@@ -90,6 +91,46 @@ describe("signing in at the tool", () => {
     });
     fireEvent.click(within(card).getByRole("button", { name: "Sign in with Trello" }));
     expect(goTo).toHaveBeenLastCalledWith(TRELLO_URL);
+  });
+
+  it("installs the GitHub App from its installation page", async () => {
+    const requests = stubApi({
+      ...catalogRoute(OPS),
+      [`GET ${BASE}`]: { status: 200, body: { items: [] } },
+      "GET /api/v1/integrations/sign-in": {
+        status: 200,
+        body: {
+          items: [
+            {
+              provider: "github_projects",
+              label: "GitHub (the AI Factory app)",
+              kind: "github_app",
+              base_url: null,
+              authorize_url: null,
+              api_key: null,
+            },
+          ],
+        },
+      },
+      [`POST ${BASE}/github-app`]: {
+        status: 201,
+        body: {
+          id: "s9",
+          authorize_url: "https://github.com/apps/ai-factory/installations/new?state=x",
+        },
+      },
+    });
+    renderAt("/settings/integrations", PAGE);
+    const card = await screen.findByRole("list", { name: "Sign-in options" });
+    fireEvent.click(
+      within(card).getByRole("button", { name: "Install the AI Factory app on GitHub" }),
+    );
+    await waitFor(() => {
+      expect(goTo).toHaveBeenCalledWith(
+        "https://github.com/apps/ai-factory/installations/new?state=x",
+      );
+    });
+    expect(requests.some((r) => r.method === "POST" && r.path.endsWith("/github-app"))).toBe(true);
   });
 
   it("offers nothing to sign in with when the platform has no app", async () => {

@@ -1,6 +1,6 @@
 # 17 · Extend Existing Application (Mode D)
 
-> **Status:** E1–E13 built on `platform/extend-app` · **Owner:** platform · **Last updated:** 2026-11-21
+> **Status:** E1–E14 built on `platform/extend-app` · **Owner:** platform · **Last updated:** 2026-11-21
 > **Applies to:** `platform/` · Requirements prefix `FR-EXT-nn`
 
 AI Factory's fourth capability. The user imports an application they already run (an HRMS, LMS, CRM, ERP, …) from a Git repository or a ZIP. The platform understands it, then builds new features **inside** it: in its architecture, with its components, in its look, without disturbing what already works. It never builds a separate application beside it and never rewrites what works.
@@ -247,6 +247,7 @@ Every feature can still be developed without any integration.
 | **E11** | Self-hosted tools: Jira Data Center, Azure DevOps Server, private networks behind an operator's opt-in | FR-EXT-12 |
 | **E12** | Webhooks registered in the tool by the platform (and removed with it) | FR-EXT-13 |
 | **E13** | A rejected requirement told to its item in the tool | FR-EXT-14 |
+| **E14** | GitHub App installations (an organization's projects as the app) | FR-EXT-12 |
 
 ## 9. E1 status (2026-11-21, branch `platform/extend-app`)
 
@@ -489,7 +490,7 @@ E7 adds signing in to the project-management tools, the item E5 left for the org
 
 **Found and fixed while testing:** the sign-in status query shared the connections' query key prefix. Refreshing the connections once signed in refetched the status forever.
 
-**Not in this slice:** provider webhooks (from E8 pulls are also scheduled, §16), GitHub App installations (an OAuth app's token is used), and Jira Data Center or Azure DevOps Server on private networks.
+**Not in this slice:** provider webhooks (from E8 pulls are also scheduled, §16), GitHub App installations (built in E14, §22), and Jira Data Center or Azure DevOps Server on private networks.
 
 ## 16. E8 status (2026-11-21, branch `platform/extend-app`)
 
@@ -629,6 +630,37 @@ E12 registers the webhook in the tool, so nobody copies a URL.
 **Evidence**
 - `tests/integration/test_integrations.py`: rejecting the pulled task's requirement comments on its Jira issue with the requirement's key and link, and running the job again sends nothing.
 - `Integrations.test.tsx`: a rejection in the history.
+
+## 22. E14 status (2026-11-23, branch `platform/extend-app`)
+
+E14 connects GitHub the way organizations prefer: the platform's GitHub App, installed on the organization, instead of a person's token.
+
+**Done**
+- **Installing the app** (`POST /orgs/{org_id}/integrations/github-app`, then GitHub's return to `/integrations/github-app/callback`):
+  - the same one-use state as a sign-in (migration `0046_github_app`: a state's `kind`, and the installation's id);
+  - the app requests user authorization during installation, so GitHub returns a code. The worker exchanges it for the installing person's token and checks that the installation is one of theirs (`GET /user/installations`). This check is the security point: without it, a crafted callback could carry another organization's installation of the same app.
+- **Installation tokens** (`aifp/integrations/github_app.py`):
+  - minted with a JWT signed by the app's private key, which only the worker has;
+  - kept sealed, and minted again under the row lock when they expire within two minutes (they last an hour);
+  - an uninstalled app fails the connection with "install the app again".
+- **The connection** (`auth_kind: github_app`) is named after the installation's owner, and reaches that organization's (or user's) projects. Its account is the owner, since an installation token has no person behind it.
+- Settings: `AIFP_GITHUB_APP_ID`, `_SLUG`, `_CLIENT_ID`, `_CLIENT_SECRET`, `_PRIVATE_KEY` (12 §9). The app's Setup URL is `<app>/api/v1/integrations/github-app/callback`.
+- Web UI: **Install the AI Factory app on GitHub** among the sign-in options, followed back like a sign-in; connections labelled as installations.
+
+**Evidence**
+- `tests/unit/test_github_app.py`:
+  - the JWT, its claims, and its signature checked with the public key;
+  - the installation URL;
+  - an installation that is the person's, and one that is not;
+  - minting with the JWT, an uninstalled app (revoked), and a worker without the key;
+  - the client reaching the installation's organization projects.
+- `tests/integration/test_integration_oauth.py`, a stand-in GitHub:
+  - the option offered, the installation page with the state, and the callback;
+  - the ownership check and the mint, then an expired first token minted again before the check;
+  - the organization's projects and the owner as the account;
+  - no token in any row;
+  - another organization's installation id refused with "not one of yours".
+- `SignIn.test.tsx`: the installation page reached from the button.
 
 ---
 Related: [02 PRD](02_PRODUCT_REQUIREMENTS.md) · [13 API §2.17](13_API_SPECIFICATION.md#217-features-modernization-migration-p6) · [14 Project Context](14_PROJECT_CONTEXT_MANAGEMENT.md) · [15 Migration Engine, Part B](15_MIGRATION_ENGINE.md) · [09 Security](09_SECURITY_ARCHITECTURE.md)

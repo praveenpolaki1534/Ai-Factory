@@ -618,6 +618,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/orgs/{org_id}/integrations/github-app": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start Github App
+         * @description ``org:manage_settings``: an installation under way; the browser goes to the app's
+         *     installation page (``authorize_url``), followed like a sign-in.
+         */
+        post: operations["start_github_app_api_v1_orgs__org_id__integrations_github_app_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/orgs/{org_id}/integrations/oauth": {
         parameters: {
             query?: never;
@@ -4876,7 +4897,7 @@ export interface components {
              * @default token
              * @enum {string}
              */
-            auth_kind: "token" | "oauth";
+            auth_kind: "token" | "oauth" | "github_app";
             /** Base Url */
             base_url: string | null;
             /** Checked At */
@@ -6175,6 +6196,11 @@ export interface components {
             token: string;
             /** Username */
             username?: string | null;
+        };
+        /** GitHubAppIn */
+        GitHubAppIn: {
+            /** Name */
+            name?: string | null;
         };
         /** GitImportIn */
         GitImportIn: {
@@ -9288,7 +9314,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "oauth" | "trello";
+            kind: "oauth" | "trello" | "github_app";
             /** Label */
             label: string;
             /**
@@ -11746,6 +11772,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ConnectionOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    start_github_app_api_v1_orgs__org_id__integrations_github_app_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["GitHubAppIn"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignInStartOut"];
                 };
             };
             /** @description Validation Error */

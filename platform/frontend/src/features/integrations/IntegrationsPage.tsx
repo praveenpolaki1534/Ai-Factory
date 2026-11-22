@@ -24,6 +24,7 @@ import {
   useConnections,
   useSignIn,
   useSignInOptions,
+  useInstallGitHubApp,
   useStartSignIn,
 } from "@/features/integrations/queries";
 import { useSession } from "@/features/session/org-context";
@@ -140,12 +141,21 @@ function SignInReturn({ orgId }: { orgId: string }) {
 function SignInCard({ orgId }: { orgId: string }) {
   const options = useSignInOptions();
   const start = useStartSignIn(orgId);
+  const install = useInstallGitHubApp(orgId);
   const [urls, setUrls] = useState<Record<string, string>>({});
   const items = options.data?.items ?? [];
   if (items.length === 0) return null;
   const begin = (option: SignInOption) => {
     if (option.kind === "trello") {
       if (option.authorize_url) goTo(option.authorize_url);
+      return;
+    }
+    if (option.kind === "github_app") {
+      install.mutate(undefined, {
+        onSuccess: (started) => {
+          goTo(started.authorize_url);
+        },
+      });
       return;
     }
     const url = (urls[option.provider] ?? "").trim();
@@ -171,6 +181,7 @@ function SignInCard({ orgId }: { orgId: string }) {
         </p>
       </div>
       {start.error ? <ProblemAlert error={start.error} /> : null}
+      {install.error ? <ProblemAlert error={install.error} /> : null}
       <ul className="space-y-3" aria-label="Sign-in options">
         {items.map((option) => (
           <li key={option.provider} className="flex flex-wrap items-end gap-2">
@@ -204,6 +215,7 @@ function SignInCard({ orgId }: { orgId: string }) {
               variant="outline"
               disabled={
                 start.isPending ||
+                install.isPending ||
                 (option.base_url === "required" && !(urls[option.provider] ?? "").trim())
               }
               onClick={() => {
@@ -211,7 +223,9 @@ function SignInCard({ orgId }: { orgId: string }) {
               }}
             >
               <LogIn aria-hidden="true" className="size-4" />
-              Sign in with {option.label}
+              {option.kind === "github_app"
+                ? "Install the AI Factory app on GitHub"
+                : `Sign in with ${option.label}`}
             </Button>
           </li>
         ))}
@@ -262,7 +276,12 @@ function ConnectionCard({
           </p>
         ) : null}
         <p className="font-mono text-xs text-muted-foreground">
-          {connection.auth_kind === "oauth" ? "Signed in" : "Token"} {connection.token_fingerprint}
+          {connection.auth_kind === "github_app"
+            ? "GitHub App installation"
+            : connection.auth_kind === "oauth"
+              ? "Signed in"
+              : "Token"}{" "}
+          {connection.token_fingerprint}
           {connection.auth_kind === "oauth" && connection.token_expires_at
             ? `, renewed before ${formatDateTime(connection.token_expires_at)}`
             : ""}

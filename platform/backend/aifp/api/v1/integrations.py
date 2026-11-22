@@ -87,7 +87,7 @@ class ConnectionOut(BaseModel):
     created_by: UUID | None
     created_at: datetime
     checked_at: datetime | None
-    auth_kind: Literal["token", "oauth"] = "token"
+    auth_kind: Literal["token", "oauth", "github_app"] = "token"
     token_expires_at: datetime | None = None
 
 
@@ -338,7 +338,7 @@ async def list_history(project_id: UUID, db: DbDep, principal: PrincipalDep) -> 
 class SignInOptionOut(BaseModel):
     provider: Provider
     label: str
-    kind: Literal["oauth", "trello"]
+    kind: Literal["oauth", "trello", "github_app"]
     base_url: Literal["required", "optional"] | None = Field(
         description="Whether the sign-in takes the site or organization URL"
     )
@@ -599,3 +599,70 @@ async def register_webhook(
         access = await load_access(db, user_id=principal.user_id, project_id=project_id)
         await service.queue_webhook_registration(db, access, user_id=principal.user_id, meta=meta)
     return WebhookRegistrationOut(queued=True)
+
+
+# --- installing the GitHub App (E14) --------------------------------------------------------
+
+
+class GitHubAppIn(RequestModel):
+    name: str | None = Field(default=None, max_length=100)
+
+
+@router.post(
+    "/orgs/{org_id}/integrations/github-app",
+    response_model=SignInStartOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def start_github_app(
+    org_id: UUID,
+    db: DbDep,
+    principal: PrincipalDep,
+    settings: SettingsDep,
+    meta: MetaDep,
+    body: GitHubAppIn | None = None,
+) -> SignInStartOut:
+    """``org:manage_settings``: an installation under way; the browser goes to the app's
+    installation page (``authorize_url``), followed like a sign-in."""
+    async with tenant_transaction(db, user_id=principal.user_id):
+        state_id, url = await service.start_github_app(
+            db,
+            user_id=principal.user_id,
+            org_id=org_id,
+            name=body.name if body else None,
+            settings=settings,
+            meta=meta,
+        )
+    return SignInStartOut(id=state_id, authorize_url=url)
+
+
+@router.get("/integrations/github-app/callback", include_in_schema=False)
+async def github_app_callback(
+    request: Request,
+    db: DbDep,
+    settings: SettingsDep,
+    meta: MetaDep,
+    principal: Principal | None = Depends(_signed_in),  # noqa: B008 - FastAPI's way
+    state: str = Query(default="", max_length=400),
+    code: str | None = Query(default=None, max_length=4000),
+    installation_id: int | None = Query(default=None, ge=1),
+    setup_action: str | None = Query(default=None, max_length=40),
+) -> RedirectResponse:
+    """Where GitHub sends the person after installing the app (its Setup URL)."""
+    del setup_action  # install or update: the same checks either way
+    page = settings.app_base_url.rstrip("/") + "/settings/integrations"
+    if principal is None:
+        return RedirectResponse(f"{page}?oauth_error=signed_out", status.HTTP_303_SEE_OTHER)
+    async with tenant_transaction(db, user_id=principal.user_id):
+        state_id = await service.finish_oauth(
+            db,
+            user_id=principal.user_id,
+            state=state,
+            code=code,
+            error=None if installation_id else "no installation",
+            sealer=request.app.state.sealer,
+            meta=meta,
+            installation_id=installation_id,
+        )
+    if state_id is None:
+        return RedirectResponse(f"{page}?oauth_error=invalid", status.HTTP_303_SEE_OTHER)
+    return RedirectResponse(f"{page}?oauth={state_id}", status.HTTP_303_SEE_OTHER)
