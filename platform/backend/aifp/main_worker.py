@@ -97,6 +97,7 @@ from aifp.orchestrator import jobs as orchestrator_jobs
 from aifp.orchestrator import lifecycle as project_lifecycle
 from aifp.orchestrator import readiness as orchestrator_readiness
 from aifp.orchestrator import rebuild as export_rebuild
+from aifp.orchestrator import remember as orchestrator_remember
 from aifp.orchestrator import versions as project_versions
 from aifp.orchestrator.service import WAKEUP_CHANNEL
 from aifp.preview import service as preview_service
@@ -123,6 +124,7 @@ HANDLERS: dict[str, Handler] = {
     **orchestrator_jobs.HANDLERS,
     **orchestrator_checkpoints.HANDLERS,
     **indexing_jobs.HANDLERS,  # index_codebase (14 §7)
+    **orchestrator_remember.HANDLERS,  # the same job, then main's summary and conventions
     **document_ingest.HANDLERS,  # ingest_document (03 §8.1)
     **structured_requirements.HANDLERS,  # extract_structured_requirements (14 §6.1)
     **unify_requirements.HANDLERS,  # unify_requirements (14 §6.1 steps 5, 7, 8)

@@ -54,7 +54,7 @@ from aifp.agents.playbooks import PlaybookLoader
 from aifp.agents.store import ExecutionStore
 from aifp.brand import service as brand_service
 from aifp.brand import styles as brand_styles
-from aifp.context import memory, writers
+from aifp.context import learnings, memory, writers
 from aifp.context.builder import ContextItem, ContextOverflow, build_context, memory_item
 from aifp.context.memory import MemoryKind
 from aifp.core.db import tenant_transaction
@@ -62,12 +62,13 @@ from aifp.core.logging import get_logger
 from aifp.core.objectstore import ObjectStore
 from aifp.gates import tamper
 from aifp.gates.runner import GateRunner
-from aifp.llm.caching import canonical_json
+from aifp.llm.caching import canonical_json, role_ttl
 from aifp.llm.gateway import CallContext, LLMGateway
 from aifp.llm.router import CapabilityNeeds
 from aifp.llm.tokens import DEFAULT_HEURISTIC
 from aifp.llm.types import (
     BudgetDenied,
+    CacheTtl,
     CallLimitReached,
     ContentBlock,
     ContextTooLarge,
@@ -353,7 +354,8 @@ class AgentRuntime:
 
     async def _context_items(self, ctx: AttemptContext) -> list[ContextItem]:
         """L1 playbook; L2 project memory and this role's notes; L3 architecture and the decision
-        index; L5 the task; L6 what earlier tasks did, open known issues and the last failure."""
+        index; L5 the task; L6 what earlier tasks did, open known issues, earlier failures in
+        the task's files with what fixed them, and the last failure."""
         playbook = self.playbooks.render(ctx.definition.role)
         items = [ContextItem.of("L1", f"playbook:{ctx.definition.role}", playbook.text)]
         async with (
@@ -390,6 +392,9 @@ class AgentRuntime:
                 and (await brand_service.get(session, ctx.project_id)).stored
             ):
                 look = await brand_service.look(session, ctx.project_id)
+            learned = await learnings.for_task(
+                session, learnings.Scope(ctx.organization_id, ctx.project_id), ctx.task_id
+            )
         items += [memory_item(entry) for entry in entries]
         items += org_playbooks.context_items(org_rules)
         if note is not None:
@@ -441,6 +446,12 @@ class AgentRuntime:
         items += await self._code_items(ctx)
         items += [memory_item(s, priority=0.7) for s in summaries]  # what is already built (§12)
         items += [memory_item(i, priority=0.8) for i in issues if writers.is_open(i.content)]
+        if learned:
+            items.append(
+                ContextItem.of(
+                    "L6", "learnings", learned, source_ref="project_memory/learning", priority=0.75
+                )
+            )
         if ctx.carried is not None:
             # Required: a retry that does not know its earlier work is there redoes it.
             items.append(
@@ -469,6 +480,19 @@ class AgentRuntime:
                 )
             )
         return items
+
+    async def _bp1_ttl(self, ctx: AttemptContext) -> CacheTtl:
+        """The cache lifetime the role's playbook block asks for (07 §3.4): one hour when the
+        run has enough tasks of the role to pay for the dearer write."""
+        async with (
+            self.sessions() as session,
+            tenant_transaction(session, user_id=None, org_id=ctx.organization_id),
+        ):
+            count = await session.scalar(
+                text("SELECT count(*) FROM execution_tasks WHERE run_id = :r AND role = :role"),
+                {"r": ctx.run_id, "role": ctx.definition.role},
+            )
+        return role_ttl(int(count or 0))
 
     async def _code_items(self, ctx: AttemptContext) -> list[ContextItem]:
         """L4/L5 code for the task (14 §8); best effort, the agent still has its tools."""
@@ -540,12 +564,14 @@ class AgentRuntime:
             )
         )
         items = await self._context_items(ctx)
+        bp1_ttl = await self._bp1_ttl(ctx)
         built = build_context(
             items,
             task_type=ctx.task_type,
             max_input_tokens=CONTEXT_WINDOW,
             max_tokens=MAX_OUTPUT_TOKENS,
             tools=specs,
+            bp1_ttl=bp1_ttl,
         )
         result = AttemptResult(Outcome.FAILED, manifest=built.manifest)
         history = HistoryManager.of(
@@ -664,6 +690,7 @@ class AgentRuntime:
                         max_tokens=MAX_OUTPUT_TOKENS,
                         tools=specs,
                         cap=int(history.c_total * 0.7),
+                        bp1_ttl=bp1_ttl,
                     )
                 except ContextOverflow as overflow:
                     return finish(Outcome.FAILED, "context_overflow", str(overflow))

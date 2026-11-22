@@ -20,8 +20,10 @@ fixed. Only in a plan with a ``final`` checkpoint, which alone decides such a ru
   debugging task back into ``pending`` (or ``failed`` when the debugging task did not complete),
   and decides the run: a run whose final checkpoint has gates completes only after it ``passed``
   (08 §B6); any ``failed`` checkpoint fails the run with ``mandatory_gate_failed``.
-- **The job** (:func:`gate_run`) first commits the ``.ai-factory/`` projection on the run branch
-  (14 §10, nothing when unchanged), runs the gates on the run worktree's head, then:
+- **The job** (:func:`gate_run`) first refreshes the project's summary and conventions in
+  memory from the code index (:func:`aifp.orchestrator.remember.refresh_facts`) and commits the
+  ``.ai-factory/`` projection on the run branch (14 §10, nothing when unchanged), runs the gates
+  on the run worktree's head, then:
 
   - all ``pass``/``warn``: an immutable tag ``aif/cp/<run_no>/<name>`` and a ``project_versions``
     row (``integration``, or ``run_final`` for ``final``, which also fast-forwards ``main`` and
@@ -44,6 +46,9 @@ fixed. Only in a plan with a ``final`` checkpoint, which alone decides such a ru
 
   A failure (``fail`` or ``not_run``) opens a ``known_issue`` (``checkpoint:<name>``) in project
   memory; the checkpoint's next pass resolves it (14 §5), so later attempts see what is broken.
+  A pass after debugging also keeps the pair as a ``learning``: the failure the last debugging
+  task was made for (its fingerprint is in the task's ``spec.failure_fingerprint``) and what
+  that task did (:func:`aifp.orchestrator.remember.checkpoint_fixed`).
 
 A ``test`` run (13 §2.20) uses the same job to observe: its only checkpoint is ``final`` with the
 chosen test gates, and the job writes no projection, tag, version or known issue and starts no
@@ -73,7 +78,7 @@ from aifp.gates.runner import GateOutcome, GateRunner, reusable
 from aifp.jobs import queue
 from aifp.jobs.queue import Job
 from aifp.jobs.worker import Handler, JobContext, PermanentJobError, TransientInfraError
-from aifp.orchestrator import projection
+from aifp.orchestrator import projection, remember
 from aifp.orchestrator.fingerprint import error_fingerprint
 from aifp.orchestrator.grants import debug_grants
 from aifp.orchestrator.models import ExecutionRun, ExecutionTask
@@ -399,6 +404,8 @@ async def gate_run(job: Job, ctx: JobContext) -> None:
         # A test run (13 §2.20) only observes: it writes nothing, tags nothing and fixes nothing.
         observing = run.kind == "test"
         run_kind = run.kind
+        if not observing:
+            await remember.refresh_facts(session, workspace, run)  # before they are projected
         context = None if observing else await projection.gather(session, run)
 
     if context is not None:
@@ -508,6 +515,7 @@ async def gate_run(job: Job, ctx: JobContext) -> None:
         if not failed and not not_run:
             final = name == "final"
             await writers.resolve_issue(session, issue, commit=head)  # before the snapshot
+            await remember.checkpoint_fixed(session, run, state)  # what fixed it, if it failed
             version = await _version(
                 session,
                 run,
@@ -574,6 +582,8 @@ async def gate_run(job: Job, ctx: JobContext) -> None:
                     owned=owned,
                 )
                 task = _debug_task(run, name, cycle + 1, failed, grants, named)
+                # The task that fixes this failure is shown what fixed the same one before.
+                task.spec = {**task.spec, "failure_fingerprint": fingerprint}
                 session.add(task)
                 await session.flush()
                 await events.emit(

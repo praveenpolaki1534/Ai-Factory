@@ -1,7 +1,9 @@
 """``context.*`` tools (14 §3): read-only views of the project's current memory.
 
 - ``context.get_spec``: the ``unified_spec`` memory; with requirement keys, only the sections that
-  mention them (and the keys that were not found).
+  mention them (and the keys that were not found). A project without one gets what the platform
+  knows instead (``available`` stays False): the project summary and the observed conventions
+  (:mod:`aifp.context.facts`), so the call is not a dead end.
 - ``context.get_architecture``: the ``architecture_summary``, and the modules with summaries; with
   a module path, that module's ``module_summary`` (the closest summarised parent module counts).
 - ``context.get_decisions``: ``decision`` entries, optionally filtered by text.
@@ -24,6 +26,10 @@ from aifp.context.memory import MemoryKind
 from aifp.core.db import tenant_transaction
 
 NO_SPEC = "No unified specification has been published for this project yet; use the task spec."
+NO_SPEC_BUT = (
+    "No unified specification has been published for this project yet. What follows is the "
+    "project summary and the conventions observed in its code; the task spec says what to build."
+)
 _HEADING = re.compile(r"^#{1,6} ", re.MULTILINE)
 
 
@@ -42,7 +48,18 @@ def sections(content: str) -> list[str]:
 async def get_spec(session: AsyncSession, project_id: UUID, keys: list[str]) -> dict[str, Any]:
     entries = await memory.current_of_kinds(session, project_id, (MemoryKind.UNIFIED_SPEC,))
     if not entries:
-        return {"available": False, "message": NO_SPEC}
+        known = await memory.current_of_kinds(
+            session, project_id, (MemoryKind.PROJECT_SUMMARY, MemoryKind.CONVENTION)
+        )
+        by_kind = {e.kind: e.content for e in known if not e.scope_key}
+        if not by_kind:
+            return {"available": False, "message": NO_SPEC}
+        return {
+            "available": False,
+            "message": NO_SPEC_BUT,
+            "project_summary": by_kind.get(MemoryKind.PROJECT_SUMMARY.value),
+            "conventions": by_kind.get(MemoryKind.CONVENTION.value),
+        }
     content = "\n\n".join(e.content for e in entries)
     versions = {e.scope_key or "project": e.version for e in entries}
     if not keys:

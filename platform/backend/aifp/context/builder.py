@@ -403,6 +403,7 @@ MEMORY_LAYERS: dict[MemoryKind, Layer] = {
     MemoryKind.UNIFIED_SPEC: "L5",
     MemoryKind.EXECUTION_SUMMARY: "L6",
     MemoryKind.KNOWN_ISSUE: "L6",
+    MemoryKind.LEARNING: "L6",
 }
 
 

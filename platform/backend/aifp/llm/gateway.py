@@ -5,7 +5,9 @@ One :meth:`LLMGateway.call` is one model call for one agent attempt:
 1. **Route and reserve**, in one tenant transaction. Load the effective routing rules, the models
    the organization can use (with circuit-breaker health) and the budget chain. The router picks
    ``(model, effort)`` within the remaining budget (06 §6.8), and the budget manager reserves the
-   estimate: heuristic input (07 §6) plus ``max_tokens`` output.
+   estimate: heuristic input (07 §6) plus ``max_tokens`` output. A call that continues a
+   conversation of a run's agent is estimated with the share of input the role's recent calls
+   in that run read from the cache (:mod:`aifp.llm.cacheshare`); any other call as a cache miss.
 2. **Call** through the :class:`~aifp.llm.resilient.ResilientCaller`: the routed model, then its
    fallback chain, with retries and the breaker. The :class:`~aifp.llm.caching.CachePlanner`
    fits the request's cache breakpoints to each model's caching capability first (07 §3.2-3.4).
@@ -47,7 +49,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from aifp.core.db import tenant_transaction
 from aifp.core.logging import get_logger
 from aifp.events import service as events
-from aifp.llm import budget, ledger, policies, registry, router
+from aifp.llm import budget, cacheshare, ledger, policies, registry, router
 from aifp.llm.caching import CachePlanner, PlannedRequest
 from aifp.llm.health import CircuitBreaker
 from aifp.llm.pricing import cost_usd
@@ -167,6 +169,11 @@ class LLMGateway:
                 agent_execution_id=ctx.agent_execution_id,
             )
             view = budget.view_of(await budget.load_rows(session, chain.budget_ids))
+            share = cacheshare.DEFAULT_SHARE
+            if ctx.run_id is not None and ctx.agent_role and len(request.messages) > 1:
+                share = await cacheshare.observed(
+                    session, project_id=ctx.project_id, run_id=ctx.run_id, agent_role=ctx.agent_role
+                )
             plan = router.select(
                 TaskCtx(
                     task_type=ctx.task_type,
@@ -174,6 +181,7 @@ class LLMGateway:
                     est_context_tokens=est_input,
                     needs=ctx.needs,
                     budgets_enforced=ctx.budgets_enforced,
+                    cache_read_share=share,
                 ),
                 AttemptCtx(ctx.attempt_no, ctx.failure),
                 rules,
