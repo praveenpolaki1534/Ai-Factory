@@ -1,6 +1,6 @@
 # 17 · Extend Existing Application (Mode D)
 
-> **Status:** E1–E14 built on `platform/extend-app` · **Owner:** platform · **Last updated:** 2026-11-21
+> **Status:** E1–E15 built on `platform/extend-app` · **Owner:** platform · **Last updated:** 2026-11-21
 > **Applies to:** `platform/` · Requirements prefix `FR-EXT-nn`
 
 AI Factory's fourth capability. The user imports an application they already run (an HRMS, LMS, CRM, ERP, …) from a Git repository or a ZIP. The platform understands it, then builds new features **inside** it: in its architecture, with its components, in its look, without disturbing what already works. It never builds a separate application beside it and never rewrites what works.
@@ -248,6 +248,7 @@ Every feature can still be developed without any integration.
 | **E12** | Webhooks registered in the tool by the platform (and removed with it) | FR-EXT-13 |
 | **E13** | A rejected requirement told to its item in the tool | FR-EXT-14 |
 | **E14** | GitHub App installations (an organization's projects as the app) | FR-EXT-12 |
+| **E15** | Knowledge-base depth: props for up to 400 components | FR-EXT-07 |
 
 ## 9. E1 status (2026-11-21, branch `platform/extend-app`)
 
@@ -329,7 +330,7 @@ Every feature can still be developed without any integration.
 **Not in this slice:**
 - Rebuilding only the documents whose sources changed: a build is whole and takes seconds on the fixtures.
 - Business workflows written as prose by a model.
-- Props for components outside the 60 most reused.
+- Props for components outside the 60 most reused (built in E15, §23).
 
 ## 12. E4 status (2026-11-21, branch `platform/extend-app`)
 
@@ -661,6 +662,19 @@ E14 connects GitHub the way organizations prefer: the platform's GitHub App, ins
   - no token in any row;
   - another organization's installation id refused with "not one of yours".
 - `SignIn.test.tsx`: the installation page reached from the button.
+
+## 23. E15 status (2026-11-23, branch `platform/extend-app`)
+
+**Done**
+- **Props past the most reused components:** the knowledge base reads the props of up to 400 components, not 60. The 60 most reused keep their example of a real use, and the 30 most reused their detailed section in `FRONTEND_COMPONENTS.md`. The others are listed in a table, **Other components and their props** (name, file, uses, props with the required ones marked), so an agent finds one to reuse before writing another.
+- Generator version 3: stored knowledge bases are rebuilt when next asked for.
+
+**Evidence**
+- `tests/unit/test_knowledge_depth.py`: with the example cap at one, the next components still get their props, the table lists them, and none gets an example.
+
+**Decided against, not deferred:**
+- **Rebuilding only the documents whose sources changed:** a whole build takes seconds on real applications, and a partial one would risk documents that disagree with each other.
+- **Business workflows or summaries written by a model:** the knowledge base stays deterministic. The same commit always gives the same documents, nothing is sent to a model, and nothing in it can be a model's invention. The planner and agents, which do call models, read it.
 
 ---
 Related: [02 PRD](02_PRODUCT_REQUIREMENTS.md) · [13 API §2.17](13_API_SPECIFICATION.md#217-features-modernization-migration-p6) · [14 Project Context](14_PROJECT_CONTEXT_MANAGEMENT.md) · [15 Migration Engine, Part B](15_MIGRATION_ENGINE.md) · [09 Security](09_SECURITY_ARCHITECTURE.md)

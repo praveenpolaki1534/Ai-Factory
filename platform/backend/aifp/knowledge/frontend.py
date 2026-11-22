@@ -245,7 +245,9 @@ def _is_test(rel: str) -> bool:
 
 # --- E3: component props, usage examples, API calls ----------------------------------------
 
-CATALOG = 60  # components that get their props and an example
+CATALOG = 60  # components that get an example of a real use
+# Components whose props are read (E15: beyond the most reused; examples stay with CATALOG).
+PROPS_FOR = 400
 MAX_PROPS = 14
 MAX_CALLS = 400
 _PROP_MEMBER = re.compile(r"^\s*(?:readonly\s+)?([A-Za-z_$][\w$]*)(\?)?\s*:\s*(.+?)\s*$")
@@ -480,9 +482,12 @@ def scan(root: Path, npm: Mapping[str, str | None], composer: Iterable[str] = ()
             COMPONENT_DIRS.intersection(PurePosixPath(component["path"]).parts)
         )
     components.sort(key=lambda c: (-c["used_by"], c["path"], c["name"]))
-    # E3: the most reused components with the props they take and a real use of each.
-    for component in components[:CATALOG]:
+    # E3: the most reused components with the props they take and a real use of each; from
+    # E15 the props of the others too, up to PROPS_FOR (an example stays with the first CATALOG).
+    for rank, component in enumerate(components[:PROPS_FOR]):
         component["props"] = props(component, sources.get(component["path"], ""))
+        if rank >= CATALOG:
+            continue
         found = example(component, tag_files.get(component["tag"], set()), sources)
         if found:
             component["example"] = found

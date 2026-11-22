@@ -850,6 +850,25 @@ def _catalog(components: list[dict[str, Any]]) -> list[str]:
                 example["code"],
                 "```",
             ]
+    # E15: the other components with props, in a table (reuse one before writing a new one).
+    others = [c for c in components if c.get("props") and c not in described]
+    if others:
+        lines += ["", "### Other components and their props", ""]
+        lines += _table(
+            ["Component", "File", "Used by", "Props"],
+            [
+                (
+                    c["name"],
+                    f"`{c['path']}`",
+                    str(c["used_by"]),
+                    ", ".join(
+                        f"`{p['name']}`" + ("" if p.get("optional") is not False else " (required)")
+                        for p in c["props"]
+                    ),
+                )
+                for c in others
+            ],
+        )
     return lines
 
 

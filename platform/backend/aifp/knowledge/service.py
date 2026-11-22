@@ -48,7 +48,8 @@ log = structlog.get_logger(__name__)
 
 # 2 (E3): component props and examples, frontend-to-backend links, workflows and role checks,
 # the index and what changed since the previous version.
-VERSION = 2
+# 3 (E15): props for up to 400 components, the others listed with theirs.
+VERSION = 3
 PREVIOUS_LOOKBACK = 5
 NAVIGATION_RANK = ("Shell", "Sidebar", "SideBar", "Navbar", "Navigation", "Nav", "Menu", "Layout")
 # A CamelCase word of the name (AppShell, NavItem), not part of one (Navbar's "Nav").

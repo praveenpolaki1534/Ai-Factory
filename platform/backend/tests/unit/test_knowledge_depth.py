@@ -308,3 +308,21 @@ def test_words_match_singulars_and_skip_filler() -> None:
     assert docs.diff({"tables": ["a"]}, {"tables": ["a", "b"]}, "x" * 40)["kinds"] == {
         "tables": {"added": ["b"], "removed": []}
     }
+
+
+def test_props_reach_past_the_most_reused_components(monkeypatch: pytest.MonkeyPatch) -> None:
+    """E15: every component up to PROPS_FOR gets its props; only the most reused (CATALOG)
+    get an example; the document lists the others in a table."""
+    from aifp.knowledge import documents, frontend
+
+    monkeypatch.setattr(frontend, "CATALOG", 1)
+    monkeypatch.setattr(documents, "CATALOG_LISTED", 1)
+    built = build(KIT, commit="e" * 40)
+    components = built["documents"]["FRONTEND_COMPONENTS.md"]
+    catalog = components.split("## Component catalog", 1)[1]
+    assert catalog.count("\n### ") == 2  # the one described, then the table's heading
+    others = catalog.split("### Other components and their props", 1)[1]
+    assert "| Component | File | Used by | Props |" in others
+    rows = [line for line in others.splitlines() if line.startswith("| ") and "`" in line]
+    assert rows, "the other components with props are listed"
+    assert "```" not in others  # no example for them
