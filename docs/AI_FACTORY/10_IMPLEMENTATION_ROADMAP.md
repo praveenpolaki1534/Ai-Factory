@@ -1739,10 +1739,33 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - With the options they open with (`strict_mcp_config`, no settings, no tools), a session writes about 590 tokens to the cache before its own context.
     - Turning skills, plugins and subagents off changes nothing.
     - A first probe without `strict_mcp_config` wrote about 93 000, because the CLI then loads the host user's own MCP servers and their tool definitions. That is not how the platform's sessions open.
-  - **Not done:**
-    - a complete run to the end (the builds failed on the wall clock after the sleep);
-    - the `unit_tests` and `install` errors were not analysed;
-    - API-key builds (no provider key is configured on this machine).
+  - **Not done (first run):** it never reached the end (the builds failed on the wall clock after the sleep); see the second run below.
+  - **Second run (2026-11-22, with the fixes of slices 19 and 20), 10 builds started together:**
+    - **Builds:** 9 of 10 completed, in a median of 27.6 minutes (17 to 43 minutes) with all ten running at once. 12 to 17 tasks each, of which 0 to 4 were inserted by debugging and change requests.
+      - The tenth (`events`) was still running after 77 minutes, in the review loop below.
+    - **Readiness:** each completed build's readiness review started one fix round (its default limit). All 9 rounds completed, in 26 minutes and 6 tasks on average.
+    - **Throughput:** 221 attempts in 75 minutes (2.9 a minute), 210 reported. At most 8 ran at once, 5.3 on average.
+      - The orchestrator's host task slots set that: the runner's capacity of 10 less `AIFP_SANDBOX_RESERVED_SLOTS`, 4 by default.
+      - Neither the 24 worker slots nor the sandboxes were the limit: the runner held 0 to 7 sandboxes and nobody waited.
+      - An attempt spends most of its time with the model, so slots counted in attempts leave the host about half used.
+      - **Candidate tuning, not made:** count the attempts' live sandboxes rather than the attempts, or reserve fewer slots, then measure again.
+    - **Attempt time by role:** 29 s (requirements) to 165 s (integrator); testing 158 s with 6 tool turns.
+    - **Tokens (recorded correctly now):** 242 model calls for 19 runs.
+      - 1.04 million output tokens, 17.8 million cache reads and 3.9 million 1-hour cache writes.
+      - The integrator and testing attempts read the most context, about 120 000 to 130 000 tokens each, so token reduction should look there first.
+    - **Gates:**
+      - `install` 122 passed, 1 failed and 2 errors ("command lost");
+      - `compile` 85 passed and 3 failed;
+      - `backend_start` 58 passed, 1 failed and 1 error (the runner did not answer in time: `ReadTimeout` on a loaded host);
+      - `unit_tests` 67 passed and 1 failed, `api_tests` 11 passed;
+      - `code_review` failed 19 times and warned 19 times.
+
+      The 3 infrastructure errors were retried as infrastructure, never counted as code failures.
+    - **Review loop (found):** the `events` build's security review ran 9 attempts.
+      - Each attempt fixed the blocker the code review had raised, and the next review raised a new one: unbounded strings, then capacity below the attendees, a race on the RSVP count, unpaginated `GET /events`, and the deep copy under the lock.
+      - Each finding was reasonable, but the task never converged; triage reopened it after it failed.
+      - **Candidate fix:** review a retry against the task's change and its earlier blockers, and pass with warnings after a fixed number of rounds.
+    - **Failed attempts:** 11 in all. 5 are that loop (`tool_error`), 5 single integrator retries and 1 `output_invalid`; none failed a build except `events`.
 - **Status (2026-11-22), slice 20 of P10, "an outage does not count against the wall clock" (08 §A7):**
   - **Done:** each tick records when it ran (`summary.ticked_at`, written at most once a minute). A tick after more than 10 minutes without one moves `started_at` past the gap and emits `run.clock_paused`. Only the gap after `started_at` counts, so a resume is not credited twice.
   - **Tests:** `test_orchestrator.py` has a run that ticks for 5 minutes, then not at all for 22 hours.
