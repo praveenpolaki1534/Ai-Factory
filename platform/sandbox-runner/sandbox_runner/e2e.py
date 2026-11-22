@@ -251,8 +251,14 @@ with sync_playwright() as p:
             # What a person would call broken although every step passed: an exception no
             # code of the page caught, and a 500 from the application itself.
             page_errors, server_errors = [], []
-            context.on("weberror", lambda e, c=page_errors: c.append(str(e.error)[:300])
-                       if len(c) < MAX_NOTED else None)
+            # Listened to on each page: the context's own "weberror" event fails inside the
+            # synchronous API of this Playwright version (found by running against a browser).
+            def thrown(error, c=page_errors):
+                if len(c) < MAX_NOTED:
+                    c.append(str(error)[:300])
+
+            page.on("pageerror", thrown)
+            context.on("page", lambda opened, f=thrown: opened.on("pageerror", f))
 
             def answered(response, c=server_errors):
                 if response.status >= 500 and response.url.startswith(base) and len(c) < MAX_NOTED:
