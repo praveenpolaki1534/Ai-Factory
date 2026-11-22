@@ -703,6 +703,41 @@ class RunnerSandbox:
         )
         return answer
 
+    async def browser(
+        self,
+        workdir: Path,
+        image: str | None,
+        *,
+        port: int,
+        out_dir: str,
+        steps: list[dict[str, Any]],
+        viewport: str = "desktop",
+        sign_in: bool = False,
+        admin_email: str = "",
+        admin_password: str = "",
+        timeout_s: int = 120,
+    ) -> dict[str, Any] | None:
+        # The companion joins the sandbox whose application it opens: the one of ``image``.
+        body = {
+            "check_id": str(uuid7()),
+            "port": port,
+            "out_dir": out_dir,
+            "steps": steps,
+            "viewport": viewport,
+            "sign_in": sign_in,
+            "admin_email": admin_email,
+            "admin_password": admin_password,
+            "timeout_s": timeout_s,
+        }
+        _, answer = await self._in_sandbox(
+            workdir,
+            image,
+            lambda sid: self._call(
+                "POST", f"/v1/sandboxes/{sid}/browser", body, wait_s=timeout_s + 30
+            ),
+        )
+        return answer
+
     async def audit(
         self,
         workdir: Path,

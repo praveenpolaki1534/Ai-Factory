@@ -8,10 +8,16 @@ on a new migrated database serving that build (``FRONTEND_DIST``, one origin for
 the API, as production has behind its proxy) with the administrator the tests sign in as, and runs
 the runner's browser harness against it. Every test must pass; a failing one is a blocker that
 names its story, the step that failed and why, so the debugging task fixes the code (or the test).
-A test whose steps all passed still fails when the page threw an exception nothing caught or the
-application answered a request with 500 or above while it ran (:func:`strict`): a person
-watching would not call that screen working. Console messages alone never fail a test (a browser
-logs every expected 401 and 404 as an error).
+A failing test's blocker also names the stored screenshot of the screen it stopped on
+(:func:`attach_shots`), at every checkpoint. A test whose steps all passed still fails when the
+page threw an exception nothing caught or the application answered a request with 500 or above
+while it ran (:func:`strict`): a person watching would not call that screen working. Console
+messages alone never fail a test (a browser logs every expected 401 and 404 as an error).
+
+The results are also the checkpoint's evidence for the requirements: :func:`test_report` turns
+them into a test report whose cases name their story (and the acceptance criteria their steps
+name), stored as a ``test_runs`` row of suite ``e2e`` with its ``test_results``, so that
+``requirements_coverage`` counts a story proved in a browser as tested.
 
 At a release's **final** checkpoint the harness also records: each test is one video clip (a
 title card with the story, then the test at a person's pace with each step as a caption), and the
@@ -31,12 +37,14 @@ from __future__ import annotations
 
 import ast
 import json
+import re
 import secrets
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 from uuid import UUID
 
+from aifp.adapters.base import TestCase, TestReport
 from aifp.core.ids import uuid7
 from aifp.core.objectstore import ObjectStore, project_key
 
@@ -54,6 +62,10 @@ SELECTION_PREFIX = ".aifp-e2e-only-"
 MAX_LISTED = 50  # names offered back when a file or a test does not exist
 # Sideways scrolling on a phone below this many pixels is a rounding matter, not a layout fault.
 MOBILE_OVERFLOW_PX = 8
+FRAMEWORK = "playwright"  # test_runs.framework of the stored story results
+# A requirement key as the tests name it: the module's STORY, and the start of a step's text.
+_KEY = re.compile(r"^(?:REQ|US|AC)-[0-9]{3,5}(?:\.[0-9]{1,3})?")
+MAX_KEYS = 20  # requirement keys kept per test
 
 
 def has_tests(workdir: Path, tests_dir: str = TESTS_DIR) -> bool:
@@ -298,6 +310,94 @@ def judge(
     if not results:
         return "not_run", [], metrics
     return ("fail" if failed else "pass"), blockers, metrics
+
+
+def last_shot(result: dict[str, Any]) -> str | None:
+    """The screenshot a test ended on (where a failing one stopped): the one that ends its last
+    step, or the test's own when it had no step. None when the harness could not take it."""
+    steps = [s for s in result.get("steps") or [] if isinstance(s, dict)]
+    name = steps[-1].get("shot") if steps else result.get("shot")
+    return name if isinstance(name, str) else None
+
+
+def attach_shots(
+    results: list[dict[str, Any]], blockers: list[dict[str, Any]], kept: dict[str, str]
+) -> dict[str, str]:
+    """Name, in each of :func:`judge`'s ``blockers``, the stored screenshot of the failing test
+    it describes (``kept``: screenshot name -> object key), as ``screenshot``. Returns the
+    screenshots by test (``file::test`` -> key) for the gate's metrics."""
+    failed = [r for r in results if r.get("status") != "pass"][:MAX_BLOCKERS]
+    by_test: dict[str, str] = {}
+    for result, blocker in zip(failed, blockers, strict=False):
+        key = kept.get(last_shot(result) or "")
+        if key is None:
+            continue
+        blocker["screenshot"] = key
+        by_test[test_id(result)] = key
+    return by_test
+
+
+def test_id(result: dict[str, Any]) -> str:
+    """A story test's id in ``test_results``: ``e2e/test_req_0003.py::test_place_an_order``; the
+    file alone for one that did not load."""
+    file = str(result.get("file") or TESTS_DIR).replace("\\", "/")
+    name = result.get("test")
+    return f"{file}::{name}"[:500] if name else file[:500]
+
+
+def requirement_keys(result: dict[str, Any]) -> list[str]:
+    """The requirements a story test verifies: its story, and each acceptance criterion a step
+    names at its start (``step("AC-0003.1 The order is listed")``)."""
+    keys: list[str] = []
+    story = _KEY.fullmatch(str(result.get("story") or "").strip())
+    if story is not None:
+        keys.append(story.group(0))
+    for step in result.get("steps") or []:
+        named = _KEY.match(str(step.get("text") or "")) if isinstance(step, dict) else None
+        if named is not None and named.group(0) not in keys:
+            keys.append(named.group(0))
+    return keys[:MAX_KEYS]
+
+
+def test_report(results: list[dict[str, Any]]) -> tuple[TestReport, dict[str, list[str]]]:
+    """The harness's (strict) results as a test report, and each test's requirement keys by
+    test id: what the gate stores as the checkpoint's ``e2e`` test run. A test that failed, or
+    passed on a broken screen, is ``failed``; a file that did not load is an ``error``."""
+    cases: list[TestCase] = []
+    keys: dict[str, list[str]] = {}
+    for result in results:
+        status = str(result.get("status") or "fail")
+        tid = test_id(result)
+        if tid in keys or any(c.test_id == tid for c in cases):
+            continue  # one row per test: the first result stands
+        duration = result.get("duration_ms")
+        cases.append(
+            TestCase(
+                test_id=tid,
+                name=str(result.get("test") or result.get("title") or tid)[:500],
+                file_path=str(result.get("file") or "")[:1024] or None,
+                status="passed" if status == "pass" else "error" if status == "error" else "failed",
+                duration_ms=int(duration) if isinstance(duration, int | float) else None,
+                failure_message=None
+                if status == "pass"
+                else str(result.get("error") or "failed")[:4096],
+            )
+        )
+        found = requirement_keys(result)
+        if found:
+            keys[tid] = found
+    statuses = [c.status for c in cases]
+    durations = [c.duration_ms for c in cases if c.duration_ms is not None]
+    report = TestReport(
+        total=len(cases),
+        passed=statuses.count("passed"),
+        failed=statuses.count("failed"),
+        skipped=0,
+        errored=statuses.count("error"),
+        duration_ms=sum(durations) if durations else None,
+        cases=tuple(cases),
+    )
+    return report, keys
 
 
 def demo_key(org_id: UUID, project_id: UUID, run_id: UUID, name: str) -> str:

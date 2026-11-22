@@ -115,18 +115,38 @@ from aifp.workspace.service import (
 )
 
 log = get_logger(__name__)
+
 LEASE_RENEW_S = 20.0
 FAILED_REPORT = {"partial", "blocked", "failed"}
 # Judges whose findings become a review gate result: blocking ones go to the files' owners.
 REVIEWER_ROLES = frozenset({"code_review", "security"})
 # Reviewers whose blocking findings stay blocking past the change-request limit.
 STRICT_REVIEWERS = frozenset({"security"})
+# Writers whose report is a review when it carries findings: the designer's review of built
+# screens (playbooks/standards/screen_review.md), what it saw in the browser and could not fix
+# in its own paths. Its other tasks (a design spec, a design system) report none.
+REVIEWING_WRITERS = frozenset({"uiux"})
 NOT_RETRYABLE = frozenset({"provider_refusal", tasktime.TASK_TIMEOUT})
 FREE_WORKER_LOSSES = 2  # 08 §A14: an attempt's first worker losses continue without counting
 MAX_CONTEXT_CHECKPOINTS = 2  # 07 §5.7: continuations after a full history, per attempt
 MAX_ARCHITECTURE_SUMMARY = 8000  # characters of the rendered architecture kept in memory
 DIGEST_CALLS = 20
 DIGEST_DIFF_CHARS = 6000
+
+
+def is_review(role: str, report: dict[str, Any] | None) -> bool:
+    """Whether a finished task's report goes through the review cycle (:meth:`_review`: its
+    findings become the ``code_review`` gate result, blocking ones a change request to the
+    files' owners): a reviewer's always, so a reviewer cannot pass by reporting no findings
+    key; a reviewing writer's when it reports ``role_payload.findings``."""
+    if role in REVIEWER_ROLES:
+        return True
+    payload = (report or {}).get("role_payload")
+    return (
+        role in REVIEWING_WRITERS
+        and isinstance(payload, dict)
+        and isinstance(payload.get("findings"), list)
+    )
 
 
 def _describe_call(name: str, content: Any) -> str:
@@ -1063,7 +1083,7 @@ class TaskExecutor:
                 result.error_message = f"report {status}: {blockers}"[:1000]
                 await self._failed(org, ctx, result)
                 return None
-            elif role in REVIEWER_ROLES:
+            elif is_review(role, result.report):
                 return await self._review(org, ctx, result, worktree)
             else:
                 return await self._complete(org, ctx, result, worktree)
@@ -1120,9 +1140,10 @@ class TaskExecutor:
         self, org: UUID, ctx: AttemptContext, result: AttemptResult, worktree: Worktree
     ) -> str | None:
         """A reviewer's report becomes the ``code_review`` gate result (04 §11.5): the code
-        reviewer's, and the security reviewer's, whose findings have the same shape (04 §11.6).
-        Blocking findings go to the files' owners as a change request; the review task waits for
-        their fixes and then reviews again."""
+        reviewer's, the security reviewer's, whose findings have the same shape (04 §11.6), and
+        the designer's review of built screens (:func:`is_review`; ``metrics.review`` says
+        ``design``). Blocking findings go to the files' owners as a change request; the review
+        task waits for their fixes and then reviews again."""
         payload = (result.report or {}).get("role_payload") or {}
         try:
             findings = review.parse(payload)
@@ -1132,6 +1153,8 @@ class TaskExecutor:
             await self._failed(org, ctx, result)
             return None
         outcome = review.outcome(findings, reviewed_commit=worktree.base_commit)
+        if ctx.definition.role in REVIEWING_WRITERS:
+            outcome.metrics["review"] = "design"
         made = sum(
             1
             for h in (ctx.spec or {}).get("change_requests") or []

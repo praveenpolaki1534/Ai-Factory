@@ -46,7 +46,9 @@ class ContentBlock:
     type: BlockType
     text: str | None = None
     # image/document: {"source": …}; tool_use: {"id", "name", "input"};
-    # tool_result: {"tool_use_id", "content"?}; thinking/opaque: the provider's block verbatim.
+    # tool_result: {"tool_use_id", "content"?} (``content`` instead of ``text`` when the result
+    # carries a picture: a list of text and image parts); thinking/opaque: the provider's block
+    # verbatim.
     data: dict[str, Any] | None = None
     cache: CacheHint | None = None
     is_error: bool = False  # tool_result error flag
@@ -69,6 +71,20 @@ class ContentBlock:
             data={"tool_use_id": tool_use_id},
             is_error=is_error,
             cache=cache,
+        )
+
+    @staticmethod
+    def of_tool_result_with_image(
+        tool_use_id: str, content: str, *, media_type: str, data: str, is_error: bool = False
+    ) -> ContentBlock:
+        """A tool result that shows the model a picture beside its text (a screenshot):
+        ``data`` is the image, base64. Only for a model that reads images."""
+        image = {"type": "base64", "media_type": media_type, "data": data}
+        parts = [{"type": "text", "text": content}, {"type": "image", "source": image}]
+        return ContentBlock(
+            "tool_result",
+            data={"tool_use_id": tool_use_id, "content": parts},
+            is_error=is_error,
         )
 
 

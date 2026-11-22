@@ -3,6 +3,11 @@
 The reviewer (role ``code_review``, read-only) reports ``role_payload.findings``. Code decides
 the verdict, never the model: a finding blocks when it is an ``error`` and either
 high-confidence or validated; any other warning or error makes the gate ``warn``.
+
+The security reviewer reports in the same shape, and so does the designer's review of built
+screens (role ``uiux``, category ``design``: what it saw in the browser and could not fix in
+its own paths), so all three go through one cycle: blocking findings become a change request to
+the files' owners, and the review runs again after their fix.
 """
 
 from __future__ import annotations
@@ -27,7 +32,7 @@ Severity = Literal["error", "warning", "info"]
 Confidence = Literal["high", "medium", "low"]
 Category = Literal[
     "correctness", "security", "performance", "maintainability", "architecture", "api_compat",
-    "tests",
+    "tests", "design",
 ]  # fmt: skip
 
 

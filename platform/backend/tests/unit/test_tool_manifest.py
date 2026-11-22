@@ -16,7 +16,7 @@ def test_every_grant_is_a_tool_that_exists_or_one_that_is_planned() -> None:
 
 
 def test_only_tools_an_agent_can_call_are_listed() -> None:
-    assert implemented(["fs.read", "browser.check", "task.report", "fs.read"]) == [
+    assert implemented(["fs.read", "web.research", "task.report", "fs.read"]) == [
         "fs.read",
         "task.report",
     ]

@@ -59,6 +59,9 @@ def tool_summary(call: ToolCall) -> str:
         target = next(
             (str(data[k]) for k in ("path", "command", "query", "url") if data.get(k)), ""
         )
+    steps = data.get("steps")  # browser.check: the first path it opens
+    if not target and isinstance(steps, list):
+        target = next((str(s["path"]) for s in steps if isinstance(s, dict) and s.get("path")), "")
     text = f"{call.name} {' '.join(target.split())}".strip()
     return text if len(text) <= SUMMARY_MAX else text[: SUMMARY_MAX - 1] + "…"
 
