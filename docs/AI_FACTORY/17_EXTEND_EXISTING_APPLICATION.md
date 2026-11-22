@@ -291,7 +291,7 @@ Every feature can still be developed without any integration.
   - memory sizes within their context layers;
   - the `.ai-factory/knowledge/` files.
 - `tests/unit/test_source_import.py`: what a ZIP leaves out.
-- `tests/integration/test_knowledge_base.py`: a ZIP of the kit imported; `unavailable`, then `pending` with one deduplicated job, then `ready` with nine documents; `text/markdown` documents and `404` for any other name; memory written, an architect's entry kept, and a rebuild of the same commit writing nothing.
+- `tests/integration/test_knowledge_base.py`: a ZIP of the kit imported; `unavailable`, then `pending` with one deduplicated job, then `ready` with nine documents; `text/markdown` documents and `404` for any other name; memory written, an architect's entry kept, and a rebuild of the same commit writing nothing. A build that ran out of deliveries is `failed` with its reason, not queued again on each poll, and queued again after ten minutes (found in the live walkthrough).
 - `tests/integration/test_extend_runs.py`: the feature run's knowledge base is on the run branch, in the planner's prompt through memory, and recorded with its event.
 - `KnowledgePage.test.tsx`: ready, pending then ready, unavailable, a failed document, and the endpoint not served.
 
@@ -675,6 +675,36 @@ E14 connects GitHub the way organizations prefer: the platform's GitHub App, ins
 **Decided against, not deferred:**
 - **Rebuilding only the documents whose sources changed:** a whole build takes seconds on real applications, and a partial one would risk documents that disagree with each other.
 - **Business workflows or summaries written by a model:** the knowledge base stays deterministic. The same commit always gives the same documents, nothing is sent to a model, and nothing in it can be a model's invention. The planner and agents, which do call models, read it.
+
+## 24. Verification (2026-11-23, branch `platform/extend-app`)
+
+All fifteen phases, tested together at the branch's head.
+
+**Suites**
+- Backend unit: 1571 passed, 1 skipped (symlinks need extra privileges on Windows). Ruff, mypy (353 files) and the import contracts (2 kept, 0 broken) are clean; `openapi.json` is current.
+- Backend integration, on real PostgreSQL: 365 passed, 18 skipped and 2 failed in the full run (1 h 54 min). Neither failure is Feature 4 code. `test_integrity_checks` depended on test order (fixed below). In `test_chaos_api`, the api it starts took more than 60 s on a loaded machine; the test passes alone.
+- Frontend: 359 tests passed in 72 files; typecheck and lint are clean.
+
+**Live walkthrough**
+The API, worker and Vite ran from the branch on a database of their own, driven in Microsoft Edge through Playwright:
+- registering;
+- Settings → Integrations, which lists the six tools;
+- a Jira Cloud connection to a made-up site: the worker checked it, and the page showed "Check failed" with the reason, cleared the token field and kept only the token's last characters;
+- Jira Data Center, which asks for a base URL and no e-mail;
+- an extend project created from a ZIP of `fixtures/fastapi-mini`. Its knowledge base was built in about a second with all nine documents, and the API document lists the five `/api/notes` routes;
+- Work Items with no connected tool;
+- Architecture before the architect has written it;
+- all 17 project pages, each of which opened without an error.
+
+The webhook receiver answered `404` to a wrong secret (POST and HEAD), to an unknown project and to a 3 MB body. Runs stopped at planning, because that database has no model provider; planning and the agents are covered by the integration suite's scripted models.
+
+**Found and fixed**
+- **Failed knowledge builds were queued again on every poll.** A knowledge build whose deliveries ran out was queued again each time the page polled (every 4 s), and the page said the base was being built forever. `GET /knowledge` now answers `failed` with the reason and `retry_at`, and queues nothing for ten minutes; the page says so and stops polling. Evidence: `test_knowledge_base.py::test_a_build_that_ran_out_is_reported_not_queued_on_every_poll` and `KnowledgePage.test.tsx`.
+- **`integrity_checks` rows outlived the test cleanup.** No organization references the table, so `TRUNCATE … CASCADE` never reached it, and the integrity test failed whenever an earlier test had run the daily checks. The table is now truncated with the other roots. The failure reproduced without this change.
+
+**Environment issues, not product bugs**
+- On Windows, a local object store with a deep root (here a 98-character temporary path) passes the 260-character path limit, and every knowledge build fails with `FileNotFoundError`. Production stores objects in S3; locally, a short `AIFP_OBJECT_STORE_LOCAL_ROOT` is enough.
+- In a git worktree whose `node_modules` points into another checkout, Vite refuses to serve the self-hosted fonts (`403`, because they are outside `server.fs.allow`).
 
 ---
 Related: [02 PRD](02_PRODUCT_REQUIREMENTS.md) · [13 API §2.17](13_API_SPECIFICATION.md#217-features-modernization-migration-p6) · [14 Project Context](14_PROJECT_CONTEXT_MANAGEMENT.md) · [15 Migration Engine, Part B](15_MIGRATION_ENGINE.md) · [09 Security](09_SECURITY_ARCHITECTURE.md)

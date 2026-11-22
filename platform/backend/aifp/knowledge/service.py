@@ -22,8 +22,8 @@ import asyncio
 import json
 import re
 import tempfile
-from dataclasses import replace
-from datetime import UTC, datetime
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import Any
 from uuid import UUID
@@ -38,7 +38,7 @@ from aifp.context import memory
 from aifp.context.memory import MemoryKind
 from aifp.core.db import tenant_transaction
 from aifp.core.objectstore import ObjectStore, project_key
-from aifp.jobs.queue import Job, enqueue
+from aifp.jobs.queue import DeadJob, Job, enqueue
 from aifp.jobs.worker import Handler, JobContext, PermanentJobError
 from aifp.knowledge import apimap, discovery, documents, endpoints, frontend, logic, modules
 from aifp.workspace.projection import PROJECTION_DIR
@@ -55,6 +55,9 @@ NAVIGATION_RANK = ("Shell", "Sidebar", "SideBar", "Navbar", "Navigation", "Nav",
 # A CamelCase word of the name (AppShell, NavItem), not part of one (Navbar's "Nav").
 NAVIGATION = re.compile(r"(" + "|".join(NAVIGATION_RANK) + r")(?![a-z])")
 KNOWLEDGE_JOB = "knowledge_build"
+# A build whose deliveries ran out is not queued again by every page that asks (the page
+# polls): it is reported as failed, and queued again once this long has passed.
+RETRY_FAILED_AFTER = timedelta(minutes=10)
 DIRECTORY = f"{PROJECTION_DIR}/knowledge"
 # The platform writes the knowledge base's memory: owner_role is one of the agent roles
 # (05 §4.5), so the platform's own, and the source reference says it is the knowledge base's.
@@ -128,6 +131,10 @@ async def stored(
     return data if isinstance(data, dict) and data.get("version") == VERSION else None
 
 
+def dedupe_key(project_id: UUID, commit: str) -> str:
+    return f"knowledge:{project_id}:{commit}:v{VERSION}"
+
+
 async def request(session: AsyncSession, org_id: UUID, project_id: UUID, commit: str) -> None:
     """Queue the knowledge base of ``commit`` (once: an identical job in progress is kept)."""
     await enqueue(
@@ -136,10 +143,48 @@ async def request(session: AsyncSession, org_id: UUID, project_id: UUID, commit:
         payload={"project_id": str(project_id), "commit": commit},
         organization_id=org_id,
         queue="default",
-        dedupe_key=f"knowledge:{project_id}:{commit}:v{VERSION}",
+        dedupe_key=dedupe_key(project_id, commit),
         priority=40,
         max_attempts=2,
     )
+
+
+@dataclass(frozen=True, slots=True)
+class Failure:
+    """The last build of a commit's knowledge base ran out of deliveries."""
+
+    reason: str
+    retry_at: datetime
+
+
+async def failure(
+    session: AsyncSession, project_id: UUID, commit: str, *, now: datetime | None = None
+) -> Failure | None:
+    """Why the knowledge base of ``commit`` could not be built, while the failure is recent
+    (:data:`RETRY_FAILED_AFTER`) and no build has replaced it; None otherwise, when a new build
+    may be queued. Found in the live walkthrough: without it, a build that always fails was
+    queued again on every poll of the page, which waited for it forever.
+
+    Runs in a tenant transaction (policy ``tenant_read``)."""
+    row = (
+        await session.execute(
+            text(
+                "SELECT d.attempts, d.last_error, d.finished_at, now() AS now FROM jobs d "
+                "WHERE d.job_type = :t AND d.dedupe_key = :k AND d.status = 'dead' "
+                "AND NOT EXISTS (SELECT 1 FROM jobs a WHERE a.job_type = d.job_type "
+                "AND a.dedupe_key = d.dedupe_key AND a.status IN ('queued', 'running')) "
+                "ORDER BY d.id DESC LIMIT 1"
+            ),
+            {"t": KNOWLEDGE_JOB, "k": dedupe_key(project_id, commit)},
+        )
+    ).one_or_none()
+    if row is None or row.finished_at is None:
+        return None
+    retry_at = row.finished_at + RETRY_FAILED_AFTER
+    if retry_at <= (now or row.now):
+        return None
+    reason = DeadJob(int(row.attempts), row.last_error).describe()
+    return Failure(reason=f"The last build stopped: {reason}.", retry_at=retry_at)
 
 
 def scan(

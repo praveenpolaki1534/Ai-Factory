@@ -6444,10 +6444,15 @@ export interface components {
             /** Reason */
             reason?: string | null;
             /**
+             * Retry At
+             * @description failed: when asking again queues a new build
+             */
+            retry_at?: string | null;
+            /**
              * Status
              * @enum {string}
              */
-            status: "ready" | "pending" | "unavailable";
+            status: "ready" | "pending" | "failed" | "unavailable";
             /**
              * Summary
              * @description stack, languages, kind, files, modules, endpoints, tables, components, tokens, databases, services, detailed_model

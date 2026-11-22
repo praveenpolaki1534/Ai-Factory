@@ -8242,10 +8242,24 @@
             ],
             "title": "Reason"
           },
+          "retry_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "failed: when asking again queues a new build",
+            "title": "Retry At"
+          },
           "status": {
             "enum": [
               "ready",
               "pending",
+              "failed",
               "unavailable"
             ],
             "title": "Status",

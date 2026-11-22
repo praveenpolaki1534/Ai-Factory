@@ -4,6 +4,7 @@ another writer owns. The starter kit (React + FastAPI) is imported as the applic
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from sqlalchemy import text
@@ -159,3 +160,55 @@ async def test_memory_another_writer_owns_is_never_replaced(
         again = await memory.current(s, w.project, MemoryKind.PROJECT_SUMMARY)
     assert again is not None
     assert again.version == project.version
+
+
+async def test_a_build_that_ran_out_is_reported_not_queued_on_every_poll(
+    world: World,  # noqa: F811 - fixture
+    workspace: WorkspaceService,  # noqa: F811 - fixture
+) -> None:
+    """Found in the live walkthrough: a build that always failed was queued again on each poll
+    of the page, and the page said it was being built forever."""
+    w = world
+    w.users.app.state.workspace = workspace
+    store = LocalObjectStore(OBJECT_ROOT)
+    w.users.app.state.object_store = store
+    ctx = JobContext(
+        app_sessions=w.sessions, services={"workspace": workspace, "object_store": store}
+    )
+    url = f"{w.base}/knowledge"
+    data = zipped(KIT, "hrms-main", {})
+    accepted = await w.user.post(
+        f"{w.base}/repository/upload", files={"file": ("hrms.zip", data, "application/zip")}
+    )
+    payload = {"source_id": accepted.json()["id"], "project_id": str(w.project)}
+    await source_import(Job(1, w.user.org_id, "ingestion", IMPORT_JOB, payload, 1, 3, 0), ctx)
+    assert (await w.user.get(url)).json()["status"] == "pending"
+
+    # Its deliveries ran out (what the worker records for a job that failed on each).
+    error = {"type": "FileNotFoundError", "message": "the path is too long"}
+    await owner_sql(
+        w.owner_url,
+        "UPDATE jobs SET status = 'dead', attempts = 2, finished_at = now(), "
+        "last_error = CAST(:e AS jsonb) WHERE job_type = :t",
+        {"e": json.dumps(error), "t": KNOWLEDGE_JOB},
+    )
+    failed = (await w.user.get(url)).json()
+    assert failed["status"] == "failed", failed
+    assert failed["reason"] == (
+        "The last build stopped: it failed on each of 2 deliveries "
+        "(FileNotFoundError: the path is too long)."
+    )
+    assert failed["retry_at"] is not None
+    document = await w.user.get(f"{url}/DESIGN_SYSTEM.md")
+    assert document.status_code == 409
+    assert "The last build stopped" in document.json()["detail"]
+    assert len(await w.owner_sql_jobs(KNOWLEDGE_JOB)) == 1  # asking did not queue another
+
+    # Once the failure is old enough, asking queues a new build.
+    await owner_sql(
+        w.owner_url,
+        "UPDATE jobs SET finished_at = now() - interval '11 minutes' WHERE job_type = :t",
+        {"t": KNOWLEDGE_JOB},
+    )
+    assert (await w.user.get(url)).json()["status"] == "pending"
+    assert len(await w.owner_sql_jobs(KNOWLEDGE_JOB)) == 2

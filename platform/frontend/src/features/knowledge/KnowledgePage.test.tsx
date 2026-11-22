@@ -4,7 +4,7 @@ import { createMemoryRouter, RouterProvider } from "react-router";
 import { describe, expect, it } from "vitest";
 
 import { KnowledgePage } from "@/features/knowledge/KnowledgePage";
-import { KNOWLEDGE_DOC_OP, KNOWLEDGE_OP } from "@/features/knowledge/queries";
+import { KNOWLEDGE_DOC_OP, KNOWLEDGE_OP, KNOWLEDGE_POLL_MS } from "@/features/knowledge/queries";
 import { problem, stubApi } from "@/test/api-stub";
 import { catalogRoute } from "@/test/catalog";
 
@@ -154,6 +154,35 @@ describe("knowledge base", () => {
       },
       { timeout: 8000 },
     );
+  }, 15_000);
+
+  it("says why a build failed, and stops asking until it can be tried again", async () => {
+    let calls = 0;
+    stubApi({
+      ...catalogRoute([KNOWLEDGE_OP, KNOWLEDGE_DOC_OP]),
+      [`GET ${BASE}`]: () => {
+        calls += 1;
+        return {
+          status: 200,
+          body: {
+            ...ready(),
+            status: "failed",
+            reason: "The last build stopped: it failed on each of 2 deliveries (OSError: disk).",
+            retry_at: "2026-11-23T10:10:00Z",
+            documents: [],
+            summary: {},
+          },
+        };
+      },
+    });
+    renderPage();
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("could not be built");
+    expect(alert).toHaveTextContent("it failed on each of 2 deliveries (OSError: disk)");
+    expect(alert).toHaveTextContent(/Opening this page after .+ builds it again\./);
+    expect(screen.queryByRole("status")).toBeNull();
+    await new Promise((resolve) => setTimeout(resolve, KNOWLEDGE_POLL_MS + 500));
+    expect(calls).toBe(1); // a failed build is not polled
   }, 15_000);
 
   it("explains a project without code, and a document that failed", async () => {

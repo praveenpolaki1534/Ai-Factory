@@ -61,6 +61,22 @@ export function KnowledgePage() {
             {data.reason ??
               "Import the application's repository or ZIP, or build it, and its knowledge base follows."}
           </EmptyState>
+        ) : data?.status === "failed" ? (
+          <Card>
+            <div role="alert" className="space-y-1 text-sm">
+              <p className="font-medium text-destructive">
+                The knowledge base of commit{" "}
+                <code className="font-mono">{(data.commit_sha ?? "").slice(0, 7)}</code> could not
+                be built.
+              </p>
+              {data.reason ? <p className="text-muted-foreground">{data.reason}</p> : null}
+              <p className="text-muted-foreground">
+                {data.retry_at
+                  ? `Opening this page after ${formatDateTime(data.retry_at)} builds it again.`
+                  : "Opening this page again later builds it again."}
+              </p>
+            </div>
+          </Card>
         ) : data?.status === "pending" ? (
           <Card>
             <p className="flex items-center gap-2 text-sm" role="status" aria-live="polite">

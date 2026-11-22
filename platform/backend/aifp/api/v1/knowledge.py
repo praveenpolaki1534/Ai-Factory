@@ -2,9 +2,11 @@
 
 - ``GET /projects/{id}/knowledge``: ``ready`` with the nine documents (name, title, size) and a
   summary of what the application is made of; ``pending`` while the worker builds it (the
-  request queued it); ``unavailable`` before the project has code.
+  request queued it); ``failed`` with why, when the last build ran out of deliveries (asked
+  again after ``retry_at``, the request queues a new one); ``unavailable`` before the project
+  has code.
 - ``GET /projects/{id}/knowledge/{name}``: one document as Markdown (``409`` while it is being
-  built, ``404`` for a name that is not one of the nine).
+  built or after its build failed, ``404`` for a name that is not one of the nine).
 
 Built once per commit (:mod:`aifp.knowledge.service`), with no model and nothing executed.
 """
@@ -40,8 +42,11 @@ class KnowledgeDocumentOut(BaseModel):
 
 
 class KnowledgeOut(BaseModel):
-    status: Literal["ready", "pending", "unavailable"]
+    status: Literal["ready", "pending", "failed", "unavailable"]
     reason: str | None = None
+    retry_at: datetime | None = Field(
+        default=None, description="failed: when asking again queues a new build"
+    )
     commit_sha: str | None = None
     version_no: int | None = None
     generated_at: datetime | None = None
@@ -84,6 +89,15 @@ async def get_knowledge(
         commit, version_no = current
         built = await knowledge.stored(store, org_id, project_id, commit)
         if built is None:
+            failed = await knowledge.failure(db, project_id, commit)
+            if failed is not None:
+                return KnowledgeOut(
+                    status="failed",
+                    reason=failed.reason,
+                    retry_at=failed.retry_at,
+                    commit_sha=commit,
+                    version_no=version_no,
+                )
             await knowledge.request(db, org_id, project_id, commit)
             return KnowledgeOut(status="pending", commit_sha=commit, version_no=version_no)
     docs: dict[str, str] = built.get("documents") or {}
@@ -124,6 +138,9 @@ async def get_knowledge_document(
         org_id = access.project.organization_id
         built = await knowledge.stored(store, org_id, project_id, current[0])
         if built is None:
+            failed = await knowledge.failure(db, project_id, current[0])
+            if failed is not None:
+                raise conflict(failed.reason, ProblemCode.PRECONDITION_FAILED)
             await knowledge.request(db, org_id, project_id, current[0])
             raise conflict(
                 "The knowledge base is being built; ask again shortly",
