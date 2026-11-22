@@ -96,7 +96,11 @@ class _Attempt:
     tier: str | None = None  # routed like an API attempt; the session runs the tier's model
     effort: str | None = None
     ended: asyncio.Event = field(default_factory=asyncio.Event)
-    usage: dict[str, Usage] = field(default_factory=dict)  # by message id: the latest wins
+    # By message id, the latest wins: the messages since the last result only. Each result's
+    # usage (the session's real count) replaces what its messages reported.
+    usage: dict[str, Usage] = field(default_factory=dict)
+    results: list[Usage] = field(default_factory=list)
+    messages: int = 0
     tool_messages: set[str] = field(default_factory=set)
     model: str | None = None
     error: str | None = None  # the last assistant error (authentication_failed, rate_limit, ...)
@@ -114,14 +118,21 @@ class _Attempt:
         self.result.error_message = msg
         self.ended.set()
 
+    def settle(self, result: Usage | None) -> None:
+        """A turn ended: its result's usage stands for the messages it covers."""
+        if result is not None:
+            self.results.append(result)
+            self.usage.clear()
+
     def total(self) -> Usage:
-        parts = list(self.usage.values())
+        parts = [*self.results, *self.usage.values()]
         return Usage(
             input_tokens=sum(u.input_tokens for u in parts),
             output_tokens=sum(u.output_tokens for u in parts),
             cache_read_input_tokens=sum(u.cache_read_input_tokens for u in parts),
             cache_write_input_tokens=sum(u.cache_write_input_tokens for u in parts),
             cache_write_5m_tokens=sum(u.cache_write_5m_tokens for u in parts),
+            cache_write_1h_tokens=sum(u.cache_write_1h_tokens for u in parts),
         )
 
 
@@ -296,6 +307,7 @@ class SessionAgentRuntime(AgentRuntime):
                 attempt.limit = event
                 log.info("session.limit_notice", kind=event.kind, resets_at=event.resets_at)
             elif isinstance(event, TurnEnd):
+                attempt.settle(event.usage)  # also after an interrupt: its result still counts
                 if attempt.ended.is_set():
                     return
                 if event.is_error or attempt.error is not None:
@@ -311,7 +323,9 @@ class SessionAgentRuntime(AgentRuntime):
     async def _turn(self, turn: Turn, attempt: _Attempt, store: ExecutionStore) -> None:
         attempt.model = served_model(turn.model) or attempt.model
         attempt.error = turn.error or attempt.error
-        key = turn.message_id or f"turn_{len(attempt.usage)}"
+        key = turn.message_id or f"turn_{attempt.messages}"
+        if key not in attempt.usage:
+            attempt.messages += 1
         if turn.usage is not None:
             attempt.usage[key] = turn.usage
         blocks: list[dict[str, Any]] = [{"type": "text", "text": t} for t in turn.text]
@@ -374,7 +388,7 @@ class SessionAgentRuntime(AgentRuntime):
             "reason_codes": [PROVIDER],
             "fallback_chain": [],
         }
-        if model is None or not attempt.usage:
+        if model is None or not (attempt.usage or attempt.results):
             return
         recorded = await record_usage(
             self.sessions,
@@ -391,7 +405,7 @@ class SessionAgentRuntime(AgentRuntime):
             metadata={
                 "agent_role": ctx.definition.role,
                 "task_type": ctx.task_type,
-                "model_messages": len(attempt.usage),
+                "model_messages": attempt.messages,
             },
         )
         if recorded is None:

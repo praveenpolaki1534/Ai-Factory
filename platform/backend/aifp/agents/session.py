@@ -106,7 +106,9 @@ class ToolUse:
 @dataclass(frozen=True, slots=True)
 class Turn:
     """One assistant message, or one part of it: the CLI sends a message's blocks separately
-    under the same ``message_id``, each carrying the message's usage so far."""
+    under the same ``message_id``, each carrying the usage the message started with: its output
+    tokens are a snapshot taken before most of them were written (the load test of P10 slice 19
+    saw 6 of 637). The session's own total comes with :class:`TurnEnd`."""
 
     message_id: str | None
     model: str
@@ -133,6 +135,7 @@ class TurnEnd:
     is_error: bool = False
     detail: str | None = None
     api_status: int | None = None
+    usage: Usage | None = None  # the result's usage: the turn's real total since the last one
 
 
 SessionEvent = Turn | LimitHit | TurnEnd
@@ -193,15 +196,22 @@ class SessionBackend(Protocol):
 
 
 def _usage(raw: dict[str, Any] | None) -> Usage | None:
+    """Usage as the CLI reports it. Cache writes are split by TTL when it says (the CLI writes
+    its system prompt to the 1-hour cache); otherwise they count as 5-minute writes."""
     if not raw:
         return None
     written = int(raw.get("cache_creation_input_tokens") or 0)
+    found = raw.get("cache_creation")
+    split: dict[str, Any] = found if isinstance(found, dict) else {}
+    hour = int(split.get("ephemeral_1h_input_tokens") or 0)
+    five = int(split.get("ephemeral_5m_input_tokens") or 0) if split else written
     return Usage(
         input_tokens=int(raw.get("input_tokens") or 0),
         output_tokens=int(raw.get("output_tokens") or 0),
         cache_read_input_tokens=int(raw.get("cache_read_input_tokens") or 0),
         cache_write_input_tokens=written,
-        cache_write_5m_tokens=written,
+        cache_write_5m_tokens=five,
+        cache_write_1h_tokens=hour,
     )
 
 
@@ -238,6 +248,7 @@ class _Live:
                         is_error=message.is_error,
                         detail=detail if message.is_error else None,
                         api_status=message.api_error_status,
+                        usage=_usage(message.usage),
                     )
         except ClaudeSDKError as exc:
             raise SessionError(f"{type(exc).__name__}: {exc}") from exc
