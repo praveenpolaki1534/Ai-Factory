@@ -1,4 +1,5 @@
-"""Approvals (08 §A12, 09 SC-40): the ``plan`` and ``budget_overrun`` approvals.
+"""Approvals (08 §A12, 09 SC-40): the ``plan`` and ``budget_overrun`` approvals, and the two a
+task's diff can need before it lands, ``destructive_db_change`` and ``dependency_major_upgrade``.
 
 - **When.** Once the planner's graph is validated: a plan-only run waits before it completes, and
   a build run waits before its first task is dispatched. It is required when the project's
@@ -28,6 +29,24 @@
   was already raised): the budget's limit grows by it (audited as ``budget.update``) and must then
   be above the spend; the run continues and the tasks that waited for the budget are ready again.
   Reject or expiry: the run becomes ``budget_exhausted`` and those tasks are ready for a resume.
+- **A task's sensitive change** (gap analysis G-14; what is detected:
+  :mod:`aifp.orchestrator.sensitive`). Raised by the executor once the task's gates passed and
+  before its work is merged (:func:`request_task_approvals`), for the task (``task_id``):
+
+  - ``destructive_db_change``, one per migration file, ``details`` ``{migration, operations:
+    [{table, column?, operation}]}``: only for a project with an earlier validated version
+    (a baseline, a run's final checkpoint or a manual checkpoint, of another run), so there is
+    data to lose. A new project's first build never asks.
+  - ``dependency_major_upgrade``, ``details`` ``{changes: [{ecosystem, name, from, to}]}``: only
+    in ``feature``, ``modernize`` and ``migrate`` runs. A new build chooses its versions freely.
+
+  The task is ``waiting`` (``approval``), its attempt given back and its landing receipt kept;
+  the run is ``waiting_approval`` as for a plan. Both are decided by maintainers. Approve: the
+  task is ready again and its next job lands the stored attempt without running the model
+  (:mod:`aifp.agents.executor`). Reject or expiry: the task fails with ``approval_rejected``
+  and the decision's note as the reason, its attempt is closed, and the run goes on, so triage
+  can plan another way. The run leaves ``waiting_approval`` when its last pending approval is
+  decided. A change approved once for a task is not asked again for the same payload.
 - **Expiry** (:func:`expire`, worker maintenance): a pending approval past ``expires_at``
   (7 days, 05) expires and counts as a rejection (08 §A9). A finished run's pending approvals are
   cancelled (:func:`close_for_run`).
@@ -81,8 +100,19 @@ APPROVAL_KIND_PERMISSION = {
 APPROVAL_BY_DEFAULT = frozenset({"feature", "modernize", "migrate"})
 # Runs that change existing code: their plan approval shows what the plan reaches in it (15 §17).
 IMPACT_RUN_KINDS = frozenset({"feature", "modernize"})
+# Raised for one task's diff, before it lands (aifp.orchestrator.sensitive).
+DESTRUCTIVE_DB_CHANGE = "destructive_db_change"
+DEPENDENCY_MAJOR_UPGRADE = "dependency_major_upgrade"
+TASK_KINDS = frozenset({DESTRUCTIVE_DB_CHANGE, DEPENDENCY_MAJOR_UPGRADE})
+# ``last_error.error_class`` of a task whose landing waits for such an approval, and of one whose
+# change was rejected.
+APPROVAL_REQUIRED = "approval_required"
+APPROVAL_REJECTED = "approval_rejected"
+# Versions that mean the application has run somewhere: imported code, a validated build, or a
+# checkpoint a person made. A run's own integration checkpoints do not.
+VALIDATED_VERSION_KINDS = ("baseline", "run_final", "manual")
 # The other kinds are decided with the features that raise them.
-DECIDABLE = frozenset({"plan", "budget_overrun"})
+DECIDABLE = frozenset({"plan", "budget_overrun"}) | TASK_KINDS
 
 
 class ApprovalError(ValueError):
@@ -252,6 +282,108 @@ async def request_budget_approval(
                          required_role="maintainer", execution_id=execution_id)  # fmt: skip
 
 
+@dataclass(frozen=True, slots=True)
+class SensitiveContext:
+    """What decides whether a task's diff is checked for sensitive changes: the commit of the
+    project's latest earlier validated version (``None``: there is none, so no data to lose) and
+    whether the run is of a kind whose dependency upgrades need an approval."""
+
+    validated_commit: str | None
+    asks_upgrades: bool
+
+    @property
+    def applies(self) -> bool:
+        return self.validated_commit is not None or self.asks_upgrades
+
+
+async def sensitive_context(session: AsyncSession, run: ExecutionRun) -> SensitiveContext:
+    commit = await session.scalar(
+        text(
+            "SELECT commit_sha FROM project_versions WHERE project_id = :p "
+            "AND kind = ANY(:kinds) AND run_id IS DISTINCT FROM :r "
+            "ORDER BY version_no DESC LIMIT 1"
+        ),
+        {"p": run.project_id, "kinds": list(VALIDATED_VERSION_KINDS), "r": run.id},
+    )
+    return SensitiveContext(
+        validated_commit=str(commit).strip() if commit else None,
+        asks_upgrades=run.kind in APPROVAL_BY_DEFAULT,
+    )
+
+
+def task_approval_requests(
+    context: SensitiveContext,
+    *,
+    migrations: list[dict[str, Any]],
+    upgrades: list[dict[str, str]],
+) -> list[tuple[str, str, dict[str, Any]]]:
+    """``(kind, title, details)`` of the approvals a task's findings call for under
+    ``context``: one per destructive migration when the project has an earlier validated
+    version, one for all major upgrades in a run that asks about them. Pure."""
+    requests: list[tuple[str, str, dict[str, Any]]] = []
+    if context.validated_commit is not None:
+        for found in migrations:
+            operations = list(found.get("operations") or [])
+            if not operations:
+                continue
+            details = {"migration": found["migration"], "operations": operations}
+            tables = sorted({str(o.get("table")) for o in operations})
+            title = (
+                f"Destructive database change in {str(found['migration']).rsplit('/', 1)[-1]}: "
+                f"{len(operations)} operation{'s' if len(operations) != 1 else ''} on "
+                f"{', '.join(tables[:3])}{' and more' if len(tables) > 3 else ''}"
+            )
+            requests.append((DESTRUCTIVE_DB_CHANGE, title, details))
+    if context.asks_upgrades and upgrades:
+        names = [str(c.get("name")) for c in upgrades]
+        title = (
+            f"Major dependency upgrade: {', '.join(names[:3])}"
+            f"{f' and {len(names) - 3} more' if len(names) > 3 else ''}"
+        )
+        requests.append((DEPENDENCY_MAJOR_UPGRADE, title, {"changes": list(upgrades)}))
+    return requests
+
+
+async def request_task_approvals(
+    session: AsyncSession,
+    run: ExecutionRun,
+    task: ExecutionTask,
+    requests: list[tuple[str, str, dict[str, Any]]],
+    *,
+    execution_id: UUID | None = None,
+) -> list[UUID]:
+    """Raise the approvals a task's diff needs before it lands (run row, then task, locked) and
+    hold the run on them. Returns the pending approvals the task now waits for; empty when
+    every request was approved for this task before (the same payload), so it may land."""
+    approved = {
+        (row.kind, bytes(row.payload_sha256))
+        for row in await session.execute(
+            text(
+                "SELECT kind, payload_sha256 FROM approvals WHERE task_id = :t "
+                "AND status = 'approved' AND kind = ANY(:kinds)"
+            ),
+            {"t": task.id, "kinds": sorted(TASK_KINDS)},
+        )
+    }
+    pending: list[UUID] = []
+    for kind, title, details in requests:
+        if (kind, digest(details)) in approved:
+            continue
+        pending.append(
+            await _create(
+                session,
+                run,
+                kind=kind,
+                title=title,
+                details=details,
+                required_role="maintainer",
+                execution_id=execution_id,
+                task_id=task.id,
+            )
+        )
+    return pending
+
+
 async def _create(
     session: AsyncSession,
     run: ExecutionRun,
@@ -261,21 +393,25 @@ async def _create(
     details: dict[str, Any],
     required_role: str,
     execution_id: UUID | None = None,
+    task_id: UUID | None = None,
 ) -> UUID:
-    """Insert a pending run-scoped approval and suspend the run on it (08 §A12)."""
+    """Insert a pending approval of the run (and of one task, with ``task_id``) and suspend
+    the run on it (08 §A12). A run that is not running (already waiting for another approval,
+    paused meanwhile) keeps its status."""
     approval_id = uuid7()
     await session.execute(
         text(
-            "INSERT INTO approvals (id, organization_id, project_id, run_id, kind, title, "
-            "details, payload_sha256, required_role, requested_by_agent_execution_id) VALUES "
-            "(:id, :org, :project, :run, :kind, :title, CAST(:details AS jsonb), :sha, :role, "
-            ":exec)"
+            "INSERT INTO approvals (id, organization_id, project_id, run_id, task_id, kind, "
+            "title, details, payload_sha256, required_role, requested_by_agent_execution_id) "
+            "VALUES (:id, :org, :project, :run, :task, :kind, :title, CAST(:details AS jsonb), "
+            ":sha, :role, :exec)"
         ),
         {
             "id": approval_id,
             "org": run.organization_id,
             "project": run.project_id,
             "run": run.id,
+            "task": task_id,
             "kind": kind,
             "title": title[:200],
             "details": json.dumps(details),
@@ -284,8 +420,9 @@ async def _create(
             "exec": execution_id,
         },
     )
-    await set_run_status(session, run, R.WAITING_APPROVAL)
-    await pause_project(session, run.project_id)
+    if task_id is None or run.status == R.RUNNING.value:
+        await set_run_status(session, run, R.WAITING_APPROVAL)
+        await pause_project(session, run.project_id)
     await _emit(session, run, "approval.requested", approval_id, kind=kind, title=title[:200],
                 required_role=required_role)  # fmt: skip
     return approval_id
@@ -399,8 +536,23 @@ async def decide(
     )
     if run is not None and approval.kind == "budget_overrun":
         await _release_budget_waits(session, run)
+    if approval.kind in TASK_KINDS:
+        await _settle_task(session, approval, new_status, note)
+    others = (
+        await _pending_for_run(session, run.id)
+        if run is not None and approval.kind in TASK_KINDS
+        else 0
+    )
     if run is not None and run.status == R.WAITING_APPROVAL.value:
-        if new_status == "approved":
+        if others:
+            pass  # the run still waits for its other approvals
+        elif approval.kind in TASK_KINDS:
+            # Approved: the task lands. Rejected or expired: the task failed and the run goes
+            # on, so triage can plan another way (it is the task that was refused, not the run).
+            run.paused_reason = None
+            await set_run_status(session, run, R.RUNNING)
+            await ensure_orchestrator(session, run)
+        elif new_status == "approved":
             run.paused_reason = None
             await set_run_status(session, run, R.RUNNING)
             await ensure_orchestrator(session, run)
@@ -434,6 +586,93 @@ async def decide(
             details=details,
         )
     return new_status
+
+
+async def _pending_for_run(session: AsyncSession, run_id: UUID) -> int:
+    return int(
+        await session.scalar(
+            text("SELECT count(*) FROM approvals WHERE run_id = :r AND status = 'pending'"),
+            {"r": run_id},
+        )
+        or 0
+    )
+
+
+async def _settle_task(
+    session: AsyncSession, approval: Approval, new_status: str, note: str | None
+) -> None:
+    """Apply the decision of a task's approval to the task (the run row is locked already).
+
+    Approved: once none of the task's approvals is pending or refused, the task is ready; its
+    next job finds the attempt's landing receipt and merges it without the model. Rejected or
+    expired: the stored attempt is closed as failed and the task fails with the reason. A task
+    that is no longer waiting for this (skipped, cancelled, re-planned) is left alone, and its
+    held attempt closed."""
+    if approval.task_id is None:
+        return
+    task = await session.scalar(
+        select(ExecutionTask).where(ExecutionTask.id == approval.task_id).with_for_update()
+    )
+    if task is None:
+        return
+    waits = (
+        task.status == T.WAITING.value
+        and task.wait_reason == "approval"
+        and (task.last_error or {}).get("error_class") == APPROVAL_REQUIRED
+    )
+    if new_status == "approved":
+        open_ = await session.scalar(
+            text(
+                "SELECT count(*) FROM approvals WHERE task_id = :t AND kind = ANY(:kinds) "
+                "AND status = 'pending' AND id <> :a"
+            ),
+            {"t": task.id, "kinds": sorted(TASK_KINDS), "a": approval.id},
+        )
+        if waits and not open_:
+            await set_task_status(session, task, T.READY, reason="approval_decided")
+        return
+    reason = (
+        f"The {approval.kind.replace('_', ' ')} was "
+        f"{'not approved in time' if new_status == 'expired' else 'rejected'}"
+        f"{f': {note.strip()}' if note and note.strip() and new_status != 'expired' else ''}"
+    )
+    await _close_held(session, task, reason)
+    # The task's other pending approvals have nothing left to decide.
+    await session.execute(
+        text(
+            "UPDATE approvals SET status = 'cancelled', decided_at = now() WHERE task_id = :t "
+            "AND kind = ANY(:kinds) AND status = 'pending' AND id <> :a"
+        ),
+        {"t": task.id, "kinds": sorted(TASK_KINDS), "a": approval.id},
+    )
+    if not waits:
+        return
+    task.last_error = {
+        "error_class": APPROVAL_REJECTED,
+        "message": reason[:1000],
+        "approval": {"id": str(approval.id), "kind": approval.kind, **approval.details},
+    }
+    await set_task_status(session, task, T.FAILED, reason=APPROVAL_REJECTED)
+
+
+async def _close_held(session: AsyncSession, task: ExecutionTask, reason: str) -> None:
+    """Close the attempt a task's approval held open (its landing receipt): it will not land."""
+    if task.current_agent_execution_id is None:
+        return
+    closed = await session.execute(
+        text(
+            "UPDATE agent_executions SET status = 'failed', error_class = :cls, "
+            "error = CAST(:error AS jsonb), completed_at = COALESCE(completed_at, now()) "
+            "WHERE id = :e AND status = 'running' AND output IS NOT NULL"
+        ),
+        {
+            "cls": APPROVAL_REJECTED,
+            "error": json.dumps({"message": reason[:1000]}),
+            "e": task.current_agent_execution_id,
+        },
+    )
+    if closed.rowcount:  # type: ignore[attr-defined]
+        task.current_agent_execution_id = None
 
 
 async def _apply_held(session: AsyncSession, run: ExecutionRun, approval: Approval) -> None:
@@ -527,7 +766,19 @@ async def expire(session: AsyncSession) -> int:
 
 
 async def close_for_run(session: AsyncSession, run_id: UUID) -> None:
-    """A finished run's pending approvals are cancelled."""
+    """A finished run's pending approvals are cancelled, and the attempts they held open are
+    closed with them."""
+    await session.execute(
+        text(
+            "UPDATE agent_executions e SET status = 'cancelled', "
+            "completed_at = COALESCE(e.completed_at, now()) FROM approvals a "
+            "JOIN execution_tasks t ON t.id = a.task_id "
+            "WHERE a.run_id = :r AND a.status = 'pending' AND a.kind = ANY(:kinds) "
+            "AND e.id = t.current_agent_execution_id AND e.status = 'running' "
+            "AND e.output IS NOT NULL"
+        ),
+        {"r": run_id, "kinds": sorted(TASK_KINDS)},
+    )
     await session.execute(
         text(
             "UPDATE approvals SET status = 'cancelled', decided_at = now() "

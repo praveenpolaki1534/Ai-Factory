@@ -73,7 +73,8 @@ TASK_TRANSITIONS: dict[TaskStatus, frozenset[TaskStatus]] = {
     ),
     T.RETRYING: frozenset({T.READY, T.CANCELLED}),
     # → completed: the task's merge conflict was resolved and merged by its follow-up (08 §A15.3).
-    T.WAITING: frozenset({T.READY, T.BLOCKED, T.CANCELLED, T.COMPLETED}),
+    # → failed: the approval its change needed was rejected or expired (orchestrator.approvals).
+    T.WAITING: frozenset({T.READY, T.BLOCKED, T.CANCELLED, T.COMPLETED, T.FAILED}),
     T.COMPLETED: frozenset(),
     T.FAILED: frozenset(),
     T.BLOCKED: frozenset(),

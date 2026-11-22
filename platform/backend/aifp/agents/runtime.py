@@ -206,6 +206,9 @@ class AttemptResult:
     # is still there when it reports again goes into the report as ``test_integrity``.
     integrity_asked: bool = False
     test_integrity: list[dict[str, Any]] = field(default_factory=list)
+    # The attempt passed its gates and waits for a person's approval before it lands (a
+    # destructive migration, a major upgrade): its execution stays open with the receipt.
+    held: bool = False
 
 
 def task_text(ctx: AttemptContext) -> str:
