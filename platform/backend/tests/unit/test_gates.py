@@ -396,15 +396,16 @@ def test_a_failed_install_is_summarised_by_its_error_not_composers_usage() -> No
     output = "\n".join(
         [
             "Installing dependencies from lock file (including require-dev)",
-            "    Failed to download doctrine/inflector from dist: curl error 56 while downloading"
-            " https://api.github.com/repos/doctrine/inflector/zipball/46351b6: CONNECT tunnel failed,"
-            " response 403",
+            "    Failed to download doctrine/inflector from dist: curl error 56 while"
+            " downloading https://api.github.com/repos/doctrine/inflector/zipball/46351b6:"
+            " CONNECT tunnel failed, response 403",
             "    Now trying to download from source",
             "In GitDownloader.php line 82:",
-            "  fatal: unable to access 'https://github.com/doctrine/inflector.git/': CONNECT tunnel"
-            " failed, response 403",
-            "install [--prefer-source] [--prefer-dist] [--prefer-install PREFER-INSTALL] [--dry-run]"
-            " [--download-only] [--dev] [--no-suggest] [--no-dev] [--no-autoloader] [--no-progress]",
+            "  fatal: unable to access 'https://github.com/doctrine/inflector.git/':"
+            " CONNECT tunnel failed, response 403",
+            "install [--prefer-source] [--prefer-dist] [--prefer-install PREFER-INSTALL]"
+            " [--dry-run] [--download-only] [--dev] [--no-suggest] [--no-dev]"
+            " [--no-autoloader] [--no-progress]",
         ]
     )
     blocker = _tail_blocker("install", output)

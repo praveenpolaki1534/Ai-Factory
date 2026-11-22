@@ -34,6 +34,8 @@ Kind = Literal["text", "heading", "table", "code", "image", "api_operation", "sc
 
 MAX_CHARS = 4000
 MAX_CHUNKS = 5000
+# A heading's title in a chunk's heading path, and a heading chunk's content, at most this long.
+MAX_TITLE = 300
 CSV_ROWS = 50
 STRUCTURED_MAX_BYTES = 2 * 1024 * 1024  # JSON/YAML larger than this is not parsed, only split
 MAX_NODES = 200_000  # a parsed JSON/YAML document larger than this, aliases followed, is text
@@ -101,6 +103,10 @@ def _block(
         Chunk(kind, text, path, {**metadata, "lines": [a, b]})
         for text, a, b in _split(lines, first_line)
     ]
+
+
+def _title(title: str) -> str:
+    return title if len(title) <= MAX_TITLE else title[: MAX_TITLE - 1].rstrip() + "…"
 
 
 def _paragraphs(lines: list[str], first_line: int, path: tuple[str, ...]) -> list[Chunk]:
@@ -198,8 +204,14 @@ def markdown(text: str) -> list[Chunk]:
             close_section(level)
             while path and path[-1][0] >= level:
                 path.pop()
-            path.append((level, heading.group(2).strip() or "(untitled)"))
+            title = heading.group(2).strip() or "(untitled)"
+            path.append((level, _title(title)))
             section_has_content, heading_line = False, number
+            if len(title) > MAX_TITLE:
+                # Prose set as a heading: its whole text is kept as text chunks under it (each
+                # within MAX_CHARS), while the heading path holds the clipped title.
+                chunks.extend(_paragraphs([title], number, titles()))
+                section_has_content = True
             i += 1
             prose_start = i + 1
             continue
