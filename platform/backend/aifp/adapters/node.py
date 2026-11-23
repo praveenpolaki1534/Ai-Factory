@@ -7,7 +7,9 @@ network outside the install gate.
 
 from __future__ import annotations
 
+import fnmatch
 import json
+import re
 from pathlib import Path
 from typing import Literal
 
@@ -98,12 +100,63 @@ def dependencies(root: Path) -> set[str]:
     return names
 
 
+def _workspaces(directory: Path) -> list[str]:
+    """The workspace patterns ``directory/package.json`` declares (npm's list, or Yarn's
+    ``{"packages": [...]}``); empty when it declares none."""
+    manifest = directory / "package.json"
+    try:
+        if not manifest.is_file() or manifest.stat().st_size > MAX_MANIFEST_BYTES:
+            return []
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    found = data.get("workspaces") if isinstance(data, dict) else None
+    if isinstance(found, dict):
+        found = found.get("packages")
+    return [p for p in found if isinstance(p, str)] if isinstance(found, list) else []
+
+
+def workspace_root(root: Path, levels: int = 3) -> tuple[Path, list[str]] | None:
+    """The npm workspace ``root`` is a member of, with its patterns: the nearest ancestor whose
+    ``package.json`` lists a workspace matching ``root``, up to the repository's top.
+
+    npm installs a member's packages in the workspace root's ``node_modules`` and runs its tools
+    from there. Found on full-stack-fastapi-template (workspaces ``frontend`` and
+    ``packages/*``): the dependency cache kept the member's own, nearly empty ``node_modules``,
+    so every task after the baseline restored a tree without ``tsc`` and its compile gate
+    failed."""
+    parts: list[str] = []
+    current = root
+    for _ in range(levels):
+        parent = current.parent
+        if parent == current:
+            return None
+        parts.insert(0, current.name)
+        patterns = _workspaces(parent)
+        if any(fnmatch.fnmatchcase("/".join(parts), p.rstrip("/")) for p in patterns):
+            return parent, patterns
+        if (parent / ".git").exists():
+            return None  # the repository's top: a workspace above it is not this project's
+        current = parent
+    return None
+
+
+# A workspace pattern put into the install's shell command: path characters and `*` only.
+_SAFE_PATTERN = re.compile(r"[A-Za-z0-9_@-][A-Za-z0-9._@/*-]*")
+
+
 def npm_install(root: Path) -> list[str]:
-    """The dependency install of the Node project in ``root`` (:data:`NPM_INSTALL`)."""
+    """The dependency install of the Node project in ``root`` (:data:`NPM_INSTALL`).
+
+    A member of an npm workspace installs from the workspace root, as npm does anyway, and the
+    dependency cache keeps the root's ``node_modules``, named also by the workspaces' manifests
+    (:func:`workspace_root`)."""
+    member = workspace_root(root)
+    where = member[0] if member is not None else root
     # A lockfile makes the install reproducible; without one npm resolves the ranges. With a
     # lockfile every package is named with its checksum, so `--prefer-offline` takes a cached
     # download as it is.
-    if (root / "package-lock.json").is_file():
+    if (where / "package-lock.json").is_file():
         argv = ["npm", "ci", "--prefer-offline", "--no-audit", "--no-fund"]
     else:
         # The install must not leave a lockfile behind: the next install would be `npm ci`
@@ -113,7 +166,19 @@ def npm_install(root: Path) -> list[str]:
         # version a range now asks for, and fail instead of asking the registry again. The
         # lists are revalidated (mostly unchanged answers); the packages come from the cache.
         argv = ["npm", "install", "--no-package-lock", "--no-audit", "--no-fund"]
-    return ["sh", "-c", NPM_INSTALL, "npm-install", *argv]
+    if member is None:
+        return ["sh", "-c", NPM_INSTALL, "npm-install", *argv]
+    top, patterns = member
+    up = "/".join([".."] * len(root.relative_to(top).parts))  # only `..`: safe in the shell
+    globs = [p.rstrip("/") for p in patterns]
+    if not all(_SAFE_PATTERN.fullmatch(g) and ".." not in g for g in globs):
+        # A pattern the shell must not see: the root's install, without the cache.
+        return ["sh", "-c", f'cd {up} || exit 1; exec "$@"', "npm-install", *argv]
+    manifests = " ".join(f"{g}/package.json" for g in globs)
+    script = f"\ncd {up} || exit 1" + NPM_INSTALL.replace(
+        "cat package.json ", f"cat package.json {manifests} ", 1
+    )
+    return ["sh", "-c", script, "npm-install", *argv]
 
 
 def vitest(report_path: Path, *extra: str) -> list[str]:

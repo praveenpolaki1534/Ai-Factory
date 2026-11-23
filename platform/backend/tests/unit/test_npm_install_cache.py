@@ -117,3 +117,70 @@ def test_the_node_adapters_install_through_it(tmp_path: Path) -> None:
     assert ReactViteAdapter().install_cmd(tmp_path) == NodeBackend().install_cmd(tmp_path)
     (tmp_path / "package-lock.json").write_text("{}")
     assert npm_install(tmp_path)[4:] == ["npm", "ci", "--prefer-offline", "--no-audit", "--no-fund"]
+
+
+def workspace(tmp_path: Path, patterns: list[str]) -> tuple[Path, Path]:
+    """full-stack-fastapi-template's layout: a root naming its workspaces, a frontend member."""
+    top = tmp_path / "ws"
+    member = top / "frontend"
+    member.mkdir(parents=True)
+    (top / ".git").mkdir()
+    (top / "package.json").write_text(json.dumps({"private": True, "workspaces": patterns}))
+    (member / "package.json").write_text(json.dumps({"devDependencies": {"typescript": "^6"}}))
+    return top, member
+
+
+def install_member(member: Path) -> subprocess.CompletedProcess[str]:
+    script = npm_install(member)[2]
+    env = {k: v for k, v in os.environ.items() if k != "npm_config_cache"}
+    env["npm_config_cache"] = "../cache/npm"  # from the workspace root, after its `cd`
+    return subprocess.run(
+        ["sh", "-c", script, "npm-install", "sh", "-c", FAKE_NPM],
+        cwd=member, env=env, capture_output=True, text=True, timeout=60, check=False,
+    )  # fmt: skip
+
+
+def test_a_workspace_member_installs_and_is_kept_at_the_workspace_root(tmp_path: Path) -> None:
+    """Found on full-stack-fastapi-template: npm installs a member's packages at the workspace
+    root, but the cache kept the member's own node_modules, so every task after the baseline
+    restored a tree without ``tsc``."""
+    top, member = workspace(tmp_path, ["frontend", "packages/*"])
+    argv = npm_install(member)
+    assert argv[4:] == ["npm", "install", "--no-package-lock", "--no-audit", "--no-fund"]
+    assert argv[2].startswith("\ncd .. || exit 1")
+    assert "cat package.json frontend/package.json packages/*/package.json " in argv[2]
+
+    first = install_member(member)
+    assert first.returncode == 0, first.stderr
+    assert (top / "node_modules" / "left-pad" / "index.js").is_file()  # at the root
+    assert installs(tmp_path) == 1
+    # A new task's worktree: an empty root node_modules, restored from the cache without npm.
+    empty(top / "node_modules")
+    again = install_member(member)
+    assert again.returncode == 0, again.stderr
+    assert "restored from the dependency cache" in again.stdout
+    assert (top / "node_modules" / "left-pad" / "index.js").is_file()
+    assert installs(tmp_path) == 1
+    # A member's changed manifest is another tree.
+    (member / "package.json").write_text(json.dumps({"devDependencies": {"vite": "^7"}}))
+    empty(top / "node_modules")
+    assert install_member(member).returncode == 0
+    assert installs(tmp_path) == 2
+
+
+def test_a_workspace_pattern_the_shell_must_not_see_installs_without_the_cache(
+    tmp_path: Path,
+) -> None:
+    _, member = workspace(tmp_path, ["frontend", "packages/$(touch pwned)"])
+    argv = npm_install(member)
+    assert argv[2] == 'cd .. || exit 1; exec "$@"'
+    assert "pwned" not in " ".join(argv)
+
+
+def test_a_project_outside_any_workspace_is_unchanged(tmp_path: Path) -> None:
+    _, member = workspace(tmp_path, ["packages/*"])  # frontend is not one of its workspaces
+    assert npm_install(member)[2] == NPM_INSTALL
+    nested = tmp_path / "outside" / "app"
+    nested.mkdir(parents=True)
+    (tmp_path / "outside" / ".git").mkdir()
+    assert npm_install(nested)[2] == NPM_INSTALL
