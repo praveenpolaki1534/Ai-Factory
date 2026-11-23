@@ -587,6 +587,7 @@ Resource values come from 00 §3.5 (`2 vCPU, 4 GiB, 512 PIDs`) and may be lowere
 
 **SC-36 Gateway response policy [P7]**
 - The gateway adds exactly these response headers: `Content-Security-Policy: frame-ancestors ${AIFP_APP_BASE_URL}` (appended; CSPs combine restrictively) and `X-Robots-Tag: noindex, nofollow`.
+- Framing of a preview is the gateway's alone (P10 slice 24). It drops the application's `X-Frame-Options` and the `frame-ancestors` directives of the application's CSP; every other directive stays. A production-ready application sends `frame-ancestors 'none'` and `X-Frame-Options: DENY` (SC-20), and with them its live preview could not be shown in the workspace. Clickjacking protection is unchanged: only the workspace's origin may frame the preview.
 - It rewrites `Set-Cookie` from the app to remove any `Domain` attribute (host-only) and strips cookies named `aifp_*`.
 - Request headers: sets `X-Forwarded-For/Proto/Host`. It strips the incoming `Cookie: aifp_pv` before forwarding (the app never sees the gateway cookie). It never forwards platform identity headers.
 - (This refines the 03 §5 statement "inject no headers into apps": no *identity or request* headers are injected; the two security response headers above are mandatory.)

@@ -627,12 +627,18 @@ function EquivalenceLine({ job }: { job: MigrationJob }) {
     );
   }
   if (summary.status === "warn" || summary.status === "pass") {
+    // How many cases were recorded on the running source, and the gate's own reason for a
+    // warning: a warning is not always "the source could not run" (a live migration recorded 18
+    // cases and warned only because one endpoint had none).
+    const recorded = summary.runtime_cases ?? 0;
+    const reason = summary.status === "warn" ? summary.reason?.trim() : undefined;
     return (
       <p className="text-sm">
-        {summary.equal ?? 0} of {total} golden cases answer as the source does.
-        {summary.status === "warn"
-          ? " Runtime equivalence is not checked yet: the source app cannot run in a sandbox, so these cases come from its code."
+        {summary.equal ?? 0} of {total} golden cases answer as the source does
+        {recorded > 0
+          ? `, ${String(recorded)} of them recorded on the running source application`
           : ""}
+        .{reason ? ` ${reason.charAt(0).toUpperCase()}${reason.slice(1)}.` : ""}
       </p>
     );
   }

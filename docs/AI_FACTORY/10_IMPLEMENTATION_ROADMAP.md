@@ -1830,6 +1830,31 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - The execution reducer adds a timeline entry, for example "Wall clock paused for 22h 05m: the platform was not running, so that time does not count against this run's limit".
     - The reducer also moves the run's `started_at` by `gap_s`, as the server did, so the elapsed time stays right until the next reload.
   - **Tests:** `reducer.test.ts` (18 pass) has the 22-hour pause from the load test. Typecheck, eslint and prettier are clean.
+- **Status (2026-11-23), slice 24 of P10, "Modernize and Migrate on the live application" (15; FR for both modes):**
+  - **How it was run:** both modes had never been used. They were run once each on the live stack (API 8000, UI 5182, runner 8100, app database 54330), through the UI with Playwright in Edge, on the signed-in Claude plan (`claude_session`). Each source went in as a ZIP of a fixture, with no GitHub.
+  - **Modernize** (`fastapi-mini`, goals "code refactoring" and "improve testing", autonomous):
+    - **Run #1** completed 9 of 9 tasks in 8 minutes: characterization tests, impact analysis, typed Pydantic models, a refactor without the shadowed builtins, update and delete tests, a review and docs.
+    - **Gates:** install, compile, backend start, runtime and the original tests (`regression_tests`) all passed.
+    - **Readiness:** the review scored 5.7. The automatic readiness round (run #2, 6 tasks, 8 minutes) raised it to **9.4** (target 8.5), "Production-ready", with one scalability check still failing.
+  - **Migrate** (`laravel-mini`, the "PHP to Python" preset: Laravel 11 to FastAPI + React + PostgreSQL, "Keep the same UI"):
+    - **Analysis** (run #1, 8.5 minutes): 9 endpoints, 9 use cases, 3 entities, 2 policies and 1 job, each traced to its file and line.
+    - **Migration** (run #2) completed 50 of 50 tasks in 74 minutes, including debugging and change requests. Final gates: install, compile, `db_migration`, unit tests, backend and frontend start, build, `api_contract`, `visual_parity` and `requirements_coverage` passed; `equivalence` and `code_review` warned.
+    - **Equivalence:** 26 of 26 golden cases (17 of 17 critical) answered as the source does, 18 of them recorded on the running Laravel app. The source's seed rows were carried over, with row counts and checksums equal.
+    - **Readiness:** 8.0, raised to **10.0** by run #3 (13 tasks). Its security gate failed 8 times while the agents removed credential-like defaults (8, 6, 4, 3, 1, then 0 findings), and then warned only on a pytest advisory.
+  - **Found and fixed:**
+    1. **PHP installs on the slow mount.** `composer install` onto the Docker Desktop workspace took 8 minutes, and the first one failed when one package's unzip ran past Composer's 300 s, so the analysis's runtime route check never ran. A PHP project's `vendor/` now lives in the sandbox's memory, like `node_modules`. The runner lists the names it takes in `/v1/health` (`dependency_dirs`), and the worker asks for `vendor` only from a runner that lists it.
+    2. **The migrated app's preview was blank.** Its production headers (`frame-ancestors 'none'`, `X-Frame-Options: DENY`) blocked the workspace's preview frame, even though the gateway added its own `frame-ancestors`. The gateway now owns framing: it drops the application's `X-Frame-Options` and `frame-ancestors`, keeps every other CSP directive, and allows only the workspace (09 SC-36).
+    3. **"Modules migrated: 4 of 3".** A change request on a module's files inherits the `migrate_module` type, and it was counted as a module. Only planned (or replanned) module tasks count now.
+    4. **The equivalence line said "the source app cannot run in a sandbox" for every warning**, though 18 cases had run on the source. It now shows how many cases were recorded on the running source, and the gate's own reason.
+  - **Tests:**
+    - **Backend:** the client covers PHP `vendor` and an older runner; the migration progress test covers a change request that is not a module. `test_runner_client`, `test_sandbox_resilience` and `test_dispatch_hold` (28) and `test_equivalence_gate` (4, integration, on a database of its own) pass. ruff, `mypy aifp` and lint-imports are clean.
+    - **Runner:** the health lists the names; `vendor` is accepted and `vendors` refused.
+    - **Gateway:** 26 tests, with the test app now forbidding every frame.
+    - **Frontend:** `AnalysisPage.test.tsx` (8).
+  - **Not done:**
+    - The live runner and preview gateway are the user's processes, so the vendor and framing fixes take effect when they restart. The worker and API changes apply when those restart, or on the API's reload.
+    - The migration report shows "Model cost: $0.00" for plan-billed (`claude_session`) runs. The top bar shows 30.6M tokens for the same project.
+    - The readiness security round took 9 gate runs to clear credential-like defaults. Telling the agents the scanner's placeholder rules up front would save rounds.
 
 ## 5. Milestones
 

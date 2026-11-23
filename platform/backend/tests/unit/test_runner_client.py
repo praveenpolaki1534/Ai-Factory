@@ -372,3 +372,53 @@ async def test_a_post_answered_late_is_asked_again_once(
         await sandbox._call("POST", "/v1/connect", {})
     assert asked.count("POST /v1/connect") == 1
     await sandbox.aclose()
+
+
+async def test_a_php_sandbox_keeps_its_vendor_in_memory_where_the_runner_takes_it(
+    tmp_path: Path,
+) -> None:
+    """A live Laravel migration's ``composer install`` wrote vendor/ on the mounted workspace
+    and ran past Composer's own 300 s for one package's unzip. A runner that lists ``vendor``
+    in its health keeps it in the sandbox's memory; an older runner, which would refuse the
+    name and so every PHP sandbox, is never asked for it."""
+
+    class Runner(FakeRunner):
+        def __init__(self, names: list[str] | None) -> None:
+            super().__init__()
+            self.names = names
+
+        def __call__(self, request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/v1/health":
+                self.calls.append(("GET", "/v1/health", {}))
+                body: dict[str, Any] = {"status": "ok", "capacity": 10}
+                if self.names is not None:
+                    body["dependency_dirs"] = self.names
+                return httpx.Response(200, json=body)
+            return super().__call__(request)
+
+    workdir = tmp_path / ORG / PROJECT / "worktrees" / "_run-1"
+    workdir.mkdir(parents=True)
+    (workdir / "composer.json").write_text("{}", encoding="utf-8")
+
+    def opened(runner: FakeRunner) -> list[dict[str, Any]]:
+        return [c[2] for c in runner.calls if c[:2] == ("POST", "/v1/sandboxes")]
+
+    current = Runner(["node_modules", "vendor"])
+    sandbox = client(current, tmp_path)
+    sandbox.egress = True
+    await sandbox.exec(workdir, ["composer", "install"], image="php83")
+    assert opened(current)[-1]["dependency_dirs"] == ["vendor"]
+    assert (workdir / "vendor").is_dir()  # the mount point exists before the sandbox starts
+    await sandbox.release(workdir)
+    await sandbox.exec(workdir, ["composer", "install"], image="php83")
+    assert sum(c[1] == "/v1/health" for c in current.calls) == 1  # asked once
+    await sandbox.exec(workdir, ["pytest"])  # the Python image: nothing in memory
+    assert "dependency_dirs" not in opened(current)[-1]
+    await sandbox.aclose()
+
+    older = Runner(None)
+    sandbox = client(older, tmp_path)
+    sandbox.egress = True
+    await sandbox.exec(workdir, ["composer", "install"], image="php83")
+    assert "dependency_dirs" not in opened(older)[-1]
+    await sandbox.aclose()

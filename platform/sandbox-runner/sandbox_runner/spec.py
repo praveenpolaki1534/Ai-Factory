@@ -21,7 +21,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sandbox_runner.settings import SandboxRuntime, Settings
 
 SANDBOX_USER = "10001:10001"
-DEPENDENCY_DIR_NAMES = frozenset({"node_modules"})
+# Node's packages and PHP's (Composer): both are many small files read one by one.
+DEPENDENCY_DIR_NAMES = frozenset({"node_modules", "vendor"})
 _REL_PART = re.compile(r"^[A-Za-z0-9._-]+$")
 _ENV_KEY = re.compile(r"^[A-Z_][A-Z0-9_]{0,63}$")
 _SERVICE_NAME = re.compile(r"^[a-z][a-z0-9-]{0,30}$")
@@ -63,7 +64,7 @@ class CreateSandbox(_Model):
     limits: Limits = Field(default_factory=Limits)
     network: Literal["none", "project"] = "none"
     ttl_s: int = Field(default=3600, ge=60, le=86_400)
-    # Workspace directories of installed packages (only `node_modules`) that live in the
+    # Workspace directories of installed packages (`node_modules`, `vendor`) that live in the
     # sandbox's memory instead of the workspace mount. Packages are read file by file, and on a
     # bind mount through a VM (Docker Desktop) that is an order of magnitude slower. What is in
     # them is gone with the sandbox; the caller installs into them first.
@@ -79,7 +80,8 @@ class CreateSandbox(_Model):
     def _dependency_dirs(cls, value: list[str]) -> list[str]:
         dirs = [relative_path(v, allow_dot=False) for v in value]
         if any(d.rsplit("/", 1)[-1] not in DEPENDENCY_DIR_NAMES for d in dirs):
-            raise ValueError("dependency directories are named node_modules")
+            names = " or ".join(sorted(DEPENDENCY_DIR_NAMES))
+            raise ValueError(f"dependency directories are named {names}")
         return list(dict.fromkeys(dirs))
 
 
