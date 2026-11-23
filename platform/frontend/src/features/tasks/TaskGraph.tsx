@@ -75,7 +75,7 @@ export function TaskGraph({ tasks, edges, selected, onSelect }: Props) {
                   onSelect(task.id);
                 }
               }}
-              className="cursor-pointer outline-none [&:focus-visible>rect:first-child]:stroke-[#2563EB]"
+              className="cursor-pointer outline-none [&:focus-visible>rect:first-child]:stroke-ring"
             >
               <rect
                 width={W}

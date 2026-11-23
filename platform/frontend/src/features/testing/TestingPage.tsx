@@ -61,7 +61,7 @@ function TestingView({ projectId }: { projectId: string }) {
       <div className="mx-auto max-w-6xl space-y-6 p-4 md:p-6">
         <header className="flex flex-wrap items-start justify-between gap-4">
           <div>
-            <h1 className="text-2xl font-bold tracking-tight">Testing Center</h1>
+            <h1 className="text-2xl font-semibold md:text-[1.75rem]">Testing Center</h1>
             <p className="text-sm text-muted-foreground">
               Test runs and quality gates for this project. Figures come from reported results only.
             </p>

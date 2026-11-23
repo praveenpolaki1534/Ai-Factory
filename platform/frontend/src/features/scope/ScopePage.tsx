@@ -341,7 +341,7 @@ function Header({ actions }: { actions?: ReactNode }) {
   return (
     <header className="flex flex-wrap items-start justify-between gap-3">
       <div className="max-w-3xl space-y-1">
-        <h1 className="flex items-center gap-2 text-2xl font-bold tracking-tight">
+        <h1 className="flex items-center gap-2 text-2xl font-semibold md:text-[1.75rem]">
           <ListTree aria-hidden="true" className="size-6 text-accent" /> Product scope
         </h1>
         <p className="text-sm text-muted-foreground">

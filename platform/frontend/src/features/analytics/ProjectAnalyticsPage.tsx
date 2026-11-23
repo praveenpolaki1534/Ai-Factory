@@ -30,7 +30,7 @@ export function ProjectAnalyticsPage() {
     <div className="min-h-0 flex-1 overflow-y-auto">
       <div className="mx-auto max-w-6xl space-y-8 px-4 py-6 md:px-8">
         <header>
-          <h1 className="text-2xl font-bold tracking-tight">Token &amp; cost analytics</h1>
+          <h1 className="text-2xl font-semibold md:text-[1.75rem]">Token &amp; cost analytics</h1>
           <p className="text-sm text-muted-foreground">
             What this project&apos;s agents have spent, from the usage ledger. Nothing here is
             estimated by the browser.

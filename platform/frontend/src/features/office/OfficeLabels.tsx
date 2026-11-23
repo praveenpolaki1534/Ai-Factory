@@ -97,7 +97,7 @@ export function OfficeLabels({
         </Positioned>
       ))}
       {DESKS.filter((d) => d.role && (showWorkstations || away.has(d.role))).map((desk) => (
-        <Positioned key={desk.id} id={deskKey(desk.id)} registry={registry}>
+        <Positioned key={desk.id} id={deskKey(desk.id)} registry={registry} below>
           <span
             aria-hidden="true"
             className={cn(
@@ -143,12 +143,15 @@ function Positioned({
   registry,
   layer = "agent",
   top = false,
+  below = false,
   children,
 }: {
   id: string;
   registry: OfficeRegistry;
   layer?: "room" | "agent";
   top?: boolean;
+  /** Hangs below its anchor (desk name plates) instead of rising above it. */
+  below?: boolean;
   children: React.ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -165,6 +168,7 @@ function Positioned({
       ref={ref}
       data-layer={layer}
       data-top={top}
+      data-hang={below ? "below" : "above"}
       className="absolute top-0 left-0 will-change-transform"
       style={{ visibility: "hidden" }}
     >

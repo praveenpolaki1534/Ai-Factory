@@ -99,7 +99,7 @@ export function InboxButton({ projectId, myRole }: InboxProps) {
         >
           <InboxIcon aria-hidden="true" className="size-[18px]" />
           {count > 0 ? (
-            <span className="tabular absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-warning-fill px-1 text-[10px] font-semibold text-[#0A1E38]">
+            <span className="tabular absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-warning-fill px-1 text-[10px] font-semibold text-signal-foreground">
               {count > 9 ? "9+" : count}
             </span>
           ) : null}

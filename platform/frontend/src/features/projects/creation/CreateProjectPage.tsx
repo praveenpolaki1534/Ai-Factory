@@ -692,7 +692,7 @@ export function CreateProjectPage() {
   return (
     <div className="mx-auto max-w-6xl space-y-7">
       <header className="space-y-1">
-        <h1 className="text-2xl font-bold tracking-tight">New project</h1>
+        <h1 className="text-2xl font-semibold md:text-[1.75rem]">New project</h1>
         <p className="max-w-3xl text-sm text-muted-foreground">
           Start from an idea, or from code you already have. The agents read everything you give
           them, and every requirement traces back to it.
@@ -1223,11 +1223,7 @@ export function CreateProjectPage() {
                 ))}
               </ul>
             ) : null}
-            <Button
-              type="submit"
-              className="w-full bg-accent text-accent-foreground hover:bg-accent/90"
-              disabled={create.isPending}
-            >
+            <Button type="submit" variant="signal" className="w-full" disabled={create.isPending}>
               {mode === "extend"
                 ? "Create and plan the feature"
                 : mode !== "build" || startsNothing
@@ -1612,7 +1608,7 @@ function Progress({
 }) {
   return (
     <div className="mx-auto max-w-2xl space-y-6">
-      <h1 className="text-2xl font-bold tracking-tight">
+      <h1 className="text-2xl font-semibold md:text-[1.75rem]">
         {running ? "Setting up your project" : "Project set up"}
       </h1>
       <ol

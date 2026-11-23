@@ -1,34 +1,27 @@
 import {
-  BookOpen,
-  Bot,
-  Building2,
-  ChartColumn,
   ChevronsLeft,
-  ClipboardList,
   ChevronsRight,
-  FileCode,
-  FlaskConical,
   FolderKanban,
-  History,
-  KanbanSquare,
   LayoutDashboard,
-  ListChecks,
-  ListTree,
   type LucideIcon,
-  MonitorPlay,
-  Network,
-  PackageCheck,
-  Palette,
-  PackagePlus,
+  Plus,
   Settings,
-  SquareTerminal,
   X,
-  ScanSearch,
 } from "lucide-react";
 import { NavLink } from "react-router";
 
-import { type ProjectView, projectUrl } from "@/app/shell/current-project";
+import { projectUrl } from "@/app/shell/current-project";
 import { FactoryMark } from "@/app/shell/FactoryMark";
+import { VIEW_INFO } from "@/app/shell/nav-items";
+import { useExecutionStore } from "@/features/execution/store";
+import { StationLight } from "@/features/workflow/StationLight";
+import { useStationStates } from "@/features/workflow/use-stations";
+import {
+  STATION_STATUS_LABEL,
+  STATIONS,
+  type StationId,
+  type StationState,
+} from "@/features/workflow/stations";
 import { cn } from "@/lib/utils";
 
 interface Item {
@@ -38,26 +31,6 @@ interface Item {
   end?: boolean;
   disabledReason?: string;
 }
-
-const PROJECT_ITEMS: { view: ProjectView; label: string; icon: LucideIcon }[] = [
-  { view: "office", label: "Virtual Office", icon: Building2 },
-  { view: "agents", label: "Agent Workforce", icon: Bot },
-  { view: "files", label: "Project Files", icon: FileCode },
-  { view: "analysis", label: "Source Analysis", icon: ScanSearch },
-  { view: "knowledge", label: "Knowledge Base", icon: BookOpen },
-  { view: "work-items", label: "Work Items", icon: KanbanSquare },
-  { view: "architecture", label: "Architecture", icon: Network },
-  { view: "scope", label: "Scope", icon: ListTree },
-  { view: "brand", label: "Look & Feel", icon: Palette },
-  { view: "requirements", label: "Requirements", icon: ClipboardList },
-  { view: "tasks", label: "Task Manager", icon: ListChecks },
-  { view: "preview", label: "Live Preview", icon: MonitorPlay },
-  { view: "logs", label: "Terminal & Logs", icon: SquareTerminal },
-  { view: "tests", label: "Testing Center", icon: FlaskConical },
-  { view: "usage", label: "Token & Cost Analytics", icon: ChartColumn },
-  { view: "versions", label: "Version History", icon: History },
-  { view: "delivery", label: "Delivery", icon: PackageCheck },
-];
 
 interface SidebarProps {
   projectId: string | null;
@@ -80,43 +53,34 @@ export function Sidebar({
   canCreate,
 }: SidebarProps) {
   const compact = collapsed && !drawer;
+  const navigate = onClose ? { onNavigate: onClose } : {};
   const workspace: Item[] = [
     { label: "Overview", icon: LayoutDashboard, to: "/", end: true },
     { label: "My Projects", icon: FolderKanban, to: "/projects", end: true },
-    {
-      label: "Build New Application",
-      icon: PackagePlus,
-      to: "/projects/new",
-      end: true,
-      ...(canCreate ? {} : { disabledReason: "Your organization role cannot create projects" }),
-    },
   ];
-  const project: Item[] = PROJECT_ITEMS.map((item) => ({
-    label: item.label,
-    icon: item.icon,
-    to: projectId ? projectUrl(projectId, item.view) : "/projects",
-    end: true,
-    ...(projectId ? {} : { disabledReason: "Open a project first" }),
-  }));
+  // Station lights need the open project's live run; a remembered project has none.
+  const live = useExecutionStore() !== null;
 
   return (
     <aside
       aria-label="Main navigation"
       className={cn(
         "flex h-full flex-col bg-sidebar text-sidebar-foreground",
-        drawer ? "w-72" : compact ? "w-16" : "w-64",
+        drawer ? "w-[min(18rem,86vw)]" : compact ? "w-16" : "w-64",
         !drawer && "transition-[width] duration-200",
       )}
     >
       <div
         className={cn(
-          "flex h-14 shrink-0 items-center gap-2.5 border-b border-sidebar-border",
+          "flex h-14 shrink-0 items-center gap-2.5",
           compact ? "justify-center px-2" : "px-4",
         )}
       >
         <FactoryMark className="size-7 shrink-0" />
         {compact ? null : (
-          <span className="text-[15px] font-semibold tracking-tight text-white">AI Factory</span>
+          <span className="font-display text-[16px] font-semibold tracking-tight text-white">
+            AI Factory
+          </span>
         )}
         {drawer ? (
           <button
@@ -130,20 +94,36 @@ export function Sidebar({
         ) : null}
       </div>
 
-      <nav aria-label="Main" className="flex-1 space-y-5 overflow-y-auto px-2 py-4">
-        <Group items={workspace} compact={compact} {...(onClose ? { onNavigate: onClose } : {})} />
+      <nav
+        aria-label="Main"
+        className="flex-1 space-y-4 overflow-x-hidden overflow-y-auto px-2 pb-4"
+      >
+        <div className="space-y-1">
+          <NewAppLink compact={compact} canCreate={canCreate} {...navigate} />
+          <Group items={workspace} compact={compact} {...navigate} />
+        </div>
+
         <div>
           {compact ? (
             <div className="mx-3 mb-2 border-t border-sidebar-border" />
           ) : (
-            <p
-              className="mb-1.5 truncate px-3 text-xs text-sidebar-muted"
-              title={projectName ?? undefined}
-            >
-              {projectName ?? "No project open"}
-            </p>
+            <div className="mb-1 flex items-center gap-2 px-3 pt-1">
+              <span
+                className={cn(
+                  "min-w-0 flex-1 truncate text-[13px] font-medium",
+                  projectName ? "text-white" : "text-sidebar-muted",
+                )}
+                title={projectName ?? undefined}
+              >
+                {projectName ?? "No project open"}
+              </span>
+            </div>
           )}
-          <Group items={project} compact={compact} {...(onClose ? { onNavigate: onClose } : {})} />
+          {live && projectId ? (
+            <LiveStations projectId={projectId} compact={compact} {...navigate} />
+          ) : (
+            <Stations projectId={projectId} states={null} compact={compact} {...navigate} />
+          )}
         </div>
       </nav>
 
@@ -151,7 +131,7 @@ export function Sidebar({
         <Group
           items={[{ label: "Settings", icon: Settings, to: "/settings" }]}
           compact={compact}
-          {...(onClose ? { onNavigate: onClose } : {})}
+          {...navigate}
         />
         {drawer ? null : (
           <button
@@ -178,6 +158,122 @@ export function Sidebar({
   );
 }
 
+/** The way into a new build: set apart from navigation, with the work light on its icon. */
+function NewAppLink({
+  compact,
+  canCreate,
+  onNavigate,
+}: {
+  compact: boolean;
+  canCreate: boolean;
+  onNavigate?: () => void;
+}) {
+  const label = "Build New Application";
+  const icon = (
+    <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-signal text-signal-foreground">
+      <Plus aria-hidden="true" className="size-4" strokeWidth={2.5} />
+    </span>
+  );
+  const base = cn(
+    "flex items-center gap-3 rounded-lg border border-sidebar-border px-2 py-1.5 text-sm font-medium text-white",
+    compact && "justify-center border-transparent px-0",
+  );
+  if (!canCreate) {
+    return (
+      <span
+        aria-disabled="true"
+        title={`${label}: Your organization role cannot create projects`}
+        className={cn(base, "cursor-not-allowed opacity-50")}
+      >
+        {icon}
+        {compact ? (
+          <span className="sr-only">{label}</span>
+        ) : (
+          <span className="truncate">{label}</span>
+        )}
+      </span>
+    );
+  }
+  return (
+    <NavLink
+      to="/projects/new"
+      end
+      title={compact ? label : undefined}
+      onClick={onNavigate}
+      className={({ isActive }) =>
+        cn(base, "transition-colors hover:bg-sidebar-hover", isActive && "bg-sidebar-active")
+      }
+    >
+      {icon}
+      {compact ? (
+        <span className="sr-only">{label}</span>
+      ) : (
+        <span className="truncate">{label}</span>
+      )}
+    </NavLink>
+  );
+}
+
+function LiveStations(props: { projectId: string; compact: boolean; onNavigate?: () => void }) {
+  const states = useStationStates();
+  return <Stations {...props} states={states} />;
+}
+
+function Stations({
+  projectId,
+  states,
+  compact,
+  onNavigate,
+}: {
+  projectId: string | null;
+  states: Record<StationId, StationState> | null;
+  compact: boolean;
+  onNavigate?: () => void;
+}) {
+  return (
+    <div className="space-y-2.5">
+      {STATIONS.map((station) => {
+        const state = states?.[station.id] ?? null;
+        const items: Item[] = station.views.map((view) => ({
+          label: VIEW_INFO[view].label,
+          icon: VIEW_INFO[view].icon,
+          to: projectId ? projectUrl(projectId, view) : "/projects",
+          end: true,
+          ...(projectId ? {} : { disabledReason: "Open a project first" }),
+        }));
+        const status = state && state.status !== "not_planned" ? state.status : null;
+        return (
+          <section key={station.id} aria-label={`${station.label} station`}>
+            {compact ? (
+              <div
+                className="flex h-3 items-center justify-center"
+                title={`${station.label}${status ? `: ${STATION_STATUS_LABEL[status]}` : ""}`}
+              >
+                {status ? (
+                  <StationLight status={status} className="text-sidebar-muted" />
+                ) : (
+                  <span aria-hidden="true" className="h-px w-4 bg-sidebar-border" />
+                )}
+              </div>
+            ) : (
+              <div className="flex items-center gap-2 px-3 pb-1" title={station.blurb}>
+                <span className="text-xs font-medium text-sidebar-muted">{station.label}</span>
+                {status ? <StationLight status={status} className="text-sidebar-muted" /> : null}
+                {state && state.total > 0 ? (
+                  <span className="tabular ml-auto text-[11px] text-sidebar-muted">
+                    {state.completed}/{state.total}
+                  </span>
+                ) : null}
+              </div>
+            )}
+            <Group items={items} compact={compact} {...(onNavigate ? { onNavigate } : {})} />
+          </section>
+        );
+      })}
+    </div>
+  );
+}
+
 function Group({
   items,
   compact,
@@ -188,7 +284,7 @@ function Group({
   onNavigate?: () => void;
 }) {
   return (
-    <ul className="space-y-0.5">
+    <ul className="space-y-px">
       {items.map(({ label, icon: Icon, to, end, disabledReason }) => (
         <li key={label}>
           {disabledReason ? (
@@ -196,8 +292,8 @@ function Group({
               aria-disabled="true"
               title={`${label}: ${disabledReason}`}
               className={cn(
-                "flex cursor-not-allowed items-center gap-3 rounded-md px-3 py-2 text-sm text-sidebar-muted/70",
-                compact && "justify-center px-0",
+                "flex cursor-not-allowed items-center gap-3 rounded-md px-3 py-[5px] text-sm text-sidebar-muted/60",
+                compact && "justify-center px-0 py-2",
               )}
             >
               <Icon aria-hidden="true" className="size-4 shrink-0" />
@@ -215,8 +311,8 @@ function Group({
               onClick={onNavigate}
               className={({ isActive }) =>
                 cn(
-                  "group relative flex items-center gap-3 rounded-md px-3 py-2 text-sm transition-colors hover:bg-sidebar-hover hover:text-white",
-                  compact && "justify-center px-0",
+                  "group relative flex items-center gap-3 rounded-md px-3 py-[5px] text-sm transition-colors hover:bg-sidebar-hover hover:text-white max-sm:py-2.5 pointer-coarse:py-2.5",
+                  compact && "justify-center px-0 py-2",
                   isActive && "bg-sidebar-active font-medium text-white",
                 )
               }
@@ -226,13 +322,13 @@ function Group({
                   <span
                     aria-hidden="true"
                     className={cn(
-                      "absolute top-1.5 bottom-1.5 left-0 w-0.5 rounded-full bg-accent transition-opacity",
+                      "absolute top-1.5 bottom-1.5 left-0 w-[3px] rounded-full bg-sidebar-accent transition-opacity",
                       isActive ? "opacity-100" : "opacity-0",
                     )}
                   />
                   <Icon
                     aria-hidden="true"
-                    className={cn("size-4 shrink-0", isActive && "text-[#7fb0ff]")}
+                    className={cn("size-4 shrink-0", isActive && "text-sidebar-accent")}
                   />
                   {compact ? (
                     <span className="sr-only">{label}</span>

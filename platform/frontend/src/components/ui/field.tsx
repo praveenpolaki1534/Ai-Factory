@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils";
 
 // Phones get 16px text in fields: smaller text makes iOS zoom the page on focus.
 const control =
-  "w-full min-w-0 rounded-md border border-border bg-background px-3 py-2 text-sm max-sm:text-base outline-none transition-colors placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 aria-[invalid=true]:border-destructive";
+  "w-full min-w-0 rounded-lg border border-border bg-card px-3 py-2 text-sm max-sm:text-base outline-none transition-colors placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 aria-[invalid=true]:border-destructive";
 
 export function Input({ className, ...props }: ComponentProps<"input">) {
   return <input className={cn(control, CONTROL_HEIGHT, className)} {...props} />;
@@ -61,10 +61,7 @@ export function Field({ label, error, hint, children }: FieldProps) {
 export function Card({ className, ...props }: ComponentProps<"section">) {
   return (
     <section
-      className={cn(
-        "rounded-lg border border-border bg-card p-5 text-card-foreground shadow-sm",
-        className,
-      )}
+      className={cn("rounded-2xl border border-border bg-card p-5 text-card-foreground", className)}
       {...props}
     />
   );

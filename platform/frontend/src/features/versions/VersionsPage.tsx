@@ -68,7 +68,7 @@ export function VersionsPage() {
     <div className="min-h-0 flex-1 overflow-y-auto px-4 py-6 md:px-8">
       <div className="mx-auto max-w-6xl space-y-6">
         <header>
-          <h1 className="text-2xl font-bold tracking-tight">Version history</h1>
+          <h1 className="text-2xl font-semibold md:text-[1.75rem]">Version history</h1>
           <p className="text-sm text-muted-foreground">
             Checkpoints and commits of the generated code, and the ZIP of the finished application.
           </p>

@@ -69,7 +69,7 @@ export function TokensPage() {
   return (
     <div className="max-w-5xl space-y-6">
       <div>
-        <h1 className="text-2xl font-bold tracking-tight">API tokens</h1>
+        <h1 className="text-2xl font-semibold md:text-[1.75rem]">API tokens</h1>
         <p className="mt-1 text-sm text-muted-foreground">
           Personal tokens let scripts, CI jobs and the command line call the API as you. Each token
           works in one organization, never has more rights than your role there, and expires.

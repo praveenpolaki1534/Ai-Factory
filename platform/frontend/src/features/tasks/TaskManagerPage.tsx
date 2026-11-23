@@ -51,7 +51,7 @@ export function TaskManagerPage() {
     <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
       <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-4 md:p-6">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight">Task manager</h1>
+          <h1 className="text-2xl font-semibold md:text-[1.75rem]">Task manager</h1>
           <p className="text-sm text-muted-foreground">
             The orchestrator&apos;s plan for the current run, updated live.
           </p>

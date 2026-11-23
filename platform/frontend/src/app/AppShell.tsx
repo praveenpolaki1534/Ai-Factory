@@ -7,6 +7,7 @@ import {
   storeLastProject,
   useUrlProjectId,
 } from "@/app/shell/current-project";
+import { CommandPalette } from "@/app/shell/CommandPalette";
 import { Sidebar } from "@/app/shell/Sidebar";
 import { TopBar } from "@/app/shell/TopBar";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
@@ -140,6 +141,7 @@ function Layout({ projectId, fullBleed, canCreate, me, children }: LayoutProps) 
 
   return (
     <div className="flex h-dvh overflow-hidden">
+      <CommandPalette {...sidebarProps} />
       <div className="hidden md:block">
         <Sidebar
           {...sidebarProps}

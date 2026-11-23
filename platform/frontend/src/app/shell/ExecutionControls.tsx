@@ -152,7 +152,7 @@ export function ExecutionControls({ projectId, projectName, myRole, compact = fa
               },
             });
           }}
-          className="bg-accent text-accent-foreground hover:bg-accent/90"
+          variant="signal"
         >
           <History aria-hidden="true" className="size-4" />
           {compact ? (
@@ -202,7 +202,7 @@ export function ExecutionControls({ projectId, projectName, myRole, compact = fa
               },
             });
           }}
-          className="bg-accent text-accent-foreground hover:bg-accent/90"
+          variant="signal"
         >
           <Play aria-hidden="true" className="size-4" />
           {compact ? <span className="sr-only">Resume</span> : "Resume"}
@@ -474,7 +474,7 @@ function StartButton({
           size="sm"
           disabled={pending || disabledReason !== null}
           title={disabledReason ?? "Start Factory"}
-          className="bg-accent text-accent-foreground hover:bg-accent/90"
+          variant="signal"
         >
           {pending ? (
             <Loader2 aria-hidden="true" className="size-4 animate-spin" />
@@ -663,7 +663,7 @@ function StartButton({
                 type="submit"
                 size="sm"
                 disabled={needsDescription || needsGoals}
-                className="bg-accent text-accent-foreground hover:bg-accent/90"
+                variant="signal"
               >
                 <Rocket aria-hidden="true" className="size-4" />{" "}
                 {choice === "feature"

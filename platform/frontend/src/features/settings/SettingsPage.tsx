@@ -16,7 +16,7 @@ export function SettingsPage() {
     <div className="max-w-3xl space-y-8">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight">Settings</h1>
+          <h1 className="text-2xl font-semibold md:text-[1.75rem]">Settings</h1>
           <p className="text-sm text-muted-foreground">
             {org ? (
               <>

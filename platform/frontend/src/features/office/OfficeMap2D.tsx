@@ -96,7 +96,7 @@ export function OfficeMap2D({ onSelect }: { onSelect: (role: string) => void }) 
             [desk.x + 0.8, desk.z + 0.4],
             [desk.x - 0.8, desk.z + 0.4],
           ])}
-          className="fill-white stroke-[#0D2B52] dark:fill-slate-400"
+          className="fill-white stroke-[#15171C] dark:fill-slate-400"
           strokeWidth={1.2}
         />
       ))}
@@ -139,7 +139,7 @@ const MapRobot = memo(function MapRobot({
           onSelect(role);
         }
       }}
-      className="cursor-pointer outline-none motion-safe:transition-transform motion-safe:duration-700 [&:focus-visible>circle]:stroke-[#2563EB]"
+      className="cursor-pointer outline-none motion-safe:transition-transform motion-safe:duration-700 [&:focus-visible>circle]:stroke-ring"
       style={{ transform: `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)` }}
       opacity={dimmed ? 0.3 : 1}
     >
@@ -149,7 +149,7 @@ const MapRobot = memo(function MapRobot({
         cy={-14}
         r={17}
         fill="none"
-        stroke={selected ? "#2563EB" : "transparent"}
+        stroke={selected ? "var(--ring)" : "transparent"}
         strokeWidth={2.5}
       />
       <g transform="translate(-14,-30)">

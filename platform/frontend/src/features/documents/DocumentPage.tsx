@@ -110,7 +110,7 @@ function Header({
     <header className="space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 space-y-1">
-          <h1 className="flex items-center gap-2 text-2xl font-bold tracking-tight">
+          <h1 className="flex items-center gap-2 text-2xl font-semibold md:text-[1.75rem]">
             <FileText aria-hidden="true" className="size-6 shrink-0 text-muted-foreground" />
             <span className="truncate">{doc.filename}</span>
           </h1>

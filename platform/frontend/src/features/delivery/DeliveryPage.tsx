@@ -127,7 +127,7 @@ export function DeliveryPage() {
       <div className="mx-auto max-w-6xl space-y-6">
         <header className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1">
-            <h1 className="text-2xl font-bold tracking-tight">Delivery</h1>
+            <h1 className="text-2xl font-semibold md:text-[1.75rem]">Delivery</h1>
             <p className="text-sm text-muted-foreground">
               {p.name}, {humanize(p.mode).toLowerCase()} project. Everything here comes from the
               run, its gates and the requirements.

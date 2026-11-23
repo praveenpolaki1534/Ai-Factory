@@ -877,7 +877,7 @@ export function AnalysisPage() {
       <div className="mx-auto max-w-6xl space-y-6">
         <header className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <h1 className="flex items-center gap-2 text-2xl font-bold tracking-tight">
+            <h1 className="flex items-center gap-2 text-2xl font-semibold md:text-[1.75rem]">
               <ScanSearch aria-hidden="true" className="size-6 text-accent" /> Source Analysis
             </h1>
             <p className="text-sm text-muted-foreground">

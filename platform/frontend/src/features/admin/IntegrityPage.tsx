@@ -41,7 +41,7 @@ export function IntegrityPage() {
   return (
     <div className="mx-auto max-w-5xl space-y-6">
       <div>
-        <h1 className="flex items-center gap-2 text-2xl font-bold tracking-tight">
+        <h1 className="flex items-center gap-2 text-2xl font-semibold md:text-[1.75rem]">
           <ShieldCheck aria-hidden="true" className="size-6 text-accent" />
           Integrity checks
         </h1>

@@ -38,7 +38,7 @@ export function OrgBudgetPage() {
   return (
     <div className="mx-auto max-w-3xl space-y-6">
       <div>
-        <h1 className="text-2xl font-bold tracking-tight">Organization budget</h1>
+        <h1 className="text-2xl font-semibold md:text-[1.75rem]">Organization budget</h1>
         <p className="text-sm text-muted-foreground">
           A ceiling on AI spend across every project. Project budgets apply inside it.
           {owner ? "" : " Only organization owners can change it."}

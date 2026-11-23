@@ -4,7 +4,7 @@ import { FactoryMark } from "@/app/shell/FactoryMark";
 
 /**
  * The signed-out frame (sign in, register, password reset, invitations): the form on the page's
- * own surface, and beside it, from `lg` up, the factory floor in the navigation rail's navy.
+ * own surface, and beside it, from `lg` up, the production line on the navigation rail's carbon.
  */
 export function AuthLayout({
   title,
@@ -18,14 +18,14 @@ export function AuthLayout({
   return (
     <div className="grid min-h-dvh lg:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]">
       <main className="flex flex-col px-6 py-8 sm:px-10 lg:px-16">
-        <p className="flex items-center gap-2.5 font-semibold tracking-tight">
+        <p className="flex items-center gap-2.5 font-display font-semibold tracking-tight">
           <FactoryMark className="size-7" />
           AI Factory Platform
         </p>
         <div className="flex flex-1 items-center py-10">
           <div className="mx-auto w-full max-w-sm lg:mx-0">
             <header className="mb-7">
-              <h1 className="text-3xl font-bold tracking-tight">{title}</h1>
+              <h1 className="text-3xl font-semibold">{title}</h1>
               {subtitle ? <p className="mt-2 text-muted-foreground">{subtitle}</p> : null}
             </header>
             {children}
@@ -33,12 +33,12 @@ export function AuthLayout({
         </div>
       </main>
       <aside className="relative hidden overflow-hidden bg-sidebar text-sidebar-foreground lg:flex lg:flex-col lg:justify-between lg:p-14">
-        <p className="max-w-md text-[2rem] leading-[1.15] font-semibold tracking-tight text-white">
+        <p className="max-w-md font-display text-[2.25rem] leading-[1.1] font-medium tracking-[-0.03em] text-white">
           A written brief goes in. A tested, running application comes out.
         </p>
         <FactoryLine />
         <p className="max-w-md text-sm text-sidebar-muted">
-          Every stage is a team of agents you can watch at their desks, pause, and steer.
+          Five stations, each a crew of agents you can watch at their desks, pause and steer.
         </p>
       </aside>
     </div>
@@ -46,16 +46,16 @@ export function AuthLayout({
 }
 
 const LINE: { name: string; who: string; state: "done" | "working" | "waiting" }[] = [
-  { name: "Requirements", who: "Analyst", state: "done" },
-  { name: "Architecture", who: "Architect", state: "done" },
+  { name: "Plan", who: "Analyst and researcher", state: "done" },
+  { name: "Design", who: "Architect and designer", state: "done" },
   { name: "Build", who: "Developers", state: "working" },
-  { name: "Testing", who: "QA", state: "waiting" },
-  { name: "Delivery", who: "Release", state: "waiting" },
+  { name: "Verify", who: "Testers and reviewers", state: "waiting" },
+  { name: "Ship", who: "Release", state: "waiting" },
 ];
 
-const TOP = { done: "#5B8DEF", working: "#2563EB", waiting: "#173560" };
-const LEFT = { done: "#1D4FC4", working: "#1D4FC4", waiting: "#0d2142" };
-const RIGHT = { done: "#2563EB", working: "#2563EB", waiting: "#12294a" };
+const TOP = { done: "#8387F7", working: "#4B4FE0", waiting: "#2A2E37" };
+const LEFT = { done: "#3236B8", working: "#3236B8", waiting: "#1A1C22" };
+const RIGHT = { done: "#4B4FE0", working: "#4B4FE0", waiting: "#22252D" };
 
 /** The delivery line as floor tiles in the mark's own isometric drawing; decoration only. */
 function FactoryLine() {
@@ -81,7 +81,7 @@ function FactoryLine() {
                 y1={cy + 12.5 + t}
                 x2={cx + 55}
                 y2={cy + 26 + t}
-                stroke={stage.state === "done" ? "#5B8DEF" : "#2a4a7a"}
+                stroke={stage.state === "done" ? "#8387F7" : "#3A3E48"}
                 strokeWidth="2"
                 strokeLinecap="round"
                 className={stage.state === "done" && next.state === "working" ? "flow-dash" : ""}
@@ -102,19 +102,20 @@ function FactoryLine() {
             {stage.state !== "waiting" ? (
               <polygon
                 points={[cx, cy - 9, cx + 16, cy, cx, cy + 9, cx - 16, cy].join(" ")}
-                fill={stage.state === "working" ? "#F59E0B" : "#fff"}
+                fill={stage.state === "working" ? "#FFC531" : "#fff"}
               />
             ) : null}
             <text
               x={cx + 54}
               y={cy - 21}
-              fill={stage.state === "waiting" ? "#6f819e" : "#fff"}
-              fontSize="15"
+              fill={stage.state === "waiting" ? "#858a94" : "#fff"}
+              fontSize="16"
               fontWeight="600"
+              fontFamily="var(--font-display)"
             >
               {stage.name}
             </text>
-            <text x={cx + 54} y={cy - 4} fill="#6f819e" fontSize="12.5">
+            <text x={cx + 54} y={cy - 4} fill="#858a94" fontSize="12.5">
               {stage.state === "working" ? `${stage.who} at work` : stage.who}
             </text>
           </g>

@@ -50,7 +50,7 @@ export function ProvidersPage() {
   return (
     <div className="max-w-4xl space-y-6">
       <div>
-        <h1 className="text-2xl font-bold tracking-tight">Model providers</h1>
+        <h1 className="text-2xl font-semibold md:text-[1.75rem]">Model providers</h1>
         <p className="mt-1 text-sm text-muted-foreground">
           API keys are encrypted before they are stored and are never shown again. Only the
           background worker can decrypt a key, to test it and (from P3) to run agents.

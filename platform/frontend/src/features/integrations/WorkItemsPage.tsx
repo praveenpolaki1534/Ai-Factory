@@ -58,7 +58,7 @@ export function WorkItemsPage() {
   return (
     <div className="mx-auto max-w-5xl space-y-6 p-4 sm:p-6">
       <header>
-        <h1 className="flex items-center gap-2 text-2xl font-bold tracking-tight">
+        <h1 className="flex items-center gap-2 text-2xl font-semibold md:text-[1.75rem]">
           <KanbanSquare aria-hidden="true" className="size-6" />
           Work Items
         </h1>

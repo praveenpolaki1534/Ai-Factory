@@ -2,16 +2,16 @@ import { useFrame } from "@react-three/fiber";
 import type { Camera } from "three";
 import { Vector3 } from "three";
 
+import {
+  declutter,
+  overlap,
+  type Plate,
+  plateRect,
+  type Rect,
+} from "@/features/office/scene/declutter";
 import { labelDensity, type OfficeRegistry } from "@/features/office/scene/registry";
 
 const point = new Vector3();
-
-interface Rect {
-  x0: number;
-  y0: number;
-  x1: number;
-  y1: number;
-}
 
 function project(
   position: [number, number, number],
@@ -27,15 +27,10 @@ function project(
   };
 }
 
-function overlap(a: Rect, b: Rect): number {
-  const w = Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0);
-  const h = Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0);
-  return w > 0 && h > 0 ? w * h : 0;
-}
-
 /**
  * Moves every DOM label to its anchor's screen position and depth order, once per rendered frame.
- * Agent plates go first; each room sign then takes the first of its spots that no plate covers.
+ * Agent plates go first and are nudged apart so none covers another; each room sign then takes
+ * the first of its spots that no plate covers.
  */
 export function LabelProjector({ registry }: { registry: OfficeRegistry }) {
   useFrame(({ camera, size }) => {
@@ -45,6 +40,7 @@ export function LabelProjector({ registry }: { registry: OfficeRegistry }) {
       if (layer.dataset.density !== density) layer.dataset.density = density;
     }
     const plates: Rect[] = [];
+    const pending: (Plate & { element: HTMLElement })[] = [];
     const signs: [HTMLElement, [number, number, number][]][] = [];
     for (const [key, element] of registry.labels) {
       const anchor = registry.anchors.get(key);
@@ -66,20 +62,33 @@ export function LabelProjector({ registry }: { registry: OfficeRegistry }) {
       const y = (-point.y * 0.5 + 0.5) * size.height;
       const visible =
         point.z < 1 && x > -80 && x < size.width + 80 && y > -40 && y < size.height + 80;
-      element.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0)`;
       // Nearer labels (lower on screen) draw over farther ones; the selected agent over all;
       // room signs stay underneath agents.
       const room = element.dataset.layer === "room";
       const z = room ? 1 : 1000 + Math.round(y) + (element.dataset.top === "true" ? 100_000 : 0);
       element.style.zIndex = String(z);
       element.style.visibility = visible ? "visible" : "hidden";
-      // Agent plates hang centred above their anchor (see OfficeLabels).
       if (visible && !room) {
-        const w = element.offsetWidth;
-        const h = element.offsetHeight;
-        plates.push({ x0: x - w / 2, y0: y - h, x1: x + w / 2, y1: y });
+        pending.push({
+          element,
+          x,
+          y,
+          w: element.offsetWidth,
+          h: element.offsetHeight,
+          below: element.dataset.hang === "below",
+          top: element.dataset.top === "true",
+        });
+      } else {
+        element.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0)`;
       }
     }
+    // Agent plates hang centred above their anchor, desk plates below it (see OfficeLabels).
+    const ys = declutter(pending);
+    pending.forEach((plate, i) => {
+      const y = ys[i] ?? plate.y;
+      plate.element.style.transform = `translate3d(${plate.x.toFixed(1)}px, ${y.toFixed(1)}px, 0)`;
+      plates.push(plateRect(plate, y));
+    });
     for (const [element, candidates] of signs) {
       const w = element.offsetWidth;
       const h = element.offsetHeight;

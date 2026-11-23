@@ -1,10 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, ChevronDown, Copy, LogOut, Menu, Monitor, Moon, Settings, Sun } from "lucide-react";
+import { Check, ChevronDown, Copy, LogOut, Menu, Monitor, Moon, Search, Sun } from "lucide-react";
 import { useState } from "react";
 import { Link, useNavigate } from "react-router";
 
 import { canTry, useEndpoint } from "@/api/capabilities";
 import { api, call } from "@/api/http";
+import { useCommandBar } from "@/app/shell/command-store";
 import { ExecutionControls } from "@/app/shell/ExecutionControls";
 import { NotificationCenter } from "@/app/shell/NotificationCenter";
 import { projectUrl } from "@/app/shell/current-project";
@@ -43,7 +44,7 @@ export function TopBar({ projectId, onOpenNavigation }: TopBarProps) {
   return (
     // No backdrop filter on phones: it would become the containing block of the bottom-sheet
     // popovers (position: fixed) and pin them to the header instead of the screen.
-    <header className="sticky top-0 z-40 flex h-14 shrink-0 items-center gap-2 border-b border-border bg-card px-3 sm:bg-card/95 sm:backdrop-blur md:px-4">
+    <header className="sticky top-0 z-40 flex h-14 shrink-0 items-center gap-2 border-b border-border bg-card px-3 sm:bg-card/90 sm:backdrop-blur-md md:px-4">
       <button
         type="button"
         aria-label="Open navigation"
@@ -56,7 +57,8 @@ export function TopBar({ projectId, onOpenNavigation }: TopBarProps) {
       {projectId ? <ProjectSwitcher project={data} projectId={projectId} /> : <OrgSwitcher />}
       {data && inProject ? <RunChip /> : null}
 
-      <div className="ml-auto flex items-center gap-1.5 md:gap-2">
+      <div className="ml-auto flex min-w-0 items-center gap-1.5 md:gap-2">
+        <JumpButton wide={!(data && inProject)} />
         {data && inProject ? (
           <>
             <AiModeSelect project={data} />
@@ -67,18 +69,56 @@ export function TopBar({ projectId, onOpenNavigation }: TopBarProps) {
         ) : null}
         {data && inProject ? <InboxButton projectId={data.id} myRole={data.my_role} /> : null}
         <NotificationCenter />
-        <ThemeSwitch />
-        <Link
-          to="/settings"
-          aria-label="Settings"
-          title="Settings"
-          className="hidden rounded-md p-2 text-muted-foreground hover:bg-muted hover:text-foreground sm:block pointer-coarse:p-3"
-        >
-          <Settings aria-hidden="true" className="size-[18px]" />
-        </Link>
         <UserMenu />
       </div>
     </header>
+  );
+}
+
+const IS_MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.userAgent);
+
+/**
+ * Opens the command bar. Outside a project the bar has room for a search-like field; inside one
+ * the run controls need the width, so it is an icon until very wide screens.
+ */
+function JumpButton({ wide }: { wide: boolean }) {
+  const setOpen = useCommandBar((s) => s.setOpen);
+  const shortcut = IS_MAC ? "⌘K" : "Ctrl K";
+  return (
+    <button
+      type="button"
+      aria-label={`Jump to a page, project or setting (${shortcut})`}
+      title={`Jump to… (${shortcut})`}
+      aria-keyshortcuts={IS_MAC ? "Meta+K" : "Control+K"}
+      onClick={() => {
+        setOpen(true);
+      }}
+      className={cn(
+        "flex shrink-0 items-center gap-2 rounded-lg text-sm text-muted-foreground transition-colors hover:text-foreground",
+        "size-9 justify-center hover:bg-muted max-sm:size-10 pointer-coarse:size-10",
+        wide
+          ? "md:h-9 md:w-56 md:justify-start md:border md:border-border md:bg-background md:px-3 md:hover:bg-background md:hover:border-foreground/25 lg:w-72"
+          : "min-[1800px]:h-9 min-[1800px]:w-56 min-[1800px]:justify-start min-[1800px]:border min-[1800px]:border-border min-[1800px]:bg-background min-[1800px]:px-3",
+      )}
+    >
+      <Search aria-hidden="true" className="size-[18px] shrink-0" />
+      <span
+        className={cn(
+          "hidden min-w-0 flex-1 truncate text-left",
+          wide ? "md:block" : "min-[1800px]:block",
+        )}
+      >
+        Jump to…
+      </span>
+      <kbd
+        className={cn(
+          "hidden shrink-0 rounded border border-border px-1.5 text-[11px] leading-5",
+          wide ? "md:inline" : "min-[1800px]:inline",
+        )}
+      >
+        {shortcut}
+      </kbd>
+    </button>
   );
 }
 
@@ -411,7 +451,7 @@ export function ThemeSwitch() {
     <div
       role="radiogroup"
       aria-label="Theme"
-      className="hidden rounded-md border border-border sm:flex"
+      className="inline-flex rounded-lg border border-border p-0.5"
     >
       {THEMES.map(({ value, label, icon: Icon }) => (
         <button
@@ -422,8 +462,8 @@ export function ThemeSwitch() {
           aria-label={label}
           title={label}
           className={cn(
-            "rounded-md p-1.5 text-muted-foreground hover:text-foreground max-sm:p-2.5 pointer-coarse:p-2.5",
-            theme === value && "bg-muted text-foreground",
+            "rounded-md p-1.5 text-muted-foreground hover:text-foreground max-sm:p-2 pointer-coarse:p-2",
+            theme === value && "bg-muted text-foreground shadow-[inset_0_0_0_1px_var(--border)]",
           )}
           onClick={() => {
             applyTheme(value);
@@ -473,6 +513,10 @@ function UserMenu() {
                 {session.org.name}, {session.org.role}
               </p>
             ) : null}
+          </div>
+          <div className="flex items-center justify-between gap-3 border-b border-border px-4 py-2.5">
+            <span className="text-muted-foreground">Theme</span>
+            <ThemeSwitch />
           </div>
           <ul className="py-1">
             <li>

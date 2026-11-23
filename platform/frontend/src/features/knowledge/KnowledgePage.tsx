@@ -33,7 +33,7 @@ export function KnowledgePage() {
     <div className="min-h-0 flex-1 overflow-y-auto px-4 py-6 md:px-8">
       <div className="mx-auto max-w-6xl space-y-6">
         <header>
-          <h1 className="flex items-center gap-2 text-2xl font-bold tracking-tight">
+          <h1 className="flex items-center gap-2 text-2xl font-semibold md:text-[1.75rem]">
             <BookOpen aria-hidden="true" className="size-6 text-accent" /> Knowledge Base
           </h1>
           <p className="text-sm text-muted-foreground">

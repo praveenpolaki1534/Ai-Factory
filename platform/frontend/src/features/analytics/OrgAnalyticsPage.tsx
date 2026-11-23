@@ -44,7 +44,7 @@ export function OrgAnalyticsPage() {
   return (
     <div className="mx-auto max-w-6xl space-y-8">
       <header className="space-y-1">
-        <h1 className="text-2xl font-bold tracking-tight">Organization analytics</h1>
+        <h1 className="text-2xl font-semibold md:text-[1.75rem]">Organization analytics</h1>
         <p className="text-sm text-muted-foreground">
           AI spend and tokens for {org.name}, across the projects you can see.
         </p>

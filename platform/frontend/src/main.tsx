@@ -6,7 +6,8 @@ import { ApiProblem } from "@/api/http";
 import { App } from "@/App";
 import { applyTheme, readTheme } from "@/lib/theme";
 // Self-hosted fonts: the browser only talks to its own origin (09 SC-05).
-import "@fontsource-variable/ibm-plex-sans";
+import "@fontsource-variable/figtree";
+import "@fontsource-variable/space-grotesk";
 import "@fontsource-variable/jetbrains-mono";
 import "@/index.css";
 

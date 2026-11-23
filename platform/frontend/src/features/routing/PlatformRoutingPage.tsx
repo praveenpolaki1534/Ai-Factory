@@ -51,7 +51,7 @@ export function PlatformRoutingPage() {
   return (
     <div className="mx-auto max-w-6xl space-y-6">
       <div>
-        <h1 className="text-2xl font-bold tracking-tight">Platform routing policy</h1>
+        <h1 className="text-2xl font-semibold md:text-[1.75rem]">Platform routing policy</h1>
         <p className="text-sm text-muted-foreground">
           The default tier, effort and output limit for every kind of work. Organizations narrow it
           with their own rules; they cannot widen it.

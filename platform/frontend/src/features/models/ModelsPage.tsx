@@ -85,7 +85,7 @@ export function ModelsPage() {
   return (
     <div className="max-w-6xl space-y-6">
       <div>
-        <h1 className="text-2xl font-bold tracking-tight">Models</h1>
+        <h1 className="text-2xl font-semibold md:text-[1.75rem]">Models</h1>
         <p className="mt-1 text-sm text-muted-foreground">
           The models routing can choose from, with list prices per million tokens. A model whose
           pricing is unverified is not used while budgets are enforced; verify its prices against

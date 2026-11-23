@@ -1,36 +1,41 @@
 @import "tailwindcss";
 
 /*
- * AI Factory design tokens (shadcn/ui naming). Light by default; dark follows the OS preference
- * unless the user picked a theme, which sets data-theme on <html> (src/lib/theme.ts, FR-UI-11).
+ * AI Factory design tokens, "Foundry" (shadcn/ui naming). Light by default; dark follows the OS
+ * preference unless the user picked a theme, which sets data-theme on <html> (src/lib/theme.ts,
+ * FR-UI-11).
  *
- * Identity: navy #0D2B52 / deep navy #0A1E38 / technology blue #2563EB on #F5F7FB.
- * Status hues (#16A34A, #F59E0B, #DC2626) are used for fills and icons; text uses darker shades of
- * the same hue so small labels keep WCAG AA contrast.
+ * Identity: a production line run by agents. Porcelain #F2F3EF canvas, Carbon #15171C ink and rail,
+ * Iris #4B4FE0 for everything you can act on, and Sodium #FFC531 (a work light) reserved for "an
+ * agent is working here". Sodium is a fill only: text on it is Carbon, and it never carries text
+ * on a light surface. Status hues (#16A34A, #F59E0B, #DC2626) fill icons and bars; text uses darker
+ * shades of the same hue so small labels keep WCAG AA contrast.
  */
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
 :root {
   color-scheme: light;
-  --radius: 0.5rem;
-  --font-sans:
-    "IBM Plex Sans Variable", "IBM Plex Sans", ui-sans-serif, system-ui, "Segoe UI", sans-serif;
+  --radius: 0.625rem;
+  --font-sans: "Figtree Variable", "Figtree", ui-sans-serif, system-ui, "Segoe UI", sans-serif;
+  --font-display:
+    "Space Grotesk Variable", "Space Grotesk", "Figtree Variable", ui-sans-serif, system-ui,
+    sans-serif;
   --font-mono:
     "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, "Cascadia Code", monospace;
 
-  --background: #f5f7fb;
-  --foreground: #0a1e38;
+  --background: #f2f3ef;
+  --foreground: #15171c;
   --card: #ffffff;
-  --card-foreground: #0a1e38;
-  --primary: #0d2b52;
+  --card-foreground: #15171c;
+  --primary: #15171c;
   --primary-foreground: #ffffff;
-  --accent: #2563eb;
+  --accent: #4b4fe0;
   --accent-foreground: #ffffff;
-  --accent-soft: #e3ecfd;
-  --muted: #ebeff6;
-  --muted-foreground: #4f5d76;
-  --border: #dce3ee;
-  --ring: #2563eb;
+  --accent-soft: #e7e8fc;
+  --muted: #e8eae4;
+  --muted-foreground: #565b66;
+  --border: #dadcd4;
+  --ring: #4b4fe0;
   --destructive: #c81e1e;
   --success: #15803d;
   --warning: #b45309;
@@ -38,79 +43,95 @@
   --warning-fill: #f59e0b;
   --danger-fill: #dc2626;
 
-  /* Navigation rail: deep navy in both themes. */
-  --sidebar: #0a1e38;
-  --sidebar-foreground: #b9c6da;
-  --sidebar-muted: #6f819e;
-  --sidebar-hover: #12294a;
-  --sidebar-active: #173560;
-  --sidebar-border: #163055;
+  /* The work light: agents at work, the active station, live progress. */
+  --signal: #ffc531;
+  --signal-foreground: #15171c;
+  --signal-soft: #fff4d1;
+  /* Surfaces that float over the page (popovers, the command bar). */
+  --overlay: #ffffff;
+  --shadow-float: 0 1px 2px rgb(21 23 28 / 0.06), 0 12px 32px -8px rgb(21 23 28 / 0.18);
 
-  /* Engineering panels (code, terminal, logs): dark IDE surface in both themes. */
-  --ide-bg: #0b1a30;
-  --ide-panel: #0f2340;
-  --ide-raised: #142b4d;
-  --ide-border: #1d3659;
-  --ide-foreground: #d7e2f3;
-  --ide-muted: #8b9bb6;
-  --ide-accent: #60a5fa;
+  /* Navigation rail: carbon in both themes. */
+  --sidebar: #15171c;
+  --sidebar-foreground: #b6bac4;
+  --sidebar-muted: #858a94;
+  --sidebar-accent: #a5a8ff;
+  --sidebar-hover: #1f2229;
+  --sidebar-active: #2a2e37;
+  --sidebar-border: #24272e;
+
+  /* Engineering panels (code, terminal, logs): graphite IDE surface in both themes. */
+  --ide-bg: #0f1115;
+  --ide-panel: #15181e;
+  --ide-raised: #1c2027;
+  --ide-border: #282c35;
+  --ide-foreground: #dadde4;
+  --ide-muted: #8d93a0;
+  --ide-accent: #9ea1ff;
   --ide-add: #1f6f43;
   --ide-del: #7f1d1d;
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --background: #07152a;
-  --foreground: #e6edf7;
-  --card: #0c1f3a;
-  --card-foreground: #e6edf7;
-  --primary: #2563eb;
-  --primary-foreground: #ffffff;
-  --accent: #3b82f6;
-  --accent-foreground: #ffffff;
-  --accent-soft: #12305c;
-  --muted: #11284a;
-  --muted-foreground: #9aabc6;
-  --border: #1c3457;
-  --ring: #60a5fa;
+  --background: #0f1115;
+  --foreground: #e9ebef;
+  --card: #171a20;
+  --card-foreground: #e9ebef;
+  --primary: #eceee8;
+  --primary-foreground: #15171c;
+  --accent: #8b8fff;
+  --accent-foreground: #101116;
+  --accent-soft: #252858;
+  --muted: #1f2229;
+  --muted-foreground: #9da2ad;
+  --border: #2a2e37;
+  --ring: #8b8fff;
   --destructive: #f87171;
   --success: #4ade80;
   --warning: #fbbf24;
-  --sidebar: #050f20;
-  --sidebar-hover: #0d2142;
-  --sidebar-active: #123063;
-  --sidebar-border: #10264a;
+  --signal-soft: #3a3017;
+  --overlay: #1c2027;
+  --shadow-float: 0 1px 2px rgb(0 0 0 / 0.4), 0 16px 40px -8px rgb(0 0 0 / 0.6);
+  --sidebar: #0b0c0f;
+  --sidebar-hover: #17191e;
+  --sidebar-active: #22252d;
+  --sidebar-border: #1a1c22;
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     color-scheme: dark;
-    --background: #07152a;
-    --foreground: #e6edf7;
-    --card: #0c1f3a;
-    --card-foreground: #e6edf7;
-    --primary: #2563eb;
-    --primary-foreground: #ffffff;
-    --accent: #3b82f6;
-    --accent-foreground: #ffffff;
-    --accent-soft: #12305c;
-    --muted: #11284a;
-    --muted-foreground: #9aabc6;
-    --border: #1c3457;
-    --ring: #60a5fa;
+    --background: #0f1115;
+    --foreground: #e9ebef;
+    --card: #171a20;
+    --card-foreground: #e9ebef;
+    --primary: #eceee8;
+    --primary-foreground: #15171c;
+    --accent: #8b8fff;
+    --accent-foreground: #101116;
+    --accent-soft: #252858;
+    --muted: #1f2229;
+    --muted-foreground: #9da2ad;
+    --border: #2a2e37;
+    --ring: #8b8fff;
     --destructive: #f87171;
     --success: #4ade80;
     --warning: #fbbf24;
-    --sidebar: #050f20;
-    --sidebar-hover: #0d2142;
-    --sidebar-active: #123063;
-    --sidebar-border: #10264a;
+    --signal-soft: #3a3017;
+    --overlay: #1c2027;
+    --shadow-float: 0 1px 2px rgb(0 0 0 / 0.4), 0 16px 40px -8px rgb(0 0 0 / 0.6);
+    --sidebar: #0b0c0f;
+    --sidebar-hover: #17191e;
+    --sidebar-active: #22252d;
+    --sidebar-border: #1a1c22;
   }
 }
 
 @theme inline {
   --font-sans: var(--font-sans);
   --font-mono: var(--font-mono);
+  --font-display: var(--font-display);
   --radius-sm: calc(var(--radius) - 3px);
   --radius-md: var(--radius);
   --radius-lg: calc(var(--radius) + 4px);
@@ -134,9 +155,15 @@
   --color-success-fill: var(--success-fill);
   --color-warning-fill: var(--warning-fill);
   --color-danger-fill: var(--danger-fill);
+  --color-signal: var(--signal);
+  --color-signal-foreground: var(--signal-foreground);
+  --color-signal-soft: var(--signal-soft);
+  --color-overlay: var(--overlay);
+  --shadow-float: var(--shadow-float);
   --color-sidebar: var(--sidebar);
   --color-sidebar-foreground: var(--sidebar-foreground);
   --color-sidebar-muted: var(--sidebar-muted);
+  --color-sidebar-accent: var(--sidebar-accent);
   --color-sidebar-hover: var(--sidebar-hover);
   --color-sidebar-active: var(--sidebar-active);
   --color-sidebar-border: var(--sidebar-border);
@@ -164,6 +191,22 @@ body {
   font-size: 0.9375rem;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
+}
+
+/*
+ * Headings use the display face: tight and machined. Page titles carry the weight; section
+ * headings step down quietly.
+ */
+h1,
+h2,
+h3,
+.font-display {
+  font-family: var(--font-display);
+  letter-spacing: -0.015em;
+}
+
+h1 {
+  letter-spacing: -0.025em;
 }
 
 /* Numbers that change in place (tokens, cost, progress) keep their width. */

@@ -85,7 +85,7 @@ export function MembersPage() {
   return (
     <div className="max-w-4xl space-y-6">
       <div>
-        <h1 className="text-2xl font-bold tracking-tight">Members</h1>
+        <h1 className="text-2xl font-semibold md:text-[1.75rem]">Members</h1>
         <p className="mt-1 text-sm text-muted-foreground">
           {org?.name}. Owners manage everyone; admins manage members and viewers.
         </p>

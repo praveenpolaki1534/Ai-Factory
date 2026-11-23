@@ -35,7 +35,7 @@ export function PlaybooksPage() {
   return (
     <div className="max-w-4xl space-y-6">
       <div>
-        <h1 className="flex items-center gap-2 text-2xl font-bold tracking-tight">
+        <h1 className="flex items-center gap-2 text-2xl font-semibold md:text-[1.75rem]">
           <BookText aria-hidden="true" className="size-6 text-accent" />
           Playbooks
         </h1>

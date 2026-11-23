@@ -21,7 +21,7 @@ export function AccountPage() {
   return (
     <div className="mx-auto max-w-3xl space-y-6">
       <div>
-        <h1 className="text-2xl font-bold tracking-tight">Your account</h1>
+        <h1 className="text-2xl font-semibold md:text-[1.75rem]">Your account</h1>
         <p className="text-sm text-muted-foreground">
           These settings apply to you in every organization.
         </p>

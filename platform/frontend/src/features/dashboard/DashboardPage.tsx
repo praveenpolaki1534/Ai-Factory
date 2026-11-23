@@ -23,7 +23,7 @@ import { useSession } from "@/features/session/org-context";
 import { canCreateProjects } from "@/features/session/queries";
 import { formatCount, formatRelative, percent } from "@/lib/format";
 import { formatUsd } from "@/lib/money";
-import { cn } from "@/lib/utils";
+import { LineTrack } from "@/features/workflow/LineTrack";
 
 const WINDOW = lastDays(30);
 
@@ -35,11 +35,11 @@ export function DashboardPage() {
   const canCreate = org ? canCreateProjects(org.role) : false;
 
   return (
-    <div className="mx-auto max-w-6xl space-y-8">
+    <div className="mx-auto max-w-6xl space-y-6">
       <header className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">Overview</h1>
-          <p className="text-sm text-muted-foreground">
+        <div className="min-w-0">
+          <h1 className="text-3xl font-semibold">Overview</h1>
+          <p className="mt-1 text-sm text-muted-foreground">
             Welcome back, {me.user.display_name}.
             {org ? ` This is what ${org.name}'s factory is doing.` : ""}
           </p>
@@ -49,13 +49,7 @@ export function DashboardPage() {
             <ChartColumn aria-hidden="true" className="size-4" /> Organization analytics
           </Link>
           {canCreate ? (
-            <Link
-              to="/projects/new"
-              className={cn(
-                buttonVariants(),
-                "bg-accent text-accent-foreground hover:bg-accent/90",
-              )}
-            >
+            <Link to="/projects/new" className={buttonVariants({ variant: "signal" })}>
               <PackagePlus aria-hidden="true" className="size-4" /> Build new application
             </Link>
           ) : null}
@@ -64,22 +58,21 @@ export function DashboardPage() {
 
       <section
         aria-label="Factory at a glance"
-        className="rounded-xl border border-border bg-card p-5 md:p-6"
+        className="overflow-hidden rounded-2xl border border-border bg-card"
       >
-        <div className="grid grid-cols-2 gap-x-6 gap-y-6 sm:grid-cols-3 lg:grid-cols-6">
+        <div className="grid grid-cols-2 gap-x-6 gap-y-5 border-b border-border p-5 sm:grid-cols-4 md:px-6">
           <ProjectCounts summary={summary} />
           <RunCounts dashboard={dashboard} />
         </div>
+        <OnTheLine summary={summary} canCreate={canCreate} />
       </section>
 
       <div className="grid gap-5 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
         <SpendPanel orgId={orgId} />
-        <QualityPanel dashboard={dashboard} />
-      </div>
-
-      <div className="grid gap-5 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
-        <RecentProjects summary={summary} canCreate={canCreate} />
-        <RecentActivity dashboard={dashboard} />
+        <div className="grid content-start gap-5">
+          <QualityPanel dashboard={dashboard} />
+          <RecentActivity dashboard={dashboard} />
+        </div>
       </div>
 
       <ApiStatusCard />
@@ -203,7 +196,7 @@ function SpendPanel({ orgId }: { orgId: string }) {
         <ProblemAlert error={byRole.error} onRetry={() => void byRole.refetch()} />
       ) : (
         <div className="space-y-5">
-          <div className="grid grid-cols-3 gap-4">
+          <div className="grid grid-cols-2 gap-4 sm:grid-cols-3">
             <StatTile label="Estimated cost" value={formatUsd(byRole.data.totals.cost_usd)} />
             <StatTile label="Total tokens" value={formatCount(totalTokens(byRole.data.totals))} />
             <StatTile
@@ -277,12 +270,14 @@ function QualityPanel({ dashboard }: { dashboard: Dashboard }) {
   );
 }
 
-function RecentProjects({ summary, canCreate }: { summary: Summary; canCreate: boolean }) {
+/** Every recent project as a production line: where it is, and the way into its office. */
+function OnTheLine({ summary, canCreate }: { summary: Summary; canCreate: boolean }) {
   return (
-    <Section
-      title="Recent projects"
-      action={<SectionLink to="/projects">All projects</SectionLink>}
-    >
+    <div className="p-5 md:px-6">
+      <div className="mb-3 flex items-center justify-between gap-3">
+        <h2 className="font-semibold">On the line</h2>
+        <SectionLink to="/projects">All projects</SectionLink>
+      </div>
       {summary.isPending ? (
         <Skeleton className="h-40" />
       ) : summary.isError ? null : summary.data.items.length === 0 ? (
@@ -290,7 +285,7 @@ function RecentProjects({ summary, canCreate }: { summary: Summary; canCreate: b
           title="No projects yet"
           action={
             canCreate ? (
-              <Link to="/projects/new" className={buttonVariants()}>
+              <Link to="/projects/new" className={buttonVariants({ variant: "signal" })}>
                 <PackagePlus aria-hidden="true" className="size-4" /> Build new application
               </Link>
             ) : null
@@ -301,35 +296,42 @@ function RecentProjects({ summary, canCreate }: { summary: Summary; canCreate: b
       ) : (
         <ul className="divide-y divide-border">
           {summary.data.items.slice(0, 6).map((p) => (
-            <ProjectRow key={p.id} project={p} />
+            <ProjectLine key={p.id} project={p} />
           ))}
         </ul>
       )}
-    </Section>
+    </div>
   );
 }
 
-function ProjectRow({ project }: { project: Project }) {
+function ProjectLine({ project }: { project: Project }) {
   const status = projectStatusTone(project.status);
   return (
-    <li className="flex flex-wrap items-center gap-x-4 gap-y-1 py-3">
-      <div className="min-w-0 flex-1">
-        <Link to={projectUrl(project.id)} className="font-medium hover:underline">
+    <li className="grid items-center gap-x-6 gap-y-2.5 py-3.5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)_auto]">
+      <div className="min-w-0">
+        <Link
+          to={projectUrl(project.id)}
+          className="block truncate font-medium hover:underline"
+          title={project.name}
+        >
           {project.name}
         </Link>
-        <p className="text-xs text-muted-foreground">
+        <p className="truncate text-xs text-muted-foreground">
           <span className="capitalize">{project.mode}</span> project, active{" "}
           {formatRelative(project.last_activity_at)}
         </p>
       </div>
-      <StatusBadge tone={status.tone} label={status.label} />
-      <Link
-        to={projectUrl(project.id, "office")}
-        className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-sm text-accent hover:bg-accent-soft"
-        aria-label={`Open the Virtual Office of ${project.name}`}
-      >
-        <Building2 aria-hidden="true" className="size-4" /> Office
-      </Link>
+      <LineTrack status={project.status} showLabels />
+      <div className="flex items-center justify-between gap-3 lg:justify-end">
+        <StatusBadge tone={status.tone} label={status.label} />
+        <Link
+          to={projectUrl(project.id, "office")}
+          className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-sm text-accent hover:bg-accent-soft max-sm:py-2"
+          aria-label={`Open the Virtual Office of ${project.name}`}
+        >
+          <Building2 aria-hidden="true" className="size-4" /> Office
+        </Link>
+      </div>
     </li>
   );
 }
@@ -382,7 +384,10 @@ function Section({
   children: ReactNode;
 }) {
   return (
-    <section aria-label={title} className="space-y-4 rounded-xl border border-border bg-card p-5">
+    <section
+      aria-label={title}
+      className="min-w-0 space-y-4 rounded-2xl border border-border bg-card p-5"
+    >
       <div className="flex items-center justify-between gap-3">
         <h2 className="font-semibold">{title}</h2>
         {action}

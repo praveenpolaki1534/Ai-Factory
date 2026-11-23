@@ -1,4 +1,4 @@
-import { FileText, Plus, ShieldAlert, Trash2 } from "lucide-react";
+import { Building2, FileText, Plus, ShieldAlert, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { Link, useLocation, useParams } from "react-router";
 
@@ -31,7 +31,8 @@ import {
 } from "@/features/projects/queries";
 import { useSession } from "@/features/session/org-context";
 import { canCreateProjects } from "@/features/session/queries";
-import { formatTime } from "@/lib/format";
+import { LineTrack } from "@/features/workflow/LineTrack";
+import { formatRelative, formatTime } from "@/lib/format";
 
 const MAX_FILES = 20;
 const RECENT_EVENTS = 8;
@@ -55,17 +56,22 @@ export function ProjectsPage() {
   const items = list.data?.pages.flatMap((page) => page.items) ?? [];
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-2xl font-bold tracking-tight">Projects</h1>
+    <div className="mx-auto max-w-6xl space-y-6">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div className="min-w-0">
+          <h1 className="text-3xl font-semibold">Projects</h1>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Every application your factory is building or has shipped, and where it is on the line.
+          </p>
+        </div>
         {canCreateProjects(org?.role) ? (
-          <Link to="/projects/new" className={buttonVariants()}>
+          <Link to="/projects/new" className={buttonVariants({ variant: "signal" })}>
             <Plus aria-hidden="true" className="size-4" /> Create New Project
           </Link>
         ) : null}
       </div>
       <form
-        className="flex max-w-md gap-2"
+        className="flex w-full max-w-md gap-2"
         role="search"
         onSubmit={(e) => {
           e.preventDefault();
@@ -117,42 +123,53 @@ export function ProjectsPage() {
   );
 }
 
+/** Projects as cards: name, where the project is on the line, and its facts. */
 export function ProjectTable({ projects }: { projects: Project[] }) {
   return (
-    <div className="overflow-x-auto rounded-lg border border-border">
-      <table className="w-full text-left text-sm">
-        <thead className="bg-muted/50 text-muted-foreground">
-          <tr>
-            <th className="px-4 py-2 font-medium">Name</th>
-            <th className="px-4 py-2 font-medium">Mode</th>
-            <th className="px-4 py-2 font-medium">Status</th>
-            <th className="px-4 py-2 font-medium">Documents</th>
-            <th className="px-4 py-2 font-medium">Your role</th>
-            <th className="px-4 py-2 font-medium">Last activity</th>
-          </tr>
-        </thead>
-        <tbody>
-          {projects.map((project) => (
-            <tr key={project.id} className="border-t border-border">
-              <td className="px-4 py-2 font-medium">
-                <Link className="underline-offset-4 hover:underline" to={`/projects/${project.id}`}>
+    <ul className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+      {projects.map((project) => (
+        <li
+          key={project.id}
+          className="group relative flex min-w-0 flex-col gap-4 rounded-2xl border border-border bg-card p-5 transition-colors hover:border-foreground/25"
+        >
+          <div className="flex min-w-0 items-start justify-between gap-3">
+            <div className="min-w-0">
+              <h2 className="truncate text-base font-semibold" title={project.name}>
+                <Link
+                  to={`/projects/${project.id}`}
+                  className="after:absolute after:inset-0 after:rounded-2xl focus-visible:outline-none focus-visible:after:outline-2 focus-visible:after:outline-ring"
+                >
                   {project.name}
                 </Link>
-              </td>
-              <td className="px-4 py-2 capitalize">{project.mode}</td>
-              <td className="px-4 py-2">
-                <ProjectStatusBadge status={project.status} />
-              </td>
-              <td className="px-4 py-2">{project.stats.documents}</td>
-              <td className="px-4 py-2 capitalize">{project.my_role}</td>
-              <td className="px-4 py-2 text-muted-foreground">
-                {new Date(project.last_activity_at).toLocaleString()}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+              </h2>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                <span className="capitalize">{project.mode}</span> project, you are{" "}
+                <span className="capitalize">{project.my_role}</span>
+              </p>
+            </div>
+            <span className="shrink-0">
+              <ProjectStatusBadge status={project.status} />
+            </span>
+          </div>
+          <LineTrack status={project.status} showLabels />
+          <div className="mt-auto flex items-center justify-between gap-3 border-t border-border pt-3 text-xs text-muted-foreground">
+            <span className="tabular">
+              {project.stats.documents} {project.stats.documents === 1 ? "document" : "documents"}
+            </span>
+            <span className="truncate" title={new Date(project.last_activity_at).toLocaleString()}>
+              Active {formatRelative(project.last_activity_at)}
+            </span>
+          </div>
+          <Link
+            to={projectUrl(project.id, "office")}
+            aria-label={`Open the Virtual Office of ${project.name}`}
+            className="relative z-10 -mt-1 inline-flex items-center gap-1.5 self-start rounded-md text-sm font-medium text-accent hover:underline"
+          >
+            <Building2 aria-hidden="true" className="size-4" /> Open the office
+          </Link>
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -195,16 +212,24 @@ function ProjectView({ projectId }: { projectId: string }) {
   const rejected = results.filter(isRejected);
 
   return (
-    <div className="space-y-6">
-      <header className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">{p.name}</h1>
-          <p className="mt-1 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-            <ProjectStatusBadge status={p.status} /> <span className="capitalize">{p.mode}</span> ·{" "}
-            <span className="capitalize">{p.visibility}</span> · you are{" "}
-            <span className="capitalize">{p.my_role}</span>
-          </p>
+    <div className="mx-auto max-w-5xl space-y-6">
+      <header className="rounded-2xl border border-border bg-card p-5 md:p-6">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="min-w-0">
+            <h1 className="text-3xl font-semibold break-words">{p.name}</h1>
+            <p className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
+              <ProjectStatusBadge status={p.status} />
+              <span>
+                <span className="capitalize">{p.mode}</span> project, <span>{p.visibility}</span>,
+                you are <span>{p.my_role}</span>
+              </span>
+            </p>
+          </div>
+          <Link to={projectUrl(p.id, "office")} className={buttonVariants({ variant: "outline" })}>
+            <Building2 aria-hidden="true" className="size-4" /> Open the office
+          </Link>
         </div>
+        <LineTrack status={p.status} showLabels className="mt-6 max-w-2xl" />
       </header>
 
       {p.description ? (

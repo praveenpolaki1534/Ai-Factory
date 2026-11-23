@@ -43,7 +43,7 @@ export function TrelloReturnPage() {
   }, [token, key, orgId, create, navigate]);
   return (
     <div className="max-w-xl space-y-4">
-      <h1 className="text-2xl font-bold tracking-tight">Connecting Trello…</h1>
+      <h1 className="text-2xl font-semibold md:text-[1.75rem]">Connecting Trello…</h1>
       {!token ? (
         <p role="alert" className="text-sm text-destructive">
           Trello did not send a token back. The sign-in may have been cancelled.

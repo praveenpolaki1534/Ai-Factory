@@ -45,7 +45,7 @@ export function IntegrationsPage() {
   return (
     <div className="max-w-4xl space-y-6">
       <div>
-        <h1 className="text-2xl font-bold tracking-tight">Integrations</h1>
+        <h1 className="text-2xl font-semibold md:text-[1.75rem]">Integrations</h1>
         <p className="mt-1 text-sm text-muted-foreground">
           Connect Jira, Azure DevOps, Linear, Trello or GitHub Projects with your own token.
           Projects then pull their items as requirements, and items move to in progress and in
