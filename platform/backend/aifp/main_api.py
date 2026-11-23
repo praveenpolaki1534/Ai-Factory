@@ -29,7 +29,9 @@ from aifp.api.v1 import (
     exports,
     files,
     inbox,
+    integrations,
     invitations,
+    knowledge,
     logs,
     migrations,
     orgs,
@@ -79,6 +81,8 @@ API_PREFIX = "/api/v1"
 MIN_SESSION_SECRET_LENGTH = 32
 # 13 §1.9-style limit for provider calls made on a user's behalf; tests poll the worker this long.
 CREDENTIAL_TESTS_PER_MIN_PER_ORG = 10
+BRANCH_LISTS_PER_MIN_PER_USER = 20
+WEBHOOK_CALLS_PER_MIN_PER_PROJECT = 120
 CREDENTIAL_TEST_WAIT_S = 20.0
 # Reset, verification and invitation emails per recipient per hour (mailbox-flooding guard).
 MAILS_PER_HOUR_PER_RECIPIENT = 5
@@ -167,6 +171,12 @@ def create_app(
     app.state.upload_limiter = TokenBucketLimiter(
         settings.rate_limit_uploads_per_hour, per_seconds=3600
     )
+    # 17 §4 (E6): listing a repository's branches calls the Git host's API for the person.
+    app.state.branch_limiter = TokenBucketLimiter(BRANCH_LISTS_PER_MIN_PER_USER, per_seconds=60)
+    # 17 §6 (E9): webhook calls per project (a tool calls once per change; one pull is queued).
+    app.state.webhook_limiter = TokenBucketLimiter(
+        WEBHOOK_CALLS_PER_MIN_PER_PROJECT, per_seconds=60
+    )
     app.state.sealer = sealer
     app.state.endpoint_policy = EndpointPolicy(allow_private=settings.allow_private_provider_urls)
     app.state.credential_test_limiter = TokenBucketLimiter(
@@ -190,6 +200,7 @@ def create_app(
     v1.include_router(orgs.router)
     v1.include_router(playbooks.router)
     v1.include_router(plugins.router)
+    v1.include_router(integrations.router)  # 17 §6: project-management tools
     v1.include_router(invitations.router)
     v1.include_router(projects.router)
     v1.include_router(documents.router)
@@ -230,6 +241,7 @@ def create_app(
     v1.include_router(brand.router)
     v1.include_router(changes.router)
     v1.include_router(scorecard.router)
+    v1.include_router(knowledge.router)
     app.include_router(v1)
     return app
 

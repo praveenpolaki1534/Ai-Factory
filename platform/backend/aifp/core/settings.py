@@ -16,7 +16,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import Field, SecretStr, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic.fields import FieldInfo
 from pydantic_settings import (
     BaseSettings,
@@ -256,6 +256,34 @@ class Settings(BaseSettings):
     # 5 minutes. Only this long of it in a row fails the task (infra_exhausted) or kills the job.
     infra_give_up_s: int = Field(default=3600, ge=60, le=86_400)
 
+    # --- signing in to project-management tools (17 §6, E7) ---
+    # OAuth apps the organization registered with each tool, with the redirect URI
+    # <app_base_url>/api/v1/integrations/oauth/callback. The api needs only the client id (to
+    # send the person to the tool); only the worker uses the secret (to exchange the code and
+    # refresh tokens). A tool without one is connected with a token as before.
+    oauth_jira_client_id: str | None = None
+    oauth_jira_client_secret: SecretStr | None = None
+    oauth_azure_devops_client_id: str | None = None
+    oauth_azure_devops_client_secret: SecretStr | None = None
+    oauth_linear_client_id: str | None = None
+    oauth_linear_client_secret: SecretStr | None = None
+    oauth_github_client_id: str | None = None
+    oauth_github_client_secret: SecretStr | None = None
+    # The GitHub App (E14): installed by an organization, it reaches that organization's
+    # projects as the app. Its Callback URL is
+    # <app_base_url>/api/v1/integrations/github-app/callback, with 'Request user authorization
+    # (OAuth) during installation' (GitHub then disables the Setup URL). The api needs the slug
+    # and client id; only the worker needs the id, the client secret and the private key.
+    github_app_id: int | None = None
+    github_app_slug: str | None = None
+    github_app_client_id: str | None = None
+    github_app_client_secret: SecretStr | None = None
+    github_app_private_key: SecretStr | None = None
+    # Trello has no OAuth 2 app: its sign-in page hands a token to the browser for this API key.
+    trello_api_key: str | None = None
+    # How often a bound project's items are pulled without being asked (E8); 0 turns it off.
+    integration_pull_interval_min: int = Field(default=30, ge=0, le=1440)
+
     # --- sealed credentials (09 SC-14/SC-17, 12 §8-9) ---
     # RSA-3072+ KEK. The api reads only the public key (seal); only the worker reads private keys
     # (unseal). PEM text, or a path via the *_FILE variant (Docker secrets).
@@ -269,6 +297,9 @@ class Settings(BaseSettings):
     # Plugin tool endpoints on private addresses (a self-hosted platform calling its own services;
     # FR-PLG-03): off by default, so a plugin cannot reach the platform's own network.
     allow_private_plugin_urls: bool = False
+    # Project-management tools on private addresses (a self-hosted Jira Data Center or Azure
+    # DevOps Server; 17 §6, E11): off by default, audited per connection when on.
+    allow_private_integration_urls: bool = False
 
     # --- agent backend (aifp.agents.session) ---
     # Where task attempts get their model turns. api: the LLM gateway with the organization's
@@ -315,6 +346,28 @@ class Settings(BaseSettings):
     @property
     def api_reads_workspaces(self) -> bool:
         return self.api_workspace_mode == "local"
+
+    @field_validator(
+        "oauth_jira_client_id",
+        "oauth_jira_client_secret",
+        "oauth_azure_devops_client_id",
+        "oauth_azure_devops_client_secret",
+        "oauth_linear_client_id",
+        "oauth_linear_client_secret",
+        "oauth_github_client_id",
+        "oauth_github_client_secret",
+        "trello_api_key",
+        "github_app_id",
+        "github_app_slug",
+        "github_app_client_id",
+        "github_app_client_secret",
+        "github_app_private_key",
+        mode="before",
+    )
+    @classmethod
+    def _empty_is_unset(cls, value: Any) -> Any:
+        """An empty value, as ``.env.example`` lists these, is the setting left out (E14)."""
+        return None if isinstance(value, str) and not value.strip() else value
 
     @model_validator(mode="after")
     def _api_workspace_access(self) -> Settings:

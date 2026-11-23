@@ -72,6 +72,8 @@ from aifp.gates import webaudit
 from aifp.gates.runner import GateRunner
 from aifp.iam import audit_retention, idempotency
 from aifp.indexing import jobs as indexing_jobs
+from aifp.integrations import jobs as integration_jobs
+from aifp.integrations import service as integration_service
 from aifp.jobs.queue import JOB_WAKEUP_CHANNEL, JOB_WAKEUP_KEY
 from aifp.jobs.worker import (
     Handler,
@@ -82,6 +84,8 @@ from aifp.jobs.worker import (
     WorkerConfig,
     heartbeat_age_s,
 )
+from aifp.knowledge import checks as knowledge_checks
+from aifp.knowledge import service as knowledge_service
 from aifp.llm import budget
 from aifp.llm import tasks as llm_tasks
 from aifp.llm.gateway import LLMGateway
@@ -107,6 +111,7 @@ from aifp.sandbox.health import SandboxHealth
 from aifp.sandbox.parser import SandboxedParser
 from aifp.sandbox.service import SandboxService, close_orphans
 from aifp.scorecard import service as scorecard_service
+from aifp.sources import push as source_push
 from aifp.sources import service as source_service
 from aifp.workspace import remote as workspace_remote
 from aifp.workspace.service import WorkspaceService
@@ -129,10 +134,13 @@ HANDLERS: dict[str, Handler] = {
     **export_service.HANDLERS,  # export_build (13 §2.23, 09 SC-44)
     **preview_service.HANDLERS,  # preview_start, preview_restart, preview_stop (08 Part D)
     **source_service.HANDLERS,  # source_import (13 §2.8: an uploaded ZIP becomes the baseline)
+    **source_push.HANDLERS,  # source_push: a delivered feature to a branch of its repository
+    **integration_jobs.HANDLERS,  # integration_check, _pull, _status (17 §6)
     **workspace_remote.HANDLERS,  # workspace_read (13 §2.15: the api's file reads)
     **agent_migration.HANDLERS,  # migration_report: a completed migration's report (15 §12)
     **agent_modernize.HANDLERS,  # change_report: a modernize or feature run's (15 §20)
     **scorecard_service.HANDLERS,  # scorecard_assess: a checkpoint's production readiness
+    **knowledge_service.HANDLERS,  # knowledge_build: an imported application's knowledge base
     **orchestrator_readiness.HANDLERS,  # readiness_review: score a delivery, fix up to the target
     **orchestrator_golden.HANDLERS,  # golden_build: the nightly golden build and its outcome
     **project_versions.HANDLERS,  # version_checkpoint, version_restore (13 §2.16)
@@ -424,6 +432,8 @@ def build_worker(
         sandboxes,
         store=object_store,
         accessibility_blocking=webaudit.blocking_impacts(settings.gate_accessibility_blocking),
+        # An extend project's change held to the extend rules (17 §5.3).
+        extend_rules=knowledge_checks.ExtendRules(app_sessions, object_store),
     )
     if sandboxes is not None:  # previews run in the same sandbox backend as the gates
         services["previews"] = preview_service.PreviewManager(
@@ -489,6 +499,7 @@ def build_worker(
             quota_resume_task(settings),
             sandbox_orphans_task(sandbox),
             orchestrator_golden.schedule_task(settings),  # the nightly golden build
+            integration_pull_task(settings),  # 17 §6 (E8): bound projects kept in sync
         ),
         config=WorkerConfig(
             concurrency=settings.worker_concurrency,
@@ -501,6 +512,19 @@ def build_worker(
             lanes=worker_lanes(settings),
             infra_give_up_s=settings.infra_give_up_s,
         ),
+    )
+
+
+def integration_pull_task(settings: Settings) -> MaintenanceTask:
+    """17 §6 (E8): every minute, queue a pull for each bound project not pulled for
+    ``AIFP_INTEGRATION_PULL_INTERVAL_MIN`` minutes (0: never)."""
+    minutes = settings.integration_pull_interval_min
+
+    async def run(session: AsyncSession) -> int:
+        return await integration_service.queue_due_pulls(session, minutes)
+
+    return MaintenanceTask(
+        name="integration_pulls", lock_key=0x41494650_000E, interval_s=60.0, run=run, routine=True
     )
 
 

@@ -73,6 +73,7 @@ from aifp.gates.runner import GateOutcome, GateRunner, reusable
 from aifp.jobs import queue
 from aifp.jobs.queue import Job
 from aifp.jobs.worker import Handler, JobContext, PermanentJobError, TransientInfraError
+from aifp.knowledge import service as knowledge_service
 from aifp.orchestrator import projection
 from aifp.orchestrator.fingerprint import error_fingerprint
 from aifp.orchestrator.grants import debug_grants
@@ -97,6 +98,21 @@ SOFT_STORY_CYCLES = 2
 OPTIONAL_GATES = frozenset(webaudit.GATES)
 DEFAULT_FINAL_GATES = ("compile", "unit_tests", "backend_start")
 CHECKPOINT_INFRA_WAITS_S = (30.0,)  # in-delivery retries of a gate with infrastructure trouble
+
+
+def coverage_enforced(run: ExecutionRun) -> bool:
+    """Whether ``requirements_coverage`` may fail a checkpoint of this run.
+
+    Always, except on an extend feature whose untouched code's test suites did not run at the
+    baseline: there the platform cannot run the tests that would verify the stories, so their
+    coverage is reported (built by the run's tasks, verified by no test) and never fails a
+    delivery on a check the platform cannot make; and a story list with nothing coverage judges
+    (constraints only) is not a missing gate. Found building full-stack-fastapi-template, whose
+    backend tests the gates could not run."""
+    if not (run.params or {}).get("extend"):
+        return True
+    baseline = ((run.summary or {}).get("baseline") or {}).get("gates") or {}
+    return baseline.get("regression_tests") == "pass"
 
 
 def gated_checkpoints(run: ExecutionRun) -> list[dict[str, Any]]:
@@ -356,6 +372,8 @@ async def gate_run(job: Job, ctx: JobContext) -> None:
         )
         # A test run (13 §2.20) only observes: it writes nothing, tags nothing and fixes nothing.
         observing = run.kind == "test"
+        enforced = coverage_enforced(run)
+        extend = bool((run.params or {}).get("extend"))
         context = None if observing else await projection.gather(session, run)
 
     if context is not None:
@@ -389,8 +407,22 @@ async def gate_run(job: Job, ctx: JobContext) -> None:
         # 08 §B3 rule 4: the job comes back later, its delivery not counted, for up to an hour
         # of such trouble in a row (aifp.jobs.queue.defer); a failing gate still decides.
         raise TransientInfraError(msg)
+    if not enforced:
+        for o in outcomes:
+            if o.gate_type == "requirements_coverage" and o.status == "fail":
+                o.status = "warn"
+                o.reason = (
+                    "the stories are built by the run's tasks, but the platform ran no tests of "
+                    "this application that verify them: coverage is reported, not enforced"
+                )
     failed = [o for o in outcomes if o.status == "fail"]
-    not_run = [o for o in outcomes if o.status == "not_run" and o.gate_type not in OPTIONAL_GATES]
+    not_run = [
+        o
+        for o in outcomes
+        if o.status == "not_run"
+        and o.gate_type not in OPTIONAL_GATES
+        and not (extend and o.gate_type == "requirements_coverage")
+    ]
     if (
         failed
         and not observing
@@ -483,6 +515,15 @@ async def gate_run(job: Job, ctx: JobContext) -> None:
                     {"v": version, "p": run.project_id},
                 )
                 state["main"] = main_sha
+                mode = await session.scalar(
+                    text("SELECT mode FROM projects WHERE id = :p"), {"p": run.project_id}
+                )
+                if mode == "extend":
+                    # The next feature starts from this version: its knowledge base, built now
+                    # with what changed since the last one (17 §4, E3).
+                    await knowledge_service.request(
+                        session, run.organization_id, run.project_id, head
+                    )
         elif not_run and not failed:
             reasons = "; ".join(f"{o.gate_type}: {o.reason}" for o in not_run)
             state.update(status="failed", reason=f"mandatory gates not run ({reasons})")

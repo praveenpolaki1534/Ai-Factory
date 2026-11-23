@@ -1527,6 +1527,334 @@
         "title": "ArtifactOut",
         "type": "object"
       },
+      "BindingIn": {
+        "additionalProperties": false,
+        "properties": {
+          "connection_id": {
+            "format": "uuid",
+            "title": "Connection Id",
+            "type": "string"
+          },
+          "resource_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Resource Id",
+            "type": "string"
+          },
+          "status_map": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "propertyNames": {
+                  "enum": [
+                    "planned",
+                    "in_progress",
+                    "in_review",
+                    "done"
+                  ]
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The provider state (an id from `states`) each platform state moves an item to; null leaves the item where it is",
+            "title": "Status Map"
+          }
+        },
+        "required": [
+          "connection_id",
+          "resource_id"
+        ],
+        "title": "BindingIn",
+        "type": "object"
+      },
+      "BindingOut": {
+        "properties": {
+          "auto_pull_minutes": {
+            "default": 0,
+            "description": "How often the items are pulled without being asked; 0: never",
+            "title": "Auto Pull Minutes",
+            "type": "integer"
+          },
+          "bound": {
+            "title": "Bound",
+            "type": "boolean"
+          },
+          "connection_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Connection Id"
+          },
+          "connection_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Connection Name"
+          },
+          "connection_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Connection Status"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "items": {
+            "default": 0,
+            "title": "Items",
+            "type": "integer"
+          },
+          "last_pulled_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Pulled At"
+          },
+          "last_webhook_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Webhook At"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "enum": [
+                  "jira",
+                  "jira_dc",
+                  "azure_devops",
+                  "linear",
+                  "trello",
+                  "github_projects"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          },
+          "resource_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resource Id"
+          },
+          "resource_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resource Name"
+          },
+          "states": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/StateOut"
+            },
+            "title": "States",
+            "type": "array"
+          },
+          "status_map": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "default": {},
+            "title": "Status Map",
+            "type": "object"
+          },
+          "webhook_calls": {
+            "default": 0,
+            "title": "Webhook Calls",
+            "type": "integer"
+          },
+          "webhook_created_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the webhook URL was made; null without one (E9)",
+            "title": "Webhook Created At"
+          },
+          "webhook_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the last registration in the tool failed",
+            "title": "Webhook Error"
+          },
+          "webhook_registered": {
+            "default": false,
+            "description": "The platform registered the webhook in the tool (E12)",
+            "title": "Webhook Registered",
+            "type": "boolean"
+          },
+          "webhook_registered_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Webhook Registered At"
+          }
+        },
+        "required": [
+          "bound"
+        ],
+        "title": "BindingOut",
+        "type": "object"
+      },
+      "BranchesIn": {
+        "additionalProperties": false,
+        "description": "A repository whose branches to list before importing it; ``token`` is used for this\nrequest only (09 SC-31) and never stored.",
+        "properties": {
+          "token": {
+            "anyOf": [
+              {
+                "format": "password",
+                "maxLength": 4096,
+                "type": "string",
+                "writeOnly": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Token"
+          },
+          "url": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "title": "BranchesIn",
+        "type": "object"
+      },
+      "BranchesOut": {
+        "properties": {
+          "branches": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Branches",
+            "type": "array"
+          },
+          "default_branch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Branch"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          },
+          "truncated": {
+            "description": "True when the host has more than were listed",
+            "title": "Truncated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "provider",
+          "default_branch",
+          "branches",
+          "truncated"
+        ],
+        "title": "BranchesOut",
+        "type": "object"
+      },
       "BrandIn": {
         "additionalProperties": false,
         "description": "Fields left out stay as they are; null goes back to the default.",
@@ -2875,7 +3203,8 @@
             "enum": [
               "build",
               "modernize",
-              "migrate"
+              "migrate",
+              "extend"
             ],
             "title": "Mode",
             "type": "string"
@@ -3180,6 +3509,242 @@
           "keep_id"
         ],
         "title": "ConflictResolution",
+        "type": "object"
+      },
+      "ConnectionIn": {
+        "additionalProperties": false,
+        "properties": {
+          "base_url": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Jira: https://<site>.atlassian.net; Jira Data Center: its base URL; Azure DevOps: https://dev.azure.com/<organization> or a server's collection URL; others have none",
+            "title": "Base Url"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "provider": {
+            "enum": [
+              "jira",
+              "jira_dc",
+              "azure_devops",
+              "linear",
+              "trello",
+              "github_projects"
+            ],
+            "title": "Provider",
+            "type": "string"
+          },
+          "token": {
+            "format": "password",
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Token",
+            "type": "string",
+            "writeOnly": true
+          },
+          "username": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Jira: the account's e-mail; Trello: the API key",
+            "title": "Username"
+          }
+        },
+        "required": [
+          "provider",
+          "token"
+        ],
+        "title": "ConnectionIn",
+        "type": "object"
+      },
+      "ConnectionListOut": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectionOut"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "ConnectionListOut",
+        "type": "object"
+      },
+      "ConnectionOut": {
+        "properties": {
+          "account": {
+            "additionalProperties": true,
+            "title": "Account",
+            "type": "object"
+          },
+          "auth_kind": {
+            "default": "token",
+            "enum": [
+              "token",
+              "oauth",
+              "github_app"
+            ],
+            "title": "Auth Kind",
+            "type": "string"
+          },
+          "base_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Url"
+          },
+          "checked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checked At"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "created_by": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "provider": {
+            "enum": [
+              "jira",
+              "jira_dc",
+              "azure_devops",
+              "linear",
+              "trello",
+              "github_projects"
+            ],
+            "title": "Provider",
+            "type": "string"
+          },
+          "resources": {
+            "items": {
+              "$ref": "#/components/schemas/ResourceOut"
+            },
+            "title": "Resources",
+            "type": "array"
+          },
+          "status": {
+            "enum": [
+              "checking",
+              "connected",
+              "failed"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "token_expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Token Expires At"
+          },
+          "token_fingerprint": {
+            "title": "Token Fingerprint",
+            "type": "string"
+          },
+          "username": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Username"
+          }
+        },
+        "required": [
+          "id",
+          "provider",
+          "name",
+          "base_url",
+          "username",
+          "status",
+          "error",
+          "account",
+          "resources",
+          "token_fingerprint",
+          "created_by",
+          "created_at",
+          "checked_at"
+        ],
+        "title": "ConnectionOut",
         "type": "object"
       },
       "ConnectionStatus": {
@@ -5526,6 +6091,184 @@
         "title": "ExportOverrideIn",
         "type": "object"
       },
+      "ExportableListOut": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ExportableOut"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "ExportableListOut",
+        "type": "object"
+      },
+      "ExportableOut": {
+        "properties": {
+          "criteria": {
+            "title": "Criteria",
+            "type": "integer"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "user_story",
+              "functional"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "req_key": {
+            "title": "Req Key",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "req_key",
+          "kind",
+          "title",
+          "criteria"
+        ],
+        "title": "ExportableOut",
+        "type": "object"
+      },
+      "ExternalItemListOut": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ExternalItemOut"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "ExternalItemListOut",
+        "type": "object"
+      },
+      "ExternalItemOut": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "item_type": {
+            "title": "Item Type",
+            "type": "string"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "last_run_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Run Id"
+          },
+          "quarantined": {
+            "title": "Quarantined",
+            "type": "boolean"
+          },
+          "req_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Req Key"
+          },
+          "requirement_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requirement Id"
+          },
+          "scan": {
+            "additionalProperties": true,
+            "title": "Scan",
+            "type": "object"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          }
+        },
+        "required": [
+          "id",
+          "key",
+          "url",
+          "item_type",
+          "title",
+          "status",
+          "quarantined",
+          "scan",
+          "requirement_id",
+          "req_key",
+          "last_run_id",
+          "updated_at"
+        ],
+        "title": "ExternalItemOut",
+        "type": "object"
+      },
       "ExtractIn": {
         "additionalProperties": false,
         "properties": {
@@ -5670,6 +6413,16 @@
               }
             ],
             "title": "Document Ids"
+          },
+          "external_item_ids": {
+            "description": "Items pulled from the project's bound project-management tool that this feature builds (17 §6): their stories plan it, and their status follows the run",
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 20,
+            "title": "External Item Ids",
+            "type": "array"
           },
           "regression": {
             "$ref": "#/components/schemas/RegressionIn"
@@ -6763,6 +7516,25 @@
         "title": "GitAuthIn",
         "type": "object"
       },
+      "GitHubAppIn": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          }
+        },
+        "title": "GitHubAppIn",
+        "type": "object"
+      },
       "GitImportIn": {
         "additionalProperties": false,
         "properties": {
@@ -7132,6 +7904,108 @@
         "title": "ImproveTestingIn",
         "type": "object"
       },
+      "IntegrationExportIn": {
+        "additionalProperties": false,
+        "properties": {
+          "requirement_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Requirement Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "requirement_ids"
+        ],
+        "title": "IntegrationExportIn",
+        "type": "object"
+      },
+      "IntegrationExportOut": {
+        "properties": {
+          "queued": {
+            "title": "Queued",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "queued"
+        ],
+        "title": "IntegrationExportOut",
+        "type": "object"
+      },
+      "IntegrationSignInOut": {
+        "properties": {
+          "connection_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Connection Id"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "provider": {
+            "enum": [
+              "jira",
+              "jira_dc",
+              "azure_devops",
+              "linear",
+              "trello",
+              "github_projects"
+            ],
+            "title": "Provider",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "started",
+              "exchanging",
+              "connected",
+              "failed"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "provider",
+          "status",
+          "error",
+          "connection_id",
+          "created_at"
+        ],
+        "title": "IntegrationSignInOut",
+        "type": "object"
+      },
       "IntegrityCheckOut": {
         "properties": {
           "findings": {
@@ -7299,6 +8173,120 @@
           "token"
         ],
         "title": "InvitationTokenIn",
+        "type": "object"
+      },
+      "KnowledgeDocumentOut": {
+        "properties": {
+          "bytes": {
+            "title": "Bytes",
+            "type": "integer"
+          },
+          "name": {
+            "description": "File name under .ai-factory/knowledge/, e.g. DESIGN_SYSTEM.md",
+            "title": "Name",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "title",
+          "bytes"
+        ],
+        "title": "KnowledgeDocumentOut",
+        "type": "object"
+      },
+      "KnowledgeOut": {
+        "properties": {
+          "commit_sha": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Commit Sha"
+          },
+          "documents": {
+            "items": {
+              "$ref": "#/components/schemas/KnowledgeDocumentOut"
+            },
+            "title": "Documents",
+            "type": "array"
+          },
+          "generated_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generated At"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "retry_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "failed: when asking again queues a new build",
+            "title": "Retry At"
+          },
+          "status": {
+            "enum": [
+              "ready",
+              "pending",
+              "failed",
+              "unavailable"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "summary": {
+            "additionalProperties": true,
+            "description": "stack, languages, kind, files, modules, endpoints, tables, components, tokens, databases, services, detailed_model",
+            "title": "Summary",
+            "type": "object"
+          },
+          "version_no": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version No"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "KnowledgeOut",
         "type": "object"
       },
       "LinkOut": {
@@ -12190,7 +13178,8 @@
             "enum": [
               "build",
               "modernize",
-              "migrate"
+              "migrate",
+              "extend"
             ],
             "title": "Mode",
             "type": "string"
@@ -12374,7 +13363,8 @@
             "enum": [
               "build",
               "modernize",
-              "migrate"
+              "migrate",
+              "extend"
             ],
             "title": "Mode",
             "type": "string"
@@ -12996,6 +13986,194 @@
         "title": "ProviderStatus",
         "type": "string"
       },
+      "PullOut": {
+        "properties": {
+          "queued": {
+            "title": "Queued",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "queued"
+        ],
+        "title": "PullOut",
+        "type": "object"
+      },
+      "PushIn": {
+        "additionalProperties": false,
+        "description": "A new branch of the repository the application was imported from. ``token`` must be able\nto write to it; it is used for this push only and never stored (09 SC-31).",
+        "properties": {
+          "branch": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Default ai-factory/feature-<n>",
+            "title": "Branch"
+          },
+          "include_context": {
+            "default": false,
+            "description": "Push .ai-factory/ (the knowledge base, plans) as well",
+            "title": "Include Context",
+            "type": "boolean"
+          },
+          "onto": {
+            "default": "imported",
+            "description": "The commit the branch starts from: the one the application was imported from, or the latest of its branch, with the change merged three-way (E10)",
+            "enum": [
+              "imported",
+              "latest"
+            ],
+            "title": "Onto",
+            "type": "string"
+          },
+          "token": {
+            "format": "password",
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Token",
+            "type": "string",
+            "writeOnly": true
+          },
+          "username": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Username"
+          }
+        },
+        "required": [
+          "token"
+        ],
+        "title": "PushIn",
+        "type": "object"
+      },
+      "PushOut": {
+        "properties": {
+          "branch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Branch"
+          },
+          "commit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Commit"
+          },
+          "compare_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where the provider opens a pull or merge request",
+            "title": "Compare Url"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "include_context": {
+            "default": false,
+            "title": "Include Context",
+            "type": "boolean"
+          },
+          "onto": {
+            "default": "imported",
+            "enum": [
+              "imported",
+              "latest"
+            ],
+            "title": "Onto",
+            "type": "string"
+          },
+          "repository": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repository"
+          },
+          "requested_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requested At"
+          },
+          "status": {
+            "enum": [
+              "none",
+              "queued",
+              "pushing",
+              "pushed",
+              "failed"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "PushOut",
+        "type": "object"
+      },
       "QuestionAnswer": {
         "properties": {
           "by_default": {
@@ -13502,11 +14680,18 @@
       },
       "RegressionIn": {
         "additionalProperties": false,
+        "description": "``require_baseline_pass``: record what the untouched code passes before planning (the\nbaseline) and hold the changed code to it. Unset, it follows the project: an ``extend``\nproject's code was imported, never validated by a platform run, so its features always\nstart with a baseline (17 §5.2).",
         "properties": {
           "require_baseline_pass": {
-            "default": false,
-            "title": "Require Baseline Pass",
-            "type": "boolean"
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Require Baseline Pass"
           },
           "suites": {
             "items": {
@@ -14258,6 +15443,40 @@
           "new_password"
         ],
         "title": "ResetIn",
+        "type": "object"
+      },
+      "ResourceOut": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Key"
+          },
+          "kind": {
+            "default": "project",
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "ResourceOut",
         "type": "object"
       },
       "RestartIn": {
@@ -15958,6 +17177,145 @@
         "title": "SessionOut",
         "type": "object"
       },
+      "SignInIn": {
+        "additionalProperties": false,
+        "properties": {
+          "base_url": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Url"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "provider": {
+            "enum": [
+              "jira",
+              "azure_devops",
+              "linear",
+              "github_projects"
+            ],
+            "title": "Provider",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider"
+        ],
+        "title": "SignInIn",
+        "type": "object"
+      },
+      "SignInOptionListOut": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SignInOptionOut"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "SignInOptionListOut",
+        "type": "object"
+      },
+      "SignInOptionOut": {
+        "properties": {
+          "api_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Trello only: the platform's API key for that token",
+            "title": "Api Key"
+          },
+          "authorize_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Trello only: its authorization page, which returns a token to the browser",
+            "title": "Authorize Url"
+          },
+          "base_url": {
+            "anyOf": [
+              {
+                "enum": [
+                  "required",
+                  "optional"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether the sign-in takes the site or organization URL",
+            "title": "Base Url"
+          },
+          "kind": {
+            "enum": [
+              "oauth",
+              "trello",
+              "github_app"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "provider": {
+            "enum": [
+              "jira",
+              "jira_dc",
+              "azure_devops",
+              "linear",
+              "trello",
+              "github_projects"
+            ],
+            "title": "Provider",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "label",
+          "kind",
+          "base_url",
+          "authorize_url",
+          "api_key"
+        ],
+        "title": "SignInOptionOut",
+        "type": "object"
+      },
       "SignInOut": {
         "description": "The account the app seeds from its own example settings (``.env.example``): placeholder\nvalues of the repository, shown so a person can sign in to the preview.",
         "properties": {
@@ -15975,6 +17333,25 @@
           "password"
         ],
         "title": "SignInOut",
+        "type": "object"
+      },
+      "SignInStartOut": {
+        "properties": {
+          "authorize_url": {
+            "title": "Authorize Url",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "authorize_url"
+        ],
+        "title": "SignInStartOut",
         "type": "object"
       },
       "SimulateIn": {
@@ -16942,6 +18319,35 @@
         "title": "StartIn",
         "type": "object"
       },
+      "StateOut": {
+        "properties": {
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "StateOut",
+        "type": "object"
+      },
       "StoredReportOut": {
         "properties": {
           "created_at": {
@@ -17066,6 +18472,131 @@
           "styles"
         ],
         "title": "StylePreviewsOut",
+        "type": "object"
+      },
+      "SyncEventListOut": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SyncEventOut"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "SyncEventListOut",
+        "type": "object"
+      },
+      "SyncEventOut": {
+        "properties": {
+          "action": {
+            "enum": [
+              "pull",
+              "transition",
+              "comment",
+              "create"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "detail": {
+            "additionalProperties": true,
+            "title": "Detail",
+            "type": "object"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "external_item_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "External Item Id"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "item_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Item Key"
+          },
+          "outcome": {
+            "enum": [
+              "ok",
+              "failed",
+              "skipped"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "State"
+          }
+        },
+        "required": [
+          "id",
+          "action",
+          "outcome",
+          "external_item_id",
+          "item_key",
+          "run_id",
+          "state",
+          "detail",
+          "error",
+          "created_at"
+        ],
+        "title": "SyncEventOut",
         "type": "object"
       },
       "TaskCountsOut": {
@@ -19338,6 +20869,39 @@
         "title": "VersionQueuedOut",
         "type": "object"
       },
+      "WebhookOut": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "url": {
+            "description": "Shown once: paste it into the tool's webhook settings",
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "created_at"
+        ],
+        "title": "WebhookOut",
+        "type": "object"
+      },
+      "WebhookRegistrationOut": {
+        "properties": {
+          "queued": {
+            "title": "Queued",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "queued"
+        ],
+        "title": "WebhookRegistrationOut",
+        "type": "object"
+      },
       "aifp__api__v1__inbox__ApproveIn": {
         "additionalProperties": false,
         "properties": {
@@ -20214,6 +21778,28 @@
         ]
       }
     },
+    "/api/v1/integrations/sign-in": {
+      "get": {
+        "description": "The tools this platform signs in to (E7); the others take a token.",
+        "operationId": "sign_in_options_api_v1_integrations_sign_in_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignInOptionListOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Sign In Options",
+        "tags": [
+          "integrations"
+        ]
+      }
+    },
     "/api/v1/invitations/accept": {
       "post": {
         "operationId": "accept_api_v1_invitations_accept_post",
@@ -20756,6 +22342,421 @@
         "summary": "Get Gate Stats",
         "tags": [
           "usage"
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/git/branches": {
+      "post": {
+        "description": "The branches of a GitHub, GitLab or Bitbucket repository, the default first, for the\nimport form (17 §4, E6). Anyone who may create projects in the organization may ask.",
+        "operationId": "list_branches_api_v1_orgs__org_id__git_branches_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Org Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BranchesIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BranchesOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Branches",
+        "tags": [
+          "sources"
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/integrations": {
+      "get": {
+        "operationId": "list_connections_api_v1_orgs__org_id__integrations_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Org Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectionListOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Connections",
+        "tags": [
+          "integrations"
+        ]
+      },
+      "post": {
+        "operationId": "create_connection_api_v1_orgs__org_id__integrations_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Org Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectionIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectionOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Connection",
+        "tags": [
+          "integrations"
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/integrations/github-app": {
+      "post": {
+        "description": "``org:manage_settings``: an installation under way; the browser goes to the app's\ninstallation page (``authorize_url``), followed like a sign-in.",
+        "operationId": "start_github_app_api_v1_orgs__org_id__integrations_github_app_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Org Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/GitHubAppIn"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignInStartOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Start Github App",
+        "tags": [
+          "integrations"
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/integrations/oauth": {
+      "post": {
+        "description": "``org:manage_settings``: a sign-in under way; the browser goes to ``authorize_url``.",
+        "operationId": "start_sign_in_api_v1_orgs__org_id__integrations_oauth_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Org Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SignInIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignInStartOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Start Sign In",
+        "tags": [
+          "integrations"
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/integrations/oauth/{state_id}": {
+      "get": {
+        "operationId": "get_sign_in_api_v1_orgs__org_id__integrations_oauth__state_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Org Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "state_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "State Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntegrationSignInOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Sign In",
+        "tags": [
+          "integrations"
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/integrations/{connection_id}": {
+      "delete": {
+        "operationId": "delete_connection_api_v1_orgs__org_id__integrations__connection_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Org Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "connection_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Connection Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Connection",
+        "tags": [
+          "integrations"
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/integrations/{connection_id}/check": {
+      "post": {
+        "operationId": "check_connection_api_v1_orgs__org_id__integrations__connection_id__check_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Org Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "connection_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Connection Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectionOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Check Connection",
+        "tags": [
+          "integrations"
         ]
       }
     },
@@ -22849,7 +24850,8 @@
                     "enum": [
                       "build",
                       "modernize",
-                      "migrate"
+                      "migrate",
+                      "extend"
                     ],
                     "type": "string"
                   },
@@ -26295,7 +28297,7 @@
     },
     "/api/v1/projects/{project_id}/features": {
       "post": {
-        "description": "Start a ``feature`` run (13 §2.17): the planner gets the existing codebase and must put\nan impact analysis before any change; the final checkpoint runs the regression suites. The\nproject needs a validated checkpoint to add to. The plan waits for approval by default.",
+        "description": "Start a ``feature`` run (13 §2.17): the planner gets the existing codebase and must put\nan impact analysis before any change; the final checkpoint runs the regression suites. The\nproject needs a checkpoint to add to: a validated build, or an imported repository. With a\nbaseline (``regression.require_baseline_pass``, always for an ``extend`` project) the run\nfirst records what the untouched code passes and the final checkpoint holds the changed code\nto it, like a modernize run. The plan waits for approval by default.",
         "operationId": "start_feature_api_v1_projects__project_id__features_post",
         "parameters": [
           {
@@ -27014,6 +29016,574 @@
         "summary": "Get Gate",
         "tags": [
           "quality"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/integration": {
+      "delete": {
+        "operationId": "delete_binding_api_v1_projects__project_id__integration_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Binding",
+        "tags": [
+          "integrations"
+        ]
+      },
+      "get": {
+        "operationId": "get_binding_api_v1_projects__project_id__integration_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BindingOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Binding",
+        "tags": [
+          "integrations"
+        ]
+      },
+      "put": {
+        "operationId": "put_binding_api_v1_projects__project_id__integration_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BindingIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BindingOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Put Binding",
+        "tags": [
+          "integrations"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/integration/export": {
+      "post": {
+        "description": "``project:manage_sources``: create these requirements as items in the bound tool.",
+        "operationId": "export_api_v1_projects__project_id__integration_export_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IntegrationExportIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntegrationExportOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Export",
+        "tags": [
+          "integrations"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/integration/exportable": {
+      "get": {
+        "description": "The stories and functional requirements the bound tool does not have yet.",
+        "operationId": "list_exportable_api_v1_projects__project_id__integration_exportable_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExportableListOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Exportable",
+        "tags": [
+          "integrations"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/integration/history": {
+      "get": {
+        "operationId": "list_history_api_v1_projects__project_id__integration_history_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncEventListOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List History",
+        "tags": [
+          "integrations"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/integration/items": {
+      "get": {
+        "operationId": "list_items_api_v1_projects__project_id__integration_items_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExternalItemListOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Items",
+        "tags": [
+          "integrations"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/integration/pull": {
+      "post": {
+        "operationId": "pull_api_v1_projects__project_id__integration_pull_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PullOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Pull",
+        "tags": [
+          "integrations"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/integration/webhook": {
+      "delete": {
+        "operationId": "delete_webhook_api_v1_projects__project_id__integration_webhook_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Webhook",
+        "tags": [
+          "integrations"
+        ]
+      },
+      "post": {
+        "description": "``project:manage_sources``: a new webhook URL, replacing any earlier one.",
+        "operationId": "create_webhook_api_v1_projects__project_id__integration_webhook_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Webhook",
+        "tags": [
+          "integrations"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/integration/webhook/register": {
+      "post": {
+        "description": "``project:manage_sources``: register a new webhook in the bound tool (E12).",
+        "operationId": "register_webhook_api_v1_projects__project_id__integration_webhook_register_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookRegistrationOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Register Webhook",
+        "tags": [
+          "integrations"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/knowledge": {
+      "get": {
+        "operationId": "get_knowledge_api_v1_projects__project_id__knowledge_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgeOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Knowledge",
+        "tags": [
+          "knowledge"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/knowledge/{name}": {
+      "get": {
+        "operationId": "get_knowledge_document_api_v1_projects__project_id__knowledge__name__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/markdown": {}
+            },
+            "description": "The document"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Knowledge Document",
+        "tags": [
+          "knowledge"
         ]
       }
     },
@@ -29564,6 +32134,121 @@
         "summary": "Get Run Progress",
         "tags": [
           "runs"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/runs/{run_id}/push": {
+      "get": {
+        "operationId": "get_push_api_v1_projects__project_id__runs__run_id__push_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Push",
+        "tags": [
+          "sources"
+        ]
+      },
+      "post": {
+        "description": "Push a completed feature run's result to a new branch of the source repository\n(``project:approve_deployment``): an action outside the platform, so only on request.",
+        "operationId": "push_run_api_v1_projects__project_id__runs__run_id__push_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PushIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Push Run",
+        "tags": [
+          "sources"
         ]
       }
     },

@@ -30,6 +30,7 @@ from uuid import UUID
 from fastapi import APIRouter, Request, Response, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, SecretStr
+from sqlalchemy import text
 
 from aifp.api.deps import DbDep, MetaDep, PrincipalDep, SettingsDep
 from aifp.api.idempotency import IdempotencyKeyHeader, replayed
@@ -38,11 +39,13 @@ from aifp.api.v1.schemas import RequestModel
 from aifp.core.db import tenant_transaction
 from aifp.core.errors import ProblemCode, not_found, problem
 from aifp.core.objectstore import ObjectStore
+from aifp.core.ratelimit import TokenBucketLimiter
 from aifp.documents.sniff import MIB, ArchiveLimits
 from aifp.iam import idempotency
-from aifp.iam.policy import ProjectPermission
+from aifp.iam.policy import OrgPermission, ProjectPermission
+from aifp.iam.service import require_org
 from aifp.projects.service import load_access, require
-from aifp.sources import service
+from aifp.sources import branches, git, push, service
 
 router = APIRouter(tags=["sources"])
 git_router = APIRouter(tags=["sources"])
@@ -156,6 +159,63 @@ class GitImportIn(RequestModel):
     auth: GitAuthIn | None = None
 
 
+class BranchesIn(RequestModel):
+    """A repository whose branches to list before importing it; ``token`` is used for this
+    request only (09 SC-31) and never stored."""
+
+    url: str = Field(min_length=1, max_length=2000)
+    token: SecretStr | None = Field(default=None, max_length=4096)
+
+
+class BranchesOut(BaseModel):
+    provider: str
+    default_branch: str | None
+    branches: list[str]
+    truncated: bool = Field(description="True when the host has more than were listed")
+
+
+@git_router.post("/orgs/{org_id}/git/branches", response_model=BranchesOut)
+async def list_branches(
+    org_id: UUID,
+    body: BranchesIn,
+    request: Request,
+    db: DbDep,
+    principal: PrincipalDep,
+    settings: SettingsDep,
+) -> BranchesOut:
+    """The branches of a GitHub, GitLab or Bitbucket repository, the default first, for the
+    import form (17 §4, E6). Anyone who may create projects in the organization may ask."""
+    async with tenant_transaction(db, user_id=principal.user_id):
+        await require_org(db, principal.user_id, org_id, OrgPermission.CREATE_PROJECT)
+    limiter: TokenBucketLimiter = request.app.state.branch_limiter
+    decision = limiter.hit(str(principal.user_id))
+    if not decision.allowed:
+        raise problem(
+            ProblemCode.RATE_LIMITED,
+            429,
+            f"Too many branch lists; try again in {decision.retry_after_s} s",
+        )
+    try:
+        repo = git.validate_url(body.url, settings.git_allowed_hosts)
+    except git.GitUrlRejectedError as exc:
+        raise problem(ProblemCode.GIT_URL_REJECTED, 422, str(exc)) from exc
+    token = body.token.get_secret_value() if body.token is not None else None
+    try:
+        found = await branches.list_branches(
+            repo, token or None, transport=getattr(request.app.state, "git_api_transport", None)
+        )
+    except branches.BranchesUnavailableError as exc:
+        raise problem(ProblemCode.GIT_URL_REJECTED, 422, str(exc)) from exc
+    finally:
+        token = None
+    return BranchesOut(
+        provider=repo.provider,
+        default_branch=found.default,
+        branches=found.names,
+        truncated=found.truncated,
+    )
+
+
 @git_router.post(
     "/projects/{project_id}/repository",
     response_model=SourceOut,
@@ -236,3 +296,101 @@ async def get_source(
     if row is None:
         raise not_found()
     return _out(row)
+
+
+# --- Pushing a delivered feature back to the source repository (17 §5.4, E4) ------------------
+
+
+class PushIn(RequestModel):
+    """A new branch of the repository the application was imported from. ``token`` must be able
+    to write to it; it is used for this push only and never stored (09 SC-31)."""
+
+    branch: str | None = Field(
+        default=None, min_length=1, max_length=200, description="Default ai-factory/feature-<n>"
+    )
+    username: str | None = Field(default=None, max_length=200)
+    token: SecretStr = Field(min_length=1, max_length=4096)
+    include_context: bool = Field(
+        default=False, description="Push .ai-factory/ (the knowledge base, plans) as well"
+    )
+    onto: Literal["imported", "latest"] = Field(
+        default="imported",
+        description="The commit the branch starts from: the one the application was imported "
+        "from, or the latest of its branch, with the change merged three-way (E10)",
+    )
+
+
+class PushOut(BaseModel):
+    status: Literal["none", "queued", "pushing", "pushed", "failed"]
+    branch: str | None = None
+    repository: str | None = None
+    commit: str | None = None
+    compare_url: str | None = Field(
+        default=None, description="Where the provider opens a pull or merge request"
+    )
+    error: str | None = None
+    include_context: bool = False
+    onto: Literal["imported", "latest"] = "imported"
+    requested_at: datetime | None = None
+    finished_at: datetime | None = None
+
+
+def _push_out(push: dict[str, Any] | None) -> PushOut:
+    data = push or {}
+    known = {k: data[k] for k in PushOut.model_fields if data.get(k) is not None}
+    return PushOut.model_validate({**known, "status": data.get("status") or "none"})
+
+
+@router.post(
+    "/projects/{project_id}/runs/{run_id}/push",
+    response_model=PushOut,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def push_run(
+    project_id: UUID,
+    run_id: UUID,
+    body: PushIn,
+    request: Request,
+    db: DbDep,
+    principal: PrincipalDep,
+    settings: SettingsDep,
+    meta: MetaDep,
+) -> PushOut:
+    """Push a completed feature run's result to a new branch of the source repository
+    (``project:approve_deployment``): an action outside the platform, so only on request."""
+    async with tenant_transaction(db, user_id=principal.user_id):
+        access = await load_access(db, user_id=principal.user_id, project_id=project_id)
+        queued = await push.request_push(
+            db,
+            access,
+            run_id=run_id,
+            branch=body.branch,
+            username=body.username,
+            token=body.token.get_secret_value(),
+            include_context=body.include_context,
+            onto=body.onto,
+            sealer=request.app.state.sealer,
+            allowed_hosts=settings.git_allowed_hosts,
+            user_id=principal.user_id,
+            meta=meta,
+        )
+    return _push_out(queued)
+
+
+@router.get("/projects/{project_id}/runs/{run_id}/push", response_model=PushOut)
+async def get_push(project_id: UUID, run_id: UUID, db: DbDep, principal: PrincipalDep) -> PushOut:
+    async with tenant_transaction(db, user_id=principal.user_id):
+        access = await load_access(db, user_id=principal.user_id, project_id=project_id)
+        require(access, ProjectPermission.VIEW)
+        row = (
+            await db.execute(
+                text(
+                    "SELECT summary->'push' AS push FROM execution_runs "
+                    "WHERE id = :r AND project_id = :p"
+                ),
+                {"r": run_id, "p": project_id},
+            )
+        ).one_or_none()
+    if row is None:
+        raise not_found()
+    return _push_out(row.push)

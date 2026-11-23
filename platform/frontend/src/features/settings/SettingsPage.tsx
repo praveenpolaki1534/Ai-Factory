@@ -2,6 +2,7 @@ import {
   BookText,
   Building2,
   Cpu,
+  KanbanSquare,
   KeyRound,
   KeySquare,
   type LucideIcon,
@@ -66,6 +67,12 @@ const SECTIONS: { to: string; title: string; detail: string; icon: LucideIcon }[
     title: "Plugins",
     detail: "Your own tools for agents, by manifest: HTTP endpoints or a remote MCP server.",
     icon: Plug,
+  },
+  {
+    to: "/settings/integrations",
+    title: "Integrations",
+    detail: "Connect Jira, Azure DevOps, Linear, Trello or GitHub Projects for work items.",
+    icon: KanbanSquare,
   },
   {
     to: "/settings/tokens",

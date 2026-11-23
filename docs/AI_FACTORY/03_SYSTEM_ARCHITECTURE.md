@@ -154,7 +154,7 @@ Full columns are in [05_DATABASE_DESIGN.md](05_DATABASE_DESIGN.md). All tenant-o
 
 | Enum | Values |
 |---|---|
-| `project_mode` | `build`, `modernize`, `migrate` |
+| `project_mode` | `build`, `modernize`, `migrate`, `extend` ([17](17_EXTEND_EXISTING_APPLICATION.md)) |
 | `project_status` | `created`, `analyzing`, `planning`, `architecture_ready`, `developing`, `integrating`, `testing`, `debugging`, `reviewing`, `completed`, `failed`, `paused` |
 | `run_kind` | `analyze`, `plan`, `build`, `feature`, `modernize`, `migrate`, `test`, `fix`, `export` |
 | `run_status` | `queued`, `running`, `paused`, `waiting_approval`, `completed`, `failed`, `cancelled`, `budget_exhausted` |

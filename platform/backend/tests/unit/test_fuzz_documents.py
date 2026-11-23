@@ -292,3 +292,15 @@ def test_a_parser_that_raises_reports_the_document_as_unreadable(
     assert binary.parse("pdf", b"%PDF-1.3") == {
         "error": {"code": "corrupt", "detail": "the PDF cannot be read: LimitReachedError"}
     }
+
+
+def test_a_heading_longer_than_a_chunk_is_kept_whole_as_text() -> None:
+    """Found by the fuzz test above: a 5000-character heading became a heading chunk longer than
+    MAX_CHARS. The heading path now holds a clipped title, and the text is kept in chunks."""
+    from aifp.documents.extract import MAX_TITLE, markdown
+
+    title = "x" * 5000
+    chunks = markdown(f"# {title}\n")
+    assert all(len(c.content) <= MAX_CHARS for c in chunks)
+    assert "".join(c.content for c in chunks if c.kind == "text") == title
+    assert all(len(c.heading_path[-1]) <= MAX_TITLE for c in chunks if c.heading_path)

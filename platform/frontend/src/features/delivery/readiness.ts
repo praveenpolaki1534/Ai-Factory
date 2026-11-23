@@ -18,8 +18,12 @@ export interface ReadinessInput {
   projectStatus: string;
   run: Pick<Run, "run_no" | "status" | "failure_reason"> | null;
   gates: readonly GateRow[];
-  /** Must-priority requirements whose `impl_status` is not `implemented`; null when unknown. */
+  /** Must-priority requirements with no implementation (not `implemented` or `partial`); null
+   * when unknown. */
   mustNotImplemented: number | null;
+  /** Must-priority requirements built by completed tasks that no passing test verifies
+   * (`partial`); null or absent when unknown. */
+  mustUnverified?: number | null;
   openConflicts: number | null;
   failedTasks: number;
   /** The readiness scorecard of the current version and the backend's target (04 §10.8); null
@@ -79,6 +83,12 @@ export function readiness(input: ReadinessInput): Readiness {
   if (input.mustNotImplemented !== null && input.mustNotImplemented > 0) {
     const n = input.mustNotImplemented;
     reasons.push(`${String(n)} must-have requirement${n === 1 ? " is" : "s are"} not implemented.`);
+  }
+  if (input.mustUnverified) {
+    const n = input.mustUnverified;
+    reasons.push(
+      `${String(n)} must-have requirement${n === 1 ? " is" : "s are"} built but not verified by a test.`,
+    );
   }
   if (input.openConflicts !== null && input.openConflicts > 0) {
     const n = input.openConflicts;

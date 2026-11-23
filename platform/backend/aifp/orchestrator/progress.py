@@ -8,7 +8,8 @@ what the run already records and says it in one line, with the counts and an est
   is built in sprints, :mod:`aifp.orchestrator.sprints`), a checkpoint validating, a checkpoint's
   fix round ``c`` of :data:`~aifp.orchestrator.checkpoints.MAX_DEBUG_CYCLES` with what is failing
   (from the gate evidence its debugging task carries), the production readiness review that
-  follows a delivery (:mod:`aifp.orchestrator.readiness`), or how it ended. Checkpoint states are
+  follows a delivery (:mod:`aifp.orchestrator.readiness`), or how it ended (a failed run says why
+  and where to look next, never its code: :func:`failure`). Checkpoint states are
   ``execution_runs.summary["checkpoints"]``; the fix round counts the cycles since the run was
   (last) continued (``cycle - cycle_base``), as the checkpoint's own limit does.
 - **Tasks.** Done, running and left, plus those that stopped (failed, blocked or cancelled).
@@ -53,6 +54,63 @@ ESTIMATE_NOTE = (
     "An estimate from how long the finished tasks took; checks and fix rounds can add time."
 )
 
+# Why a run failed (``execution_runs.failure_reason``), said as a person reads it, with where to
+# look next. Found in the Feature 4 live walkthrough: the office showed ``planning_failed`` and
+# nothing a person could act on.
+PROVIDERS = "Settings → Model providers"
+FAILURES: dict[str, tuple[str, str]] = {
+    "planning_failed": (
+        "planning failed",
+        "The planner could not make a plan from the request. Start the run again, or make the "
+        "request more specific.",
+    ),
+    "all_blocked": (
+        "every task left is blocked",
+        "The tasks left wait on tasks that failed. Task Manager shows which ones.",
+    ),
+    "mandatory_gate_failed": (
+        "a required check failed",
+        "A check the delivery needs still failed after its fix rounds. Testing Center shows it.",
+    ),
+    "wall_clock_exceeded": (
+        "it ran past its time limit",
+        "The run took longer than the time allowed for it. Start the run again to carry on.",
+    ),
+    "baseline_unusable": (
+        "the existing code could not be measured",
+        "The imported code did not build or start, so no change could be checked against it. "
+        "Source Analysis shows what failed.",
+    ),
+    "internal_error": (
+        "the platform hit an error",
+        "Start the run again. Terminal & Logs has the details.",
+    ),
+}
+# What a person can do about the model error the planner recorded (``run.error["problems"]``,
+# "the planner could not run: <code>", :mod:`aifp.llm.types`). The recorded text itself is not
+# shown: it is for operators, and can carry internal details.
+MODEL_ERRORS: dict[str, str] = {
+    "no_route_available": (
+        f"No model can take this work: none is set up, or none is allowed for it. Add a model "
+        f"provider in {PROVIDERS}, then start the run again."
+    ),
+    "auth_error": (
+        f"A model provider refused its API key. Replace the key in {PROVIDERS}, then start the "
+        f"run again."
+    ),
+    "model_not_found": (
+        f"A model it is set to use does not exist at its provider. Check the models in "
+        f"{PROVIDERS}, then start the run again."
+    ),
+    "all_routes_failed": (
+        f"The model providers did not answer. Test them in {PROVIDERS}, then start the run again."
+    ),
+    "provider_unavailable": (
+        f"The model providers did not answer. Test them in {PROVIDERS}, then start the run again."
+    ),
+}
+_MODEL_ERROR = re.compile(r"\b(" + "|".join(MODEL_ERRORS) + r")\b")
+
 
 class TaskLike(Protocol):
     task_key: str
@@ -74,6 +132,7 @@ class RunLike(Protocol):
     summary: dict[str, Any]
     failure_reason: str | None
     paused_reason: str | None
+    error: dict[str, Any] | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -300,6 +359,17 @@ def _readiness(run: RunLike, state: Mapping[str, Any] | None) -> tuple[str, str,
     return "done", f"Done; readiness review ended {status} ({scored})", reason
 
 
+def failure(run: RunLike) -> tuple[str, str | None]:
+    """A failed run's headline and what to do about it."""
+    what, detail = FAILURES.get(run.failure_reason or "", ("the run failed", None))
+    problems = (run.error or {}).get("problems") if isinstance(run.error, Mapping) else None
+    for problem in problems or []:
+        found = _MODEL_ERROR.search(str(problem))
+        if found:
+            return f"Stopped: {what}", MODEL_ERRORS[found.group(1)]
+    return f"Stopped: {what}", detail
+
+
 def describe(
     run: RunLike,
     tasks: Sequence[TaskLike],
@@ -350,9 +420,8 @@ def describe(
         stage, headline, detail = _readiness(run, readiness_state)
         return progress(stage, headline, detail, timed=False)
     if status == "failed":
-        return progress(
-            "failed", f"{prefix}Stopped: the run failed", run.failure_reason, timed=False
-        )
+        headline, detail = failure(run)
+        return progress("failed", f"{prefix}{headline}", detail, timed=False)
     if status == "cancelled":
         return progress("cancelled", "Cancelled", None, timed=False)
     if status == "queued":

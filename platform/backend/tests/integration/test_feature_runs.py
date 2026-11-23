@@ -76,10 +76,7 @@ async def test_a_feature_run_plans_with_impact_analysis_and_regression(world: Wo
     assert "no validated checkpoint" in nothing.json()["detail"]
 
     version_id = await checkpoint(w)
-    baseline = await w.user.post(
-        features, json={**body, "regression": {"suites": ["unit"], "require_baseline_pass": True}}
-    )
-    assert baseline.status_code == 422, baseline.text
+    # A baseline before the change is covered in test_extend_runs.py.
     assert (await w.user.post(features, json={"description": ""})).status_code == 422
     viewer = await w.user_viewer()
     assert (await viewer.post(features, json=body)).status_code == 403

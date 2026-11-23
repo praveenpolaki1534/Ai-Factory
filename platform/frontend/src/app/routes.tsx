@@ -68,6 +68,14 @@ export const routes: RouteObject[] = [
             lazy: page(() => import("@/features/analysis/AnalysisPage"), "AnalysisPage"),
           },
           {
+            path: "knowledge",
+            lazy: page(() => import("@/features/knowledge/KnowledgePage"), "KnowledgePage"),
+          },
+          {
+            path: "work-items",
+            lazy: page(() => import("@/features/integrations/WorkItemsPage"), "WorkItemsPage"),
+          },
+          {
             path: "architecture",
             lazy: page(
               () => import("@/features/architecture/ArchitecturePage"),
@@ -132,6 +140,14 @@ export const routes: RouteObject[] = [
       { path: "settings/models", element: <ModelsPage /> },
       { path: "settings/members", element: <MembersPage /> },
       { path: "settings/tokens", element: <TokensPage /> },
+      {
+        path: "settings/integrations",
+        lazy: page(() => import("@/features/integrations/IntegrationsPage"), "IntegrationsPage"),
+      },
+      {
+        path: "settings/integrations/trello",
+        lazy: page(() => import("@/features/integrations/TrelloReturnPage"), "TrelloReturnPage"),
+      },
       {
         path: "settings/routing",
         lazy: page(() => import("@/features/routing/RoutingPage"), "RoutingPage"),

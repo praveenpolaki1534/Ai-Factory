@@ -32,7 +32,8 @@ from aifp.projects.models import Project
 
 router = APIRouter(prefix="/projects", tags=["projects"])
 
-ProjectMode = Literal["build", "modernize", "migrate"]
+# `extend` (17 §3): add features to an imported application without disturbing what it does.
+ProjectMode = Literal["build", "modernize", "migrate", "extend"]
 ProjectStatus = Literal[
     "created",
     "analyzing",

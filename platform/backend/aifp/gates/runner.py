@@ -75,7 +75,7 @@ import socket
 import sqlite3
 import subprocess
 import time
-from collections.abc import AsyncIterator, Callable, Iterable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -140,8 +140,12 @@ ORDER = (
     "accessibility",
     "performance",
     "security",
+    "extend_rules",
 )
 FRONTEND_GATES = frozenset({"frontend_start", "build"})
+# An extend project's change held to the extend rules (17 §5.3): ``evaluate(...)`` of
+# aifp.knowledge.checks, given to the runner by the worker (the gates cannot import it).
+ExtendRulesCheck = Callable[..., Awaitable[dict[str, Any]]]
 NEEDS_COMPILE = frozenset(
     {
         "db_migration",
@@ -858,6 +862,7 @@ class GateRunner:
         probe_timeout_s: float = START_PROBE_S,
         store: ObjectStore | None = None,
         accessibility_blocking: frozenset[str] = webaudit.DEFAULT_BLOCKING_IMPACTS,
+        extend_rules: ExtendRulesCheck | None = None,
     ) -> None:
         self.sessions = sessions
         self.sandboxes = sandboxes
@@ -865,6 +870,7 @@ class GateRunner:
         self.store = store  # large artifacts the gates read (a migration's golden cases)
         # The axe-core impacts that fail `accessibility` where it may block (AIFP setting).
         self.accessibility_blocking = accessibility_blocking
+        self.extend_rules = extend_rules
 
     async def run(
         self,
@@ -942,6 +948,12 @@ class GateRunner:
                 return await self._coverage(organization_id, project_id, run_id, commit_sha)
             if gate == "code_review":
                 return await self._reviews(organization_id, project_id, run_id)
+            if gate == "extend_rules":
+                return await self._extend_rules(
+                    _Bound(organization_id, project_id, run_id, task_id, commit_sha),
+                    workdir,
+                    scope,
+                )
             if gate == "security":
                 return await self._security(workdir, adapter, front, ref, scope)
             if gate == "visual_parity":
@@ -3351,6 +3363,32 @@ class GateRunner:
         if skipped:
             outcome.reason = "dependency audit not run (" + "; ".join(skipped) + ")"
         return outcome
+
+    async def _extend_rules(self, bound: _Bound, workdir: Path, scope: str) -> GateOutcome:
+        """``extend_rules`` (17 §5.3): the run's whole change against the untouched code, so a
+        checkpoint's; a task sees only its own part. The verdict is the check's, computed from
+        the diff alone (aifp.knowledge.checks)."""
+        gate = "extend_rules"
+        if scope == "task":
+            return GateOutcome(
+                gate, "warn", reason="the extend rules are checked at the run's checkpoints"
+            )
+        if self.extend_rules is None:
+            return GateOutcome(gate, "not_run", reason="this worker has no extend-rules check")
+        verdict = await self.extend_rules(
+            organization_id=bound.org,
+            project_id=bound.project,
+            run_id=bound.run_id,
+            workdir=workdir,
+            commit_sha=bound.commit_sha,
+        )
+        return GateOutcome(
+            gate,
+            verdict.get("status", "error"),
+            blockers=list(verdict.get("blockers") or []),
+            metrics=dict(verdict.get("metrics") or {}),
+            reason=verdict.get("reason"),
+        )
 
     async def _reviews(self, org: UUID, project: UUID, run_id: UUID) -> GateOutcome:
         """``code_review`` at a checkpoint: the run's reviews, each at its latest verdict. It

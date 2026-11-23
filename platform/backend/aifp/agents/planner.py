@@ -32,7 +32,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from aifp.adapters import kits
-from aifp.agents import modernize, org_playbooks
+from aifp.agents import feature_stories, modernize, org_playbooks
 from aifp.agents.definitions import load_definitions
 from aifp.agents.playbooks import PlaybookLoader
 from aifp.context import memory
@@ -72,7 +72,7 @@ from aifp.orchestrator.plan import (
     validate,
 )
 from aifp.orchestrator.service import PLAN_JOB
-from aifp.orchestrator.sprints import with_sprints
+from aifp.orchestrator.sprints import with_feature_sprints, with_sprints
 from aifp.orchestrator.states import RunStatus
 from aifp.requirements import document as written_requirements
 from aifp.requirements import features
@@ -433,6 +433,36 @@ Rules for it:
 - Add or update tests for the new behaviour. The existing tests must keep passing: they run
   again at the final checkpoint.
 """
+# An extend project (17 §5.3): the code is an application the user imported and keeps running.
+# The feature joins it, in its own architecture, components and look, and disturbs nothing else.
+EXTEND_RULES = """The codebase is an existing application the user imported (an extend project).
+Extend it; never build a separate application beside it. Its knowledge base is in
+`.ai-factory/knowledge/` (PROJECT_OVERVIEW, BUSINESS_LOGIC, SYSTEM_ARCHITECTURE,
+FRONTEND_COMPONENTS, API_DOCUMENTATION, DATABASE_SCHEMA, DESIGN_SYSTEM, MODULE_DEPENDENCIES,
+DEVELOPMENT_GUIDELINES; the project summary, architecture and conventions you were given come
+from it).
+Each task's spec names the documents its agent reads first: FRONTEND_COMPONENTS and DESIGN_SYSTEM
+for screens, API_DOCUMENTATION and DATABASE_SCHEMA for endpoints and data. Rules for it:
+- The impact analysis also lists the modules, screens, components, API endpoints and database
+  tables the feature touches or can reuse, the authentication and permission checks it must go
+  through, and where it joins the navigation.
+- Reuse what exists: a component, hook, service, validator, API client or helper that fits is
+  used, not copied or rewritten. Add a new one only when nothing fits, next to its peers and in
+  their style.
+- Keep the application's look and feel: its UI library, design tokens (colours, typography,
+  spacing), layouts, navigation, form, table and dashboard patterns and responsive behaviour.
+  Introduce no new design system, UI library or styling approach unless the request asks.
+- Follow the code's conventions: naming, folder structure, error handling, API style (paths,
+  status codes, response shapes) and test style.
+- New screens join the existing navigation and permission checks; new endpoints use the
+  existing authentication and authorization.
+- Database changes are new, reversible migrations in the project's own migration tool; never
+  edit an existing migration.
+- Existing API contracts and behaviour stay backward compatible unless the request says
+  otherwise; never remove or rename what other code uses.
+- No refactoring the feature does not need, no reformatting of untouched code, and no
+  dependency upgrades the feature does not need.
+"""
 # A readiness round (aifp.orchestrator.readiness): its request is the scorecard's findings, which
 # name the files, the lines and the fix. They are the impact analysis: the plan starts fixing.
 READINESS_RULES = """This run fixes the findings of an automatic production-readiness review of
@@ -515,10 +545,12 @@ def brief(
     kit: kits.Kit | None = None,
     sprints: Mapping[str, int] | None = None,
     e2e: bool = False,
+    stories: dict[str, Any] | None = None,
 ) -> str:
     """The planner's brief. ``e2e``: the application has the starter kit's end-to-end tests
     (``e2e/README.md``, and an API that serves its built web app), so each sprint's stories get
-    their tests written."""
+    their tests written. ``stories``: an extend feature's stories and acceptance criteria
+    (``run.summary["stories"]``, :mod:`aifp.agents.feature_stories`)."""
     lines = [f"Project: {project['name']} (mode: {project['mode']})"]
     stack = describe_stack(project.get("tech_stack") or {})
     if stack:
@@ -552,6 +584,18 @@ def brief(
             lines += ["", READINESS_RULES]
         else:
             lines += ["", FEATURE_RULES]
+            if project.get("mode") == "extend":
+                lines.append(EXTEND_RULES)
+            if modernize.needs_baseline(kind, params):
+                lines += [
+                    "Rules for the recorded baseline:",
+                    *modernize.BASELINE_RULES,
+                    *modernize.baseline_lines(baseline, ()),
+                    "",
+                ]
+            written = feature_stories.brief_text(stories)
+            if written:
+                lines += [written, ""]
         files = codebase or []
         lines += ["Existing files (path, lines):"]
         lines += [
@@ -806,6 +850,9 @@ class Planner:
             sprints,
             e2e,
         ) = await self._inputs(org, run_id)
+        # A feature of an imported application (17 §5): its screens get a design review and the
+        # feature is built in layered sprints (E6).
+        extend = run.kind == "feature" and bool((run.params or {}).get("extend"))
         playbook = self.playbooks.render("orchestrator")
         built = build_context(
             [
@@ -825,6 +872,7 @@ class Planner:
                         kit=kit[0] if kit else None,
                         sprints=sprints,
                         e2e=e2e,
+                        stories=(run.summary or {}).get("stories"),
                     ),
                     required=True,
                 ),
@@ -874,10 +922,15 @@ class Planner:
                         write_scopes=role_scopes(),
                         required=[f.key for f in planned],  # V3: every feature gets a task
                         kit=kit_plan(*kit) if kit else None,  # V14: start from the kit
+                        # An existing application's screens look like the rest of it (E6).
+                        design_review=extend,
                     ),
                     # The release's sprints and their checkpoints (aifp.orchestrator.sprints).
                     sprints,
                 )
+                if extend and not sprints:
+                    # A feature of an existing application in layered sprints (17 §5.1, E6).
+                    validated = with_feature_sprints(validated)
                 # A release's requirements are approved: the platform writes them.
                 return (with_written_requirements(validated) if planned else validated), [], answer
             except json.JSONDecodeError as exc:
@@ -949,8 +1002,9 @@ def with_final_gates(plan: ValidatedPlan, run: ExecutionRun | None = None) -> Va
     """Mode policy: validate the final checkpoint unless the planner chose gates. A feature
     run's final checkpoint always runs the regression suites it was started with, whatever the
     planner listed (13 §2.17)."""
-    if run is not None and run.kind == "modernize":
-        # What the untouched code passed, and the regression check (aifp.agents.modernize).
+    if run is not None and modernize.needs_baseline(run.kind, run.params):
+        # What the untouched code passed, and the regression check (aifp.agents.modernize): a
+        # modernize run, and a feature run that recorded a baseline (an extend project's).
         return modernize.with_gate_policy(plan, run)
     regression: tuple[str, ...] = ()
     if run is not None and run.kind == "feature":
@@ -1044,14 +1098,28 @@ async def run_plan(job: Job, ctx: JobContext) -> None:
         ctx.app_sessions() as session,
         tenant_transaction(session, user_id=None, org_id=job.organization_id),
     ):
-        kind = await session.scalar(select(ExecutionRun.kind).where(ExecutionRun.id == run_id))
+        found = (
+            await session.execute(
+                select(ExecutionRun.kind, ExecutionRun.params).where(ExecutionRun.id == run_id)
+            )
+        ).one_or_none()
+    kind, params = (found[0], found[1]) if found is not None else (None, None)
     if kind == "migrate":
         from aifp.agents import migration
 
         await migration.plan_migration(ctx, job.organization_id, run_id)
         return
-    if kind == "modernize" and not await modernize.ensure_baseline(ctx, job, run_id):
+    if modernize.needs_baseline(kind, params) and not await modernize.ensure_baseline(
+        ctx, job, run_id
+    ):
         return  # the run ended: it finished meanwhile, or its code could not be measured
+    if kind == "feature":
+        # An extend project's knowledge base, before the planner reads project memory (17 §4).
+        from aifp.agents import knowledge
+
+        await knowledge.prepare_run(ctx, job.organization_id, run_id)
+        # ... and its stories and acceptance criteria, which the planner maps tasks to (E4).
+        await feature_stories.prepare(ctx, job.organization_id, run_id)
     planner: Planner | None = ctx.services.get("planner")
     if planner is None:
         gateway: LLMGateway | None = ctx.services.get("llm_gateway")
@@ -1105,11 +1173,19 @@ async def run_plan(job: Job, ctx: JobContext) -> None:
         if transient and job.attempts < job.max_attempts:
             raise  # the job retries with backoff; the last attempt fails the run instead
         plan, problems = None, [f"the planner could not run: {exc.code}"]
+    fitted = None
+    if kind == "feature" and plan is not None:
+        # How the plan fits into an extend project's application, for its approval (17 §5.1).
+        from aifp.agents import knowledge
+
+        fitted = await knowledge.plan_fit(ctx, org, run_id, plan)
     async with ctx.app_sessions() as session, tenant_transaction(session, user_id=None, org_id=org):
         run = await session.scalar(
             select(ExecutionRun).where(ExecutionRun.id == run_id).with_for_update()
         )
         if run is not None:
+            if fitted is not None:
+                run.summary = {**(run.summary or {}), "fit": fitted}
             await apply_plan(session, run, plan, problems)
 
 

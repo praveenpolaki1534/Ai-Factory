@@ -766,6 +766,13 @@ class PreviewManager:
             )
         if handle is None:
             return ""  # a local process of another worker process: nothing this one can stop
+        if running is not None and running.drain is not None:
+            # The drain reads the local process's pipe, and the client reads what is left when
+            # it stops the process: both waiting on the pipe at once, asyncio refuses the second.
+            # What the drain had not read stays in the pipe for the client.
+            running.drain.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await running.drain
         output = ""
         try:
             with contextlib.suppress(SandboxUnavailableError):
@@ -777,10 +784,6 @@ class PreviewManager:
             log.info("preview.sandbox_lost", preview_id=str(preview_id), service=name)
             self._databases.pop(preview_id, None)
         if running is not None:
-            if running.drain is not None:
-                running.drain.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await running.drain
             output = ("".join(running.tail) + output)[-8000:]
         exec_id = state.get("exec_id")
         if exec_id:

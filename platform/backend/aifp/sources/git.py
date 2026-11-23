@@ -169,3 +169,91 @@ if [ "$code" != 0 ]; then exit "$code"; fi
 rm -rf /workspace/import/.git/hooks
 git -C /workspace/import rev-parse HEAD
 """
+
+# Pushing a feature back (17 §5.4, E4): runs as
+#   sh -c PUSH_SCRIPT aifp-push <mode: token|none> <url> <base sha> <branch> <ref or "">
+#     <onto: imported|latest>
+# in an import sandbox, with /workspace/change.patch (the change since the import) and
+# /workspace/message.txt (the commit message). It fetches the upstream commit the import came
+# from (by its sha, else from <ref>'s history), applies the patch on a new <branch>, commits and
+# pushes that branch only: never an existing branch, never a force push. The token comes on stdin
+# exactly as for the clone. With onto=latest (E10) the branch starts at the latest commit of <ref>
+# (the remote's HEAD without one) and the patch is applied three-way, the imported commit being
+# the common ancestor. Exits: 91 the base commit could not be fetched, 92 the patch does not
+# apply to it, 93 the branch already exists, 94 the latest commit could not be fetched, 95 the
+# change conflicts with it; the new commit's sha is the last line on success.
+PUSH_EXIT = {
+    91: "the commit the application was imported from could not be fetched from the repository "
+    "(check the URL and that the token can read it)",
+    92: "the change does not apply to the commit the application was imported from",
+    93: "a branch of that name already exists in the repository: choose another name",
+    94: "the latest commit of the branch could not be fetched from the repository",
+    95: "the change conflicts with the latest commit of the branch: push it onto the commit the "
+    "application was imported from instead",
+}
+PUSH_SCRIPT = r"""
+mode="$1"; url="$2"; base="$3"; branch="$4"; ref="${5:-}"; onto="${6:-imported}"
+export HOME=/tmp/aifp-git GIT_TERMINAL_PROMPT=0 GIT_LFS_SKIP_SMUDGE=1 GIT_CONFIG_NOSYSTEM=1
+umask 077
+rm -rf "$HOME" /workspace/push
+mkdir -p "$HOME" /workspace/push
+if [ "$mode" = token ]; then
+  IFS= read -r user || true
+  IFS= read -r secret || true
+  printf '%s' "$user" > "$HOME/.user"
+  printf '%s' "$secret" > "$HOME/.token"
+  secret=
+  printf '#!/bin/sh\ncase "$1" in Username*) cat "$HOME/.user";; *) cat "$HOME/.token";; esac\n' \
+    > "$HOME/askpass"
+  chmod 700 "$HOME/askpass"
+  export GIT_ASKPASS="$HOME/askpass"
+fi
+g() {
+  git -c protocol.allow=never -c protocol.https.allow=always -c http.followRedirects=false \
+      -c core.hooksPath=/dev/null -c submodule.recurse=false -c fetch.recurseSubmodules=false \
+      -c core.fsmonitor=false -c credential.helper= -C /workspace/push "$@"
+}
+done_() { rm -rf "$HOME"; exit "$1"; }
+g init --quiet . || done_ 1
+g remote add origin "$url" || done_ 1
+if g ls-remote --exit-code --heads origin "refs/heads/$branch" >/dev/null 2>&1; then
+  echo "the branch $branch already exists" >&2; done_ 93
+fi
+if ! g fetch --quiet --no-tags --depth 1 origin "$base" 2>/dev/null; then
+  if [ -z "$ref" ] || ! g fetch --quiet --no-tags --depth 500 origin "$ref"; then done_ 91; fi
+fi
+g cat-file -e "$base^{commit}" 2>/dev/null || done_ 91
+start="$base"
+if [ "$onto" = latest ]; then
+  g fetch --quiet --no-tags --depth 1 origin "${ref:-HEAD}" 2>/dev/null || done_ 94
+  start=$(g rev-parse FETCH_HEAD) || done_ 94
+fi
+g checkout --quiet -b "$branch" "$start" || done_ 1
+if [ "$onto" = latest ]; then
+  # A three-way apply: the imported commit's files are the common ancestor.
+  g apply --3way --index --whitespace=nowarn /workspace/change.patch >/dev/null 2>&1 || done_ 95
+else
+  g apply --index --whitespace=nowarn /workspace/change.patch || done_ 92
+fi
+g -c user.name="AI Factory" -c user.email="ai-factory@noreply.invalid" \
+  commit --quiet --no-verify -F /workspace/message.txt || done_ 1
+g push --quiet --no-verify origin "HEAD:refs/heads/$branch"; code=$?
+rm -rf "$HOME"
+if [ "$code" != 0 ]; then exit "$code"; fi
+g rev-parse HEAD
+"""
+
+
+def compare_url(repo: GitUrl, branch: str, base_ref: str | None) -> str | None:
+    """Where the provider opens a pull or merge request for ``branch``; None for others."""
+    path = repo.url.split(repo.host, 1)[1].strip("/").removesuffix(".git")
+    if repo.provider == "github":
+        target = f"{base_ref}..." if base_ref else ""
+        return f"https://github.com/{path}/compare/{target}{branch}?expand=1"
+    if repo.provider == "gitlab":
+        return (
+            f"https://gitlab.com/{path}/-/merge_requests/new?merge_request[source_branch]={branch}"
+        )
+    if repo.provider == "bitbucket":
+        return f"https://bitbucket.org/{path}/pull-requests/new?source={branch}"
+    return None

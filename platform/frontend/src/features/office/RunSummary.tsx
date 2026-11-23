@@ -3,6 +3,7 @@ import { useExecution } from "@/features/execution/store";
 import { humanize } from "@/features/execution/roles";
 import { CHANGE_REPORT_KINDS } from "@/features/office/change-report";
 import { ChangeReportPanel } from "@/features/office/ChangeReportPanel";
+import { PushPanel } from "@/features/office/PushPanel";
 import { runStatusTone } from "@/features/projects/project-status";
 import { ConnectionBadge } from "@/features/workspace/ProjectWorkspace";
 import { estimateText, forecastText, formatUsd, isEstimate } from "@/features/execution/estimate";
@@ -120,6 +121,9 @@ export function RunSummary() {
       CHANGE_REPORT_KINDS.has(run.kind) &&
       (run.status === "completed" || run.status === "failed") ? (
         <ChangeReportPanel projectId={projectId} runId={run.id} runNo={run.run_no} />
+      ) : null}
+      {projectId && run.kind === "feature" && run.status === "completed" ? (
+        <PushPanel projectId={projectId} runId={run.id} runNo={run.run_no} />
       ) : null}
     </section>
   );

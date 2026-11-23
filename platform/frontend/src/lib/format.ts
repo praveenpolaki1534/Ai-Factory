@@ -65,13 +65,23 @@ export function formatDateTime(iso: string | null | undefined): string {
   return Number.isNaN(date.getTime()) ? "–" : DATE_TIME.format(date);
 }
 
-/** "just now", "4 min ago", "3 h ago", else a date. */
+/**
+ * "just now", "4 min ago", "3 h ago", else a date; a time ahead reads "in 4 min", "in 3 h" or its
+ * date. Within 45 s either way is "just now", so a server clock a little ahead reads naturally.
+ * (A time ahead read "just now" before, so an approval due in a week said "Expires just now".)
+ */
 export function formatRelative(iso: string | null | undefined, now: number = Date.now()): string {
   if (!iso) return "–";
   const t = Date.parse(iso);
   if (Number.isNaN(t)) return "–";
   const diff = Math.round((now - t) / 1000);
-  if (diff < 45) return "just now";
+  if (Math.abs(diff) < 45) return "just now";
+  if (diff < 0) {
+    const ahead = -diff;
+    if (ahead < 3600) return `in ${String(Math.round(ahead / 60))} min`;
+    if (ahead < 86_400) return `in ${String(Math.round(ahead / 3600))} h`;
+    return formatDateTime(iso);
+  }
   if (diff < 3600) return `${String(Math.round(diff / 60))} min ago`;
   if (diff < 86_400) return `${String(Math.round(diff / 3600))} h ago`;
   return formatDateTime(iso);

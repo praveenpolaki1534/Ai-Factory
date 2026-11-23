@@ -64,7 +64,10 @@ async def test_an_organisations_sandboxes_are_bounded(
 
     started = time.monotonic()
     third, _ = await asyncio.gather(open_(user.org_id, mine), close_later())
-    assert 0.25 <= time.monotonic() - started < 1.0
+    # It waited for the close. Getting a sandbox at all means a slot came within the 1 s wait
+    # (else it raises, below), so there is no upper bound on the clock: on a loaded machine the
+    # database's own latency took it past 1 s once (the full run of 2026-11-23).
+    assert time.monotonic() - started >= 0.25
 
     # Nothing closes: the wait ends with the reason.
     started = time.monotonic()

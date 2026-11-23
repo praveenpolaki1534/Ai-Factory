@@ -191,7 +191,7 @@ def test_a_failed_feature_run_says_what_it_could_not_prove() -> None:
     body, markdown = build(inputs)
     assert body["regression"]["baseline"] is False
     assert "| Gate | Before (not recorded) | After the change |" in markdown
-    assert "a feature run does not yet" in markdown
+    assert "it was started without a baseline" in markdown
     assert body["known_issues"][0] == "The run failed (mandatory_gate_failed)."
     assert "`unit_tests` fail at the end: 2 tests failed" in body["known_issues"]
     assert "The regression check did not run at the end." in markdown

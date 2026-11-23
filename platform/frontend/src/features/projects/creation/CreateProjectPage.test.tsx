@@ -72,6 +72,68 @@ describe("project creation workspace", () => {
     });
   });
 
+  it("shows each option with what it means: examples, stack presets, models, approvals and budget", async () => {
+    const requests = stubApi({
+      ...catalogRoute(["POST /api/v1/projects"]),
+      "GET /api/v1/auth/me": { status: 200, body: ME },
+      "GET /api/v1/projects": { status: 200, body: { items: [], next_cursor: null } },
+      "POST /api/v1/projects": { status: 201, body: { id: PROJECT, name: "Clinic" } },
+    });
+    renderNew();
+
+    // An example fills the description.
+    fireEvent.click(await screen.findByRole("button", { name: "Booking app" }));
+    expect(screen.getByLabelText<HTMLTextAreaElement>("Describe the application").value).toMatch(
+      /^A booking app for a small clinic/,
+    );
+    // A stack preset sets the stack, which stays adjustable below it.
+    fireEvent.click(screen.getByRole("radio", { name: /Next\.js and NestJS/ }));
+    expect(screen.getByLabelText<HTMLSelectElement>("Backend").value).toBe("nestjs");
+    // Models, approvals, visibility and budget are shown with what they mean.
+    fireEvent.click(screen.getByRole("radio", { name: /Max quality/ }));
+    fireEvent.click(screen.getByRole("radio", { name: /Autonomous/ }));
+    expect(screen.getByText("Everyone in Ada Co can view it")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "$50" }));
+    // What happens next follows the choices (no scope review served here): no approval step
+    // when autonomous.
+    expect(screen.getByText("Plan the whole application")).toBeInTheDocument();
+    expect(screen.queryByText("You approve the plan")).toBeNull();
+    fireEvent.change(screen.getByLabelText("Project name"), { target: { value: "Clinic" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create project" }));
+
+    expect(await screen.findByText("Project set up")).toBeInTheDocument();
+    const created = requests.find((r) => r.method === "POST" && r.path === "/api/v1/projects");
+    expect(JSON.parse(created?.body ?? "{}")).toMatchObject({
+      name: "Clinic",
+      ai_mode: "quality",
+      autonomy: "autonomous",
+      budget_usd: "50",
+      tech_stack: {
+        frontend: { framework: "nextjs", language: "typescript" },
+        backend: { framework: "nestjs", language: "typescript" },
+      },
+    });
+  });
+
+  it("suggests the project name from the repository", async () => {
+    stubApi({
+      ...catalogRoute(["POST /api/v1/projects"]),
+      "GET /api/v1/auth/me": { status: 200, body: ME },
+      "GET /api/v1/projects": { status: 200, body: { items: [], next_cursor: null } },
+    });
+    renderNew();
+    fireEvent.click(await screen.findByLabelText(/Extend existing application/));
+    fireEvent.change(screen.getByLabelText("Repository URL"), {
+      target: { value: "https://github.com/fastapi/full-stack-fastapi-template.git" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /use “Full Stack Fastapi Template”/ }));
+    expect(screen.getByLabelText<HTMLInputElement>("Project name").value).toBe(
+      "Full Stack Fastapi Template",
+    );
+    expect(screen.getByText("Build, start and test the application as it is")).toBeInTheDocument();
+    expect(screen.getByText("You approve the plan")).toBeInTheDocument();
+  });
+
   it("proposes the product scope first and opens it for review, starting no build", async () => {
     const requests = stubApi({
       ...catalogRoute([
@@ -277,6 +339,90 @@ describe("project creation workspace", () => {
       notes: "Keep the API as it is.",
     });
   }, 15_000);
+
+  it("imports a ZIP to extend and starts the feature run, which measures the application first", async () => {
+    const requests = stubApi({
+      ...catalogRoute([
+        "POST /api/v1/projects",
+        "POST /api/v1/projects/{project_id}/repository/upload",
+        "POST /api/v1/projects/{project_id}/analyze",
+        "POST /api/v1/projects/{project_id}/features",
+      ]),
+      "GET /api/v1/auth/me": { status: 200, body: ME },
+      "GET /api/v1/projects": { status: 200, body: { items: [], next_cursor: null } },
+      "POST /api/v1/projects": { status: 201, body: { id: PROJECT, name: "HRMS" } },
+      [`POST /api/v1/projects/${PROJECT}/repository/upload`]: {
+        status: 202,
+        body: { id: "s1", kind: "zip", status: "importing" },
+      },
+      [`GET /api/v1/projects/${PROJECT}/sources/s1`]: {
+        status: 200,
+        body: { id: "s1", kind: "zip", status: "imported", file_count: 310, error: null },
+      },
+      [`POST /api/v1/projects/${PROJECT}/features`]: {
+        status: 202,
+        body: { id: "r1", run_no: 1, kind: "feature", status: "queued" },
+      },
+      [`GET /api/v1/projects/${PROJECT}`]: { status: 404, body: null },
+      [`GET /api/v1/projects/${PROJECT}/usage`]: { status: 404, body: null },
+    });
+    const router = renderNew();
+    fireEvent.click(await screen.findByLabelText(/Extend existing application/));
+    expect(
+      screen.getByText(/The run first builds, starts and tests your application as it is/),
+    ).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Project name"), { target: { value: "HRMS" } });
+    fireEvent.click(screen.getByRole("radio", { name: "ZIP upload" }));
+    const zip = new File(["PK"], "hrms.zip", { type: "application/zip" });
+    fireEvent.change(screen.getByLabelText("Source ZIP"), { target: { files: [zip] } });
+    fireEvent.change(screen.getByLabelText("Describe the feature"), {
+      target: { value: "Add performance reviews with manager feedback and ratings." },
+    });
+    fireEvent.change(screen.getByLabelText("What must not change (optional)"), {
+      target: { value: "The /api/employees contract\n\n  Payroll exports  " },
+    });
+    expect(
+      screen.getByText("One feature, built into your application; 2 things must not change"),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Create and plan the feature" }));
+
+    await waitFor(
+      () => {
+        expect(router.state.location.pathname).toBe(`/projects/${PROJECT}/office`);
+      },
+      { timeout: 8000 },
+    );
+    const created = requests.find((r) => r.method === "POST" && r.path === "/api/v1/projects");
+    expect(JSON.parse(created?.body ?? "{}")).toMatchObject({ name: "HRMS", mode: "extend" });
+    // The feature run is the analysis: no separate run would leave it waiting.
+    expect(requests.some((r) => r.path.endsWith("/analyze"))).toBe(false);
+    const feature = requests.find((r) => r.method === "POST" && r.path.endsWith("/features"));
+    expect(JSON.parse(feature?.body ?? "{}")).toEqual({
+      description: "Add performance reviews with manager feedback and ratings.",
+      document_ids: null,
+      constraints: ["The /api/employees contract", "Payroll exports"],
+      regression: { suites: ["unit"] },
+    });
+  }, 15_000);
+
+  it("asks for the feature before extending an application", async () => {
+    const requests = stubApi({
+      ...catalogRoute(["POST /api/v1/projects"]),
+      "GET /api/v1/auth/me": { status: 200, body: ME },
+      "GET /api/v1/projects": { status: 200, body: { items: [], next_cursor: null } },
+    });
+    renderNew();
+    fireEvent.click(await screen.findByLabelText(/Extend existing application/));
+    fireEvent.change(screen.getByLabelText("Project name"), { target: { value: "HRMS" } });
+    fireEvent.change(screen.getByLabelText("Repository URL"), {
+      target: { value: "https://github.com/acme/hrms.git" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Create and plan the feature" }));
+    expect(
+      await screen.findByText("Describe the feature to add", { selector: "li" }),
+    ).toBeVisible();
+    expect(requests.some((r) => r.method === "POST")).toBe(false);
+  });
 
   it("imports a ZIP for migration and analyses it, so the UI can be chosen on its screens", async () => {
     const requests = stubApi({

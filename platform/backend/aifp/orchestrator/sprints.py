@@ -72,6 +72,16 @@ def with_sprints(plan: ValidatedPlan, sprint_of_key: Mapping[str, int]) -> Valid
     if not sprint_of_key:
         return plan
     sprint = task_sprints(plan, sprint_of_key)
+    built = len({n for n in sprint.values() if n != FOUNDATION})
+    return _apply(
+        plan,
+        sprint,
+        f"Sprints: {built} sprint(s) of the release's features, each checked at its own "
+        "checkpoint; a sprint does not wait for the one before",
+    )
+
+
+def _apply(plan: ValidatedPlan, sprint: Mapping[str, int], note: str) -> ValidatedPlan:
     tasks = tuple(t.model_copy(update={"sprint": sprint[t.key]}) for t in plan.tasks)
     numbers = sorted(set(sprint.values()))
     members = {n: [t.key for t in plan.tasks if sprint[t.key] == n] for n in numbers}
@@ -91,18 +101,97 @@ def with_sprints(plan: ValidatedPlan, sprint_of_key: Mapping[str, int]) -> Valid
             after=tuple(dict.fromkeys([*theirs.after, *members[n]])),
             gates=tuple(dict.fromkeys([*theirs.gates, *SPRINT_GATES])),
         )
-    notes = list(plan.notes)
-    if built:
-        notes.append(
-            f"Sprints: {len(built)} sprint(s) of the release's features, each checked at its own "
-            "checkpoint; a sprint does not wait for the one before"
-        )
+    notes = [*plan.notes, note] if built else list(plan.notes)
     return ValidatedPlan(
         tasks=tasks,
         edges=plan.edges,
         checkpoints=tuple(checkpoints),
         critical_path=plan.critical_path,
         notes=tuple(notes),
+    )
+
+
+# --- a feature built in sprints (17 §5.1 step 5) ------------------------------------------------
+
+# The layer each kind of task belongs to: what the data and the API need first, then the screens
+# on them, then the tests of both. Everything else (the impact analysis, reviews, debugging) has
+# no layer of its own and goes with what it depends on.
+FEATURE_LAYERS: dict[str, int] = {
+    "design_database": 1,
+    "implement_db_migration": 1,
+    "implement_backend": 1,
+    "integrate": 1,
+    "design_ui": 2,
+    "implement_frontend": 2,
+    "generate_tests": 3,
+    "security_review": 3,
+    "generate_docs": 3,
+}
+LAYER_NAMES = {1: "Data and APIs", 2: "Screens", 3: "Tests and review"}
+
+
+def feature_sprints(plan: ValidatedPlan) -> dict[str, int]:
+    """Each task's sprint in a feature built in layers, numbered from 1 with no gaps; empty when
+    the feature has fewer than two layers (one sprint is just the run)."""
+    layered = _layers(plan)
+    used = sorted({n for n in layered.values() if n != FOUNDATION})
+    if len(used) < 2:
+        return {}
+    number = {layer: i for i, layer in enumerate(used, start=1)}
+    return {k: number.get(v, FOUNDATION) for k, v in layered.items()}
+
+
+def _layers(plan: ValidatedPlan) -> dict[str, int]:
+    by_key = {t.key: t for t in plan.tasks}
+    waits: dict[str, list[str]] = {t.key: [d for d in t.depends_on if d in by_key]
+                                   for t in plan.tasks}  # fmt: skip
+    for edge in plan.edges:
+        if edge.task in waits and edge.depends_on in by_key:
+            waits[edge.task].append(edge.depends_on)
+    layer: dict[str, int] = {}
+
+    def visit(key: str, path: frozenset[str]) -> int:
+        if key not in layer:
+            own = FEATURE_LAYERS.get(by_key[key].task_type, FOUNDATION)
+            inherited = [visit(d, path | {key}) for d in waits[key] if d not in path]
+            layer[key] = max([own, *inherited])
+        return layer[key]
+
+    for task in plan.tasks:
+        visit(task.key, frozenset())
+    return layer
+
+
+def sprint_names(plan: ValidatedPlan | Mapping[str, Any]) -> dict[int, str]:
+    """What each sprint of a feature built in layers holds, named by its highest layer."""
+    tasks = plan.get("tasks", []) if isinstance(plan, Mapping) else [
+        t.model_dump() for t in plan.tasks
+    ]  # fmt: skip
+    found: dict[int, int] = {}
+    for task in tasks:
+        n = task.get("sprint")
+        if isinstance(n, int) and n != FOUNDATION:
+            found[n] = max(found.get(n, 0), FEATURE_LAYERS.get(str(task.get("task_type")), 0))
+    return {n: LAYER_NAMES.get(layer, f"Sprint {n}") for n, layer in sorted(found.items())}
+
+
+def with_feature_sprints(plan: ValidatedPlan) -> ValidatedPlan:
+    """A feature of two or more layers built in sprints: data and APIs, screens, tests and
+    review, each but the last checked at its own checkpoint (a sprint does not wait for the one
+    before, as for a release)."""
+    sprint = feature_sprints(plan)
+    if not sprint:
+        return plan
+    layers: dict[int, int] = {}
+    for task in plan.tasks:
+        n = sprint[task.key]
+        if n != FOUNDATION:
+            layers[n] = max(layers.get(n, 0), FEATURE_LAYERS.get(task.task_type, 0))
+    named = "; ".join(
+        f"{n} {LAYER_NAMES.get(layer, '')}".strip() for n, layer in sorted(layers.items())
+    )
+    return _apply(
+        plan, sprint, f"Sprints: {named}, each but the last checked at its own checkpoint"
     )
 
 

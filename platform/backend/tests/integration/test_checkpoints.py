@@ -20,6 +20,7 @@ from aifp.core.db import tenant_transaction
 from aifp.gates.runner import GateOutcome, GateRunner
 from aifp.jobs.queue import Job
 from aifp.jobs.worker import JobContext, Worker, WorkerConfig
+from aifp.knowledge.service import VERSION as KNOWLEDGE_VERSION
 from aifp.orchestrator import service
 from aifp.orchestrator.checkpoints import gate_run
 from aifp.orchestrator.models import ExecutionRun
@@ -156,6 +157,29 @@ async def test_final_checkpoint_passes_tags_and_completes(world: World) -> None:
     )
     assert project[0] == "completed"
     assert str(project[1]) == state["version_id"]
+    # A built project's new version queues no knowledge base (only extend projects do).
+    assert not await owner_sql(w.owner_url, "SELECT 1 FROM jobs WHERE job_type = 'knowledge_build'")
+
+
+async def test_an_extend_projects_new_version_queues_its_knowledge_base(world: World) -> None:  # noqa: F811
+    """17 §4 (E3): the next feature starts from the version a run delivers, so its knowledge
+    base is queued, with what changed since the last one."""
+    w = world
+    gates_on(w)
+    assert w.executor.gates is not None
+    await owner_sql(
+        w.owner_url, "UPDATE projects SET mode = 'extend' WHERE id = :p", {"p": w.project}
+    )
+    await plan_with_final(w, task_gates=["compile"])
+    w.provider.turns = turns(201)
+    assert await w.execute("service") is Outcome.REPORTED
+    await w.tick()
+    state = await run_final_gates(w, w.executor.gates)
+    assert state["status"] == "passed"
+    jobs = await owner_sql(
+        w.owner_url, "SELECT dedupe_key FROM jobs WHERE job_type = 'knowledge_build'"
+    )
+    assert [j[0] for j in jobs] == [f"knowledge:{w.project}:{state['commit']}:v{KNOWLEDGE_VERSION}"]
 
 
 async def test_failing_final_gate_is_fixed_by_a_debugging_task(world: World) -> None:  # noqa: F811

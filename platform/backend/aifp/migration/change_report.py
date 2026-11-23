@@ -61,6 +61,7 @@ GATE_ORDER = (
     "security",
     "code_review",
     "requirements_coverage",
+    "extend_rules",
 )
 # What an operation would need checked that the platform cannot check yet (15 §16, §18).
 UNCHECKED: dict[str, str] = {
@@ -399,8 +400,21 @@ def build(inputs: ChangeInputs) -> tuple[dict[str, Any], str]:
         "security": inputs.after.get("security"),
         "code_review": inputs.after.get("code_review"),
         "known_issues": _known_issues(inputs, operations),
+        # E4 (17 §5.4): the delivery summary of an extend project's feature.
+        "extend_rules": inputs.after.get("extend_rules"),
+        "remaining": [
+            {"task": t["task_key"], "title": t["title"], "status": t["status"]}
+            for t in inputs.tasks
+            if t["status"] not in DONE_TASKS
+        ],
+        "push": run["summary"].get("push"),
+        "extend": bool(params.get("extend")),
     }
     return body, _markdown(body)
+
+
+# Tasks that need nothing more (execution_tasks.status).
+DONE_TASKS = frozenset({"completed", "skipped"})
 
 
 PLATFORM_DIR = ".ai-factory/"
@@ -506,13 +520,23 @@ def _markdown(body: dict[str, Any]) -> str:
         out.append("Destructive changes are not detected yet: review these before deploying.")
     else:
         out.append("No migration file changed.")
+    rules = body.get("extend_rules")
+    metrics = (rules or {}).get("metrics") or {}
+    out += ["", "## API changes", ""]
+    if rules is not None and "removed_endpoints" in metrics:
+        removed = metrics.get("removed_endpoints") or []
+        out.append(
+            "Endpoints the untouched code served and the result no longer does: "
+            + (", ".join(f"`{e}`" for e in removed) if removed else "none")
+            + " (the extend rules compared them)."
+        )
+    else:
+        out.append(
+            "Not compared: the API contract diff against the untouched code (15 §18) is not "
+            "built yet. The regression check below runs the existing tests, including those "
+            "that call the API."
+        )
     out += [
-        "",
-        "## API changes",
-        "",
-        "Not compared: the API contract diff against the untouched code (15 §18) is not built "
-        "yet. The regression check below runs the existing tests, including those that call the "
-        "API.",
         "",
         "## Feature inventory",
         "",
@@ -534,8 +558,8 @@ def _markdown(body: dict[str, Any]) -> str:
         out.append("")
     if not regression["baseline"]:
         out.append(
-            "This run did not record the untouched code's results (a feature run does not yet); "
-            "its final checkpoint ran the project's tests again."
+            "This run did not record the untouched code's results (it was started without a "
+            "baseline); its final checkpoint ran the project's tests again."
         )
         out.append("")
     out.append(_tests_sentence(regression["tests_before"], regression["tests_after"]))
@@ -546,6 +570,36 @@ def _markdown(body: dict[str, Any]) -> str:
         else:
             reason = f" ({gate['reason']})" if gate.get("reason") else ""
             out.append(f"- {name}: {_status_text(gate)}{reason}.")
+    if rules is not None:
+        out += ["", "## Extend rules", ""]
+        reason = f" ({rules['reason']})" if rules.get("reason") else ""
+        out.append(f"- {_status_text(rules)}{reason}.")
+        out += [f"- {b}" for b in rules.get("blockers") or []]
+        libraries = metrics.get("new_ui_libraries") or []
+        out.append(
+            "- UI libraries added: " + (", ".join(libraries) if libraries else "none") + "; "
+            f"existing migrations edited: {metrics.get('migrations_edited', 0)}."
+        )
+    remaining = body.get("remaining") or []
+    out += ["", "## Remaining tasks", ""]
+    if remaining:
+        out += ["| Task | Status |", "|---|---|"]
+        out += [f"| {t['title'] or t['task']} | {t['status']} |" for t in remaining]
+    else:
+        out.append("None: every task of the run is done.")
+    out += ["", "## Getting the result", ""]
+    push = body.get("push") or {}
+    if push.get("status") == "pushed":
+        link = f" ({push['compare_url']})" if push.get("compare_url") else ""
+        out.append(f"- Pushed to the branch `{push.get('branch')}` of the source repository{link}.")
+    elif push.get("status"):
+        out.append(f"- Push to the source repository: {push['status']}. {push.get('error') or ''}")
+    out.append("- Preview it on the Live Preview page, and download it as a ZIP from Delivery.")
+    if body.get("extend"):
+        out.append(
+            "- The code is on the project's `main`; its knowledge base is refreshed for the next "
+            "feature, and the change can be pushed to a branch of the source repository."
+        )
     out += ["", "## Known issues and next steps", ""]
     out += [f"- {issue}" for issue in body["known_issues"]]
     return "\n".join(out) + "\n"

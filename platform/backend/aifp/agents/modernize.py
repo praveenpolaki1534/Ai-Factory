@@ -150,6 +150,43 @@ MAX_KNOWN_LISTED = 15
 MAX_NOTES = 20_000
 
 
+def needs_baseline(kind: str | None, params: dict[str, Any] | None) -> bool:
+    """Whether a run records the untouched code's baseline before planning and is held to it:
+    every modernize run, and a feature run started with ``regression.require_baseline_pass``
+    (always on an ``extend`` project, 17 §5.2)."""
+    if kind == "modernize":
+        return True
+    return kind == "feature" and bool(((params or {}).get("regression") or {}).get("baseline"))
+
+
+# What a plan held to a baseline must keep (shared by modernize and baselined feature runs).
+BASELINE_RULES = (
+    "- The platform recorded the untouched code's results (below). At the end every test "
+    "that passed must still pass, no test may be deleted, renamed or skipped, and every new "
+    "test must pass. Tests that already failed are known failures: leave them unless the "
+    "request is about them.",
+    "- Use the gate `regression_tests` (not `unit_tests`) on tasks that change code or "
+    "tests: it runs every suite and compares it with the recorded results.",
+)
+
+
+def baseline_lines(baseline: dict[str, Any] | None, operations: Sequence[str]) -> list[str]:
+    """The untouched code's recorded results for the planner's brief; empty before they are."""
+    if not baseline:
+        return []
+    commit = str(baseline.get("commit_sha") or "")[:12]
+    kept = [g for g in final_gates(baseline, list(operations)) if g != "regression_tests"]
+    return [
+        "",
+        f"Results of the untouched code (commit {commit}), recorded before planning:",
+        f"- gates: {_gate_line(baseline)}",
+        f"- tests: {_tests_line(baseline)}",
+        "- the final checkpoint runs what the untouched code passed: "
+        + (", ".join(kept) or "no gate")
+        + "; and `regression_tests` whenever the code has tests",
+    ]
+
+
 def request_text(operations: Sequence[str], notes: str | None) -> str:
     """The run's request (``params.prompt``): what to improve, then the user's notes."""
     labels = ", ".join(LABELS[o].lower() for o in operations)
@@ -233,30 +270,12 @@ def brief_text(params: dict[str, Any], baseline: dict[str, Any] | None) -> str:
         "the same.",
         "- Change only what the operations need. A task owns only the paths it changes or adds; "
         "never scaffold a new project.",
-        "- The platform recorded the untouched code's results (below). At the end every test "
-        "that passed must still pass, no test may be deleted, renamed or skipped, and every new "
-        "test must pass. Tests that already failed are known failures: leave them unless an "
-        "operation is about them.",
-        "- Use the gate `regression_tests` (not `unit_tests`) on tasks that change code or "
-        "tests: it runs every suite and compares it with the recorded results.",
+        *BASELINE_RULES,
         "- End with a `generate_docs` task (role documentation) that writes "
         "`docs/MODERNIZATION.md`: what changed for each operation and why, and how to run and "
         "test the project.",
     ]
-    if baseline:
-        commit = str(baseline.get("commit_sha") or "")[:12]
-        lines += [
-            "",
-            f"Results of the untouched code (commit {commit}), recorded before planning:",
-            f"- gates: {_gate_line(baseline)}",
-            f"- tests: {_tests_line(baseline)}",
-            "- the final checkpoint runs what the untouched code passed: "
-            + (
-                ", ".join(g for g in final_gates(baseline, operations) if g != "regression_tests")
-                or "no gate"
-            )
-            + "; and `regression_tests` whenever the code has tests",
-        ]
+    lines += baseline_lines(baseline, operations)
     return "\n".join(lines)
 
 
@@ -294,9 +313,20 @@ def with_gate_policy(plan: ValidatedPlan, run: ExecutionRun) -> ValidatedPlan:
         for t in plan.tasks
     )
     final = final_gates(baseline, operations, writes_tests=writes_tests)
+    if run.params.get("extend"):
+        # An extend project's change is also held to the extend rules (17 §5.3, E4), and its
+        # stories get their coverage: built by the run's tasks, verified by tests. Without it they
+        # stayed "not implemented" after a completed run (found building
+        # full-stack-fastapi-template). Whether coverage blocks: checkpoints.coverage_enforced.
+        final = (*final, "requirements_coverage", "extend_rules")
     # Tasks that write tests check them with the regression gate even when the final checkpoint
-    # has nothing to compare (code without tests).
-    allowed = frozenset(final) | {"install", "code_review", "regression_tests"}
+    # has nothing to compare (code without tests). The extend rules and the coverage are the
+    # whole run's, never a task's.
+    allowed = frozenset(final) - {"extend_rules", "requirements_coverage"} | {
+        "install",
+        "code_review",
+        "regression_tests",
+    }
 
     def mapped(gates: tuple[str, ...]) -> tuple[str, ...]:
         out: list[str] = []
@@ -311,8 +341,9 @@ def with_gate_policy(plan: ValidatedPlan, run: ExecutionRun) -> ValidatedPlan:
         c.model_copy(update={"gates": final if c.name == "final" else mapped(c.gates)})
         for c in plan.checkpoints
     )
+    label = "Modernize" if run.kind == "modernize" else "Feature with baseline"
     note = (
-        "Modernize: the final checkpoint runs what the untouched code passed and the regression "
+        f"{label}: the final checkpoint runs what the untouched code passed and the regression "
         f"check ({', '.join(final)}); test gates run as regression_tests."
     )
     return replace(plan, tasks=tasks, checkpoints=checkpoints, notes=(*plan.notes, note))
@@ -331,10 +362,10 @@ _LOOKS_LIKE = (
 SUPPORTED = "Laravel, ASP.NET Core, FastAPI, Express, NestJS, Next.js or React with Vite"
 
 
-def unsupported_reason(workdir: Path) -> str:
+def unsupported_reason(workdir: Path, purpose: str = "Modernizing") -> str:
     """Why planning stops for code without a stack the platform can build and test."""
     head = (
-        f"Modernizing needs code the platform can build and test in a sandbox ({SUPPORTED}), "
+        f"{purpose} needs code the platform can build and test in a sandbox ({SUPPORTED}), "
         "so the changes can be compared with the untouched code"
     )
     for pattern, name, image in _LOOKS_LIKE:
@@ -406,18 +437,21 @@ async def ensure_baseline(ctx: JobContext, job: Job, run_id: UUID) -> bool:
             return True  # recorded by an earlier delivery of this job
         project_id, run_no = run.project_id, run.run_no
         operations = [str(o) for o in run.params.get("operations") or []]
+        verb, purpose = (
+            ("modernize", "Modernizing") if run.kind == "modernize" else ("change", "Extending")
+        )
         await service.emit_run(session, run, "run.baseline_started")
     try:
         head = await workspace.ensure_run_branch(org, project_id, run_no)
     except WorkspaceError as exc:
         log.warning("modernize.no_branch", run_id=str(run_id), error=str(exc))
-        await fail(["The project's code could not be checked out: it has no commit to modernize."])
+        await fail([f"The project's code could not be checked out: it has no commit to {verb}."])
         return False
     workdir = workspace.run_worktree(org, project_id, run_no)
     backend = await asyncio.to_thread(detect, workdir)
     front = await asyncio.to_thread(frontend, workdir)
     if backend is None and front is None:
-        await fail([await asyncio.to_thread(unsupported_reason, workdir)])
+        await fail([await asyncio.to_thread(unsupported_reason, workdir, purpose)])
         return False
     wanted = [*BASELINE_GATES]
     if SECURITY_OPERATIONS.intersection(operations):

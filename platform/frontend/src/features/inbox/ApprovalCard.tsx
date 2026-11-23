@@ -41,9 +41,14 @@ function sprintOf(task: Record<string, unknown>): number | null {
   return typeof task.sprint === "number" ? task.sprint : null;
 }
 
-function sprintLabel(sprint: number | null): string {
+/** A feature built in layered sprints names what each holds (17 §5.1, E6). */
+function sprintLabel(sprint: number | null, names: Record<string, unknown> = {}): string {
   if (sprint === null) return "Other tasks";
-  return sprint === 0 ? "Foundation" : `Sprint ${String(sprint)}`;
+  if (sprint === 0) return "Foundation";
+  const name = names[String(sprint)];
+  return typeof name === "string"
+    ? `Sprint ${String(sprint)}: ${name}`
+    : `Sprint ${String(sprint)}`;
 }
 
 interface Props {
@@ -229,7 +234,7 @@ function PlanDetails({ details }: { details: Record<string, unknown> }) {
             <Fragment key={str(task.key) ?? String(i)}>
               {starts ? (
                 <li className="pt-1 text-xs font-semibold text-muted-foreground uppercase first:pt-0">
-                  {sprintLabel(sprint)}
+                  {sprintLabel(sprint, isRecord(details.sprint_names) ? details.sprint_names : {})}
                 </li>
               ) : null}
               <li className="flex items-center gap-2">
@@ -247,6 +252,12 @@ function PlanDetails({ details }: { details: Record<string, unknown> }) {
       </ul>
       {str(details.run_kind) === "modernize" && isRecord(details.modernize) ? (
         <ModernizeDetails info={details.modernize} />
+      ) : null}
+      {str(details.run_kind) === "feature" && isRecord(details.feature) ? (
+        <FeatureDetails info={details.feature} />
+      ) : null}
+      {str(details.run_kind) === "feature" && isRecord(details.fit) ? (
+        <FitDetails fit={details.fit} />
       ) : null}
       {isRecord(details.impact) ? <ImpactDetails impact={details.impact} /> : null}
       {str(details.run_kind) === "migrate" ? (
@@ -333,7 +344,103 @@ function MigrationEquivalence({ info }: { info: Record<string, unknown> }) {
 function ModernizeDetails({ info }: { info: Record<string, unknown> }) {
   const labels = new Map<string, string>(MODERNIZE_OPERATIONS.map((op) => [op.value, op.label]));
   const goals = strings(info.operations).map((op) => labels.get(op) ?? humanize(op));
-  const baseline = isRecord(info.baseline) ? info.baseline : null;
+  return (
+    <div className="space-y-1 rounded-md border border-border p-2 text-xs">
+      <p>
+        <span className="font-medium">Goals:</span> {goals.join(", ")}.
+      </p>
+      <BaselineSummary baseline={isRecord(info.baseline) ? info.baseline : null} />
+    </div>
+  );
+}
+
+/**
+ * How the plan fits into an extend project's application (17 §5.1, E3), from its knowledge
+ * base: what it changes and adds, what it reuses, where it joins the navigation, and the risks.
+ */
+function FitDetails({ fit }: { fit: Record<string, unknown> }) {
+  const modules = records(fit.modules)
+    .map((m) => str(m.module))
+    .filter((m): m is string => m !== null);
+  const places = strings(fit.new_places);
+  const reuse = records(fit.reuse);
+  const navigation = records(fit.navigation);
+  const touches = [...strings(fit.endpoints), ...strings(fit.tables), ...strings(fit.workflows)];
+  const roles = strings(fit.roles);
+  const risks = strings(fit.risks);
+  const code = (items: string[]) =>
+    items.map((item, i) => (
+      <Fragment key={item}>
+        {i > 0 ? ", " : null}
+        <code className="font-mono text-[11px]">{item}</code>
+      </Fragment>
+    ));
+  return (
+    <section
+      aria-label="Fits into your application"
+      className="space-y-1.5 rounded-md border border-border p-2 text-xs"
+    >
+      <p className="font-medium">Fits into your application</p>
+      {modules.length > 0 ? <p>Changes {code(modules)}.</p> : null}
+      {places.length > 0 ? <p>Adds {code(places)}.</p> : null}
+      {reuse.length > 0 ? (
+        <div>
+          <p>Reuses:</p>
+          <ul className="mt-0.5 flex flex-wrap gap-1">
+            {reuse.map((c) => (
+              <li
+                key={`${str(c.name) ?? ""}-${str(c.path) ?? ""}`}
+                title={`${str(c.path) ?? ""}: ${str(c.why) ?? ""}`}
+                className="rounded-full border border-border px-2 py-0.5"
+              >
+                {str(c.name)}
+                <span className="text-muted-foreground"> · {String(Number(c.used_by ?? 0))}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      {navigation.length > 0 ? (
+        <p>
+          New screens join the navigation through{" "}
+          {code(navigation.map((n) => str(n.path) ?? "").filter(Boolean))}.
+        </p>
+      ) : null}
+      {touches.length > 0 ? <p>Works with {code(touches)}.</p> : null}
+      {roles.length > 0 ? <p>Roles in the application: {code(roles)}.</p> : null}
+      {risks.length > 0 ? (
+        <ul className="list-disc space-y-0.5 pl-5 text-warning">
+          {risks.map((r) => (
+            <li key={r}>{r.replaceAll("`", "")}</li>
+          ))}
+        </ul>
+      ) : null}
+    </section>
+  );
+}
+
+/** A feature held to the untouched code (an extend project's): what must still hold, and the
+ * baseline it is measured against. */
+function FeatureDetails({ info }: { info: Record<string, unknown> }) {
+  const constraints = strings(info.constraints);
+  return (
+    <div className="space-y-1 rounded-md border border-border p-2 text-xs">
+      {constraints.length > 0 ? (
+        <div>
+          <p className="font-medium">Must still hold:</p>
+          <ul className="list-disc pl-5">
+            {constraints.map((c) => (
+              <li key={c}>{c}</li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      <BaselineSummary baseline={isRecord(info.baseline) ? info.baseline : null} />
+    </div>
+  );
+}
+
+function BaselineSummary({ baseline }: { baseline: Record<string, unknown> | null }) {
   const gates = baseline && isRecord(baseline.gates) ? baseline.gates : {};
   const named = (status: string[]) =>
     Object.entries(gates)
@@ -346,28 +453,22 @@ function ModernizeDetails({ info }: { info: Record<string, unknown> }) {
   const passed = tests ? Number(tests.passed ?? 0) : 0;
   const known = tests ? strings(tests.known).length : 0;
   const commit = baseline ? (str(baseline.commit_sha) ?? "").slice(0, 7) : "";
+  if (!baseline) return null;
   return (
-    <div className="space-y-1 rounded-md border border-border p-2 text-xs">
+    <>
       <p>
-        <span className="font-medium">Goals:</span> {goals.join(", ")}.
+        Measured on the untouched code{commit ? ` (commit ${commit})` : ""}:{" "}
+        {passes.length > 0 ? `it passes ${joined(passes)}` : "no gate passed"}
+        {fails.length > 0 ? `; it fails ${joined(fails)}` : ""}.{" "}
+        {total === 0
+          ? "It has no tests, so the regression check can only show that new tests pass."
+          : `${String(total)} test${total === 1 ? "" : "s"}, ${String(passed)} passing${known > 0 ? `; ${String(known)} already failing (known failures)` : ""}.`}
       </p>
-      {baseline ? (
-        <>
-          <p>
-            Measured on the untouched code{commit ? ` (commit ${commit})` : ""}:{" "}
-            {passes.length > 0 ? `it passes ${joined(passes)}` : "no gate passed"}
-            {fails.length > 0 ? `; it fails ${joined(fails)}` : ""}.{" "}
-            {total === 0
-              ? "It has no tests, so the regression check can only show that new tests pass."
-              : `${String(total)} test${total === 1 ? "" : "s"}, ${String(passed)} passing${known > 0 ? `; ${String(known)} already failing (known failures)` : ""}.`}
-          </p>
-          <p className="text-muted-foreground">
-            The changed code must pass what the untouched code passed, and every test that passed
-            must still pass.
-          </p>
-        </>
-      ) : null}
-    </div>
+      <p className="text-muted-foreground">
+        The changed code must pass what the untouched code passed, and every test that passed must
+        still pass.
+      </p>
+    </>
   );
 }
 

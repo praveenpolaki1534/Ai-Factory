@@ -22,6 +22,7 @@ from aifp.core.db import tenant_transaction
 from aifp.core.errors import field_error
 from aifp.core.pagination import DEFAULT_LIMIT, MAX_LIMIT
 from aifp.iam.policy import ProjectPermission
+from aifp.integrations import service as integrations
 from aifp.projects import service as projects
 from aifp.requirements import architecture, service, unify, views
 
@@ -253,6 +254,11 @@ async def update_requirement(
             changes=changes,
             meta=meta,
         )
+        if changes.get("req_status") == "rejected" or changes.get("keep"):
+            # E13: an item of the project's tool whose requirement was rejected hears about it.
+            await integrations.queue_rejection_notes(
+                db, organization_id=access.project.organization_id, project_id=project_id
+            )
         return RequirementOut.model_validate(updated)
 
 

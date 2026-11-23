@@ -11,11 +11,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from aifp.core.objectstore import LocalObjectStore
+from aifp.core.ratelimit import TokenBucketLimiter
 from aifp.core.sealing import generate_key_pair_pem, keyring_from_pems
 from aifp.jobs.queue import Job
 from aifp.jobs.worker import JobContext
@@ -200,6 +202,10 @@ async def test_without_the_runner_git_import_is_not_served(users: Users) -> None
         f"/api/v1/projects/{project['id']}/repository", json={"url": "https://github.com/a/b"}
     )
     assert answer.status_code in {404, 405}
+    listed = await user.post(
+        f"/api/v1/orgs/{user.org_id}/git/branches", json={"url": "https://github.com/a/b"}
+    )
+    assert listed.status_code in {404, 405}
 
 
 async def test_a_repeated_git_import_is_answered_once(
@@ -240,3 +246,56 @@ async def test_a_repeated_git_import_is_answered_once(
         {"t": f"%{TOKEN}%"},
     )
     assert leaked[0] == 0
+
+
+async def test_the_import_form_lists_a_repositorys_branches(
+    git_users: tuple[Users, str],
+    db_urls: tuple[str, str],
+) -> None:
+    """17 §4 (E6): the branch picker. The Git host's API is a stand-in (no network in tests)."""
+    users, _ = git_users
+    seen: list[httpx.Request] = []
+
+    def github(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path == "/repos/acme/hrms":
+            return httpx.Response(200, json={"default_branch": "develop"})
+        if request.url.path == "/repos/acme/hrms/branches":
+            return httpx.Response(200, json=[{"name": "main"}, {"name": "develop"}])
+        return httpx.Response(404)
+
+    users.app.state.git_api_transport = httpx.MockTransport(github)
+    user = await users.register("branches@import.test", "Branch Co")
+    url = f"/api/v1/orgs/{user.org_id}/git/branches"
+    body = {"url": "https://github.com/acme/hrms.git", "token": TOKEN}
+    listed = await user.post(url, json=body)
+    assert listed.status_code == 200, listed.text
+    assert listed.json() == {
+        "provider": "github",
+        "default_branch": "develop",
+        "branches": ["develop", "main"],
+        "truncated": False,
+    }
+    assert seen[0].headers["Authorization"] == f"Bearer {TOKEN}"
+    assert TOKEN not in str(seen[0].url)
+
+    # Someone outside the organization learns nothing; refused URLs and hosts say why.
+    outsider = await users.register("else@import.test", "Else Co")
+    assert (await outsider.post(url, json=body)).status_code == 404
+    plain = await user.post(url, json={"url": "http://github.com/acme/hrms"})
+    assert (plain.status_code, plain.json()["code"]) == (422, "git_url_rejected")
+    missing = await user.post(url, json={"url": "https://github.com/acme/gone"})
+    assert missing.status_code == 422
+    assert "give a token that can read it" in missing.json()["detail"]
+    [leaked] = await owner_sql(
+        db_urls[1],
+        "SELECT count(*) FROM audit_logs WHERE details::text LIKE :t",
+        {"t": f"%{TOKEN}%"},
+    )
+    assert leaked[0] == 0
+
+    # It calls out for the person, so it is rate limited.
+    users.app.state.branch_limiter = TokenBucketLimiter(1, per_seconds=60)
+    assert (await user.post(url, json=body)).status_code == 200
+    limited = await user.post(url, json=body)
+    assert (limited.status_code, limited.json()["code"]) == (429, "rate_limited")
