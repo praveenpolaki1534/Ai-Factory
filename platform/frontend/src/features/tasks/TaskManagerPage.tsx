@@ -1,6 +1,6 @@
 import { RotateCcw, X } from "lucide-react";
 import { useMemo, useState } from "react";
-import { Link, useParams } from "react-router";
+import { Link, useParams, useSearchParams } from "react-router";
 
 import type { PlanEdge, Task } from "@/api/contract";
 import { projectUrl } from "@/app/shell/current-project";
@@ -28,24 +28,34 @@ import {
 } from "@/features/tasks/TaskChanges";
 import { blockedNote } from "@/features/tasks/blocked-note";
 import { TaskGraph } from "@/features/tasks/TaskGraph";
+import {
+  TaskCostSection,
+  TaskDependencySection,
+  TaskIntegritySection,
+} from "@/features/tasks/TaskInsights";
 import { WorkflowBoard } from "@/features/workflow/WorkflowStages";
 import { formatDuration, formatTime, secondsBetween } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 type View = "stages" | "tasks" | "graph";
 const NO_EDGES: PlanEdge[] = [];
+const NO_IDS: string[] = [];
 const PREFIX = "task-manager";
 
-/** `/projects/:projectId/tasks`: stages, the task list and the dependency graph of the run. */
+/**
+ * `/projects/:projectId/tasks`: stages, the task list and the dependency graph of the run.
+ * `?task=<id>` opens that task's details (the link other pages use for a task).
+ */
 export function TaskManagerPage() {
   const { projectId = "" } = useParams();
+  const [params] = useSearchParams();
   const run = useExecution((s) => s.run);
   const taskMap = useExecution((s) => s.tasks);
   const tasks = useMemo(() => Object.values(taskMap), [taskMap]);
   const plan = usePlan(projectId, run?.id ?? null);
   const edges = plan.query.data?.edges ?? NO_EDGES;
   const [view, setView] = useState<View>("stages");
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(() => params.get("task"));
 
   return (
     <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
@@ -105,6 +115,8 @@ export function TaskManagerPage() {
         <TaskDetailPanel
           projectId={projectId}
           taskId={selected}
+          edges={edges}
+          onSelect={setSelected}
           onClose={() => {
             setSelected(null);
           }}
@@ -267,13 +279,19 @@ function TaskTable({
 function TaskDetailPanel({
   projectId,
   taskId,
+  edges,
+  onSelect,
   onClose,
 }: {
   projectId: string;
   taskId: string;
+  edges: readonly PlanEdge[];
+  onSelect: (id: string) => void;
   onClose: () => void;
 }) {
   const live = useExecution((s) => s.tasks[taskId]);
+  const tasks = useExecution((s) => s.tasks);
+  const run = useExecution((s) => s.run);
   const detail = useTaskDetail(projectId, taskId);
   const project = useProject(projectId);
   const retry = useRetryTask(projectId);
@@ -331,8 +349,6 @@ function TaskDetailPanel({
             <>
               <dt className="text-muted-foreground">Model hint</dt>
               <dd>{tierLabel(d.tier_hint)}</dd>
-              <dt className="text-muted-foreground">Depends on</dt>
-              <dd>{d.depends_on.length}</dd>
             </>
           ) : null}
           {task.wait_reason ? (
@@ -371,6 +387,20 @@ function TaskDetailPanel({
         {detail.isError ? (
           <ProblemAlert error={detail.error} onRetry={() => void detail.refetch()} />
         ) : null}
+        <TaskIntegritySection projectId={projectId} taskId={task.id} />
+        <TaskDependencySection
+          taskId={task.id}
+          edges={edges}
+          dependsOn={d?.depends_on ?? NO_IDS}
+          tasks={tasks}
+          onSelect={onSelect}
+        />
+        <TaskCostSection
+          projectId={projectId}
+          runId={task.run_id}
+          taskId={task.id}
+          since={run?.id === task.run_id ? run.created_at : task.started_at}
+        />
         <TaskDiffSection projectId={projectId} taskId={task.id} status={task.status} />
         <TaskArtifactsSection projectId={projectId} taskId={task.id} status={task.status} />
         <SkipTaskSection

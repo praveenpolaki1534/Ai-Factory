@@ -95,7 +95,7 @@ describe("Plugins page", () => {
     renderPage();
 
     expect(await screen.findByText("No plugins yet")).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "Add a plugin" }));
+    fireEvent.click(screen.getByRole("button", { name: "Paste a manifest" }));
     const form = within(screen.getByRole("form", { name: "Install a plugin" }));
     const install = form.getByRole("button", { name: "Check and install" });
     fireEvent.change(form.getByLabelText("Manifest"), { target: { value: "{not json" } });
@@ -117,7 +117,7 @@ describe("Plugins page", () => {
     const row = await screen.findByRole("listitem", { name: "tickets version 1" });
     expect(within(row).getByText("plugin.tickets.lookup")).toBeVisible();
     expect(within(row).getByText("https://mcp.tickets.example/mcp")).toBeVisible();
-    expect(within(row).getByText("sealed (…qqqq 1a2b3c4d)")).toBeVisible();
+    expect(within(row).getByText("token, sealed (…qqqq 1a2b3c4d)")).toBeVisible();
     expect(within(row).queryByText(TOKEN)).toBeNull();
     fireEvent.click(within(row).getByRole("button", { name: /Activate/ }));
     await waitFor(() => {

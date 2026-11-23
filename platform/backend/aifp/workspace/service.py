@@ -27,8 +27,8 @@ from pathlib import Path
 from uuid import UUID
 
 from aifp.workspace import alembic
-from aifp.workspace.paths import check_relative
-from aifp.workspace.projection import COMMIT_MESSAGE, PROJECTION_DIR
+from aifp.workspace.paths import PathPolicyError, check_relative
+from aifp.workspace.projection import COMMIT_MESSAGE, GENERATED_PATHS, PROJECTION_DIR
 
 GIT_TIMEOUT_S = 120.0
 PROTECTED_TAG = "aif/baseline"
@@ -199,6 +199,14 @@ class WorkspaceService:
             cwd, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", check=False
         )
         return out.strip() if code == 0 else None
+
+    async def tree_of(self, cwd: Path, commit: str) -> str | None:
+        """The hash of ``commit``'s tree: the same for two commits with the same files, whatever
+        their history (a merge commit that changes nothing). None when it cannot be read."""
+        code, out, _ = await self.git(
+            cwd, "rev-parse", "--verify", "--quiet", f"{commit}^{{tree}}", check=False
+        )
+        return out.strip() if code == 0 and out.strip() else None
 
     # --- repository and branches ----------------------------------------------------------------
 
@@ -610,6 +618,62 @@ class WorkspaceService:
             await self.git(tree, "commit", "--quiet", "-m", COMMIT_MESSAGE, "--", *paths)
             return await self.rev_parse(tree, "HEAD")
 
+    async def commit_generated(
+        self,
+        org_id: UUID,
+        project_id: UUID,
+        run_no: int,
+        files: Mapping[str, bytes],
+        *,
+        remove: Sequence[str] = (),
+        message: str,
+    ) -> str | None:
+        """Write the platform's generated documents on the run branch as one commit (G-17): the
+        API reference, the data model and the release notes. Only the paths in
+        :data:`GENERATED_PATHS` may be written or removed, and nothing else in the run worktree
+        is touched. ``remove`` deletes a generated file that is no longer produced.
+        Returns the new commit, or None when the tree already matches (the documents are
+        deterministic). Callers hold the project's merge advisory lock, as for merges."""
+        paths = sorted({*files, *remove})
+        for rel in paths:
+            if check_relative(rel) not in GENERATED_PATHS:
+                msg = f"{rel!r} is not one of the platform's generated documents"
+                raise WorkspaceError(msg)
+        if not paths:
+            return None
+        key = (UUID(str(org_id)), UUID(str(project_id)))
+        lock = self._merge_locks.setdefault(key, asyncio.Lock())
+        async with lock:
+            await self.ensure_run_branch(org_id, project_id, run_no)
+            tree = self.run_worktree(org_id, project_id, run_no)
+
+            def write() -> list[str]:
+                touched = sorted(files)
+                for rel, data in sorted(files.items()):
+                    target = tree / rel
+                    if target.is_file() and target.read_bytes() == data:
+                        continue
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(data)
+                for rel in remove:
+                    if rel not in files and (tree / rel).is_file():
+                        (tree / rel).unlink()
+                        touched.append(rel)
+                return touched
+
+            touched = await asyncio.to_thread(write)
+            if not touched:
+                return None  # nothing to write, and nothing that was there to remove
+            # --all: additions, changes and the removals, for these paths only.
+            await self.git(tree, "add", "--all", "--", *touched)
+            code, _, _ = await self.git(
+                tree, "diff", "--cached", "--quiet", "--", *touched, check=False
+            )
+            if code == 0:
+                return None
+            await self.git(tree, "commit", "--quiet", "-m", message, "--", *touched)
+            return await self.rev_parse(tree, "HEAD")
+
     async def prepare_migration(
         self, org_id: UUID, project_id: UUID, run_no: int, files: Mapping[str, bytes]
     ) -> str:
@@ -707,6 +771,47 @@ class WorkspaceService:
                 continue
             size = int(header[2])
             contents[header[0].decode()] = out[at : at + size]
+            at += size + 1
+        return contents
+
+    async def read_files(
+        self,
+        org_id: UUID,
+        project_id: UUID,
+        commit: str,
+        paths: Sequence[str],
+        *,
+        max_bytes: int = 2 * 1024 * 1024,
+    ) -> dict[str, bytes]:
+        """Files of a commit by path (``git cat-file --batch`` of ``<commit>:<path>``). A path
+        that is not a file in the commit, is not a valid workspace path or is larger than
+        ``max_bytes`` is left out."""
+        wanted: list[str] = []
+        for path in dict.fromkeys(paths):
+            try:
+                if check_relative(path) == path:
+                    wanted.append(path)
+            except PathPolicyError:
+                continue
+        if not wanted:
+            return {}
+        repo = self.repo_dir(org_id, project_id)
+        names = "".join(f"{commit}:{path}\n" for path in wanted)
+        out = await self.git_bytes(repo, "cat-file", "--batch", stdin=names.encode("utf-8"))
+        contents: dict[str, bytes] = {}
+        at = 0
+        for path in wanted:  # one answer per name, in order
+            if at >= len(out):
+                break
+            newline = out.index(b"\n", at)
+            header = out[at:newline].split()
+            at = newline + 1
+            # "<id> <type> <size>" and the content, or "<name> missing".
+            if len(header) != 3 or not header[2].isdigit() or header[1] == b"missing":
+                continue
+            size = int(header[2])
+            if header[1] == b"blob" and size <= max_bytes:
+                contents[path] = out[at : at + size]
             at += size + 1
         return contents
 

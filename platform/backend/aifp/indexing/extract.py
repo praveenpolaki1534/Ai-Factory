@@ -8,6 +8,9 @@ TypeScript/JavaScript (a lexical scanner, :mod:`.scripts`) and, since P5 slice 1
 Java (a lexical scanner for brace languages, :mod:`.braces`). Other languages are recorded without
 symbols (``parse_status = 'skipped'``); tree-sitter grammars can replace the scanners later. Pure
 functions: no I/O, safe to run in a thread.
+
+With ``text_chunks`` an indexed file's text is also cut into the chunks of the full-text index
+(:mod:`.fulltext`, G-19): every indexed text file, with or without a symbol extractor.
 """
 
 from __future__ import annotations
@@ -18,7 +21,7 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Literal
 
-from aifp.indexing import braces, pysymbols, scripts
+from aifp.indexing import braces, fulltext, pysymbols, scripts
 from aifp.indexing.symbols import Import, Parsed, Symbol, sha256
 from aifp.workspace.paths import is_instruction_file
 
@@ -110,6 +113,7 @@ class FileFacts:
     symbols: tuple[Symbol, ...] = ()
     error: str | None = None
     imports: tuple[Import, ...] = ()
+    chunks: tuple[fulltext.Chunk, ...] = ()  # only when asked for (analyse(text_chunks=True))
 
 
 def language_of(path: str) -> str | None:
@@ -177,8 +181,11 @@ def _line_count(text: str) -> int:
     return text.count("\n") + (0 if text.endswith("\n") else 1)
 
 
-def analyse(path: str, data: bytes | None, *, size: int = 0, blob: str = "") -> FileFacts:
-    """Facts for one file. ``data`` is None for blobs over :data:`MAX_READ_BYTES` (not read)."""
+def analyse(
+    path: str, data: bytes | None, *, size: int = 0, blob: str = "", text_chunks: bool = False
+) -> FileFacts:
+    """Facts for one file. ``data`` is None for blobs over :data:`MAX_READ_BYTES` (not read).
+    ``text_chunks`` adds the full-text chunks of a file that is indexed."""
     language = language_of(path)
     vendored, generated = _vendored(path), _generated(path)
 
@@ -192,6 +199,7 @@ def analyse(path: str, data: bytes | None, *, size: int = 0, blob: str = "") -> 
         found: list[Symbol] | None = None,
         error: str | None = None,
         imports: list[Import] | None = None,
+        body: str | None = None,
     ) -> FileFacts:
         return FileFacts(
             path=path,
@@ -211,6 +219,7 @@ def analyse(path: str, data: bytes | None, *, size: int = 0, blob: str = "") -> 
             symbols=tuple(found or ()),
             error=error,
             imports=tuple(imports or ()),
+            chunks=fulltext.chunks(body) if text_chunks and indexed and body else (),
         )
 
     if data is None:
@@ -221,7 +230,7 @@ def analyse(path: str, data: bytes | None, *, size: int = 0, blob: str = "") -> 
         return facts(digest, len(data), 0 if text is None else _line_count(text), indexed=False)
     parser = PARSERS.get(language or "")
     if parser is None:
-        return facts(digest, len(data), _line_count(text), indexed=True)
+        return facts(digest, len(data), _line_count(text), indexed=True, body=text)
     parsed = parser(path, text)
     return facts(
         digest,
@@ -232,4 +241,5 @@ def analyse(path: str, data: bytes | None, *, size: int = 0, blob: str = "") -> 
         found=parsed.symbols,
         error=parsed.error,
         imports=parsed.imports,
+        body=text,
     )

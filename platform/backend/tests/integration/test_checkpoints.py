@@ -142,8 +142,14 @@ async def test_final_checkpoint_passes_tags_and_completes(world: World) -> None:
 
     # The validated, tagged commit carries the `.ai-factory/` projection (14 §10, E3.12).
     assert await show(w, f"{head}:.ai-factory/DESCRIPTION.md") == "# Shop\n\nShop sells things.\n"
-    _, subject, _ = await workspace_.git(repo, "log", "-1", "--format=%s", head)
-    assert subject.strip() == "chore(ai-factory): update project context"
+    # Two commits of the platform precede the gates: the projection, then the documents
+    # generated from the code (docs/API.md, docs/DATA_MODEL.md, docs/RELEASE_NOTES.md).
+    _, subjects, _ = await workspace_.git(repo, "log", "-2", "--format=%s", head)
+    assert subjects.splitlines()[:2] == [
+        "docs(ai-factory): update generated documentation",
+        "chore(ai-factory): update project context",
+    ]
+    assert "service" in await show(w, f"{head}:docs/RELEASE_NOTES.md")
     assert "- [x] Task 1: service\n" in await show(w, f"{head}:.ai-factory/plans/1-plan.md")
 
     await w.tick()

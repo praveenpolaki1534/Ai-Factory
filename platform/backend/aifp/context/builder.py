@@ -47,6 +47,8 @@ _CAPS: dict[str, int] = {
     **dict.fromkeys(
         ("classify_input", "extract_metadata", "triage_files", "failure_triage"), 16_000
     ),
+    **dict.fromkeys(("check_contradictions", "review_plan"), 32_000),
+    "score_specification": 48_000,
     **dict.fromkeys(
         ("summarize_document", "summarize_module", "generate_docs", "generate_devops"), 48_000
     ),
@@ -207,16 +209,19 @@ def _sum(items: Iterable[ContextItem]) -> int:
 
 
 def assemble(
-    candidates: Iterable[ContextItem], budget: int
+    candidates: Iterable[ContextItem], budget: int, *, l1_ceiling: int | None = None
 ) -> tuple[list[ContextItem], list[Drop]]:
-    """Choose items within ``budget`` tokens (07 §5.3). Returns them in cache order."""
+    """Choose items within ``budget`` tokens (07 §5.3). Returns them in cache order.
+    ``l1_ceiling`` is the playbook budget of a role that has a larger one than the default
+    (the reviewers, :func:`aifp.agents.playbooks.l1_budget`)."""
     items = dedupe(candidates)
     by_key = {item.key: item for item in items}
     chosen: dict[str, ContextItem] = {}
 
     l1 = [i for i in items if i.layer == "L1"]
-    if _sum(l1) > LAYER_CEILINGS["L1"]:
-        msg = f"L1 is {_sum(l1)} tokens, over its {LAYER_CEILINGS['L1']} ceiling (playbook budget)"
+    l1_limit = l1_ceiling or LAYER_CEILINGS["L1"]
+    if _sum(l1) > l1_limit:
+        msg = f"L1 is {_sum(l1)} tokens, over its {l1_limit} ceiling (playbook budget)"
         raise ValueError(msg)
     for item in l1:
         chosen[item.key] = item
@@ -319,6 +324,7 @@ def build_context(
     max_tokens: int,
     tools: tuple[ToolSpec, ...] = (),
     cap: int | None = None,
+    l1_ceiling: int | None = None,
     bp1_ttl: CacheTtl = "5m",
     bp2_ttl: CacheTtl = "5m",
     heuristic: Heuristic = DEFAULT_HEURISTIC,
@@ -330,7 +336,7 @@ def build_context(
     budget = context_budget(
         task_type, max_input_tokens=max_input_tokens, max_tokens=max_tokens, cap=cap
     )
-    chosen, drops = assemble(candidates, budget.c_initial)
+    chosen, drops = assemble(candidates, budget.c_initial, l1_ceiling=l1_ceiling)
     l1, l2, l3 = (_layer_block(chosen, layer) for layer in ("L1", "L2", "L3"))
     system: list[ContentBlock] = []
     if l1 is not None:
@@ -403,6 +409,7 @@ MEMORY_LAYERS: dict[MemoryKind, Layer] = {
     MemoryKind.UNIFIED_SPEC: "L5",
     MemoryKind.EXECUTION_SUMMARY: "L6",
     MemoryKind.KNOWN_ISSUE: "L6",
+    MemoryKind.LEARNING: "L6",
 }
 
 

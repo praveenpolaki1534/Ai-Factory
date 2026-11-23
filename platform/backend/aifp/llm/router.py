@@ -12,7 +12,11 @@ Steps (06 §6.7):
 5. **Candidates** at the tier must pass every filter in :func:`evaluate`. If none does, the next
    tier **up** is tried (never down). Otherwise :class:`NoRouteAvailable` lists every rejection.
 6. **Choice:** the policy's ``tier_models`` preference, then available before degraded, then
-   ``priority``, then estimated cost, then id. Ties are broken by id, so routing is deterministic.
+   ``priority``, then estimated cost, then observed latency, then id. Ties are broken by id, so
+   routing is deterministic. Latency is the recent median per model that the gateway read from
+   the usage ledger (:data:`Latency`), in steps of :data:`LATENCY_STEP_MS` so that two models a
+   few milliseconds apart do not swap places from one call to the next (a swap costs the prompt
+   cache); a model with no recent calls sorts after the measured ones.
 7. **Fallback chain:** other eligible models of the tier (other providers first), then the next tier
    up (06 §7.3).
 8. **Budget gate** (06 §6.8): if the estimate exceeds the remaining budget, ``downgrade_tier``
@@ -25,7 +29,7 @@ Each decision carries its reason codes, so a downgrade is never invisible.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Literal
@@ -42,6 +46,9 @@ CONTEXT_HEADROOM = Decimal("1.10")
 ESCALATION_EFFORT_CAP = {"t1_light": "high", "t2_balanced": "high", "t3_reasoning": "xhigh"}
 RoutingReason = Literal["default", "escalation", "fallback", "budget_downgrade", "policy_override"]
 BudgetPolicy = Literal["stop", "pause_for_approval", "downgrade_tier"]
+# Recent median latency in milliseconds by model configuration: a snapshot the caller took.
+Latency = Mapping[UUID, int]
+LATENCY_STEP_MS = 500
 
 
 @dataclass(frozen=True, slots=True)
@@ -266,13 +273,25 @@ def evaluate(
     return Evaluation(candidate, tier, tuple(reasons), sent_effort, cost)
 
 
-def _order_key(evaluation: Evaluation, preferred: str | None) -> tuple[object, ...]:
+def latency_rank(latency: Latency | None, model_config_id: UUID) -> tuple[bool, int]:
+    """Where a model's observed latency puts it among otherwise equal candidates: measured
+    before unmeasured, then by median in whole :data:`LATENCY_STEP_MS` steps."""
+    observed = (latency or {}).get(model_config_id)
+    if observed is None or observed < 0:
+        return True, 0
+    return False, observed // LATENCY_STEP_MS
+
+
+def _order_key(
+    evaluation: Evaluation, preferred: str | None, latency: Latency | None = None
+) -> tuple[object, ...]:
     c = evaluation.candidate
     return (
         c.model_id != preferred,
         c.availability_status == "degraded",
         c.priority,
         evaluation.estimated_cost_usd,
+        *latency_rank(latency, c.model_config_id),
         str(c.model_config_id),
     )
 
@@ -282,6 +301,7 @@ def _pick(
     base: _Base,
     task: TaskCtx,
     rules: EffectiveRules,
+    latency: Latency | None = None,
 ) -> tuple[Evaluation | None, list[Evaluation], list[str], str]:
     """Best eligible evaluation, searching the tier then tiers above; also the fallbacks."""
     evaluations: list[Evaluation] = []
@@ -297,7 +317,7 @@ def _pick(
         evaluations += at_tier
         eligible = sorted(
             (e for e in at_tier if e.eligible),
-            key=lambda e: _order_key(e, rules.tier_models.get(tier)),
+            key=lambda e: _order_key(e, rules.tier_models.get(tier), latency),
         )
         if eligible:
             if index:
@@ -307,7 +327,7 @@ def _pick(
                 eligible[1:],
                 key=lambda e: (
                     e.candidate.provider_key == best.candidate.provider_key,
-                    *_order_key(e, None),
+                    *_order_key(e, None, latency),
                 ),
             )
             above: list[Evaluation] = []
@@ -328,7 +348,7 @@ def _pick(
                         ).eligible
                         and c.model_config_id != best.candidate.model_config_id
                     ),
-                    key=lambda e: _order_key(e, None),
+                    key=lambda e: _order_key(e, None, latency),
                 )
             seen: set[UUID] = set()
             fallbacks = []
@@ -346,9 +366,10 @@ def select(
     rules: EffectiveRules,
     candidates: Sequence[Candidate],
     budget: BudgetView | None = None,
+    latency: Latency | None = None,
 ) -> RoutePlan:
     base = base_route(rules, task, attempt)
-    best, rest, reasons, tier = _pick(candidates, base, task, rules)
+    best, rest, reasons, tier = _pick(candidates, base, task, rules, latency)
     if best is None:
         rejections = {f"{e.candidate.model_id}@{e.tier}": e.reasons for e in rest if not e.eligible}
         raise NoRouteAvailable(
@@ -373,7 +394,7 @@ def select(
             lower = TIERS[TIERS.index(tier) - 1]
             down = _Base(lower, base.effort, base.max_tokens, base.reasons, "budget_downgrade")
             cheaper, cheaper_rest, _, _ = _pick(
-                [c for c in candidates if lower in c.tiers], down, task, rules
+                [c for c in candidates if lower in c.tiers], down, task, rules, latency
             )
             if (
                 cheaper is not None

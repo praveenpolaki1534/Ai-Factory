@@ -40,12 +40,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from aifp.agents import analysis as agent_analysis
 from aifp.agents import analyst as agent_analyst
+from aifp.agents import contradictions as agent_contradictions
 from aifp.agents import executor as agent_executor
 from aifp.agents import migration as agent_migration
 from aifp.agents import modernize as agent_modernize
 from aifp.agents import planner as agent_planner
+from aifp.agents import plugin_sign_in, scope_requests
 from aifp.agents import scope as agent_scope
-from aifp.agents import scope_requests
+from aifp.agents import specscore as agent_specscore
 from aifp.agents import triage as agent_triage
 from aifp.agents.playbooks import PlaybookLoader
 from aifp.agents.plugin_calls import HttpPluginCaller
@@ -101,6 +103,7 @@ from aifp.orchestrator import jobs as orchestrator_jobs
 from aifp.orchestrator import lifecycle as project_lifecycle
 from aifp.orchestrator import readiness as orchestrator_readiness
 from aifp.orchestrator import rebuild as export_rebuild
+from aifp.orchestrator import remember as orchestrator_remember
 from aifp.orchestrator import versions as project_versions
 from aifp.orchestrator.service import WAKEUP_CHANNEL
 from aifp.preview import service as preview_service
@@ -128,6 +131,7 @@ HANDLERS: dict[str, Handler] = {
     **orchestrator_jobs.HANDLERS,
     **orchestrator_checkpoints.HANDLERS,
     **indexing_jobs.HANDLERS,  # index_codebase (14 §7)
+    **orchestrator_remember.HANDLERS,  # the same job, then main's summary and conventions
     **document_ingest.HANDLERS,  # ingest_document (03 §8.1)
     **structured_requirements.HANDLERS,  # extract_structured_requirements (14 §6.1)
     **unify_requirements.HANDLERS,  # unify_requirements (14 §6.1 steps 5, 7, 8)
@@ -158,8 +162,11 @@ UNSEAL_HANDLERS: dict[str, Handler] = {
     **agent_analyst.HANDLERS,  # extract_requirements (14 §6.1 step 3)
     **agent_scope.HANDLERS,  # propose_scope: the whole product, proposed from the PRD
     **scope_requests.HANDLERS,  # scope_feature_request: a person's feature, checked and applied
+    **agent_contradictions.HANDLERS,  # check_contradictions: pairs the lexical rule cannot decide
+    **agent_specscore.HANDLERS,  # score_specification: an approved scope's quality, once
     **brand_designer.HANDLERS,  # brand_logo_ideas: four logos proposed for the application
     **agent_analysis.HANDLERS,  # run_analyze (13 §2.9)
+    **plugin_sign_in.HANDLERS,  # plugin_oauth_exchange: a plugin MCP server's sign-in
 }
 
 
@@ -169,6 +176,7 @@ ORCHESTRATOR_JOBS = frozenset(orchestrator_jobs.HANDLERS)
 CONTROL_JOBS = frozenset(
     {
         *agent_planner.HANDLERS,  # run_plan
+        *plugin_sign_in.HANDLERS,  # plugin_oauth_exchange: a person waits in the wizard
         *agent_triage.HANDLERS,  # run_triage
         *agent_scope.HANDLERS,  # propose_scope
         *scope_requests.HANDLERS,  # scope_feature_request
@@ -434,6 +442,7 @@ def build_worker(
         accessibility_blocking=webaudit.blocking_impacts(settings.gate_accessibility_blocking),
         # An extend project's change held to the extend rules (17 §5.3).
         extend_rules=knowledge_checks.ExtendRules(app_sessions, object_store),
+        scanner_image=settings.security_scanner_image or None,
     )
     if sandboxes is not None:  # previews run in the same sandbox backend as the gates
         services["previews"] = preview_service.PreviewManager(

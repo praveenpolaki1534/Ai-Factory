@@ -38,6 +38,11 @@ export const routes: RouteObject[] = [
   { path: "/reset-password", element: <ResetPasswordPage /> },
   { path: "/verify-email", element: <VerifyEmailPage /> },
   { path: "/invite", element: <InvitePage /> },
+  // The popup a plugin's sign-in comes back to: no app shell, it closes itself.
+  {
+    path: "/settings/plugins/oauth",
+    lazy: page(() => import("@/features/plugins/SignInReturn"), "SignInReturn"),
+  },
   // Isolated, clearly labelled simulated replay; never mixed with project data.
   {
     path: "/demo/office",

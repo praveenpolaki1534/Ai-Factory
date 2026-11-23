@@ -6,7 +6,10 @@ three tiers (``prd``: the documents state it; ``standard``: what a production ap
 this kind has; ``extra``: optional). A person selects features, sets their priority and release,
 and approves. Approval turns the selected features into **confirmed requirements** with their
 acceptance criteria and release (``project_requirements.release_no``); the rest stay in the
-proposal, unbuilt.
+proposal, unbuilt. Approval never waits for the clarifying questions about the requirements
+(:mod:`aifp.requirements.questions`): the open ones become recorded assumptions. It also stores
+the specification's deterministic quality checks (:mod:`aifp.requirements.quality`); the caller
+queues the scoring.
 
 A proposed release (phase) holds at most :data:`aifp.requirements.phases.MAX_PHASE_FEATURES`
 features: a larger one is split into consecutive phases in build order when the proposal is
@@ -35,7 +38,7 @@ from aifp.events.service import emit
 from aifp.iam.policy import ProjectPermission
 from aifp.projects.models import Project
 from aifp.projects.service import ProjectAccess, require
-from aifp.requirements import phases, service
+from aifp.requirements import phases, quality, questions, service
 
 TIERS = ("prd", "standard", "extra")
 SIZES = ("S", "M", "L")
@@ -82,12 +85,14 @@ class Scope:
     created_at: datetime
     items: list[Item]
     sprint_points: int | None = None  # a person's choice; None: sized to the phase
+    # The approved specification's checks and scores (aifp.requirements.quality), or None.
+    quality: dict[str, Any] | None = None
 
 
 _SCOPE = (
     "id, version, status, domain, summary, roles, modules, error, cost_usd::text AS cost_usd, "
     "approved_at, "
-    "created_at, sprint_points"
+    "created_at, sprint_points, quality"
 )
 _ITEM = (
     "id, position, module_key, title, story, description, roles, acceptance, tier, priority, "
@@ -348,6 +353,11 @@ async def approve(
         ),
         {"u": user_id, "s": scope_id},
     )
+    # Questions nobody answered never hold the approval: they become recorded assumptions.
+    await questions.assume_open(session, project_id=project.id, scope_id=scope_id)
+    confirmed = await get(session, scope_id)
+    assert confirmed is not None
+    await quality.record_checks(session, confirmed)
     await _event(session, project.organization_id, project.id, scope_id, "approved")
     approved = await get(session, scope_id)
     assert approved is not None
@@ -746,6 +756,13 @@ async def release_brief(session: AsyncSession, project_id: UUID, release: int) -
     if len(current) > MAX_BRIEF_ITEMS:
         lines.append(f"- and {len(current) - MAX_BRIEF_ITEMS} more in the requirements list")
     return "\n".join(lines)
+
+
+async def project_of(session: AsyncSession, scope_id: UUID) -> UUID:
+    project_id: UUID = await session.scalar(
+        text("SELECT project_id FROM project_scopes WHERE id = :s"), {"s": scope_id}
+    )
+    return project_id
 
 
 async def latest_approved(session: AsyncSession, project_id: UUID) -> Scope | None:

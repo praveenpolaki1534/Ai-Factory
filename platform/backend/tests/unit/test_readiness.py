@@ -93,10 +93,10 @@ def test_a_readiness_round_has_no_review_gate_to_wait_for() -> None:
 
     round_run = ExecutionRun(kind="feature", params={"readiness": {"round": 1}})
     [final] = with_final_gates(plan(["compile", "code_review"]), round_run).checkpoints
-    assert final.gates == ("compile", "unit_tests")
+    assert final.gates == ("compile", "unit_tests", "security")
     change = ExecutionRun(kind="feature", params={})
     [kept] = with_final_gates(plan(["compile", "code_review"]), change).checkpoints
-    assert kept.gates == ("compile", "code_review", "unit_tests")
+    assert kept.gates == ("compile", "code_review", "unit_tests", "security")
 
 
 def test_a_readiness_round_plans_the_fixes_without_an_impact_analysis() -> None:

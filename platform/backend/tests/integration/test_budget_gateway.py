@@ -174,9 +174,14 @@ async def test_retry_budget_and_innermost_policy(
     org, task = user.org_id, uuid.uuid4()
     chain = await chain_for(app_sessions, org, project, task)
     task_row = (await rows(app_sessions, org, chain))[2]
-    # By default a task has no token limit, and its retries may use all of its budget.
-    assert (task_row.scope_type, task_row.limit_tokens, task_row.policy) == ("task", None, "stop")
-    assert task_row.max_retry_budget_pct == 100
+    # By default a task has a token ceiling (a medium implementation task's, for a task the
+    # orchestrator does not know), and its retries may use two thirds of it (G-06).
+    assert (task_row.scope_type, task_row.limit_tokens, task_row.policy) == (
+        "task",
+        3_600_000,
+        "stop",
+    )
+    assert task_row.max_retry_budget_pct == 67
     # A project that chooses a limit (max_tokens_per_task) and a retry share gets them enforced:
     # 30% of 1.5M is 450k for retries.
     await owner_sql(

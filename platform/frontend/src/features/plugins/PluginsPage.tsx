@@ -13,10 +13,11 @@
  * (they are managed on their own page).
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronRight, Plus, Power, PowerOff, Search } from "lucide-react";
+import { ChevronRight, FileCode2, Plug, Power, PowerOff, Search } from "lucide-react";
 import { type SubmitEvent, useMemo, useState } from "react";
 import { Link } from "react-router";
 
+import { useEndpoints } from "@/api/capabilities";
 import { api, call, type Schemas } from "@/api/http";
 import { EndpointGate } from "@/components/EndpointGate";
 import { EmptyState, ProblemAlert, Skeleton, StatusBadge, type Tone } from "@/components/status";
@@ -24,6 +25,7 @@ import { Button } from "@/components/ui/button";
 import { Field, Input, Textarea } from "@/components/ui/field";
 import { SidePanel } from "@/components/ui/side-panel";
 import { scanOf, type Verdict } from "@/features/playbooks/playbooks";
+import { ConnectWizard } from "@/features/plugins/ConnectWizard";
 import {
   currentVersion,
   groupPlugins,
@@ -124,6 +126,10 @@ function Plugins() {
   const groups = useMemo(() => groupPlugins(plugins.data?.items ?? []), [plugins.data]);
 
   const [adding, setAdding] = useState(false);
+  const [connecting, setConnecting] = useState(false);
+  // The connect wizard needs the API's look at a server before installing (P10 slice 26).
+  const served = useEndpoints({ discover: "POST /api/v1/orgs/{org_id}/plugins/discover" });
+  const canConnect = served.discover !== "missing";
   const [opened, setOpened] = useState<string | null>(null);
   const [installed, setInstalled] = useState<Plugin | null>(null);
   const [filter, setFilter] = useState<Filter>("all");
@@ -155,14 +161,27 @@ function Plugins() {
           </p>
         </div>
         {manager ? (
-          <Button
-            onClick={() => {
-              setAdding(true);
-            }}
-          >
-            <Plus aria-hidden="true" className="size-4" />
-            Add a plugin
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              variant={canConnect ? "outline" : "default"}
+              onClick={() => {
+                setAdding(true);
+              }}
+            >
+              <FileCode2 aria-hidden="true" className="size-4" />
+              Paste a manifest
+            </Button>
+            {canConnect ? (
+              <Button
+                onClick={() => {
+                  setConnecting(true);
+                }}
+              >
+                <Plug aria-hidden="true" className="size-4" />
+                Connect a server
+              </Button>
+            ) : null}
+          </div>
         ) : null}
       </div>
 
@@ -228,16 +247,17 @@ function Plugins() {
               <Button
                 variant="outline"
                 onClick={() => {
-                  setAdding(true);
+                  if (canConnect) setConnecting(true);
+                  else setAdding(true);
                 }}
               >
-                Add the first one
+                {canConnect ? "Connect the first one" : "Add the first one"}
               </Button>
             ) : undefined
           }
         >
           {manager
-            ? "A plugin gives agents a tool of your own, such as looking up a ticket or a customer. You add one by pasting its manifest."
+            ? "A plugin gives agents tools of your own, such as looking up a ticket or a customer: connect an MCP server such as GitHub, Linear or Notion, or paste a manifest."
             : "An owner or admin of the organization can add one."}
         </EmptyState>
       ) : shown.length === 0 ? (
@@ -279,7 +299,17 @@ function Plugins() {
         </SidePanel>
       ) : null}
 
-      {openGroup && !adding ? (
+      {connecting ? (
+        <ConnectWizard
+          orgId={orgId}
+          onClose={() => {
+            setConnecting(false);
+          }}
+          onInstalled={refresh}
+        />
+      ) : null}
+
+      {openGroup && !adding && !connecting ? (
         <SidePanel
           title={
             <span className="flex items-center gap-3">
@@ -447,11 +477,13 @@ function VersionRow({
             <dd className="font-mono text-xs leading-5 break-all">{server}</dd>
           </>
         ) : null}
-        <dt className="text-muted-foreground">Token</dt>
+        <dt className="text-muted-foreground">Sign-in</dt>
         <dd>
-          {plugin.has_token
-            ? `sealed${plugin.token_fingerprint ? ` (${plugin.token_fingerprint})` : ""}`
-            : "none"}
+          {plugin.oauth
+            ? "OAuth, refreshed by the platform"
+            : plugin.has_token
+              ? `token, sealed${plugin.token_fingerprint ? ` (${plugin.token_fingerprint})` : ""}`
+              : "none"}
         </dd>
       </dl>
       {findings.length > 0 ? (

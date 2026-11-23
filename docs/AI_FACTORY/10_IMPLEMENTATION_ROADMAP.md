@@ -1872,6 +1872,32 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
   - **Not done:**
     - **A stale preview status:** a preview whose sandbox died with the runner still showed "Running" until it was restarted (the gateway answered "No such preview").
     - **No demo data or sign-in:** the migrated app's preview has an empty database and no account. The readiness round removed the credential-like defaults its admin seeding read, and the preview does not seed. A change through "Ask for changes" can add a demo seed.
+- **Status (2026-11-23), slices 26 and 27 of P10, "connect an MCP server in four steps, signing in with OAuth" (FR-PLG-04; 13 §2.2b):**
+  - **Asked for:** the plugins screen's integrations, designed like the reference screens: Choose, Connect, Discover, Done. The user chose MCP servers, OAuth sign-in now, and a Discover step of tools and roles. Data connectors and the reference's field mapping were left out: this platform's integrations are tools for agents.
+  - **Backend, slice 26:**
+    - `POST …/plugins/discover`: what a server offers before anything is stored, each tool checked and scanned on its own (`org_plugins.evaluate_tools`), plus the server's name and version, the roles and the tool limit.
+    - The MCP client tells `auth_required` (with the challenge) from `mcp_unavailable`: after a failed session it probes once with a plain `initialize`, since the SDK hides a 401.
+  - **Backend, slice 27** (`mcp_oauth`, `plugin_sign_in`, migration 0047 `plugin_oauth_grants` + `org_plugins.oauth_grant_id`):
+    - resource and authorization server metadata (RFC 9728, RFC 8414, OpenID), dynamic client registration (RFC 7591), or the organization's own app where a service registers none;
+    - PKCE (S256), a one-use state, `resource` (RFC 8707), and the callback sealing the code;
+    - the worker's job exchanging it and looking at the server with the new token, with tokens sealed;
+    - install with the sign-in, and refresh under a row lock at each call. A refused refresh ends the sign-in.
+    - The api never reads a code, a client secret or a token back.
+  - **Frontend** (`ConnectWizard`, `catalog`, `connect`, `SignInReturn`; the dialog's keyboard handling shared with the side panel as `useDialog`):
+    - **Choose:** a searchable catalog with categories: "Any MCP server" and 14 services whose official streamable-HTTP endpoints were checked (GitHub, Sentry, Vercel, Supabase, Hugging Face, Linear, Jira & Confluence, Notion, DeepWiki, Context7, Cloudflare Docs, Figma, Slack, Stripe). Each has the vendor's real sign-in methods.
+    - **Connect:** name (the plugin id agents use), URL, transport (SSE shown as unsupported), and authentication: OAuth with a popup "Sign in with …", an API key, or none. A settings panel says what the platform enforces.
+    - **Discover:** the checklist, the tools with clean, warning or blocked badges (blocked ones cannot be ticked, 20 at most), and the agent roles.
+    - **Done:** switch it on, acknowledging warnings.
+    - "Paste a manifest" stays for HTTP-tool plugins. The wizard appears only where the API serves the discover route.
+  - **Tests:**
+    - **Backend:** integration `test_plugin_sign_in.py` (2) runs a local authorization server (metadata, registration, PKCE-checking token endpoint, refresh) in front of a real MCP server. It covers start, a forged and a reused state, the exchange, sealing, install with the sign-in, a call, a refresh once, and a refused refresh ending the sign-in. `test_mcp_plugin.py` adds the discover step (the injected tool found on its own, `auth_required` with and without a token, the outbound rules). `tests/unit/test_mcp_oauth.py` (4). The plugin and tenancy suites pass, and migration 0047 downgrades and upgrades.
+    - **Frontend:** `ConnectWizard.test.tsx` (5): a public server end to end with the manifest checked; a refused key offering sign-in; OAuth in a popup followed to an install with the sign-in; the organization's own app asked for; and the logic. `PluginsPage.test.tsx` updated.
+    - **Walked in Edge** on an isolated stack against a local MCP server: every step, then the plugin "In use" on the page.
+    - ruff, `mypy aifp`, lint-imports, tsc, eslint and prettier are clean.
+  - **Not done:**
+    - The live stack shows the wizard once its api restarts, and the sign-in needs migration 0047 on the app database (the user's call) and the worker restarted.
+    - Sign-in with real services was not tried: each needs the person's own account. Services without dynamic registration (Slack, GitHub) need an app registered with the redirect URL `<app>/api/v1/plugins/oauth/callback`.
+    - A signed-in plugin whose refresh was refused shows only through its calls; the screen does not yet offer "Sign in again" on the plugin itself.
 
 ## 5. Milestones
 

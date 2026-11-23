@@ -75,10 +75,12 @@ roles:
         sections: ["2.6 Database & Migrations"]
 
   uiux:
-    standards: [frontend, design, product, domains]
+    # screen_review: what a design review checks in the browser (browser.check). The reference
+    # is narrowed to the part a design system needs, so the standards fit the L1 budget.
+    standards: [frontend, design, product, domains, screen_review]
     sources:
       - path: skills/aif-best-practices/SKILL.md
-        sections: ["Code Structure"]
+        sections: ["Module Organization"]
 
   frontend_dev:
     standards: [frontend, design, product]

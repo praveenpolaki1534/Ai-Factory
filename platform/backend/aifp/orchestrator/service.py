@@ -379,6 +379,8 @@ async def insert_plan(
                 **({"kit": planned.kit} if planned.kit else {}),
                 **({"sprint": planned.sprint} if planned.sprint is not None else {}),
                 **({"document": planned.document} if planned.document else {}),
+                # Why a review was planned (V9): the reviewed task's risk classes.
+                **({"risk": list(planned.risk)} if planned.risk else {}),
             },
             requirement_keys=list(planned.requirements),
             owned_paths=list(planned.owned_paths),

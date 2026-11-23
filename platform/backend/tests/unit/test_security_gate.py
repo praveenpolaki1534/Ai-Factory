@@ -158,3 +158,46 @@ def test_adapters_audit_only_what_they_can(tmp_path: Path) -> None:
     assert ReactViteAdapter().audit_cmd(tmp_path) is None  # no lockfile
     (tmp_path / "package-lock.json").write_text("{}")
     assert ReactViteAdapter().audit_cmd(tmp_path) == ("npm audit", ["npm", "audit", "--json"])
+
+
+def test_only_a_real_credential_blocks_and_the_starter_kit_is_clean() -> None:
+    from aifp.gates.security import split_secrets
+
+    files = {
+        "app/settings.py": f'API_KEY = "{FAKE_KEY}"\n'.encode(),
+        "app/defaults.py": b'ADMIN_PASSWORD = "Winter-2026-ok"\n',
+        ".env.example": b"ADMIN_PASSWORD=Admin-Passw0rd!\n",
+        "tests/conftest.py": b'PASSWORD = "Correct-Horse-9"\n',
+        "frontend/src/forms.css": b"/* PasswordInput: show/hide inside the control. */\n",
+        "frontend/eslint.config.js": b"const PASSWORD_MESSAGE = 'Use PasswordInput from here.';\n",
+    }
+    blockers, warnings = split_secrets(scan_files(files), files)
+    assert [b["file"] for b in blockers] == ["app/settings.py"]
+    # A password-like value in application code is worth a look; a fixture, a placeholder, a
+    # comment and a message are not.
+    assert [(w["file"], w["severity"]) for w in warnings] == [("app/defaults.py", "warning")]
+
+    kit = kits.load(kits.FASTAPI_REACT)
+    assert kit is not None
+    rendered = kits.render(kit, kits.variables("Academy LMS", "Courses", ["instructor"]))
+    assert split_secrets(scan_files(rendered), rendered) == ([], [])
+
+
+def test_dependency_advisories_alone_do_not_fail_a_builds_checkpoint() -> None:
+    from types import SimpleNamespace
+
+    from aifp.orchestrator.checkpoints import soften_audit
+
+    advisory = {"source": "dependency_audit", "summary": "lodash: prototype pollution"}
+    secret = {"source": "secret_scan", "summary": "app/settings.py contains a credential"}
+
+    only = SimpleNamespace(gate_type="security", status="fail", blockers=[advisory], reason=None)
+    assert soften_audit(only) is True
+    assert (only.status, only.blockers) == ("warn", [advisory])  # still listed
+    assert "1 dependency advisory" in only.reason
+
+    mixed = SimpleNamespace(gate_type="security", status="fail", blockers=[advisory, secret])
+    assert soften_audit(mixed) is False
+    assert mixed.status == "fail"
+    other = SimpleNamespace(gate_type="unit_tests", status="fail", blockers=[advisory])
+    assert soften_audit(other) is False

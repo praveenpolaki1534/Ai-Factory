@@ -22,8 +22,9 @@ from sqlalchemy import text
 from aifp.api.deps import DbDep, PrincipalDep
 from aifp.core.db import tenant_transaction
 from aifp.core.objectstore import ObjectStore
+from aifp.exports import release_report
 from aifp.iam.policy import ProjectPermission
-from aifp.orchestrator import readiness
+from aifp.orchestrator import readiness, release
 from aifp.projects.service import load_access, require
 from aifp.scorecard import service
 
@@ -177,4 +178,64 @@ async def get_scorecard(
         areas=card.get("areas") or [],
         target=target,
         readiness=loop,
+    )
+
+
+class ReleaseReportOut(BaseModel):
+    """The release report of the project's current version (``delivery/RELEASE_REPORT.md`` of
+    its export): the verdict the evidence supports and everything it was computed from."""
+
+    status: Literal["available", "unavailable"]
+    reason: str | None = None
+    commit_sha: str | None = None
+    version_no: int | None = None
+    verdict: str | None = None
+    markdown: str | None = None
+    report: dict[str, Any] | None = None
+
+
+@router.get("/projects/{project_id}/release-report", response_model=ReleaseReportOut)
+async def get_release_report(
+    project_id: UUID, request: Request, db: DbDep, principal: PrincipalDep
+) -> ReleaseReportOut:
+    """The report recorded when the current version's final checkpoint ran
+    (``project:view_code``). Unavailable, with the reason, for a project without a validated
+    version and for a version validated before reports were recorded."""
+    store: ObjectStore = request.app.state.object_store
+    async with tenant_transaction(db, user_id=principal.user_id):
+        access = await load_access(db, user_id=principal.user_id, project_id=project_id)
+        require(access, ProjectPermission.VIEW_CODE)
+        org_id = access.project.organization_id
+        row = (
+            await db.execute(
+                text(
+                    "SELECT v.commit_sha, v.version_no FROM projects p JOIN project_versions v "
+                    "ON v.id = p.current_version_id WHERE p.id = :p"
+                ),
+                {"p": project_id},
+            )
+        ).one_or_none()
+    if row is None:
+        return ReleaseReportOut(
+            status="unavailable",
+            reason="The release report is written at a final checkpoint; the project has no "
+            "validated version yet",
+        )
+    commit = str(row.commit_sha).strip()
+    report = await release.stored(store, org_id, project_id, commit)
+    if report is None:
+        return ReleaseReportOut(
+            status="unavailable",
+            reason="No release report was recorded for this version",
+            commit_sha=commit,
+            version_no=row.version_no,
+        )
+    verdict = report.get("verdict")
+    return ReleaseReportOut(
+        status="available",
+        commit_sha=commit,
+        version_no=row.version_no,
+        verdict=str(verdict.get("label")) if isinstance(verdict, dict) else None,
+        markdown=release_report.markdown(report),
+        report=report,
     )

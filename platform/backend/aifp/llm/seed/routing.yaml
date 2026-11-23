@@ -54,3 +54,9 @@ rules:
     failure_triage: { role: orchestrator, tier: t2_balanced, effort: [low, medium, medium], max_tokens: 4000 }
     scaffold: { role: integrator, tier: t1_light, effort: [low, low, medium], max_tokens: 8000 }
     final_validation: { role: orchestrator, tier: t1_light, effort: [low, low, low], max_tokens: 4000 }
+    # Requirement intelligence: "do these two statements contradict?" over a batch of pairs is
+    # a classification (light tier); scoring an approved specification is read once, balanced.
+    check_contradictions: { role: requirements_analyst, tier: t1_light, effort: [low, low, medium], max_tokens: 4000 }
+    score_specification: { role: requirements_analyst, tier: t2_balanced, effort: [medium, medium, medium], max_tokens: 4000 }
+    # The failure modes of a plan's riskiest features: one call per plan, no reasoning tier.
+    review_plan: { role: orchestrator, tier: t2_balanced, effort: [medium, medium, medium], max_tokens: 8000 }

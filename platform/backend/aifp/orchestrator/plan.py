@@ -11,6 +11,9 @@ Implemented rules:
   ``owned_paths`` get an ``order`` edge; the lower-priority task waits (ties: the later one);
 - **V8** auto-fix: a ``final`` checkpoint after every leaf task is added when missing (gates
   the planner gave a ``final`` checkpoint are kept);
+- **V9** auto-fix (the review rule, with ``reviews``): a ``review_code`` task after each task
+  that touches a risk class (:mod:`aifp.orchestrator.risk`), whatever its size, and after each
+  implementation task sized ``m`` or ``l``; at the task limit the lowest risk go unreviewed;
 - **V11** auto-fix (build and plan runs): the twelve delivery stages, and documentation and
   security review after the code;
 - **V12** a literal owned path must lie in the write scope of the task's role;
@@ -37,6 +40,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from aifp.orchestrator import risk
 from aifp.orchestrator.globs import any_intersect, is_literal
 from aifp.workspace.paths import covered, is_protected
 
@@ -108,12 +112,18 @@ MAX_TASKS = 200
 # V15: a plan whose longest chain of dependent tasks is longer gets a note (the planner aims at
 # about 10 a sprint; the analysis stages and V9 reviews add a few).
 LONG_CHAIN = 12
-# V9: implementation tasks the planner sized medium or large get a code review (08 §B2); a
-# migrated module is implementation work too (15 §4 stage 11).
+# V9: implementation tasks the planner sized medium or large get a code review (08 §B2), whatever
+# they touch; a migrated module is implementation work too (15 §4 stage 11).
 REVIEWED_TASK_TYPES = frozenset(
     {"implement_backend", "implement_frontend", "implement_db_migration", "migrate_module"}
 )
 REVIEWED_COMPLEXITY = frozenset({"m", "l"})
+# V9: tasks that write code are reviewed at any size when they touch a risk class
+# (aifp.orchestrator.risk): wiring, a scaffold written by a model and a planned fix
+# reach the same authentication or payment code an implementation task does.
+RISK_REVIEWED_TASK_TYPES = REVIEWED_TASK_TYPES | frozenset(
+    {"integrate", "scaffold", "debug_failure"}
+)
 
 
 class _Estimate(BaseModel):
@@ -144,6 +154,9 @@ class PlannedTask(BaseModel):
     # Set by the platform only: a document the platform writes without a model ("requirements":
     # docs/requirements.md of a release build, from its approved scope).
     document: Literal["requirements"] | None = None
+    # Set by the platform only (V9): the risk classes a review task was planned for
+    # (aifp.orchestrator.risk), so the reviewer and the screens know why it exists.
+    risk: tuple[str, ...] | None = None
 
 
 class Checkpoint(BaseModel):
@@ -280,45 +293,86 @@ def _long_chain_note(tasks: tuple[PlannedTask, ...], edges: list[Edge]) -> str |
     )
 
 
-def _with_reviews(graph: TaskGraph, notes: list[str]) -> TaskGraph:
-    """V9: a ``review_code`` task after each implementation task the planner sized ``m`` or
-    ``l``, unless the plan already reviews it. The reviewer reads what the task owns; its
-    findings become the ``code_review`` gate (04 §11.5)."""
+def _review_task(task: PlannedTask, key: str, classes: tuple[str, ...]) -> PlannedTask:
+    spec = (
+        f"Review the changes of task '{task.key}' ({task.title}) against its "
+        "requirements and the project's architecture. Read the files it owns and "
+        "report your findings."
+    )
+    if classes:
+        spec += "\n\n" + risk.focus(classes)
+    return PlannedTask(
+        key=key,
+        role="code_review",
+        task_type="review_code",
+        title=f"Review {task.title}"[:160],
+        spec=spec,
+        requirements=task.requirements,
+        owned_paths=(),
+        read_paths=task.owned_paths,
+        depends_on=(task.key,),
+        gates=(),
+        priority=task.priority,
+        estimate=_Estimate(complexity="s"),
+        risk=classes or None,
+    )
+
+
+def _with_reviews(
+    graph: TaskGraph, notes: list[str], requirement_text: Mapping[str, str] | None = None
+) -> TaskGraph:
+    """V9: a ``review_code`` task after each task that touches something costly to get wrong
+    (:mod:`aifp.orchestrator.risk`: authentication, permissions, money, existing data, files,
+    secrets, calls out), whatever its size, and after each implementation task the planner
+    sized ``m`` or ``l``, unless the plan already reviews it. A small task in no risk class is
+    not reviewed. The reviewer reads what the task owns and is told its risk classes (the
+    review task's ``risk`` and its spec); its findings become the ``code_review`` gate
+    (04 §11.5). When the task limit cannot fit every review, the lowest risk go first."""
     keys = {t.key for t in graph.tasks}
     reviewed = {dep for t in graph.tasks if t.task_type == "review_code" for dep in t.depends_on}
-    added: list[PlannedTask] = []
+    wanted: list[tuple[PlannedTask, str, tuple[str, ...], str | None]] = []
     for task in graph.tasks:
         size = task.estimate.complexity if task.estimate else None
-        if task.task_type not in REVIEWED_TASK_TYPES or size not in REVIEWED_COMPLEXITY:
+        sized = task.task_type in REVIEWED_TASK_TYPES and size in REVIEWED_COMPLEXITY
+        classes: tuple[str, ...] = ()
+        # A starter kit is copied without a model (V14): nothing in it was written to review.
+        if task.task_type in RISK_REVIEWED_TASK_TYPES and task.kit is None and task.owned_paths:
+            classes = risk.classify(
+                task_type=task.task_type,
+                title=task.title,
+                spec=task.spec,
+                owned_paths=task.owned_paths,
+                requirement_text=risk.requirement_texts(task.requirements, requirement_text),
+            )
+        if not sized and not classes:
             continue
         key = f"review-{task.key}"[:80]
         if task.key in reviewed or key in keys:
             continue
-        if len(graph.tasks) + len(added) >= MAX_TASKS:
+        keys.add(key)
+        wanted.append((task, key, classes, size if sized else None))
+    room = max(0, MAX_TASKS - len(graph.tasks))
+    kept = set(range(len(wanted)))
+    if len(wanted) > room:
+        # The most costly mistakes keep their review: by risk, then by size, then plan order.
+        ranked = sorted(
+            kept,
+            key=lambda i: (
+                tuple(-n for n in risk.score(wanted[i][2])),
+                -WEIGHTS.get(wanted[i][3] or "s", 1),
+                i,
+            ),
+        )
+        kept = set(ranked[:room])
+    added: list[PlannedTask] = []
+    for i, (task, key, classes, sized_as) in enumerate(wanted):
+        if i not in kept:
             notes.append(f"V9 no review for {task.key}: the plan is at its task limit")
             continue
-        keys.add(key)
-        added.append(
-            PlannedTask(
-                key=key,
-                role="code_review",
-                task_type="review_code",
-                title=f"Review {task.title}"[:160],
-                spec=(
-                    f"Review the changes of task '{task.key}' ({task.title}) against its "
-                    "requirements and the project's architecture. Read the files it owns and "
-                    "report your findings."
-                ),
-                requirements=task.requirements,
-                owned_paths=(),
-                read_paths=task.owned_paths,
-                depends_on=(task.key,),
-                gates=(),
-                priority=task.priority,
-                estimate=_Estimate(complexity="s"),
-            )
-        )
-        notes.append(f"V9 added {key}: {task.key} is sized {size}")
+        added.append(_review_task(task, key, classes))
+        why = [f"touches {', '.join(classes)}"] if classes else []
+        why += [f"is sized {sized_as}"] if sized_as else []
+        notes.append(f"V9 added {key}: {task.key} {' and '.join(why)}")
     if not added:
         return graph
     return graph.model_copy(update={"tasks": (*graph.tasks, *added)})
@@ -807,10 +861,13 @@ def validate(
     required: Sequence[str] = (),
     kit: KitPlan | None = None,
     design_review: bool = False,
+    requirement_text: Mapping[str, str] | None = None,
 ) -> ValidatedPlan:
     """Validate a planner's task graph. With ``stages``, add the delivery stages the plan lacks
     (V11), each analysis stage carrying ``request`` (what the run was asked to build); with
-    ``reviews``, add the V9 review tasks; with ``feature``, apply V10 (impact
+    ``reviews``, add the V9 review tasks, chosen by risk and size (``requirement_text``,
+    requirement key -> its text, lets a requirement's wording count towards a task's
+    risk); with ``feature``, apply V10 (impact
     analysis first); with ``write_scopes`` (role -> globs), reject owned files a task's role
     may not write (V12); with ``required`` requirement keys, reject a plan that leaves one of
     them without an implementation task (V3); with ``kit``, start from the starter kit (V14);
@@ -826,7 +883,7 @@ def validate(
     if kit is not None:
         graph = _with_kit(graph, notes, kit)
     if reviews:
-        graph = _with_reviews(graph, notes)
+        graph = _with_reviews(graph, notes, requirement_text)
     if design_review:
         graph = _with_design_review(graph, notes)
     graph = _with_contract(graph, notes)

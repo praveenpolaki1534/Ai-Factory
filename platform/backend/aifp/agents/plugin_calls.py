@@ -33,7 +33,7 @@ import httpx
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from aifp.agents import mcp_client, org_plugins
+from aifp.agents import mcp_client, mcp_oauth, org_plugins, plugin_sign_in
 from aifp.core.logging import get_logger
 from aifp.core.netguard import UrlRejectedError, check_endpoint
 from aifp.core.pinned_http import pinned_transport
@@ -50,7 +50,8 @@ async def tools_for(session: AsyncSession, org_id: UUID, role: str) -> list[Plug
     """The plugin tools ``role`` has in the organization (a tenant session)."""
     rows = await session.execute(
         text(
-            "SELECT id, name, version, manifest, token_kek_id IS NOT NULL AS has_token "
+            "SELECT id, name, version, manifest, token_kek_id IS NOT NULL AS has_token, "
+            "oauth_grant_id "
             "FROM org_plugins WHERE organization_id = :o AND status = 'active' ORDER BY name"
         ),
         {"o": org_id},
@@ -74,6 +75,7 @@ async def tools_for(session: AsyncSession, org_id: UUID, role: str) -> list[Plug
                         tool=str(tool["name"]),
                         has_token=bool(row.has_token),
                         kind="mcp",
+                        oauth_grant_id=row.oauth_grant_id,
                     )
                 )
         for tool in row.manifest.get("tools", []):
@@ -112,6 +114,17 @@ class HttpPluginCaller:
         self.transport = transport
 
     async def _token(self, spec: PluginToolSpec, org_id: UUID) -> str | None:
+        if spec.oauth_grant_id is not None:
+            if self.system_sessions is None or self.keyring is None:
+                msg = "this worker cannot read the plugin's sign-in"
+                raise PluginCallError("plugin_unavailable", msg)
+            try:
+                return await plugin_sign_in.access_token(
+                    self.system_sessions, self.keyring, org_id, spec.oauth_grant_id,
+                    mcp_oauth.Network(allow_private=self.allow_private),
+                )  # fmt: skip
+            except plugin_sign_in.SignInExpiredError as exc:
+                raise PluginCallError("plugin_unavailable", str(exc)) from None
         if not spec.has_token:
             return None
         if self.system_sessions is None or self.keyring is None:

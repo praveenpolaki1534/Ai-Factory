@@ -31,6 +31,12 @@ does: the web app built from your workspace, the backend serving it on a new mig
 2. Fix, then run the same test again to confirm it passes. Before `task.report`, run every
    end-to-end test (`e2e.run` without arguments) so the fix did not break another story, and put
    the passing run in your summary.
+Before changing a locator, look at the screen (`browser.check`): repeat the test's steps up to
+the one that failed (`sign_in: true`, `open`, `click`, `fill`) and read the outline. It lists
+every control with the role and exact name `get_by_role` finds, and the console errors, failed
+requests and 5xx answers since the page opened. The name is there under another spelling: fix
+the test. It is missing, or the browser reported an error: fix the screen or the API.
+
 A run takes minutes; do not repeat one without changing something in between. A `not_run` error
 means the app itself did not build, migrate or start: its `problems` say why, fix that first.
 An `unavailable` error is the platform's trouble: work from the gate's evidence and say in

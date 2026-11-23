@@ -114,6 +114,14 @@ def test_l1_over_its_ceiling_is_a_playbook_bug() -> None:
         assemble([item("L1", "playbook", 7_000), item("L5", "task", 10)], 50_000)
 
 
+def test_a_role_with_a_larger_playbook_budget_has_a_higher_l1_ceiling() -> None:
+    candidates = [item("L1", "playbook", 16_000), item("L5", "task", 10)]
+    chosen, _ = assemble(candidates, 50_000, l1_ceiling=18_000)
+    assert [i.key for i in chosen if i.layer == "L1"] == ["playbook"]
+    with pytest.raises(ValueError, match="over its 18000 ceiling"):
+        assemble([item("L1", "playbook", 19_000)], 50_000, l1_ceiling=18_000)
+
+
 def test_order_is_stable_by_layer_and_key_not_priority() -> None:
     items = [
         item("L5", "b", 10, priority=0.9),

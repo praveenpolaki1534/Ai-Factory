@@ -10,7 +10,9 @@
 3. Stop conditions (04 §7.3):
 
    - a valid ``task.report`` → ``reported``. The report's ``changed_files`` must equal the worktree
-     diff; an invalid report is returned to the model once, a second one is ``output_invalid``;
+     diff; an invalid report is returned to the model once, a second one is ``output_invalid``.
+     A report whose manifests add a dependency from outside the package registry is handed
+     back until they do not (:mod:`aifp.agents.dependency_check`);
    - ``human.ask`` → ``needs_human_input``; ``task.request_change`` → ``change_request``;
    - 40 tool turns → ``turn_limit``; two nudges without tool calls → ``no_report``; output cut off
      twice → ``output_truncated``; a refusal after fallbacks → ``provider_refusal``;
@@ -46,27 +48,29 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from aifp.agents import codecontext, org_playbooks, plugin_calls
+from aifp.agents import codecontext, dependency_check, org_playbooks, plugin_calls
 from aifp.agents.definitions import AgentDef
 from aifp.agents.guards import LoopGuard
 from aifp.agents.history import Fit, HistoryManager, clear
-from aifp.agents.playbooks import PlaybookLoader
+from aifp.agents.playbooks import PlaybookLoader, l1_budget
 from aifp.agents.store import ExecutionStore
 from aifp.brand import service as brand_service
 from aifp.brand import styles as brand_styles
-from aifp.context import memory, writers
+from aifp.context import learnings, memory, writers
 from aifp.context.builder import ContextItem, ContextOverflow, build_context, memory_item
 from aifp.context.memory import MemoryKind
 from aifp.core.db import tenant_transaction
 from aifp.core.logging import get_logger
 from aifp.core.objectstore import ObjectStore
+from aifp.gates import tamper
 from aifp.gates.runner import GateRunner
-from aifp.llm.caching import canonical_json
+from aifp.llm.caching import canonical_json, role_ttl
 from aifp.llm.gateway import CallContext, LLMGateway
 from aifp.llm.router import CapabilityNeeds
 from aifp.llm.tokens import DEFAULT_HEURISTIC
 from aifp.llm.types import (
     BudgetDenied,
+    CacheTtl,
     CallLimitReached,
     ContentBlock,
     ContextTooLarge,
@@ -201,6 +205,13 @@ class AttemptResult:
     # The readiness self-check ran on a report (once per attempt), and what it handed back.
     self_checked: bool = False
     self_check_findings: int = 0
+    # What the task did to the project's checks (aifp.gates.tamper): handed back once, and what
+    # is still there when it reports again goes into the report as ``test_integrity``.
+    integrity_asked: bool = False
+    test_integrity: list[dict[str, Any]] = field(default_factory=list)
+    # The attempt passed its gates and waits for a person's approval before it lands (a
+    # destructive migration, a major upgrade): its execution stays open with the receipt.
+    held: bool = False
 
 
 def task_text(ctx: AttemptContext) -> str:
@@ -329,8 +340,8 @@ class AgentRuntime:
 
     def _exec_access(self, ctx: AttemptContext) -> ExecAccess | None:
         """exec.* only on an isolated sandbox (08 §C12); never on the local development backend.
-        ``e2e.run`` runs the end-to-end tests with the gate's own machinery in the same
-        sandbox."""
+        ``e2e.run`` runs the end-to-end tests, and ``browser.check`` opens the application in
+        a browser, with the gate's own machinery in the same sandbox."""
         if self.sandboxes is None or not self.sandboxes.client.isolated:
             return None
         gates = GateRunner(self.sessions, self.sandboxes, store=self.object_store)
@@ -344,11 +355,15 @@ class AgentRuntime:
             agent_execution_id=ctx.execution_id,
             workdir=ctx.worktree.path,
             e2e=gates.e2e_for_tool,
+            browser=gates.browser_for_tool,
+            # What the attempt's installs compare its manifests with (G-20).
+            base_text=lambda path: dependency_check.base_text(self.workspace, ctx.worktree, path),
         )
 
     async def _context_items(self, ctx: AttemptContext) -> list[ContextItem]:
         """L1 playbook; L2 project memory and this role's notes; L3 architecture and the decision
-        index; L5 the task; L6 what earlier tasks did, open known issues and the last failure."""
+        index; L5 the task; L6 what earlier tasks did, open known issues, earlier failures in
+        the task's files with what fixed them, and the last failure."""
         playbook = self.playbooks.render(ctx.definition.role)
         items = [ContextItem.of("L1", f"playbook:{ctx.definition.role}", playbook.text)]
         async with (
@@ -385,6 +400,9 @@ class AgentRuntime:
                 and (await brand_service.get(session, ctx.project_id)).stored
             ):
                 look = await brand_service.look(session, ctx.project_id)
+            learned = await learnings.for_task(
+                session, learnings.Scope(ctx.organization_id, ctx.project_id), ctx.task_id
+            )
         items += [memory_item(entry) for entry in entries]
         items += org_playbooks.context_items(org_rules)
         if note is not None:
@@ -436,6 +454,12 @@ class AgentRuntime:
         items += await self._code_items(ctx)
         items += [memory_item(s, priority=0.7) for s in summaries]  # what is already built (§12)
         items += [memory_item(i, priority=0.8) for i in issues if writers.is_open(i.content)]
+        if learned:
+            items.append(
+                ContextItem.of(
+                    "L6", "learnings", learned, source_ref="project_memory/learning", priority=0.75
+                )
+            )
         if ctx.carried is not None:
             # Required: a retry that does not know its earlier work is there redoes it.
             items.append(
@@ -464,6 +488,19 @@ class AgentRuntime:
                 )
             )
         return items
+
+    async def _bp1_ttl(self, ctx: AttemptContext) -> CacheTtl:
+        """The cache lifetime the role's playbook block asks for (07 §3.4): one hour when the
+        run has enough tasks of the role to pay for the dearer write."""
+        async with (
+            self.sessions() as session,
+            tenant_transaction(session, user_id=None, org_id=ctx.organization_id),
+        ):
+            count = await session.scalar(
+                text("SELECT count(*) FROM execution_tasks WHERE run_id = :r AND role = :role"),
+                {"r": ctx.run_id, "role": ctx.definition.role},
+            )
+        return role_ttl(int(count or 0))
 
     async def _code_items(self, ctx: AttemptContext) -> list[ContextItem]:
         """L4/L5 code for the task (14 §8); best effort, the agent still has its tools."""
@@ -535,12 +572,15 @@ class AgentRuntime:
             )
         )
         items = await self._context_items(ctx)
+        bp1_ttl = await self._bp1_ttl(ctx)
         built = build_context(
             items,
             task_type=ctx.task_type,
             max_input_tokens=CONTEXT_WINDOW,
             max_tokens=MAX_OUTPUT_TOKENS,
             tools=specs,
+            bp1_ttl=bp1_ttl,
+            l1_ceiling=l1_budget(ctx.definition.role),
         )
         result = AttemptResult(Outcome.FAILED, manifest=built.manifest)
         history = HistoryManager.of(
@@ -580,6 +620,7 @@ class AgentRuntime:
         messages: list[Message] = [built.first_user_message]
         guard = LoopGuard(clock=self.clock, task_left_s=ctx.task_time_left_s)
         nudges = truncations = report_failures = 0
+        pictured = False  # a tool result carried a picture: later calls need a model that reads one
         failure: Literal["quality", "infrastructure"] | None = (
             "quality" if ctx.attempt_no > 1 else None
         )
@@ -628,7 +669,8 @@ class AgentRuntime:
                 complexity_score=ctx.complexity_score,
                 attempt_no=min(ctx.attempt_no, 3),
                 failure=failure,
-                needs=CapabilityNeeds(tools=True),
+                # A history that holds a picture goes to a model that reads pictures.
+                needs=CapabilityNeeds(tools=True, vision=pictured),
             )
             try:
                 answer = await self.llm.call(call, request)
@@ -658,7 +700,9 @@ class AgentRuntime:
                         max_input_tokens=CONTEXT_WINDOW,
                         max_tokens=MAX_OUTPUT_TOKENS,
                         tools=specs,
+                        l1_ceiling=l1_budget(ctx.definition.role),
                         cap=int(history.c_total * 0.7),
+                        bp1_ttl=bp1_ttl,
                     )
                 except ContextOverflow as overflow:
                     return finish(Outcome.FAILED, "context_overflow", str(overflow))
@@ -679,6 +723,8 @@ class AgentRuntime:
                 "fallback_chain": [str(m) for m in decision.fallback_chain],
             }
             response = answer.response
+            # A screenshot is shown only to a model that reads images: the one that asks.
+            tool_ctx.vision = bool(getattr(answer, "served_vision", False))
             await store.message(
                 "assistant",
                 [_block_json(b) for b in response.content],
@@ -762,15 +808,8 @@ class AgentRuntime:
                 report_failures += 1
                 if report_failures > 1:
                     return finish(Outcome.FAILED, "output_invalid", "the report was invalid twice")
-            messages.append(
-                Message(
-                    Role.USER,
-                    tuple(
-                        ContentBlock.of_tool_result(r.call_id, r.as_text(), is_error=r.is_error)
-                        for r in results
-                    ),
-                )
-            )
+            pictured = pictured or any(r.image is not None for r in results)
+            messages.append(Message(Role.USER, tuple(_result_block(r) for r in results)))
             result.tool_turns += 1
             if result.tool_turns >= ctx.definition.max_tool_turns:
                 return finish(
@@ -853,6 +892,45 @@ class AgentRuntime:
                         is_error=True,
                     )
                     return "invalid_report"
+                sources = await dependency_check.refused(
+                    self.workspace, ctx.worktree, actual, report
+                )
+                if sources:
+                    results[i] = ToolResult(
+                        calls[i].id,
+                        calls[i].name,
+                        {
+                            "error": "dependency_sources",
+                            "message": dependency_check.message(sources),
+                        },
+                        is_error=True,
+                        error_code="dependency_sources",
+                    )
+                    await store.message(
+                        "tool_result",
+                        results[i].content,
+                        tool_name=calls[i].name,
+                        tool_call_id=calls[i].id,
+                        is_error=True,
+                    )
+                    return "self_check"  # handed back, not a failure: fixed in this attempt
+                weakened = await self._integrity(ctx, result)
+                if weakened:
+                    results[i] = ToolResult(
+                        calls[i].id,
+                        calls[i].name,
+                        {"error": "weakened_checks", "message": tamper.message(weakened)},
+                        is_error=True,
+                        error_code="weakened_checks",
+                    )
+                    await store.message(
+                        "tool_result",
+                        results[i].content,
+                        tool_name=calls[i].name,
+                        tool_call_id=calls[i].id,
+                        is_error=True,
+                    )
+                    return "self_check"  # handed back like the readiness findings: no failure
                 findings = await self._self_check(ctx, result)
                 if findings:
                     results[i] = ToolResult(
@@ -873,9 +951,45 @@ class AgentRuntime:
                         is_error=True,
                     )
                     return "self_check"
+                if result.test_integrity:
+                    report = {**report, "test_integrity": result.test_integrity}
                 result.report = report
                 return Outcome.REPORTED
         return None
+
+    async def _integrity(self, ctx: AttemptContext, result: AttemptResult) -> list[dict[str, Any]]:
+        """The checks the task's diff weakens (:mod:`aifp.gates.tamper`), to hand back: the
+        findings of its first report in this attempt. A later report is not held again; what it
+        still weakens is kept on the result for the report. None for a role that writes no code,
+        or when the diff cannot be read (the scan never stops a task)."""
+        if ctx.definition.role not in selfcheck.SELF_CHECK_ROLES:
+            return []
+        try:
+            _, diff, _ = await self.workspace.git(
+                ctx.worktree.path,
+                "diff",
+                "--cached",
+                "-U0",
+                "--no-renames",
+                "--no-color",
+                ctx.worktree.base_commit,
+            )
+            findings = tamper.scan(diff)
+        except (OSError, ValueError, WorkspaceError) as exc:
+            log.warning("runtime.integrity_failed", task=ctx.task_key, error=str(exc))
+            return []
+        if result.integrity_asked:
+            result.test_integrity = findings
+            if findings:
+                log.warning(
+                    "runtime.checks_weakened",
+                    task=ctx.task_key,
+                    role=ctx.definition.role,
+                    rules=[f["rule"] for f in findings],
+                )
+            return []
+        result.integrity_asked = bool(findings)
+        return findings
 
     async def _self_check(
         self, ctx: AttemptContext, result: AttemptResult
@@ -917,6 +1031,22 @@ class AgentRuntime:
                 findings=[c.get("id") for _, c in findings],
             )
         return findings
+
+
+def _result_block(result: ToolResult) -> ContentBlock:
+    """A tool result in the history: its JSON, and beside it the picture it carries, if any
+    (``browser.check``'s screenshot, for a model that reads images)."""
+    if result.image is None:
+        return ContentBlock.of_tool_result(
+            result.call_id, result.as_text(), is_error=result.is_error
+        )
+    return ContentBlock.of_tool_result_with_image(
+        result.call_id,
+        result.as_text(),
+        media_type=result.image.media_type,
+        data=result.image.data,
+        is_error=result.is_error,
+    )
 
 
 def _block_json(block: ContentBlock) -> dict[str, Any]:

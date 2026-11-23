@@ -1050,6 +1050,63 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/orgs/{org_id}/plugins/discover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Discover Server
+         * @description What a remote MCP server offers, checked and scanned tool by tool; nothing is stored.
+         */
+        post: operations["discover_server_api_v1_orgs__org_id__plugins_discover_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/orgs/{org_id}/plugins/oauth": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start Sign In
+         * @description Start signing in to a server that asked for it (see :mod:`aifp.agents.plugin_sign_in`).
+         */
+        post: operations["start_sign_in_api_v1_orgs__org_id__plugins_oauth_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/orgs/{org_id}/plugins/oauth/{grant_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Sign In */
+        get: operations["get_sign_in_api_v1_orgs__org_id__plugins_oauth__grant_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/orgs/{org_id}/plugins/{plugin_id}/activate": {
         parameters: {
             query?: never;
@@ -5334,6 +5391,28 @@ export interface components {
             /** Insertions */
             insertions: number;
         };
+        /** DiscoveredToolOut */
+        DiscoveredToolOut: {
+            /** Description */
+            description: string;
+            /** Findings */
+            findings: components["schemas"]["ScanFindingOut"][];
+            /** Input Schema */
+            input_schema: {
+                [key: string]: unknown;
+            };
+            /** Name */
+            name: string;
+            /** Offerable */
+            offerable: boolean;
+            /** Problem */
+            problem: string | null;
+            /**
+             * Verdict
+             * @enum {string}
+             */
+            verdict: "clean" | "warning" | "critical";
+        };
         /** DocumentOut */
         DocumentOut: {
             /** Created At */
@@ -6559,6 +6638,15 @@ export interface components {
              */
             url: string;
         };
+        /** McpServerInfo */
+        McpServerInfo: {
+            /** Name */
+            name: string;
+            /** Title */
+            title: string;
+            /** Version */
+            version: string;
+        };
         /** MeOut */
         MeOut: {
             /** Organizations */
@@ -7656,12 +7744,41 @@ export interface components {
              */
             acknowledge_warnings: boolean;
         };
+        /**
+         * PluginDiscoverIn
+         * @description A remote MCP server to look at before installing it (the connect wizard).
+         */
+        PluginDiscoverIn: {
+            /**
+             * Timeout S
+             * @default 15
+             */
+            timeout_s: number;
+            /** Token */
+            token?: string | null;
+            /** Url */
+            url: string;
+        };
+        /** PluginDiscoverOut */
+        PluginDiscoverOut: {
+            /** Host */
+            host: string;
+            /** Max Tools */
+            max_tools: number;
+            /** Roles */
+            roles: string[];
+            server: components["schemas"]["McpServerInfo"];
+            /** Tools */
+            tools: components["schemas"]["DiscoveredToolOut"][];
+        };
         /** PluginInstallIn */
         PluginInstallIn: {
             /** Manifest */
             manifest: {
                 [key: string]: unknown;
             };
+            /** Oauth Grant Id */
+            oauth_grant_id?: string | null;
             /** Token */
             token?: string | null;
         };
@@ -7698,6 +7815,8 @@ export interface components {
             };
             /** Name */
             name: string;
+            /** Oauth */
+            oauth: boolean;
             /** Retired At */
             retired_at: string | null;
             /** Scan */
@@ -7717,6 +7836,65 @@ export interface components {
             tools: string[];
             /** Version */
             version: number;
+        };
+        /**
+         * PluginSignInIn
+         * @description A sign-in to a remote MCP server that asks for one. ``client_id`` (and ``client_secret``)
+         *     for a service that registers no clients itself: an app the organization registered there,
+         *     with the redirect URL the error names.
+         */
+        PluginSignInIn: {
+            /** Client Id */
+            client_id?: string | null;
+            /** Client Secret */
+            client_secret?: string | null;
+            /** Scope */
+            scope?: string | null;
+            /** Url */
+            url: string;
+        };
+        /** PluginSignInOut */
+        PluginSignInOut: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            discovery: components["schemas"]["PluginDiscoverOut"] | null;
+            /** Error */
+            error: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Issuer */
+            issuer: string;
+            /** Registered */
+            registered: boolean;
+            /** Scope */
+            scope: string | null;
+            /** Server Url */
+            server_url: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "started" | "exchanging" | "connected" | "failed";
+            /** Token Expires At */
+            token_expires_at: string | null;
+        };
+        /** PluginSignInStartOut */
+        PluginSignInStartOut: {
+            /** Authorize Url */
+            authorize_url: string;
+            /**
+             * Grant Id
+             * Format: uuid
+             */
+            grant_id: string;
+            /** Redirect Uri */
+            redirect_uri: string;
         };
         /** PreviewIn */
         PreviewIn: {
@@ -9057,6 +9235,20 @@ export interface components {
             stopped_at: string | null;
             /** Task Id */
             task_id: string | null;
+        };
+        /** ScanFindingOut */
+        ScanFindingOut: {
+            /** Description */
+            description: string;
+            /** Line */
+            line?: number | null;
+            /**
+             * Match
+             * @default
+             */
+            match: string;
+            /** Severity */
+            severity: string;
         };
         /** ScopeItemOut */
         ScopeItemOut: {
@@ -12953,6 +13145,108 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PluginOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    discover_server_api_v1_orgs__org_id__plugins_discover_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PluginDiscoverIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginDiscoverOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    start_sign_in_api_v1_orgs__org_id__plugins_oauth_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PluginSignInIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginSignInStartOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_sign_in_api_v1_orgs__org_id__plugins_oauth__grant_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org_id: string;
+                grant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginSignInOut"];
                 };
             };
             /** @description Validation Error */

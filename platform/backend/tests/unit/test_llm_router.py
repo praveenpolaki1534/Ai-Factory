@@ -12,11 +12,13 @@ import pytest
 from aifp.llm.adapters.anthropic import CLAUDE_CAPABILITIES
 from aifp.llm.pricing import ModelPricing, Rates
 from aifp.llm.router import (
+    LATENCY_STEP_MS,
     AttemptCtx,
     BudgetView,
     Candidate,
     CapabilityNeeds,
     TaskCtx,
+    latency_rank,
     select,
     simulate,
 )
@@ -210,6 +212,52 @@ def test_ties_are_broken_deterministically() -> None:
     first = select(task("integrate"), AttemptCtx(), rules(), twins).decision
     again = select(task("integrate"), AttemptCtx(), rules(), list(reversed(twins))).decision
     assert first.model_config_id == again.model_config_id
+
+
+def test_observed_latency_orders_candidates_that_are_otherwise_equal() -> None:
+    a, b = candidate("model-a"), candidate("model-b")
+    twins = [a, b]
+
+    def pick(latency: dict[uuid.UUID, int] | None) -> str:
+        return select(
+            task("integrate"), AttemptCtx(), rules(), twins, latency=latency
+        ).decision.model_id
+
+    unmeasured = pick(None)
+    slower = a if unmeasured == a.model_id else b  # the one the id tie-break prefers
+    faster = b if slower is a else a
+    # The faster model wins the tie, whatever order the candidates come in.
+    seen = {slower.model_config_id: 4200, faster.model_config_id: 1300}
+    assert pick(seen) == faster.model_id
+    assert pick(dict(reversed(list(seen.items())))) == faster.model_id
+    # A measured model goes before one with no recent calls.
+    assert pick({faster.model_config_id: 9000}) == faster.model_id
+    # Medians within one step are a tie: the models do not swap places for a few milliseconds.
+    assert pick({slower.model_config_id: 1010, faster.model_config_id: 1005}) == unmeasured
+    assert LATENCY_STEP_MS == 500
+    assert latency_rank({a.model_config_id: 1499}, a.model_config_id) == (False, 2)
+    assert latency_rank({}, a.model_config_id) == (True, 0)
+
+
+def test_latency_never_outranks_preference_priority_or_cost() -> None:
+    cheap, dear = candidate("model-a"), candidate("claude-sonnet-5-5")
+    fast_dear = {dear.model_config_id: 100, cheap.model_config_id: 30_000}
+    d = select(task("integrate"), AttemptCtx(), rules(), [cheap, dear], latency=fast_dear).decision
+    assert d.model_id == "model-a"  # cheaper: cost is compared before latency
+    low = candidate("model-b", priority=5)
+    slow_first = {low.model_config_id: 30_000, cheap.model_config_id: 100}
+    d = select(task("integrate"), AttemptCtx(), rules(), [cheap, low], latency=slow_first).decision
+    assert d.model_id == "model-b"  # priority is compared before latency
+    # The fallback chain is ordered by the same key.
+    third = candidate("model-c")
+    chain = select(
+        task("integrate"),
+        AttemptCtx(),
+        rules(),
+        [cheap, third, candidate("model-d")],
+        latency={third.model_config_id: 200},
+    ).decision
+    assert chain.model_config_id == third.model_config_id
 
 
 def test_budget_gate_stops_pauses_or_downgrades() -> None:

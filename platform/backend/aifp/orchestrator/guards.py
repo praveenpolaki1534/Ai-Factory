@@ -5,7 +5,10 @@ of each agent role (07 §7.2).
 
 - **Counting.** Every model call made for a run (its agents, the planner, the triage) is counted in
   ``execution_runs.llm_calls`` by the gateway's call guard (:func:`count_call`), in the transaction
-  that reserves the call's budget. A call the budget refuses is not counted.
+  that reserves the call's budget. A call the budget refuses is not counted. A Claude session's
+  model calls are counted the same way, one per assistant message, when the platform sees them
+  (:mod:`aifp.agents.session_spend`); its tokens are in its task's budget, so the role limit
+  below covers them too.
 - **The limit.** The project setting ``max_llm_calls_per_run``. The call that would go over it is
   refused with :class:`~aifp.llm.types.CallLimitReached`. The run is then ``paused`` with
   ``paused_reason = call_limit`` (:func:`pause`), and the attempt that was refused returns to

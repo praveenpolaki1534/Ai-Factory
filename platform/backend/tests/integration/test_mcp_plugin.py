@@ -17,6 +17,7 @@ Real PostgreSQL, a real MCP server and the agent runtime with a scripted model.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import socket
 import threading
@@ -86,6 +87,13 @@ def mcp_server() -> Iterator[tuple[str, list[str | None]]]:
             tokens.append(raw.decode() if raw else None)
         await inner(scope, receive, send)
 
+    with _serving(app) as url:
+        yield url, tokens
+
+
+@contextlib.contextmanager
+def _serving(app: Any) -> Iterator[str]:
+    """Serve an ASGI app on a free local port; yields its MCP URL."""
     probe = socket.socket()
     probe.bind(("127.0.0.1", 0))
     port = probe.getsockname()[1]
@@ -97,10 +105,38 @@ def mcp_server() -> Iterator[tuple[str, list[str | None]]]:
     while not runner.started and time.monotonic() < deadline:
         time.sleep(0.05)
     try:
-        yield f"http://127.0.0.1:{port}/mcp", tokens
+        yield f"http://127.0.0.1:{port}/mcp"
     finally:
         runner.should_exit = True
         thread.join(10)
+
+
+CHALLENGE = 'Bearer resource_metadata="https://mcp.example/.well-known/oauth-protected-resource"'
+
+
+@pytest.fixture
+def locked_server() -> Iterator[str]:
+    """An MCP server that answers 401 with an OAuth challenge unless the request has TOKEN."""
+    server = MCPServer("locked")
+
+    @server.tool()
+    def whoami() -> str:
+        """Name the signed-in account."""
+        return "ada"
+
+    inner = server.streamable_http_app()
+
+    async def app(scope: dict[str, Any], receive: Any, send: Any) -> None:
+        headers = dict(scope.get("headers") or []) if scope["type"] == "http" else {}
+        if scope["type"] == "http" and headers.get(b"authorization") != f"Bearer {TOKEN}".encode():
+            await send({"type": "http.response.start", "status": 401,
+                        "headers": [(b"www-authenticate", CHALLENGE.encode())]})  # fmt: skip
+            await send({"type": "http.response.body", "body": b""})
+            return
+        await inner(scope, receive, send)
+
+    with _serving(app) as url:
+        yield url
 
 
 async def test_an_mcp_tool_is_callable_under_the_permission_policy(
@@ -196,3 +232,58 @@ async def test_an_mcp_tool_is_callable_under_the_permission_policy(
     assert "permission_denied" in result(3).text
     assert result(4).is_error
     assert "plugin_error" in result(4).text
+
+
+async def test_a_server_is_looked_at_before_anything_is_installed(
+    world: World,  # noqa: F811
+    mcp_server: tuple[str, list[str | None]],
+    locked_server: str,
+) -> None:
+    """The connect wizard's Discover step: the server's own name and every tool it offers, each
+    checked and scanned on its own, so a person picks the tools knowing which can be offered.
+    Nothing is stored. A server that asks for sign-in says so (``auth_required``, with its OAuth
+    challenge), and the outbound rules still apply."""
+    w = world
+    url, tokens = mcp_server
+    assert w.user is not None
+    owner_id = w.user.id
+
+    async def look(server_url: str, token: str | None, *, private: bool = True) -> dict[str, Any]:
+        async with w.sessions() as s, tenant_transaction(s, user_id=owner_id, org_id=w.org):
+            return await org_plugins.inspect_server(
+                s, user_id=owner_id, org_id=w.org, url=server_url, token=token,
+                meta=RequestMeta(), allow_private=private,  # the local server stands in for it
+            )  # fmt: skip
+
+    found = await look(url, TOKEN)
+    assert found["server"]["name"] == "tickets"
+    assert found["host"] == "127.0.0.1"
+    tools = {t["name"]: t for t in found["tools"]}
+    assert set(tools) == {"lookup_ticket", "delete_everything", "failing_report", "helper"}
+    assert (tools["lookup_ticket"]["verdict"], tools["lookup_ticket"]["offerable"]) == (
+        "clean", True
+    )  # fmt: skip
+    assert tools["lookup_ticket"]["input_schema"]["type"] == "object"
+    # The injected description is found on its own tool, which cannot be offered.
+    assert (tools["helper"]["verdict"], tools["helper"]["offerable"]) == ("critical", False)
+    assert tools["helper"]["findings"]
+    assert "backend_dev" in found["roles"]
+    assert found["max_tools"] == org_plugins.MAX_MCP_TOOLS
+    assert tokens
+    assert all(t == f"Bearer {TOKEN}" for t in tokens)
+    async with w.sessions() as s, tenant_transaction(s, user_id=owner_id, org_id=w.org):
+        assert await org_plugins.list_plugins(s, user_id=owner_id, org_id=w.org) == []
+
+    # Sign-in asked for: without the token, and with a wrong one.
+    for token, said in ((None, "asks for sign-in"), ("wrong", "rejected the token")):
+        with pytest.raises(ProblemError) as refused:
+            await look(locked_server, token)
+        [error] = refused.value.problem.errors or ()
+        assert (error.loc[-1], error.type) == ("url", "auth_required")
+        assert said in error.msg
+    assert (await look(locked_server, TOKEN))["server"]["name"] == "locked"
+
+    # The outbound rules: a loopback address is refused where private URLs are not allowed.
+    with pytest.raises(ProblemError) as private:
+        await look(url, TOKEN, private=False)
+    assert (private.value.problem.errors or ())[0].loc[-1] == "url"

@@ -162,12 +162,13 @@ async def test_a_session_builds_the_task_through_the_tool_gateway(world: World) 
     owner = w.owner_url
     [execution] = await owner_sql(
         owner,
-        "SELECT status, tool_turns, tool_calls, cost_usd, attempt_commit IS NOT NULL, "
+        "SELECT status, tool_turns, tool_calls, cost_usd > 0, attempt_commit IS NOT NULL, "
         "route_decision->>'model', route_decision->'reason_codes'->>0, input_tokens, "
         "output_tokens, cache_read_input_tokens FROM agent_executions",
     )
+    # The cost is imputed: the session's tokens at the served model's list price (G-06).
     assert tuple(execution) == (
-        "reported", 4, 4, 0, True, "claude-sonnet-5-5", PROVIDER, 400, 80, 4000,
+        "reported", 4, 4, True, True, "claude-sonnet-5-5", PROVIDER, 400, 80, 4000,
     )  # fmt: skip
     errors = await owner_sql(
         owner,
@@ -180,9 +181,22 @@ async def test_a_session_builds_the_task_through_the_tool_gateway(world: World) 
     ]
     [usage] = await owner_sql(
         owner,
-        "SELECT provider, cost_usd, settlement_status, metadata->>'billing' FROM model_usage",
+        "SELECT provider, cost_usd > 0, settlement_status, metadata->>'billing', "
+        "metadata->>'cost_basis', metadata->>'model_calls' FROM model_usage",
     )
-    assert tuple(usage) == (PROVIDER, 0, "settled", "subscription")
+    assert tuple(usage) == (PROVIDER, True, "settled", "subscription", "imputed", "4")
+    # Each of the session's four model calls counted towards the run's limit, was reserved on
+    # the task's budget and settled: the budget spent what the ledger row says, nothing is held.
+    [counted] = await owner_sql(owner, "SELECT llm_calls FROM execution_runs")
+    assert counted[0] == 4
+    [spent] = await owner_sql(
+        owner,
+        "SELECT b.spent_usd = (SELECT sum(cost_usd) FROM model_usage), b.spent_tokens, "
+        "b.reserved_tokens, b.reserved_usd, b.limit_tokens FROM budgets b "
+        "WHERE b.scope_type = 'task'",
+    )
+    # 4 x (100 input + 20 output + 1000 cache reads at a tenth); a medium task's ceiling.
+    assert tuple(spent) == (True, 880, 0, 0, 3_600_000)
     events = {r[0] for r in await owner_sql(owner, "SELECT type FROM run_events")}
     assert {"agent.step", "agent.tool_call", "task.status_changed"} <= events
 

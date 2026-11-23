@@ -20,8 +20,10 @@ fixed. Only in a plan with a ``final`` checkpoint, which alone decides such a ru
   debugging task back into ``pending`` (or ``failed`` when the debugging task did not complete),
   and decides the run: a run whose final checkpoint has gates completes only after it ``passed``
   (08 §B6); any ``failed`` checkpoint fails the run with ``mandatory_gate_failed``.
-- **The job** (:func:`gate_run`) first commits the ``.ai-factory/`` projection on the run branch
-  (14 §10, nothing when unchanged), runs the gates on the run worktree's head, then:
+- **The job** (:func:`gate_run`) first refreshes the project's summary and conventions in
+  memory from the code index (:func:`aifp.orchestrator.remember.refresh_facts`) and commits the
+  ``.ai-factory/`` projection on the run branch (14 §10, nothing when unchanged), runs the gates
+  on the run worktree's head, then:
 
   - all ``pass``/``warn``: an immutable tag ``aif/cp/<run_no>/<name>`` and a ``project_versions``
     row (``integration``, or ``run_final`` for ``final``, which also fast-forwards ``main`` and
@@ -38,12 +40,21 @@ fixed. Only in a plan with a ``final`` checkpoint, which alone decides such a ru
     counted (:func:`aifp.jobs.queue.defer`: 30 s doubling to 5 minutes, for up to an hour of
     such trouble in a row; then the checkpoint fails with the reason).
 
-  Gates that already passed on the same commit at a checkpoint of the run are not run again:
-  their pass is stored for this checkpoint citing the same evidence
+  Gates that already passed on the same commit at a checkpoint of the run, or on a commit of
+  the run with the same tree (a merge commit that changes nothing), are not run again: their
+  pass is stored for this checkpoint citing the same evidence
   (:func:`aifp.gates.runner.reusable`).
+
+  The generated documentation (``docs/API.md``, ``docs/DATA_MODEL.md``,
+  ``docs/RELEASE_NOTES.md``) is committed with the projection, before the gates. At the
+  ``final`` checkpoint the release report is recorded after them, under the commit, for the
+  export's ``delivery/`` folder (:mod:`aifp.orchestrator.release`, G-17).
 
   A failure (``fail`` or ``not_run``) opens a ``known_issue`` (``checkpoint:<name>``) in project
   memory; the checkpoint's next pass resolves it (14 §5), so later attempts see what is broken.
+  A pass after debugging also keeps the pair as a ``learning``: the failure the last debugging
+  task was made for (its fingerprint is in the task's ``spec.failure_fingerprint``) and what
+  that task did (:func:`aifp.orchestrator.remember.checkpoint_fixed`).
 
 A ``test`` run (13 §2.20) uses the same job to observe: its only checkpoint is ``final`` with the
 chosen test gates, and the job writes no projection, tag, version or known issue and starts no
@@ -74,7 +85,7 @@ from aifp.jobs import queue
 from aifp.jobs.queue import Job
 from aifp.jobs.worker import Handler, JobContext, PermanentJobError, TransientInfraError
 from aifp.knowledge import service as knowledge_service
-from aifp.orchestrator import projection
+from aifp.orchestrator import projection, release, remember
 from aifp.orchestrator.fingerprint import error_fingerprint
 from aifp.orchestrator.grants import debug_grants
 from aifp.orchestrator.models import ExecutionRun, ExecutionTask
@@ -96,6 +107,13 @@ SOFT_STORY_CYCLES = 2
 # listed for review on the Delivery page. A test run that asks for it (POST /tests/run, which only
 # observes) blocks on the accessibility impacts the worker is configured to block on.
 OPTIONAL_GATES = frozenset(webaudit.GATES)
+# The security gate at a build's or a feature's checkpoint: a credential or unsafe code in the
+# tree blocks, and an advisory against a dependency is a warning listed for review. A new
+# advisory against a package of the starter kit would otherwise fail every build until the kit
+# is updated, and no task of the build can install another version. A modernize run that asked
+# for the dependency check, and a test run, keep the gate's own verdict.
+ADVISORY_AUDIT_KINDS = frozenset({"build", "feature"})
+AUDIT_SOURCE = "dependency_audit"
 DEFAULT_FINAL_GATES = ("compile", "unit_tests", "backend_start")
 CHECKPOINT_INFRA_WAITS_S = (30.0,)  # in-delivery retries of a gate with infrastructure trouble
 
@@ -113,6 +131,41 @@ def coverage_enforced(run: ExecutionRun) -> bool:
         return True
     baseline = ((run.summary or {}).get("baseline") or {}).get("gates") or {}
     return baseline.get("regression_tests") == "pass"
+
+
+def story_verification(outcomes: list[Any]) -> dict[str, Any] | None:
+    """What the checkpoint's browser tests proved, story by story; None when the checkpoint has
+    no such gate. A story is ``verified`` when every test of it passed on a clean screen at this
+    commit, and ``failing`` otherwise, also when the gate's failure was turned into a warning so
+    the build could end: built is not verified. ``not_run`` says why nothing was proved."""
+    outcome = next((o for o in outcomes if o.gate_type == "e2e_tests"), None)
+    if outcome is None:
+        return None
+    metrics = outcome.metrics or {}
+    stories = [str(s) for s in metrics.get("stories") or []]
+    failing = [str(s) for s in metrics.get("failing_stories") or []]
+    proof: dict[str, Any] = {
+        "verified": [s for s in stories if s not in failing],
+        "failing": failing,
+    }
+    if not stories:
+        proof["not_run"] = str(outcome.reason or "no story test ran")[:300]
+    return proof
+
+
+def soften_audit(outcome: Any) -> bool:
+    """Turn a failed ``security`` outcome whose blockers are all dependency advisories into a
+    warning that lists them; True when it did. Any other blocker keeps the failure."""
+    if outcome.gate_type != "security" or outcome.status != "fail" or not outcome.blockers:
+        return False
+    if any(b.get("source") != AUDIT_SOURCE for b in outcome.blockers):
+        return False
+    outcome.status = "warn"
+    outcome.reason = (
+        f"{len(outcome.blockers)} dependency advisory(ies) of high or critical severity; "
+        "listed for review"
+    )
+    return True
 
 
 def gated_checkpoints(run: ExecutionRun) -> list[dict[str, Any]]:
@@ -374,15 +427,30 @@ async def gate_run(job: Job, ctx: JobContext) -> None:
         observing = run.kind == "test"
         enforced = coverage_enforced(run)
         extend = bool((run.params or {}).get("extend"))
+        run_kind = run.kind
+        if not observing:
+            await remember.refresh_facts(session, workspace, run)  # before they are projected
         context = None if observing else await projection.gather(session, run)
 
     if context is not None:
         # `.ai-factory/` is projected before the gates, so the validated commit is the tagged one.
         await projection.write(ctx.app_sessions, workspace, org, run, context)
+    # The generated documentation, in the commit the gates validate (G-17). At every checkpoint,
+    # as the projection: checkpoints that come due together then still validate one head, and
+    # the final one reuses what the last sprint's proved on it.
+    generated = (
+        await release.write_documents(ctx.app_sessions, workspace, org, run_id)
+        if context is not None
+        else None
+    )
     head = await workspace.ensure_run_branch(org, project_id, run_no)
+    # Results are bound to the commit's tree as well (G-18): a merge commit with the same files
+    # as a validated commit reuses its results.
+    tree = await workspace.tree_of(workspace.run_worktree(org, project_id, run_no), head)
     async with ctx.app_sessions() as session, tenant_transaction(session, user_id=None, org_id=org):
-        # Gates that passed on this commit at a checkpoint of the run stand (evidence cited).
-        reuse = await reusable(session, run_id, head, checkpoint["gates"])
+        # Gates that passed on this commit or tree at a checkpoint of the run stand (evidence
+        # cited).
+        reuse = await reusable(session, run_id, head, checkpoint["gates"], tree)
     # A gate that hit infrastructure trouble runs again once within this delivery; still
     # failing, the job comes back later (below).
     outcomes = await gates.run_settled(
@@ -399,6 +467,7 @@ async def gate_run(job: Job, ctx: JobContext) -> None:
         checkpoint_name=None if name == "final" else name,
         advisory=frozenset() if observing else OPTIONAL_GATES,
         reuse=reuse,
+        tree_sha=tree,
     )
     errors = [o for o in outcomes if o.status == "error"]
     if errors:
@@ -415,6 +484,10 @@ async def gate_run(job: Job, ctx: JobContext) -> None:
                     "the stories are built by the run's tasks, but the platform ran no tests of "
                     "this application that verify them: coverage is reported, not enforced"
                 )
+    if run_kind in ADVISORY_AUDIT_KINDS:
+        for o in outcomes:
+            if soften_audit(o):
+                log.info("checkpoint.audit_listed", run=str(run_id), checkpoint=name)
     failed = [o for o in outcomes if o.status == "fail"]
     not_run = [
         o
@@ -443,6 +516,23 @@ async def gate_run(job: Job, ctx: JobContext) -> None:
     summary: dict[str, str] = {o.gate_type: o.status for o in outcomes}
     tag = f"aif/cp/{run_no}/{name}"
     main_sha: str | None = None
+    # The release report of this check, whatever its result: stored under the commit (G-17).
+    report = (
+        await release.record(
+            ctx.app_sessions,
+            workspace,
+            ctx.services.get("object_store"),
+            org,
+            run_id,
+            head=head,
+            outcomes=outcomes,
+            passed=not failed and not not_run,
+            story_proof=story_verification(outcomes),
+            generated=generated,
+        )
+        if name == "final" and not observing
+        else None
+    )
     if not failed and not not_run and not observing:
         # An earlier attempt of this job may have tagged it already; tags are immutable.
         with contextlib.suppress(WorkspaceError):
@@ -467,6 +557,13 @@ async def gate_run(job: Job, ctx: JobContext) -> None:
             return
         state["gates"] = summary
         state["commit"] = head
+        if report is not None:
+            state["release"] = {
+                "verdict": report["verdict"]["status"],
+                "open_items": len(report["verdict"]["open_items"]),
+            }
+        if (proof := story_verification(outcomes)) is not None:
+            state["stories"] = proof
         if observing:
             if failed or not_run:
                 parts = [f"{o.gate_type}: {o.reason or o.status}" for o in (*failed, *not_run)]
@@ -491,6 +588,7 @@ async def gate_run(job: Job, ctx: JobContext) -> None:
         if not failed and not not_run:
             final = name == "final"
             await writers.resolve_issue(session, issue, commit=head)  # before the snapshot
+            await remember.checkpoint_fixed(session, run, state)  # what fixed it, if it failed
             version = await _version(
                 session,
                 run,
@@ -566,6 +664,8 @@ async def gate_run(job: Job, ctx: JobContext) -> None:
                     owned=owned,
                 )
                 task = _debug_task(run, name, cycle + 1, failed, grants, named)
+                # The task that fixes this failure is shown what fixed the same one before.
+                task.spec = {**task.spec, "failure_fingerprint": fingerprint}
                 session.add(task)
                 await session.flush()
                 await events.emit(

@@ -37,6 +37,7 @@ from aifp.core.errors import not_found
 from aifp.core.pagination import DEFAULT_LIMIT, decode_cursor, encode_cursor, invalid_cursor
 from aifp.iam.policy import ProjectPermission
 from aifp.projects.service import load_access, require
+from aifp.tools.specs import implemented
 
 router = APIRouter(tags=["agents"])
 
@@ -182,7 +183,7 @@ class ModelCallOut(BaseModel):
     output_tokens: int
     cache_read_input_tokens: int
     cache_write_input_tokens: int
-    cost_usd: Decimal
+    cost_usd: Decimal | None  # null: unknown (a served model with no registry price)
     latency_ms: int | None
     status: str
     error_code: str | None
@@ -284,7 +285,7 @@ async def agent_definitions(db: DbDep, principal: PrincipalDep) -> AgentDefiniti
                 role_kind=r.role_kind,
                 default_tier=r.default_tier,
                 default_effort=r.default_effort,
-                allowed_tools=list(r.allowed_tools),
+                allowed_tools=implemented(r.allowed_tools),
                 max_tool_turns=r.max_tool_turns,
             )
             for r in rows
