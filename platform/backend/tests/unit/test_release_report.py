@@ -341,7 +341,10 @@ def test_release_notes_list_finished_features_fixes_and_what_is_open() -> None:
         requirements,
         {
             "sprint-1": {"status": "failed", "reason": "unit_tests: 2 failing"},
-            "final": {"status": "running", "stories": {"verified": [], "failing": ["US-002"]}},
+            # Passed with a story failure listed for review (softened after its debug cycles).
+            "sprint-2": {"status": "passed", "stories": {"verified": [], "failing": ["US-002"]}},
+            # Being fixed: what its last failed check saw is not this commit's verdict.
+            "final": {"status": "running", "stories": {"verified": [], "failing": ["US-001"]}},
         },
     )
     assert features == [("US-001 Sign in", "People sign in.")]  # US-002 has an unfinished task

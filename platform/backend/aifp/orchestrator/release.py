@@ -130,7 +130,8 @@ def notes_from(
     A feature is listed when every task that names it is done. A run whose tasks name no
     requirement lists its completed building tasks instead. Fixes are the completed debugging
     tasks' own summaries. Open items: tasks that did not complete, checkpoints that failed and
-    stories the last browser check did not verify."""
+    stories the browser check of the last passed checkpoint did not verify (a checkpoint that
+    passed with its story failures listed for review)."""
     by_feature: dict[str, list[bool]] = {}
     for task in tasks:
         for key in task.get("requirement_keys") or []:
@@ -172,7 +173,11 @@ def notes_from(
         if state.get("status") == "failed" and name != "final":
             reason = str(state.get("reason") or "its gates failed")
             open_items.append(f"Checkpoint {name} failed: {reason}")
-        if isinstance(state.get("stories"), Mapping):
+        # Only a checkpoint that passed: the notes are written before a checkpoint's gates run,
+        # so the stories of one that is being fixed are what its last failed check saw, and the
+        # check about to run decides them (a real build's notes said "not verified" of a story
+        # its final check then verified).
+        if isinstance(state.get("stories"), Mapping) and state.get("status") == "passed":
             proof = state["stories"] if proof is None or name == "final" else proof
     open_items += [
         f"Story {story} is not verified: its browser test did not pass at the last check"

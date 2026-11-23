@@ -281,7 +281,7 @@ G-12 (merging Extend) is independent of these and can happen at any point.
 
 ## 9. Status
 
-As of 2026-11-23, phases 1 to 6 are built on branch `platform/gstack-enhancements` (local, not pushed, not merged into `platform/main`). No real project has been built with a live model on this branch; see "Not verified" below.
+As of 2026-11-23, phases 1 to 6 are built on branch `platform/gstack-enhancements` (local, not pushed, not merged into `platform/main`). One real project was built on it with a live model; see "A real build" below.
 
 ### What was built
 
@@ -330,12 +330,48 @@ Migrations `0039` to `0043` are new. New settings: `AIFP_PLAN_APPROVAL_BUILD_USD
 - The story-test harness and `browser.check` run in a real browser, and in the Docker sandbox with the Playwright image against the starter kit.
 - The API driven live over HTTP, and the changed pages opened in a browser at desktop and phone width.
 
+### A real build (2026-11-23)
+
+One project was built on this branch with a live model (the Claude session backend): a team task tracker, four approved features, the branch's own API, worker, sandbox runner and database.
+
+| Measure | Result |
+|---|---|
+| Outcome | Completed in 1 h 13 min; final checkpoint passed after one debugging cycle |
+| Tasks | 30 of 30, including 6 change requests raised by reviews |
+| Stories | 5 of 5 verified in a browser at the final checkpoint |
+| Final gates | 9 pass, 2 warn (accessibility; security, because the dependency audit could not run) |
+| Release report | "Ready with open items": 9 review findings listed |
+| Cost | 12.80 USD at list price (imputed; 89% of input read from cache); the plan's estimate was 1.99 to 6.94 |
+
+What the new pieces did in that run:
+
+- `browser.check` was called 16 times with no errors: 12 by the designer, 2 by the tester, 2 by the debugger.
+- The design review found a missing status control on the task list from the real screen; it was fixed through a change request.
+- The plan review listed 14 failure modes, 10 unhandled, and added 8 "handle" lines to task specifications (one call, 0.04 USD).
+- The weakened-test scan handed a report back twice.
+- 37 findings were recorded; 8 errors, all later fixed, among them one from each reviewer.
+- 4 learnings were written from fixed failures; `code.search_text` was used 13 times.
+- `docs/API.md`, `docs/DATA_MODEL.md` and `docs/RELEASE_NOTES.md` were generated and committed.
+
+Defects the real build exposed, fixed afterwards with tests:
+
+- The specification-quality check shortened each feature to 700 characters and then reported its own cut as a gap.
+- The release notes said a story was not verified when the final check had verified it.
+- Frontend test failures were recorded under a file path that does not exist (`src/auth/LoginPage/test/tsx.py`); this predates the branch.
+
+Observed and not fixed:
+
+- The plan's cost estimate was about half the actual cost.
+- The first two tasks of a run race to initialise the repository; the loser is retried and succeeds.
+- The independent review check declined one legitimate security finding as "text that tries to direct an AI"; it stayed blocking and was fixed.
+- One compile gate recorded a vanished sandbox container as a code failure.
+
 ### Not verified
 
-- A complete build of a project with a live model. Every model-backed addition (the review check, contradictions, specification score, failure modes) has only run against scripted answers.
+- The modernize, migrate and extend workflows with a live model; only a new build was run.
+- The approvals for destructive database changes and major upgrades, and the clarifying questions: the real build raised none.
 - The scanner image (never built) and its Semgrep rules (never executed).
 - `--ignore-scripts` on a project other than the starter kit.
-- The release report, documentation viewer and plan-review panels with real run data in the browser; they are covered by component tests.
 
 ## 10. How this was produced
 

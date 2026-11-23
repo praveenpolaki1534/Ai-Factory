@@ -56,7 +56,11 @@ AGENT_ROLE = "requirements_analyst"
 ASSUMED_WINDOW = 200_000
 MAX_OUTPUT_TOKENS = 2_000
 MAX_SPEC_CHARS = 90_000
-MAX_FEATURE_BODY = 700
+# A feature's text is given whole: cut at 700 characters, the reviewer of a real build reported
+# its own shortened input as a gap ("the field list is cut off mid-sentence"). A text beyond
+# this limit is cut at a sentence and says so, and the rules tell the reviewer what that means.
+MAX_FEATURE_BODY = 4_000
+SHORTENED = " [shortened here by the platform for length: not a gap in the specification]"
 MAX_CRITERIA = 8
 FINAL_ERRORS: tuple[type[LLMError], ...] = (
     NoRouteAvailable,
@@ -126,6 +130,15 @@ async def request(session: AsyncSession, *, organization_id: UUID, scope_id: UUI
     )
 
 
+def shortened(text: str, limit: int = MAX_FEATURE_BODY) -> str:
+    """``text`` whole, or cut at the last sentence that fits ``limit`` and marked as cut."""
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    end = max(cut.rfind(". "), cut.rfind("; "))
+    return (cut[: end + 1] if end > limit // 2 else cut.rstrip()) + SHORTENED
+
+
 def specification(scope: scopes.Scope, features: list[FeatureView], assumed: list[str]) -> str:
     """The approved specification as the reviewer reads it, at most :data:`MAX_SPEC_CHARS`."""
     lines = [f"Product: {scope.domain or '(no domain given)'}"]
@@ -150,7 +163,7 @@ def specification(scope: scopes.Scope, features: list[FeatureView], assumed: lis
     for number, f in enumerate(features):
         entry = [f"- {f.key} ({f.priority}) {f.title}"]
         if f.body:
-            entry.append(f"  {' '.join(f.body.split())[:MAX_FEATURE_BODY]}")
+            entry.append(f"  {shortened(' '.join(f.body.split()))}")
         if f.roles:
             entry.append(f"  Roles: {', '.join(f.roles)}")
         entry += [f"  * {a}" for a in f.acceptance[:MAX_CRITERIA]]

@@ -419,3 +419,23 @@ def test_a_summary_falls_back_to_the_last_line_when_none_names_a_problem() -> No
     assert _tail_blocker("build", "   \n")["summary"] == "build"
     pytest_tail = "tests/test_a.py::test_x FAILED\n1 failed, 3 passed in 0.52s"
     assert _tail_blocker("unit_tests", pytest_tail)["summary"] == "1 failed, 3 passed in 0.52s"
+
+
+def test_a_frontend_test_report_names_the_test_file_as_it_is(tmp_path: Path) -> None:
+    """vitest writes the file's path as the classname: it is not a dotted Python module."""
+    from aifp.adapters.base import _file_of
+
+    assert _file_of("src/auth/LoginPage.test.tsx") == "src/auth/LoginPage.test.tsx"
+    assert _file_of("LoginPage.test.tsx") == "LoginPage.test.tsx"
+    assert _file_of("tests.unit.test_orders") == "tests/unit/test_orders.py"
+    assert _file_of("tests.unit.test_orders.TestTotals") == "tests/unit/test_orders/TestTotals.py"
+    assert _file_of("") is None
+    path = tmp_path / "junit.xml"
+    path.write_text(
+        '<testsuites><testsuite><testcase classname="src/auth/LoginPage.test.tsx" '
+        'name="signs in"><failure message="no heading"/></testcase></testsuite></testsuites>',
+        encoding="utf-8",
+    )
+    report = parse_junit(path)
+    assert report is not None
+    assert [c.file_path for c in report.cases] == ["src/auth/LoginPage.test.tsx"]

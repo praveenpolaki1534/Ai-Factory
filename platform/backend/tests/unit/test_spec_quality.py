@@ -256,3 +256,14 @@ async def test_without_a_model_or_budget_the_checks_stand_alone() -> None:
     outage = cast(LLMGateway, Gateway(AllRoutesFailed("timeouts", errors=("timeout",))))
     with pytest.raises(AllRoutesFailed):  # transient: the job retries
         await ask(outage, uuid4(), uuid4(), "Product: x", found, keys)
+
+
+def test_a_features_text_is_given_whole_and_a_cut_is_marked_as_the_platforms() -> None:
+    from aifp.agents import specscore
+
+    fields = "Fields: title (text, required); attachments or links (url, optional, up to 5)."
+    assert specscore.shortened(fields) == fields  # the text of a real feature fits whole
+    long = "One sentence about the task. " * 200
+    cut = specscore.shortened(long)
+    assert len(cut) <= specscore.MAX_FEATURE_BODY + len(specscore.SHORTENED)
+    assert cut.endswith("task." + specscore.SHORTENED)  # at a sentence, and said to be cut
