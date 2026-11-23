@@ -16,11 +16,24 @@ Momentary capacity (a create admitted after seconds) holds nothing: an attempt s
 its time with the model, not in a sandbox. Only the isolated runner is watched; the local
 development backend never holds.
 
-**Task slots** (:meth:`SandboxHealth.task_slots`): the task attempts the sandbox host can carry,
-its capacity (``GET /v1/health``) less ``reserved`` sandboxes kept for checkpoint gates and
-previews, which unblock whole builds. The orchestrator starts no attempt beyond them across all
-organizations (:func:`aifp.orchestrator.jobs.host_limit`): with twelve parallel tasks allowed,
-the attempts' sandboxes alone filled a host of twelve and every gate got a 429.
+**Room for new attempts** (:meth:`SandboxHealth.room`, used by
+:func:`aifp.orchestrator.jobs.host_limit` across all organizations). Two limits, the lower wins:
+
+- **Sandboxes:** the host's live sandboxes (the runner's own count, ``GET /v1/health``, every
+  kind and every worker's) stay below its **task slots** (:meth:`SandboxHealth.task_slots`): its
+  capacity less ``reserved`` sandboxes kept for checkpoint gates and previews, which unblock
+  whole builds. An attempt dispatched since the runner was last asked counts as one sandbox
+  until the next answer, so a burst of ticks cannot overshoot between two answers.
+- **Attempts:** the attempts running in every organization stay below the full capacity, so the
+  attempts that have not opened their sandbox yet cannot overcommit the host without bound.
+
+Counting attempts alone left the host about half used: in the 10-build load test only 85 of 222
+attempts opened a sandbox (lazily, on their first command, 15 to 55 s in), and the requirements,
+architecture, review, documentation and database roles almost never do. An attempt past the
+task slots that opens a sandbox waits in the runner's line (a 429 is asked again,
+:mod:`aifp.sandbox.runner`), and a long wait holds dispatch (above), so borrowing the reserve for
+a moment fails nothing. Without the runner's live count (an older runner, or it did not answer)
+the attempts are counted against the task slots instead, as before.
 """
 
 from __future__ import annotations
@@ -62,6 +75,7 @@ class SandboxHealth:
         self._capacity: int | None = None  # the last capacity the runner reported
         self._asked = -POLL_S
         self._running: tuple[float, int] | None = None
+        self._fresh = 0  # attempts dispatched since the runner last answered
 
     async def hold(self, organization_id: UUID | None = None) -> str | None:
         """Why new task attempts should wait now, or None."""
@@ -103,6 +117,20 @@ class SandboxHealth:
             return None
         return max(1, self._capacity - self.reserved)
 
+    async def room(self, count: Callable[[], Awaitable[int]]) -> int | None:
+        """How many more task attempts may start on the host now (``count`` counts the running
+        ones, every organization's): the lower of its task slots less its live sandboxes and its
+        capacity less the running attempts; at most 0 when full. None when the backend is not
+        the runner or its capacity is not known. See the module's "Room for new attempts"."""
+        slots = await self.task_slots()
+        if slots is None or self._capacity is None:
+            return None
+        running = await self.running_tasks(count)
+        live = (self._usage or {}).get("sandboxes")
+        if not isinstance(live, int) or live < 0:
+            return slots - running  # no live count: the attempts stand in for their sandboxes
+        return min(slots - live - self._fresh, self._capacity - running)
+
     async def running_tasks(self, count: Callable[[], Awaitable[int]]) -> int:
         """The task attempts running on the host (``count``, every organization's), counted at
         most every ``RUNNING_TTL_S`` for all the orchestrators of this worker."""
@@ -112,13 +140,18 @@ class SandboxHealth:
         return self._running[1]
 
     def started(self, n: int) -> None:
-        """``n`` attempts were just dispatched: count them until the next count."""
-        if self._running is not None and n > 0:
+        """``n`` attempts were just dispatched: count them as running until the next count,
+        and as holding a sandbox until the runner next answers."""
+        if n <= 0:
+            return
+        self._fresh += n
+        if self._running is not None:
             self._running = (self._running[0], self._running[1] + n)
 
     async def _runner_usage(self, client: RunnerSandbox, now: float) -> dict[str, Any] | None:
         if now - self._asked >= POLL_S:
             self._asked = now
+            self._fresh = 0  # the answer counts every sandbox open by now
             self._usage = await client.usage()
             capacity = (self._usage or {}).get("capacity")
             if isinstance(capacity, int) and capacity > 0:

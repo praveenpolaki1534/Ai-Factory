@@ -970,7 +970,11 @@ Schemas live in `platform/backend/aifp/agents/schemas/`. Abbreviated shapes:
 
 Mapping (code): blocking = `severity=error ∧ (confidence=high ∨ validated)`. `status = fail` if any blocking, `warn` if any warning, otherwise `pass`. Evidence = the reviewed diff hash plus `report_ref`.
 
-**Implementation (P4 slice 23, `aifp/gates/review.py`).** `findings` is required (`[]` when nothing was found); a missing or malformed list is `output_invalid`. A non-blocking `error` also makes the gate `warn`. The stored result has the blocking findings as `blockers` and `metrics: {reviewed_commit, findings, blocking, errors, warnings, non_blocking[]}`. On `fail`, the blocking findings become a change request to the files' owners (§9.3) and the reviewer runs again after they merge; when no owner can change the files, or the task used up its change requests, the attempt fails.
+**Implementation (P4 slice 23, `aifp/gates/review.py`).** `findings` is required (`[]` when nothing was found); a missing or malformed list is `output_invalid`. A non-blocking `error` also makes the gate `warn`. The stored result has the blocking findings as `blockers` and `metrics: {reviewed_commit, findings, blocking, errors, warnings, non_blocking[]}`. On `fail`, the blocking findings become a change request to the files' owners (§9.3) and the reviewer runs again after they merge; when no owner can change the files, the attempt fails.
+
+**After the last round of fixes (P10 slice 21, `_review` in `aifp/agents/executor.py`).** A task may ask for `MAX_CHANGE_REQUESTS` (3) rounds of fixes. A review that still finds blockers after them stops asking:
+- **Findings that soften:** every finding of the code review, and a security reviewer's findings outside the `security` category (performance, correctness, ...). They move from `blockers` to `metrics.softened`, the gate is `warn`, and the task completes. The Delivery page lists them for the owners.
+- **Findings that stay blocking:** a security reviewer's `security` findings (`STRICT_REVIEWERS`). The gate is `fail` with only those as `blockers`, and the task fails once, not retried: `error_class = stagnation`, `last_error.reason = review_unresolved`, with the open findings. Triage or a person takes it from there. A further change request is never made (it would be refused).
 
 ### 11.6 `security_findings` (security)
 

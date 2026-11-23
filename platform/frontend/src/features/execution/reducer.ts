@@ -23,6 +23,7 @@ import {
   ZERO_USAGE,
 } from "@/features/execution/model";
 import { humanize, roleInfo } from "@/features/execution/roles";
+import { formatDuration } from "@/lib/format";
 
 export function emptyState(projectId: string): ExecutionState {
   return {
@@ -523,6 +524,26 @@ function applyOne(draft: Draft, env: EventEnvelope) {
           "orchestrator",
         );
         draft.state = { ...draft.state, needsRefetch: true };
+        break;
+      }
+      case "run.clock_paused": {
+        // Nothing ticked the run for gap_s (the host slept or the platform was down): the
+        // server moved started_at past the gap, so the outage does not count against the run's
+        // wall clock (08 §A7). The same move here keeps the elapsed time honest until a reload.
+        const gap = num(data, "gap_s");
+        const started = run.started_at === null ? Number.NaN : Date.parse(run.started_at);
+        const moved =
+          gap !== null && Number.isFinite(started)
+            ? new Date(started + gap * 1000).toISOString()
+            : run.started_at;
+        draft.state = { ...draft.state, run: { ...run, started_at: moved } };
+        addTimeline(
+          draft,
+          env,
+          `Wall clock paused for ${formatDuration(gap)}: the platform was not running, so that time does not count against this run's limit`,
+          "idle",
+          "orchestrator",
+        );
         break;
       }
       case "run.completed": {

@@ -185,9 +185,13 @@ Claim ordering requirement (implemented in 05's claim query): `priority DESC`, t
 | Active runs per project | 1 (feature/modernize runs queue behind an active build) |
 | Async agent slots per worker process | 16 (`AIFP_WORKER_CONCURRENCY`; orchestrators and control jobs have lanes of their own) |
 | Sandboxes per organization / per project | 6 / 3 (C11) |
-| Running tasks on the sandbox host (all organizations) | the runner's capacity less `AIFP_SANDBOX_RESERVED_SLOTS` (4) |
+| Running tasks on the sandbox host (all organizations) | new attempts start while the host's live sandboxes stay below its capacity less `AIFP_SANDBOX_RESERVED_SLOTS` (4), and the running attempts below its capacity |
 
-**P8 resilience.** An organization's running-task slots are shared max-min fair between its running runs (each gets up to an equal share of what they want; what one does not need goes to the others; an odd slot goes to the run with fewer tasks running, then the older one), decided under the organization's dispatch lock. Task attempts also start only while the sandbox host has room: the runner's capacity (`GET /v1/health`) less the sandboxes kept for checkpoint gates and previews, less the attempts running in every organization. Worker lanes (`aifp.jobs.worker.Lane`) give the run orchestrators (`AIFP_WORKER_ORCHESTRATOR_SLOTS`, 32) and short control jobs (planning, triage, scope, classification, indexing: `AIFP_WORKER_CONTROL_SLOTS`, 6) slots of their own, so they never starve agent attempts and checkpoint gates, nor are starved by them.
+**P8 resilience.** An organization's running-task slots are shared max-min fair between its running runs (each gets up to an equal share of what they want; what one does not need goes to the others; an odd slot goes to the run with fewer tasks running, then the older one), decided under the organization's dispatch lock. Task attempts also start only while the sandbox host has room (`SandboxHealth.room`, P10 slice 22). Two limits apply and the lower wins:
+- **Sandboxes:** the runner's live sandboxes (`GET /v1/health`, every kind and every worker's) stay below its capacity less the sandboxes kept for checkpoint gates and previews. An attempt dispatched since the runner last answered counts as one sandbox until the next answer.
+- **Attempts:** the attempts running in every organization stay below the full capacity.
+
+An attempt opens its sandbox only on its first command, and many roles never run one. So counting sandboxes rather than attempts lets the host fill. An attempt that borrows the reserve for a moment waits in the runner's line; a long wait holds dispatch. Without the runner's live count, the attempts are counted against the capacity less the reserve. Worker lanes (`aifp.jobs.worker.Lane`) give the run orchestrators (`AIFP_WORKER_ORCHESTRATOR_SLOTS`, 32) and short control jobs (planning, triage, scope, classification, indexing: `AIFP_WORKER_CONTROL_SLOTS`, 6) slots of their own, so they never starve agent attempts and checkpoint gates, nor are starved by them.
 
 ### A6.3 Orchestrator tick
 
@@ -282,6 +286,8 @@ Invariants checked on every tick (violations raise `internal_error` and pause th
 **Implementation status (P3 slices 15 and 24).** The attempt wall clock is checked before each model call (`attempt_timeout`, a counted failure, 07 §7.7a). The run wall clock, approvals and questions were built earlier. The run's model-call limit (07 §7.7) pauses the run with `paused_reason = call_limit`.
 
 The task total (slice 24, `aifp/orchestrator/tasktime.py`, 07 §7.7b) is the summed wall clock of the task's executions, measured against `execution_tasks.timeout_s`. Time between attempts does not count.
+
+**An outage does not count (P10 slice 20).** Each tick records when it ran in `execution_runs.summary.ticked_at`, written at most once a minute. A tick that finds the last one more than 10 minutes ago knows nothing could work on the run in between: the host was asleep or every worker was down. It moves `started_at` past that gap, as a resume does, and emits `run.clock_paused` with the gap. Only the part of the gap after `started_at` counts, so a resumed run is not credited twice. A 10-build load test lost every run to `wall_clock_exceeded` when its host slept for 22 hours in the middle of the builds.
 - An attempt is given the time left, and its loop guard stops it with `task_timeout` when that runs out before its own 45 minutes.
 - A task with no time left fails when the attempt is claimed, and a failure that would retry fails the task instead.
 - `task_timeout` is terminal: the task is `failed` and triage may take it over.
@@ -464,7 +470,7 @@ Each row stores the commit SHA, run, label, a gate summary (statuses of the gate
 ## A17. Event emission
 
 - Events are written in the **same transaction** as the state change they describe (03 §10), with a minimal payload (IDs, old/new status, short summary). Large content is referenced by ID.
-- Orchestration event types: `run.created`, `run.plan_ready`, `run.status_changed`, `run.phase_changed`, `run.triage_requested`, `run.triaged`, `run.replanned` (04 §10.5), `task.created`, `task.status_changed`, `task.lease_acquired`, `task.lease_released`, `task.committed`, `agent.step`, `agent.tool_call`, `agent.message` (truncated), `llm.usage`, `gate.started`, `gate.completed`, `approval.requested`, `approval.decided`, `budget.warning`, `budget.exhausted`, `project.checkpoint_created`, `sandbox.*`, `preview.*`, `log.lines` (batched ≤ 10 lines or 250 ms).
+- Orchestration event types: `run.created`, `run.plan_ready`, `run.status_changed`, `run.phase_changed`, `run.triage_requested`, `run.triaged`, `run.replanned` (04 §10.5), `run.clock_paused` (§A7: `gap_s`, `since`), `task.created`, `task.status_changed`, `task.lease_acquired`, `task.lease_released`, `task.committed`, `agent.step`, `agent.tool_call`, `agent.message` (truncated), `llm.usage`, `gate.started`, `gate.completed`, `approval.requested`, `approval.decided`, `budget.warning`, `budget.exhausted`, `project.checkpoint_created`, `sandbox.*`, `preview.*`, `log.lines` (batched ≤ 10 lines or 250 ms).
 - Consumers (SSE, analytics rollups) must be idempotent on event ID. Ordering is by event ID within a project.
 
 ---
@@ -890,6 +896,10 @@ During an active run, runtime errors on checkpoint/final sandboxes feed gate res
   - Services run detached in the same container. Health probes run `curl` inside the sandbox (`POST …/services/{sid}/probe`, an addition), so no port leaves it.
   - Env keys are allowlisted; paths must be relative, without `..`.
   - The host limit answers `429 capacity_exhausted` (§C11, by count). The reaper removes expired sandboxes and expired unknown `aifp.*` containers every 60 s.
+  - **Shared engines and gone containers (P10 slice 23).**
+    - **The reaper:** of the unknown containers, it removes only those that expired or stopped (`exited`, `dead`). A `created` container is still starting. A container labelled with another runner's `aifp.runner` id goes only once it has expired. Before this, a runner removed a container another runner had just created on the same engine.
+    - **A gone container:** when `docker exec` or `docker network connect` answers that the container is gone ("No such container", "is not running"), the command is `lost` rather than an exit code, and the sandbox is destroyed. Its poll answers 404 "no such sandbox", so the worker's gates run the step again in a new sandbox after installing again.
+    - **Late answers:** the worker's client asks a `POST` or `DELETE` again once when the runner's answer timed out (`ReadTimeout`). Each is idempotent on its id.
 - **Images** (`platform/sandbox-images`): `python312` (with the FastAPI adapter's toolchain preinstalled) and `node22`, both as uid 10001.
 - **The worker's client** (`aifp/sandbox/runner.py`): `AIFP_SANDBOX_BACKEND=runner` with `AIFP_SANDBOX_RUNNER_URL` and `AIFP_SANDBOX_RUNNER_KEY`. One sandbox per work directory, destroyed when the gate run or the attempt ends. It is the isolated backend, so agents get `exec.run` and `exec.logs` on it.
 - **Unavailability:** an unreachable runner, a 429 or a 5xx makes a gate `error` (never `fail`) and an `exec.run` tool error.

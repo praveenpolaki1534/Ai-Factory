@@ -268,7 +268,9 @@ async def test_past_the_fix_rounds_a_code_review_warns_and_a_security_review_sti
     )
     w.provider.turns = [review("Still one defect.", [BLOCKING])]
     await w.execute("review")
-    w.provider.turns = [review("Still one hole.", [{**BLOCKING, "id": "sec-1"}])]
+    w.provider.turns = [
+        review("Still one hole.", [{**BLOCKING, "id": "sec-1", "category": "security"}])
+    ]
     await w.execute("security-review")
     rows = await owner_sql(
         w.owner_url,
@@ -276,3 +278,66 @@ async def test_past_the_fix_rounds_a_code_review_warns_and_a_security_review_sti
         "ON t.id = g.task_id WHERE g.gate_type = 'code_review' ORDER BY t.task_key",
     )
     assert [tuple(r) for r in rows] == [("review", "warn"), ("security-review", "fail")]
+
+
+async def test_past_the_fix_rounds_a_security_reviewers_other_findings_soften(
+    world: World,  # noqa: F811
+) -> None:
+    """P10 slice 21. In the 10-build load test a security review blocked nine times: three real
+    security findings were fixed, then a performance finding kept failing it; every further
+    change request was refused (``tool_error``) and retried until the build was cancelled.
+    Past the fix rounds, a security reviewer's findings outside the ``security`` category are
+    warnings like a code reviewer's; its security findings fail the task once, not retried
+    (``stagnation``, reason ``review_unresolved``), and no change request is asked for."""
+    w = world
+    reviews = [
+        task(key, role="security", task_type="security_review", owned_paths=[],
+             read_paths=["app/**"], depends_on=["api"])
+        for key in ("performance-review", "security-review")
+    ]  # fmt: skip
+    await plan(w, task("api", owned_paths=["app/api/**"]), *reviews)
+    w.provider.turns = [
+        [("fs.write_new", {"path": "app/api/routes.py", "content": ROUTES})],
+        [report("Routes.", ["app/api/routes.py"])],
+    ]
+    assert await w.execute("api") is Outcome.REPORTED
+    await w.tick()
+    await owner_sql(
+        w.owner_url,
+        "UPDATE execution_tasks SET spec = jsonb_set(spec, '{change_requests}', "
+        "CAST(:c AS jsonb)) WHERE task_key IN ('performance-review', 'security-review')",
+        {"c": '[{"kind": "change"}, {"kind": "change"}, {"kind": "change"}]'},
+    )
+    slow = {**BLOCKING, "id": "sec-1", "category": "performance",
+            "summary": "GET /jobs deep-copies every job under the store lock"}  # fmt: skip
+    hole = {**BLOCKING, "id": "sec-2", "category": "security",
+            "summary": "Any client can read every job, including other users' ones"}  # fmt: skip
+    w.provider.turns = [review("Still slow.", [slow])]
+    await w.execute("performance-review")
+    w.provider.turns = [review("Still one hole.", [hole, slow])]
+    await w.execute("security-review")
+
+    rows = await owner_sql(
+        w.owner_url,
+        "SELECT t.task_key, g.status, g.result FROM quality_gate_results g JOIN execution_tasks t "
+        "ON t.id = g.task_id WHERE t.task_key IN ('performance-review', 'security-review')",
+    )
+    found = {r.task_key: r for r in rows}
+    assert found["performance-review"].status == "warn"
+    assert found["performance-review"].result["metrics"]["softened"][0]["category"] == "performance"
+    strict = found["security-review"]
+    assert strict.status == "fail"
+    assert [b["category"] for b in strict.result["blockers"]] == ["security"]
+    assert [b["category"] for b in strict.result["metrics"]["softened"]] == ["performance"]
+
+    assert (await w.task("performance-review")).status == "completed"
+    failed = await w.task("security-review")
+    assert failed.status == "failed"  # once: not retryable
+    assert failed.last_error is not None
+    assert failed.last_error["error_class"] == "stagnation"
+    assert failed.last_error["reason"] == "review_unresolved"
+    assert "other users" in failed.last_error["message"]
+    [asked] = await owner_sql(
+        w.owner_url, "SELECT count(*) FROM execution_tasks WHERE inserted_cause = 'change_request'"
+    )
+    assert asked[0] == 0

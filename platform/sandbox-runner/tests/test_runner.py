@@ -1254,3 +1254,116 @@ async def test_destroying_an_unknown_sandbox_removes_its_database_and_network() 
     await manager.destroy(sandbox_id)
     assert engine.created == {}
     assert engine.removed_networks == [f"aifp-s-{sandbox_id.hex[:20]}"]
+
+
+# --- a container gone under its sandbox ----------------------------------------------------------
+
+GONE = b"Error response from daemon: No such container: aifp-sbx-x\n"
+
+
+def test_only_the_docker_clis_own_error_counts_as_a_gone_container() -> None:
+    from sandbox_runner.engine import container_gone
+
+    assert container_gone(GONE)
+    assert container_gone("Error response from daemon: container abc is not running")
+    # A command's own output that mentions it is the command's, not Docker's.
+    assert not container_gone(b"FAILED test_x - Error response from daemon: No such container")
+    assert not container_gone(b"Error response from daemon: pull access denied")
+    assert not container_gone(b"")
+    assert Container("a", False, {}, "created").stopped is False  # still starting
+    assert Container("a", False, {}, "exited").stopped is True
+    assert Container("a", False, {}).stopped is True  # state not known: not running
+
+
+async def test_a_command_whose_container_is_gone_is_lost_with_its_sandbox() -> None:
+    """The 10-build load test: a sandbox's container was removed a second after it started, and
+    the next gate's ``docker exec`` exited 1 with "No such container", reported as the command's
+    exit: ``compile`` failed on evidence and working code went to debugging. The command is lost
+    instead, and so is the sandbox: the poll answers 404 "no such sandbox", as after a restart,
+    and the worker starts over in a new sandbox."""
+    engine = FakeEngine()
+    runner = Runner(engine)
+    manager: SandboxManager = runner.app.state.manager
+    body = spec()
+    assert (await runner.call("POST", "/v1/sandboxes", body)).status_code == 201
+    sandbox_id = UUID(body["sandbox_id"])
+    engine.script["compileall"] = Completed(1, b"", GONE, 0, len(GONE), False)
+    exec_id = str(uuid4())
+    base = f"/v1/sandboxes/{sandbox_id}"
+    argv = ["python", "-m", "compileall", "-q", "app"]
+    started = await runner.call("POST", f"{base}/exec", {"exec_id": exec_id, "argv": argv})
+    assert started.status_code == 202
+    polled = await runner.call("GET", f"{base}/exec/{exec_id}?wait_s=5")
+    assert polled.status_code == 404
+    assert "no such sandbox" in polled.text
+    assert manager.sandboxes[sandbox_id].execs[UUID(exec_id)].status == "lost"
+    assert manager.sandboxes[sandbox_id].status == "destroyed"
+    assert f"aifp-sbx-{sandbox_id}" not in engine.created
+
+    # A command that fails on its own stays a failure with its exit code.
+    other = spec()
+    await runner.call("POST", "/v1/sandboxes", other)
+    engine.script["pytest"] = Completed(1, b"1 failed\n", b"E   assert 1 == 2\n", 9, 18, False)
+    exec_id = str(uuid4())
+    base = f"/v1/sandboxes/{other['sandbox_id']}"
+    await runner.call("POST", f"{base}/exec", {"exec_id": exec_id, "argv": ["pytest"]})
+    result = (await runner.call("GET", f"{base}/exec/{exec_id}?wait_s=5")).json()
+    assert (result["status"], result["exit_code"]) == ("exited", 1)
+
+
+async def test_an_install_whose_container_is_gone_is_lost_with_its_sandbox() -> None:
+    """With egress, the first step is ``docker network connect``; on a gone container it fails
+    with the same Docker error."""
+
+    class Gone(FakeEngine):
+        async def network_connect(self, network: str, name: str) -> None:
+            raise EngineError("docker network failed", GONE.decode())
+
+    engine = Gone()
+    manager = SandboxManager(engine, settings(egress_network="aifp-egress"))
+    request = CreateSandbox.model_validate(spec())
+    await manager.create(request)
+    install = ExecRequest(
+        exec_id=uuid4(), argv=["pip", "install", "-r", "requirements.txt"], egress_profile="pypi"
+    )
+    state = manager.start_exec(request.sandbox_id, install)
+    await asyncio.wait_for(state.done.wait(), 5)
+    assert state.status == "lost"
+    assert manager.sandboxes[request.sandbox_id].status == "destroyed"
+    assert not any("pip" in argv for _, argv, *_ in engine.execs)  # it never ran
+
+
+async def test_the_reaper_leaves_another_runners_starting_container_alone() -> None:
+    """Runners share a laptop's engine. A container another runner had just created is listed
+    as "created" (not running) for a moment: it is that runner's, never an orphan here. Only
+    an expired one of another runner goes; this runner's stopped unknown containers go."""
+    engine = FakeEngine()
+    manager = SandboxManager(engine, settings(sandbox_runner_id="live"))
+    future, past = str(int(time.time()) + 3600), "100"
+    listed = {
+        "aifp-sbx-load-starting": ("created", {"aifp.runner": "load-runner", "aifp.expires_at": future}),
+        "aifp-sbx-load-exited": ("exited", {"aifp.runner": "load-runner", "aifp.expires_at": future}),
+        "aifp-sbx-load-expired": ("running", {"aifp.runner": "load-runner", "aifp.expires_at": past}),
+        "aifp-sbx-plain-starting": ("created", {"aifp.expires_at": future}),
+        "aifp-sbx-plain-exited": ("exited", {"aifp.expires_at": future}),
+        "aifp-sbx-mine-exited": ("exited", {"aifp.runner": "live", "aifp.boot": manager.boot,
+                                            "aifp.expires_at": future}),
+    }  # fmt: skip
+
+    async def containers() -> list[Container]:
+        return [
+            Container(name, state == "running", labels, state)
+            for name, (state, labels) in listed.items()
+        ]
+
+    engine.containers = containers  # type: ignore[method-assign]
+    removed = await manager.reap()
+    assert sorted(removed) == [
+        "aifp-sbx-load-expired",
+        "aifp-sbx-mine-exited",
+        "aifp-sbx-plain-exited",
+    ]
+
+    # A runner without an id leaves every labelled runner's live containers alone too.
+    plain = SandboxManager(engine, settings())
+    assert sorted(await plain.reap()) == ["aifp-sbx-load-expired", "aifp-sbx-plain-exited"]

@@ -322,3 +322,53 @@ async def test_a_clone_runs_in_a_one_off_import_sandbox(tmp_path: Path) -> None:
     with pytest.raises(SandboxUnavailableError, match="egress"):
         await no_egress.import_exec(work, ["sh"], stdin=None, timeout_s=60)
     assert runner.calls == []
+
+
+async def test_a_post_answered_late_is_asked_again_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The 10-build load test: a loaded runner answered a ``backend_start`` request too late
+    (``ReadTimeout``) and the gate became an infrastructure error. A POST or DELETE is idempotent
+    on its id, so it is asked again, once; a second late answer, a refused connection or a
+    late GET still raise."""
+    import aifp.sandbox.runner as runner_module
+
+    monkeypatch.setattr(runner_module, "TIMEOUT_PAUSE_S", 0.0)
+    late: dict[str, int] = {}
+    asked: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        key = f"{request.method} {request.url.path}"
+        asked.append(key)
+        if late.get(key, 0) > 0:
+            late[key] -= 1
+            raise httpx.ReadTimeout("slow", request=request)
+        if request.url.path.endswith("/connect"):
+            raise httpx.ConnectTimeout("no route", request=request)
+        return httpx.Response(200, json={"ok": True})
+
+    sandbox = RunnerSandbox(
+        "http://runner:8100",
+        key_id="worker",
+        secret=SECRET,
+        workspace_root=tmp_path,
+        transport=httpx.MockTransport(answer),
+    )
+    late["POST /v1/sandboxes/a/services"] = 1
+    assert await sandbox._call("POST", "/v1/sandboxes/a/services", {"x": 1}) == {"ok": True}
+    assert asked.count("POST /v1/sandboxes/a/services") == 2
+
+    late["POST /v1/sandboxes/b/databases"] = 2
+    with pytest.raises(SandboxUnavailableError, match="ReadTimeout"):
+        await sandbox._call("POST", "/v1/sandboxes/b/databases", {})
+    assert asked.count("POST /v1/sandboxes/b/databases") == 2
+
+    late["GET /v1/health"] = 1
+    with pytest.raises(SandboxUnavailableError, match="ReadTimeout"):
+        await sandbox._call("GET", "/v1/health")
+    assert asked.count("GET /v1/health") == 1
+
+    with pytest.raises(SandboxUnavailableError, match="ConnectTimeout"):
+        await sandbox._call("POST", "/v1/connect", {})
+    assert asked.count("POST /v1/connect") == 1
+    await sandbox.aclose()

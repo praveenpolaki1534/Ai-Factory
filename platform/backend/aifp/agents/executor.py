@@ -122,6 +122,20 @@ REVIEWER_ROLES = frozenset({"code_review", "security"})
 # Reviewers whose blocking findings stay blocking past the change-request limit.
 STRICT_REVIEWERS = frozenset({"security"})
 NOT_RETRYABLE = frozenset({"provider_refusal", tasktime.TASK_TIMEOUT})
+# A strict reviewer's security finding still open after every round of fixes a task may ask
+# for: the review has stopped making progress (``stagnation``), and retrying cannot help (a
+# further change request is refused), so the task fails once with this reason.
+REVIEW_UNRESOLVED = "review_unresolved"
+
+
+def strict_findings(role: str, blockers: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The blockers that never soften: a strict reviewer's findings in the ``security``
+    category. Its other findings (performance, correctness, ...) soften like any reviewer's."""
+    if role not in STRICT_REVIEWERS:
+        return []
+    return [b for b in blockers if b.get("category") == "security"]
+
+
 FREE_WORKER_LOSSES = 2  # 08 §A14: an attempt's first worker losses continue without counting
 MAX_CONTEXT_CHECKPOINTS = 2  # 07 §5.7: continuations after a full history, per attempt
 MAX_ARCHITECTURE_SUMMARY = 8000  # characters of the rendered architecture kept in memory
@@ -1137,20 +1151,30 @@ class TaskExecutor:
             for h in (ctx.spec or {}).get("change_requests") or []
             if isinstance(h, dict) and h.get("kind") == "change"
         )
-        if (
-            outcome.status == "fail"
-            and made >= followups.MAX_CHANGE_REQUESTS
-            and ctx.definition.role not in STRICT_REVIEWERS
-        ):
+        unresolved: list[dict[str, Any]] = []
+        if outcome.status == "fail" and made >= followups.MAX_CHANGE_REQUESTS:
             # The owners already fixed what this review asked for, as often as a task may ask: a
-            # reviewer that finds something new after every fix would otherwise fail the build.
-            # What is left is recorded as a warning (the Delivery page lists it), and the review
-            # is done. A security finding never softens: it fails until it is fixed.
-            outcome.status = "warn"
-            outcome.reason = (
-                f"{len(outcome.blockers)} finding(s) left after {made} rounds of fixes; "
-                "recorded for the owners"
-            )
+            # reviewer that finds something new after every fix would otherwise never let the
+            # build finish (the 10-build load test saw a security reviewer block nine times,
+            # the last six on a performance finding). What is left is recorded as a warning
+            # (the Delivery page lists it), and the review is done. Only a security finding
+            # from a strict reviewer stays blocking; a further change request would be refused,
+            # so the task fails once with what is still open, for triage or a person.
+            unresolved = strict_findings(ctx.definition.role, outcome.blockers)
+            softened = [b for b in outcome.blockers if b not in unresolved]
+            outcome.blockers = unresolved
+            if softened:
+                outcome.metrics["softened"] = softened
+            if not unresolved:
+                outcome.status = "warn"
+                outcome.reason = (
+                    f"{len(softened)} finding(s) left after {made} rounds of fixes; "
+                    "recorded for the owners"
+                )
+            else:
+                outcome.reason = (
+                    f"{len(unresolved)} security finding(s) still open after {made} rounds of fixes"
+                )
         runner = self.gates or GateRunner(self.sessions, None)
         await runner.record(
             organization_id=org,
@@ -1163,6 +1187,17 @@ class TaskExecutor:
         )
         if outcome.status != "fail":
             return await self._complete(org, ctx, result, worktree)
+        if unresolved:
+            result.outcome, result.error_class = Outcome.FAILED, "stagnation"
+            result.error_message = (
+                f"{outcome.reason}: "
+                + "; ".join(f"{b['file']}: {b['summary']}" for b in unresolved)
+            )[:1000]
+            await self._failed(
+                org, ctx, result, error={"reason": REVIEW_UNRESOLVED, "findings": unresolved},
+                retryable=False,
+            )  # fmt: skip
+            return None
         log.info("executor.review_blocked", task=ctx.task_key, blocking=len(outcome.blockers))
         result.outcome = Outcome.CHANGE_REQUEST
         result.change_request = review.change_request(findings)
@@ -1177,7 +1212,9 @@ class TaskExecutor:
         *,
         error: dict[str, Any] | None = None,
         fingerprint: str | None = None,
+        retryable: bool | None = None,
     ) -> None:
+        """``retryable`` overrides what the error class says (:data:`NOT_RETRYABLE`)."""
         error_class = result.error_class or "tool_error"
         message = result.error_message or error_class
         await self._outcome(
@@ -1188,7 +1225,7 @@ class TaskExecutor:
                 error_class=error_class,
                 error={"message": message, **(error or {})},
                 fingerprint=fingerprint or error_fingerprint(error_class, message),
-                retryable=error_class not in NOT_RETRYABLE,
+                retryable=error_class not in NOT_RETRYABLE if retryable is None else retryable,
             ),
         )
 

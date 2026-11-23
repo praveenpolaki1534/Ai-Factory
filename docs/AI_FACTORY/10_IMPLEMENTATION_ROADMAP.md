@@ -1716,6 +1716,120 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
   - **Settings → Danger zone** (owners): delete the organization, after typing its name.
   - **Tests:** a Vitest test for each screen, with the API stubbed. The full frontend suite passes (68 files, 321 tests), with the typecheck, ESLint and Prettier clean.
   - **Not done:** a browser walkthrough on the live stack, which needs the app database migrated to 0038 and the api and worker restarted.
+  - **Walkthrough on an isolated stack (2026-11-21):** a database of its own on the local test cluster (`aifp_walk`, migrated to head and seeded), its own api and Vite, and Edge driven by Playwright. 18 of 18 checks passed:
+    - Playbooks: a clean version activated, an injection blocked with no switch.
+    - Plugins: invalid JSON refused; a real manifest installed through the outbound rules, its tool and host shown.
+    - Integrity checks, after the worker's task ran once.
+    - The danger zone deletes an organization, which is then restored from the admin list.
+
+    Versions (memory differences, the rebuild check) were not walked through: they need a project with checkpoints and an export.
+- **Status (2026-11-22), slice 19 of P10, "the load test at 10 concurrent runs" (first run; FR-SC throughput):**
+  - **Set-up:** an isolated stack (database `aifp_load` on the test cluster, its own api, worker and sandbox-runner with runner id `load-runner`, the shared egress proxy) on the `claude_session` backend (the signed-in Claude account, no API key), with `AIFP_ORG_MAX_CONCURRENT_RUNS=10` on both the api and the worker. Ten small backend builds (FastAPI services with tests) started at once, with plan approval skipped.
+  - **Measured in the first 18 minutes** (the host then slept for 22 hours, below):
+    - All ten planned within 5 minutes (12 or 13 tasks each, 122 in all); 59 tasks completed (48 %), about 3.3 tasks a minute.
+    - 6 to 8 agent attempts ran at once all along, against 24 worker slots and up to 10 runs: the work's dependency chains, not the slots, set the pace (about one task per build at a time in these small plans).
+    - The sandbox-runner held 2 to 4 sandboxes of its 10 with nothing waiting: no `429 capacity_exhausted`, the failure of the 2026-11-21 ten-build test, which the infra-resilience changes addressed.
+    - About 90 gate runs: `install` through the egress proxy 27 passed and 2 errors; `compile` 27 passed, 1 failed and 1 error; `backend_start` 19 passed and 1 failed; `unit_tests` 3 passed and 3 errors.
+    - Attempts took 50 s (database design) to 2 minutes (backend, integration), 3 minutes for tests (p90 under 4 minutes).
+  - **Found and fixed:**
+    - Every `claude_session` attempt's output tokens were recorded about 100 times too low (the CLI's per-message usage is a start-of-message snapshot); fixed in this slice (`490d5131`).
+    - Cache writes were counted as 5-minute when the CLI writes 1-hour ones; fixed in this slice.
+    - The host slept mid-test for 22 hours, and every run then failed on its wall clock; fixed in slice 20.
+  - **Checked (corrected the same day):** the platform's sessions have no large fixed prompt.
+    - With the options they open with (`strict_mcp_config`, no settings, no tools), a session writes about 590 tokens to the cache before its own context.
+    - Turning skills, plugins and subagents off changes nothing.
+    - A first probe without `strict_mcp_config` wrote about 93 000, because the CLI then loads the host user's own MCP servers and their tool definitions. That is not how the platform's sessions open.
+  - **Not done (first run):** it never reached the end (the builds failed on the wall clock after the sleep); see the second run below.
+  - **Second run (2026-11-22, with the fixes of slices 19 and 20), 10 builds started together:**
+    - **Builds:** 9 of 10 completed, in a median of 27.6 minutes (17 to 43 minutes) with all ten running at once. 12 to 17 tasks each, of which 0 to 4 were inserted by debugging and change requests.
+      - The tenth (`events`) was still running after 77 minutes, in the review loop below.
+    - **Readiness:** each completed build's readiness review started one fix round (its default limit). All 9 rounds completed, in 26 minutes and 6 tasks on average.
+    - **Throughput:** 221 attempts in 75 minutes (2.9 a minute), 210 reported. At most 8 ran at once, 5.3 on average.
+      - The orchestrator's host task slots set that: the runner's capacity of 10 less `AIFP_SANDBOX_RESERVED_SLOTS`, 4 by default.
+      - Neither the 24 worker slots nor the sandboxes were the limit: the runner held 0 to 7 sandboxes and nobody waited.
+      - An attempt spends most of its time with the model, so slots counted in attempts leave the host about half used.
+      - **Candidate tuning, not made:** count the attempts' live sandboxes rather than the attempts, or reserve fewer slots, then measure again.
+    - **Attempt time by role:** 29 s (requirements) to 165 s (integrator); testing 158 s with 6 tool turns.
+    - **Tokens (recorded correctly now):** 242 model calls for 19 runs.
+      - 1.04 million output tokens, 17.8 million cache reads and 3.9 million 1-hour cache writes.
+      - The integrator and testing attempts read the most context, about 120 000 to 130 000 tokens each, so token reduction should look there first.
+    - **Gates:**
+      - `install` 122 passed, 1 failed and 2 errors ("command lost");
+      - `compile` 85 passed and 3 failed;
+      - `backend_start` 58 passed, 1 failed and 1 error (the runner did not answer in time: `ReadTimeout` on a loaded host);
+      - `unit_tests` 67 passed and 1 failed, `api_tests` 11 passed;
+      - `code_review` failed 19 times and warned 19 times.
+
+      The 3 infrastructure errors were retried as infrastructure, never counted as code failures.
+    - **Review loop (found):** the `events` build's security review ran 9 attempts.
+      - Each attempt fixed the blocker the code review had raised, and the next review raised a new one: unbounded strings, then capacity below the attendees, a race on the RSVP count, unpaginated `GET /events`, and the deep copy under the lock.
+      - Each finding was reasonable, but the task never converged; triage reopened it after it failed.
+      - **Candidate fix:** review a retry against the task's change and its earlier blockers, and pass with warnings after a fixed number of rounds.
+    - **Failed attempts:** 11 in all. 5 are that loop (`tool_error`), 5 single integrator retries and 1 `output_invalid`; none failed a build except `events`.
+- **Status (2026-11-22), slice 20 of P10, "an outage does not count against the wall clock" (08 §A7):**
+  - **Done:** each tick records when it ran (`summary.ticked_at`, written at most once a minute). A tick after more than 10 minutes without one moves `started_at` past the gap and emits `run.clock_paused`. Only the gap after `started_at` counts, so a resume is not credited twice.
+  - **Tests:** `test_orchestrator.py` has a run that ticks for 5 minutes, then not at all for 22 hours.
+    - The next tick keeps it running, with `started_at` moved 22 hours and `run.clock_paused` recorded with the gap.
+    - Ticking as usual, it then fails on the wall clock when the remaining 55 minutes are used.
+    - Without the change the test fails. The orchestrator tests (15) pass, the earlier wall-clock and suspension cases among them.
+  - **Not done:** task attempts in flight during the outage still end by their own limits or lost leases and are retried.
+  - **Since slice 23:** the frontend names `run.clock_paused` (see the frontend entry under slice 23).
+- **Status (2026-11-23), slice 21 of P10, "a review converges after its rounds of fixes" (04 §11.5; the load test's review loop):**
+  - **The problem:** the `events` build's security review blocked 9 times. After its 3 rounds of fixes it kept failing, the last six times on a performance finding.
+    - A security reviewer never softened, whatever the finding's category.
+    - Each further change request was refused (`ChangeRequestError`) and failed the attempt as `tool_error`, which was retried. So the loop never ended.
+  - **Done:** past the rounds of fixes, only a security reviewer's `security` findings stay blocking.
+    - Everything else moves to `metrics.softened`, the gate warns and the task completes.
+    - When security findings remain, the task fails once without a retry and without a further change request: `stagnation`, with `reason: review_unresolved` and the open findings in `last_error`.
+    - `_failed` takes an explicit `retryable` that overrides the error class.
+  - **Why no new error class:** `review_unresolved` would need a migration of the `agent_executions.error_class` check constraint. Migration 0039 is taken by several unmerged branches, one of which also edits `_review`, so `stagnation` with a reason avoids that conflict.
+  - **Tests:** `test_review_gate.py`.
+    - A new test has two security-role reviews past their 3 rounds. One with a performance finding warns and completes. The other with a security and a performance finding fails on the security finding alone, with `stagnation` and `review_unresolved`, and inserts no change request.
+    - The existing strict-reviewer test now uses a `security` finding.
+    - The new test fails against the old executor. All 6 review-gate tests pass.
+  - **Not done:** a review is still not limited to the task's change and its earlier blockers; it may raise new findings in every round until the limit.
+- **Status (2026-11-23), slice 22 of P10, "the host's room counts its sandboxes, not its attempts" (08 §A6; the load test's throughput cap):**
+  - **The problem:** new attempts started only while the running attempts stayed below the runner's capacity less the reserve (10 − 4 = 6). Attempts that never held a sandbox still took a slot.
+    - The load test's own data: only 85 of 222 attempts opened a sandbox, on their first command 15 to 55 s in.
+    - The requirements, architecture, review, documentation and database roles almost never opened one.
+    - At each minute, 5.1 attempts ran on average but only 3.1 task sandboxes were open.
+  - **Done:** `SandboxHealth.room`, used by `host_limit`. The lower of two limits wins:
+    - the task slots (capacity less reserve) less the runner's live sandboxes (`sandboxes` in `GET /v1/health`, every kind and every worker's);
+    - the capacity less the attempts running in every organization, so attempts that have not opened their sandbox yet cannot overcommit the host without bound.
+    - Attempts dispatched since the runner last answered count as one sandbox each until the next answer (at most 15 s), so a burst of ticks cannot overshoot.
+    - Without the runner's live count (an older runner, or it did not answer), the attempts are counted against the task slots as before.
+    - An attempt that borrows the reserve waits in the runner's line (429s are asked again), and a long wait holds dispatch, so the change brings back none of the old 429 failures.
+  - **Tests:** `test_dispatch_hold.py`, 8 pass.
+    - Live sandboxes rather than attempts: 7 attempts with 3 sandboxes leave room for 3, where counting attempts left none.
+    - Dispatched attempts count until the runner's next answer.
+    - Gates and previews holding the reserve leave no room.
+    - The attempt ceiling caps attempts that have no sandbox yet.
+    - Without a live count, attempts are counted. The earlier host-limit test still passes on that path.
+  - **Not done:** not measured under load yet. A second 10-build run would show the new concurrency, and it needs the user's go-ahead because it uses the account's plan. The runner's line has no priority for gate and preview sandboxes; the reserve is now soft.
+- **Status (2026-11-23), slice 23 of P10, "a gone container is never a code failure" (08 §C12; the load test's infrastructure errors):**
+  - **What happened** (from the load database):
+    - **The two `install` "command lost" errors:** in both, the sandbox's container was gone 1 to 4 s after the runner created it. The load runner shared the laptop's Docker engine with the live stack's runner, whose reaper removed unknown containers that were "not running". A container another runner has just created is `created`, so it was taken for an orphan.
+    - **The worse half:** `compile` then ran in the same sandbox. `docker exec` exited 1 with "No such container", and the runner reported that as the command's exit code. So `compile` failed on evidence, both attempts failed as `tool_error`, and both tasks redid their model work.
+    - **The `backend_start` error:** a runner request answered after the client's 40 s (`ReadTimeout`).
+    - The gates retried all three after 30 s, and the retries passed.
+  - **Done:**
+    - **Runner reaper:** an unknown container goes only when expired or stopped (`exited`/`dead`, from Docker's `State`). Another runner's container (its `aifp.runner` label) goes only when expired.
+    - **Runner exec:** Docker's own "No such container" / "is not running" answer, from `docker exec` or the egress `docker network connect`, makes the command `lost` and destroys the sandbox. A poll then answers 404 "no such sandbox". The worker's existing path runs the step again in a new sandbox, installing first. A command's own output that mentions the phrase still counts as that command's.
+    - **Worker client:** a `POST` or `DELETE` whose answer timed out is asked again once after 2 s (idempotent on its id). GETs, a refused connection and a second timeout still raise.
+  - **Tests:**
+    - **Runner** (`test_runner.py`, 45 with `test_app.py`; 61 in the full suite):
+      - the CLI-error detection, including a command's own output that mentions it;
+      - a gone container under `compile` gives 404 on the poll, the sandbox destroyed, and the command `lost`, while an ordinary exit 1 stays `exited`;
+      - an egress install on a gone container is `lost` and never runs;
+      - the reaper keeps another runner's starting, exited and unexpired containers, and removes its own stopped ones and every expired one.
+    - **Worker:** `test_runner_client.py` covers the late-answer retry. The client and resilience suites pass (27).
+  - **Not done:** what removed the containers is inferred from the code and the timing; the runner's own log was not kept. Not measured under load again.
+- **Status (2026-11-23), frontend for P10 slice 20, "the run names a wall-clock pause":**
+  - **Done:**
+    - `run.clock_paused` is in the stream's event names (`EVENT_TYPES`).
+    - The execution reducer adds a timeline entry, for example "Wall clock paused for 22h 05m: the platform was not running, so that time does not count against this run's limit".
+    - The reducer also moves the run's `started_at` by `gap_s`, as the server did, so the elapsed time stays right until the next reload.
+  - **Tests:** `reducer.test.ts` (18 pass) has the 22-hour pause from the load test. Typecheck, eslint and prettier are clean.
 
 ## 5. Milestones
 

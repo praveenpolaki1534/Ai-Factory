@@ -84,6 +84,7 @@ SNAPSHOT_WAIT_S = 90  # two read-only statements of at most 30 s each, plus the 
 KILL_MARGIN_S = 60
 POLL_RETRIES = 5  # unanswered polls of a running command in a row before it is given up
 POLL_PAUSE_S = 3.0
+TIMEOUT_PAUSE_S = 2.0  # before a POST or DELETE whose answer timed out is asked again, once
 SANDBOX_TTL_S = 2 * 3600
 log = get_logger(__name__)
 
@@ -249,14 +250,18 @@ class RunnerSandbox:
         self, method: str, path: str, body: Any = None, *, wait_s: float | None = None
     ) -> dict[str, Any]:
         """One signed request; a ``POST`` the runner cannot take yet (429 ``capacity_exhausted``)
-        is asked again after its Retry-After, for up to ``capacity_wait_s`` in all."""
+        is asked again after its Retry-After, for up to ``capacity_wait_s`` in all. A ``POST`` or
+        ``DELETE`` whose answer did not come in time is asked again once (each is idempotent on
+        its id): a loaded runner that answered late failed a gate to infrastructure (the 10-build
+        load test's ``backend_start``). Polls have their own retries (:meth:`_wait`)."""
         deadline: float | None = None
         waiting = False
+        timed_out = False
         try:
             while True:
                 try:
                     return await self._request(method, path, body, wait_s=wait_s)
-                except RunnerCapacityError as exc:
+                except RunnerCapacityError as exc:  # before its base class, below
                     now = time.monotonic()
                     deadline = deadline if deadline is not None else now + self.capacity_wait_s
                     if method != "POST" or not exc.retryable or now >= deadline:
@@ -268,6 +273,17 @@ class RunnerSandbox:
                     pause = min(exc.retry_after_s, self.capacity_pause_s)
                     pause *= 0.8 + _rng.random() * 0.4
                     await asyncio.sleep(max(0.0, min(pause, deadline - now)))
+                except SandboxUnavailableError as exc:
+                    if (
+                        timed_out
+                        or method not in {"POST", "DELETE"}
+                        or not isinstance(exc.__cause__, httpx.TimeoutException)
+                        or isinstance(exc.__cause__, httpx.ConnectTimeout)
+                    ):
+                        raise
+                    timed_out = True
+                    log.info("sandbox.runner_answer_late", method=method, path=path.split("?")[0])
+                    await asyncio.sleep(TIMEOUT_PAUSE_S)
         finally:
             if waiting:
                 self.health.waiting(-1)
