@@ -301,6 +301,36 @@ def test_a_plan_is_placed_in_the_application(kit: dict[str, Any]) -> None:
     assert (backend["reuse"], backend["navigation"], backend["builds_screens"]) == ([], [], False)
 
 
+def test_the_fit_lists_components_in_use_and_each_place_once() -> None:
+    """Found on full-stack-fastapi-template: its route files each export a ``Route``, used by
+    none, which a plan under ``frontend/src/routes`` listed to reuse; and its sidebar was both a
+    navigation place and a routes file, so it was listed twice."""
+    knowledge = {
+        "index": {"modules": ["frontend/src/components", "frontend/src/routes"]},
+        "catalog": {
+            "components": [
+                {"name": "Route", "path": "frontend/src/routes/items.tsx", "used_by": 0},
+                {"name": "Route", "path": "frontend/src/routes/admin.tsx", "used_by": 0},
+                {"name": "RouteBadge", "path": "frontend/src/components/RouteBadge.tsx",
+                 "used_by": 2},
+            ],
+            "navigation": [
+                {"path": "frontend/src/components/Sidebar/AppSidebar.tsx", "kind": "sidebar"},
+                {"path": "frontend/src/components/Sidebar/AppSidebar.tsx", "kind": "routes"},
+                {"path": "frontend/src/routeTree.gen.ts", "kind": "routes"},
+            ],
+        },
+    }  # fmt: skip
+    tasks = [{"title": "Filter items by tag on the route", "spec": "", "role": "frontend_dev",
+              "owned_paths": ["frontend/src/routes/_layout/items.tsx"]}]  # fmt: skip
+    placed = fit.fit(knowledge, tasks, "Tags on items")
+    assert [(c["name"], c["used_by"]) for c in placed["reuse"]] == [("RouteBadge", 2)]
+    assert [n["path"] for n in placed["navigation"]] == [
+        "frontend/src/components/Sidebar/AppSidebar.tsx",
+        "frontend/src/routeTree.gen.ts",
+    ]
+
+
 def test_words_match_singulars_and_skip_filler() -> None:
     assert fit.words("Add the employees' categories page") == {
         "employees", "employee", "categories", "category",

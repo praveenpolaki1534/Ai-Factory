@@ -104,7 +104,10 @@ def fit(
                 out.append(item)
         return out[:MAX_LISTED]
 
-    components = list(catalog.get("components") or [])
+    # Only components in use: one nothing uses is not one to build on. Found on
+    # full-stack-fastapi-template, whose TanStack route files each export a `Route`: a plan under
+    # frontend/src/routes listed two of them, used by none.
+    components = [c for c in catalog.get("components") or [] if int(c.get("used_by") or 0) > 0]
     shared = [c for c in components if c.get("shared")] or components
     blocks = sorted(shared, key=lambda c: -int(c.get("used_by") or 0))[:BUILDING_BLOCKS]
     matching = [c for c in components if _name_words(c["name"]) & wanted and c not in blocks]
@@ -138,6 +141,11 @@ def fit(
     places = list(catalog.get("navigation") or [])
     navigation = [p for p in places if p.get("kind") != "routes"][:3]
     navigation += [p for p in places if p.get("kind") == "routes"][:2]
+    # One file can be a navigation place and hold routes: list it once.
+    unique: dict[str, Any] = {}
+    for place in navigation:
+        unique.setdefault(str(place.get("path")), place)
+    navigation = list(unique.values())
     return {
         "modules": [{"module": m, "paths": p[:6]} for m, p in sorted(touched.items())],
         "new_places": new_places[:MAX_LISTED],
