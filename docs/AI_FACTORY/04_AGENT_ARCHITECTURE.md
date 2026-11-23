@@ -632,6 +632,7 @@ An organization's active plugins (13 §2.2b) add tools named `plugin.<plugin>.<t
   - Its tools are discovered once, when the plugin is installed, and agents are offered that scanned snapshot only. A tool the server adds later is never offered, and a tool left out of the allowlist is not callable (`permission_denied`).
   - A call opens an MCP session with the plugin's token, sends `tools/call` within the tool's timeout, and returns the text and structured content. Images and other content kinds are named but not passed on.
   - The gateway's steps are the same as for any plugin tool: schema check, scan and withholding, credential hiding, size limit.
+  - **A signed-in server** (P10 slice 27): a plugin installed with an OAuth sign-in calls its server with the sign-in's access token. The worker refreshes it under a row lock before it expires, and a refused refresh ends the sign-in (`plugin_unavailable`, "sign in again"). See 13 §2.2b.
 
 ## 9. Communication
 

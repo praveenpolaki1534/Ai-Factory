@@ -73,8 +73,9 @@ MAX_MCP_TOOLS = 20
 resolve: Resolver = system_resolver
 _COLUMNS = (
     "id, name, version, manifest, encode(manifest_sha256, 'hex') AS sha256, hosts, status, scan, "
-    "token_kek_id IS NOT NULL AS has_token, token_fingerprint, created_by, created_at, "
-    "activated_by, activated_at, retired_at"
+    "token_kek_id IS NOT NULL AS has_token, token_fingerprint, "
+    "oauth_grant_id IS NOT NULL AS oauth, created_by, created_at, activated_by, activated_at, "
+    "retired_at"
 )
 
 
@@ -145,6 +146,7 @@ class OrgPlugin:
     scan: dict[str, Any]
     has_token: bool
     token_fingerprint: str | None
+    oauth: bool  # calls its MCP server with a sign-in (plugin_oauth_grants), not a pasted token
     created_by: UUID | None
     created_at: datetime
     activated_by: UUID | None
@@ -197,15 +199,33 @@ def _manifest(raw: dict[str, Any]) -> PluginManifest:
         raise problem(ProblemCode.VALIDATION_FAILED, 422, errors=errors) from None
 
 
-def _check_schema(schema: dict[str, Any], *, where: str) -> None:
+def _schema_problem(schema: dict[str, Any]) -> tuple[str, str] | None:
+    """Why a tool's input schema cannot be offered (message, reason), or None."""
     if len(json.dumps(schema)) > MAX_SCHEMA_BYTES:
-        raise field_error(where, f"At most {MAX_SCHEMA_BYTES} bytes", "too_large")
+        return f"At most {MAX_SCHEMA_BYTES} bytes", "too_large"
     try:
         Draft202012Validator.check_schema(schema)
     except SchemaError as exc:
-        raise field_error(where, f"Not a valid JSON Schema: {exc.message}", "schema") from None
+        return f"Not a valid JSON Schema: {exc.message}", "schema"
     if schema.get("type") != "object":
-        raise field_error(where, 'The input must be a JSON object ("type": "object")', "schema")
+        return 'The input must be a JSON object ("type": "object")', "schema"
+    return None
+
+
+def _check_schema(schema: dict[str, Any], *, where: str) -> None:
+    found = _schema_problem(schema)
+    if found is not None:
+        raise field_error(where, *found)
+
+
+async def agent_roles(session: AsyncSession) -> set[str]:
+    """The platform's agent roles: who a plugin's tools may be offered to."""
+    return {
+        str(r)
+        for (r,) in await session.execute(
+            text("SELECT DISTINCT role FROM agent_definitions WHERE organization_id IS NULL")
+        )
+    }
 
 
 def _model_text(manifest: PluginManifest, discovered: list[dict[str, Any]]) -> str:
@@ -219,19 +239,27 @@ def _model_text(manifest: PluginManifest, discovered: list[dict[str, Any]]) -> s
 
 
 async def _discover(
-    server: McpServer, token: str | None, *, allow_private: bool
+    server: McpServer,
+    token: str | None,
+    *,
+    allow_private: bool,
+    listed: list[dict[str, Any]] | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
-    """The MCP server's tools, cut to the allowlist and validated like declared tools."""
+    """The MCP server's tools, cut to the allowlist and validated like declared tools. With
+    ``listed`` (what a sign-in found, P10 slice 27) the server is not asked again: the api
+    cannot read a sign-in's token."""
     try:
         checked = await check_endpoint(server.url, allow_private=allow_private, resolver=resolve)
     except UrlRejectedError as exc:
         raise field_error("manifest.mcp.url", exc.message, exc.reason) from None
-    try:
-        listed = await mcp_client.discover(
-            checked, token=token, timeout_s=server.timeout_s, allow_private=allow_private
-        )
-    except mcp_client.McpError as exc:
-        raise field_error("manifest.mcp.url", exc.message, exc.code) from None
+    if listed is None:
+        try:
+            listed = await mcp_client.discover(
+                checked, token=token, timeout_s=server.timeout_s, allow_private=allow_private
+            )
+        except mcp_client.McpError as exc:
+            raise field_error("manifest.mcp.url", exc.message, exc.code) from None
+    listed = [{k: t[k] for k in ("name", "description", "input_schema")} for t in listed]
     if server.tools is not None:
         wanted = set(server.tools)
         missing = sorted(wanted - {t["name"] for t in listed})
@@ -259,6 +287,83 @@ async def _discover(
     return checked.host, listed
 
 
+def evaluate_tools(listed: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Each tool a server offers, checked as an install checks it and scanned on its own:
+    ``verdict`` and ``findings`` of the scan, ``offerable`` (it passes the checks and the scan
+    does not block it) and ``problem`` (why a check failed)."""
+    tools: list[dict[str, Any]] = []
+    for found in listed:
+        name = found["name"]
+        schema = found["input_schema"]
+        problem_found = (
+            (f"The name {name!r} cannot be offered (letters, digits, _ and - only)", "tool_name")
+            if not re.fullmatch(MCP_TOOL, name)
+            else _schema_problem(schema)
+        )
+        description = found["description"][:1000]
+        scanned = scan_text("\n".join([name, description, json.dumps(schema)]), strict=True)
+        tools.append(
+            {
+                "name": name,
+                "description": description,
+                "input_schema": schema,
+                "verdict": scanned.verdict,
+                "findings": [f.as_json() for f in scanned.findings],
+                "offerable": problem_found is None and scanned.verdict != "critical",
+                "problem": problem_found[0] if problem_found else None,
+            }
+        )
+    return tools
+
+
+async def inspect_server(
+    session: AsyncSession,
+    *,
+    user_id: UUID,
+    org_id: UUID,
+    url: str,
+    token: str | None,
+    meta: RequestMeta,
+    timeout_s: int = 15,
+    allow_private: bool = False,
+) -> dict[str, Any]:
+    """What a remote MCP server offers, before anything is stored: the connect wizard's Discover
+    step. The URL is checked by the outbound rules, the server's tools are listed with the given
+    token, and each tool is checked as an install would check it and scanned on its own, so a
+    person picks the tools to offer knowing which can be. Nothing is kept; the call is audited
+    (it reaches out with a credential). ``auth_required`` (with the server's challenge) means
+    the server asks for sign-in."""
+    await require_org(session, user_id, org_id, OrgPermission.MANAGE_SETTINGS)
+    try:
+        checked = await check_endpoint(url, allow_private=allow_private, resolver=resolve)
+    except UrlRejectedError as exc:
+        raise field_error("url", exc.message, exc.reason) from None
+    try:
+        server, listed = await mcp_client.inspect(
+            checked, token=token, timeout_s=timeout_s, allow_private=allow_private
+        )
+    except mcp_client.McpError as exc:
+        raise field_error("url", exc.message, exc.code) from None
+    tools = evaluate_tools(listed)
+    await audit.record(
+        session,
+        action="org.plugin_discover",
+        meta=meta,
+        actor_id=user_id,
+        organization_id=org_id,
+        target_type="organization",
+        target_id=org_id,
+        details={"host": checked.host, "tools": len(tools), "token": token is not None},
+    )
+    return {
+        "host": checked.host,
+        "server": server,
+        "tools": tools,
+        "roles": sorted(await agent_roles(session)),
+        "max_tools": MAX_MCP_TOOLS,
+    }
+
+
 async def list_plugins(session: AsyncSession, *, user_id: UUID, org_id: UUID) -> list[OrgPlugin]:
     await require_org(session, user_id, org_id, OrgPermission.VIEW)
     rows = await session.execute(
@@ -281,17 +386,15 @@ async def install(
     sealer: Sealer | None,
     meta: RequestMeta,
     allow_private: bool = False,
+    oauth_grant_id: UUID | None = None,
 ) -> OrgPlugin:
-    """Validate, scan and store a new version of the plugin the manifest names."""
+    """Validate, scan and store a new version of the plugin the manifest names. With
+    ``oauth_grant_id`` its MCP server is called with that sign-in (P10 slice 27): the sign-in
+    must be connected to the same server, and its discovery is the version's snapshot."""
     await require_org(session, user_id, org_id, OrgPermission.MANAGE_SETTINGS)
     parsed = _manifest(manifest)
     hosts: set[str] = set()
-    known = {
-        str(r)
-        for (r,) in await session.execute(
-            text("SELECT DISTINCT role FROM agent_definitions WHERE organization_id IS NULL")
-        )
-    }
+    known = await agent_roles(session)
     for index, tool in enumerate(parsed.tools):
         _check_schema(tool.input_schema, where=f"manifest.tools.{index}.input_schema")
         if len(tool_name(parsed.name, tool.name).replace(".", "__")) > 64:
@@ -317,8 +420,17 @@ async def install(
         if unknown:
             raise field_error("manifest.mcp.roles", f"Not agent roles: {', '.join(unknown)}",
                               "unknown_role")  # fmt: skip
-        host, discovered = await _discover(parsed.mcp, token, allow_private=allow_private)
+        found_by_sign_in = None
+        if oauth_grant_id is not None:
+            found_by_sign_in = await _sign_in_snapshot(session, org_id, oauth_grant_id, parsed)
+        host, discovered = await _discover(
+            parsed.mcp, token, allow_private=allow_private, listed=found_by_sign_in
+        )
         hosts.add(host)
+    elif oauth_grant_id is not None:
+        raise field_error("oauth_grant_id", "A sign-in is for a plugin's MCP server", "invalid")
+    if oauth_grant_id is not None and token is not None:
+        raise field_error("token", "Give a token or a sign-in, not both", "invalid")
 
     result = scan_text(_model_text(parsed, discovered), strict=True)
     scan = {
@@ -351,9 +463,9 @@ async def install(
         text(
             "INSERT INTO org_plugins (id, organization_id, name, version, manifest, "
             "manifest_sha256, hosts, status, scan, token_ciphertext, token_nonce, "
-            "token_wrapped_dek, token_kek_id, token_fingerprint, created_by) VALUES (:id, :o, "
-            ":n, :v, CAST(:m AS jsonb), :sha, :hosts, :s, CAST(:scan AS jsonb), :ct, :nonce, "
-            ":dek, :kek, :fp, :u)"
+            "token_wrapped_dek, token_kek_id, token_fingerprint, oauth_grant_id, created_by) "
+            "VALUES (:id, :o, :n, :v, CAST(:m AS jsonb), :sha, :hosts, :s, CAST(:scan AS jsonb), "
+            ":ct, :nonce, :dek, :kek, :fp, :grant, :u)"
         ),
         {
             "id": plugin_id,
@@ -370,6 +482,7 @@ async def install(
             "dek": sealed.wrapped_dek if sealed else None,
             "kek": sealed.kek_id if sealed else None,
             "fp": sealed.fingerprint if sealed else None,
+            "grant": oauth_grant_id,
             "u": user_id,
         },
     )
@@ -391,9 +504,41 @@ async def install(
             "findings": len(result.findings),
             "status": status,
             "token": sealed is not None,
+            "oauth": oauth_grant_id is not None,
         },
     )
     return await _get(session, org_id, plugin_id)
+
+
+SIGN_IN_FRESH_S = 3600  # how old a sign-in's discovery may be for an install to use it
+
+
+async def _sign_in_snapshot(
+    session: AsyncSession, org_id: UUID, grant_id: UUID, manifest: PluginManifest
+) -> list[dict[str, Any]]:
+    """The tools a connected sign-in found on the manifest's server (see :func:`install`)."""
+    assert manifest.mcp is not None
+    row = (
+        await session.execute(
+            text(
+                "SELECT status, server_url, discovery, discovered_at > now() - "
+                "make_interval(secs => :fresh) AS fresh FROM plugin_oauth_grants "
+                "WHERE organization_id = :o AND id = :id"
+            ),
+            {"o": org_id, "id": grant_id, "fresh": SIGN_IN_FRESH_S},
+        )
+    ).one_or_none()
+    if row is None or row.status != "connected":
+        raise field_error("oauth_grant_id", "The sign-in is not complete: sign in again", "invalid")
+    if row.server_url.rstrip("/") != manifest.mcp.url.rstrip("/"):
+        raise field_error("oauth_grant_id", "The sign-in is for another server", "invalid")
+    if not row.fresh:
+        raise field_error(
+            "oauth_grant_id",
+            "The sign-in's look at the server is over an hour old: sign in again",
+            "stale",
+        )
+    return list((row.discovery or {}).get("tools") or [])
 
 
 async def activate(

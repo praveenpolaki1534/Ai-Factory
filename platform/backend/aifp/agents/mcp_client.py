@@ -6,6 +6,8 @@ the plugin's bearer token and an overall time limit:
 
 - :func:`discover`: the server's tools (name, description, input schema), when the plugin is
   installed; the platform keeps that snapshot, scanned, and agents only ever see it;
+  :func:`inspect` also returns the server's own name, title and version (the connect wizard's
+  Discover step, before anything is stored);
 - :func:`call`: ``tools/call`` for one tool; the content blocks and any structured content come
   back, and an MCP tool error is a :class:`McpError`.
 
@@ -28,12 +30,28 @@ from aifp.core.pinned_http import pinned_transport_v2
 
 
 class McpError(Exception):
-    """The server could not be reached, or the tool answered with an error."""
+    """The server could not be reached, asks for sign-in (``auth_required``, with its
+    ``WWW-Authenticate`` challenge), or the tool answered with an error."""
 
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(self, code: str, message: str, challenge: str | None = None) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
+        self.challenge = challenge
+
+
+# A plain initialize request: sent only after a session failed, to read the HTTP status the
+# client's error hides (a 401 surfaces as "Server returned an error response").
+_PROBE = {
+    "jsonrpc": "2.0",
+    "id": 0,
+    "method": "initialize",
+    "params": {
+        "protocolVersion": "2025-06-18",
+        "capabilities": {},
+        "clientInfo": {"name": "aifp-mcp-client", "version": "1"},
+    },
+}
 
 
 def _headers(token: str | None) -> dict[str, str]:
@@ -61,9 +79,37 @@ def _block(content: Any) -> dict[str, Any]:
     return {"type": str(kind)}  # images, audio, resources: not passed on to the model
 
 
-async def discover(
+async def _failure(
+    checked: CheckedUrl, token: str | None, timeout_s: float, exc: Exception, *, allow_private: bool
+) -> McpError:
+    """Why a session failed: the server asks for sign-in (401 or 403 to a plain initialize), or
+    it could not be reached."""
+    try:
+        async with _client(checked, token, timeout_s, allow_private=allow_private) as http:
+            answer = await http.post(
+                checked.url,
+                json=_PROBE,
+                headers={"Accept": "application/json, text/event-stream"},
+            )
+    except Exception:  # the probe is best effort: the session's error stands
+        answer = None
+    if answer is not None and answer.status_code in {401, 403}:
+        rejected = "rejected the token" if token is not None else "asks for sign-in"
+        return McpError(
+            "auth_required",
+            f"the MCP server {rejected} (HTTP {answer.status_code})",
+            answer.headers.get("www-authenticate"),
+        )
+    return McpError(
+        "mcp_unavailable", f"the MCP server could not be reached ({type(exc).__name__})"
+    )
+
+
+async def inspect(
     checked: CheckedUrl, *, token: str | None, timeout_s: float, allow_private: bool
-) -> list[dict[str, Any]]:
+) -> tuple[dict[str, str], list[dict[str, Any]]]:
+    """The server's own description (``name``, ``title``, ``version``, from its initialize
+    answer) and its tools."""
     try:
         with anyio.fail_after(timeout_s):
             async with (
@@ -71,17 +117,19 @@ async def discover(
                 streamable_http_client(checked.url, http_client=http) as streams,
                 ClientSession(streams[0], streams[1]) as session,
             ):
-                await session.initialize()
+                started = await session.initialize()
                 listed = await session.list_tools()
     except TimeoutError:
         raise McpError(
             "mcp_unavailable", f"the MCP server did not answer within {timeout_s} s"
         ) from None
     except Exception as exc:
-        raise McpError(
-            "mcp_unavailable", f"the MCP server could not be reached ({type(exc).__name__})"
-        ) from None
-    return [
+        raise await _failure(checked, token, timeout_s, exc, allow_private=allow_private) from None
+    info = getattr(started, "server_info", None)
+    server = {
+        key: str(getattr(info, key, None) or "")[:200] for key in ("name", "title", "version")
+    }
+    tools = [
         {
             "name": str(tool.name),
             "description": str(tool.description or ""),
@@ -89,6 +137,14 @@ async def discover(
         }
         for tool in listed.tools
     ]
+    return server, tools
+
+
+async def discover(
+    checked: CheckedUrl, *, token: str | None, timeout_s: float, allow_private: bool
+) -> list[dict[str, Any]]:
+    _, tools = await inspect(checked, token=token, timeout_s=timeout_s, allow_private=allow_private)
+    return tools
 
 
 async def call(

@@ -6,7 +6,7 @@ platform when a debugging checkpoint passes or a task's retry lands
 its indexes, grants and row-level security stay as they are.
 
 Revision ID: 0039_memory_learning_kind
-Revises: 0046_github_app (re-chained after the integrations line when the branches merged)
+Revises: 0047_plugin_oauth (re-chained after main's migrations when the branches merged)
 Create Date: 2026-11-23
 """
 
@@ -17,7 +17,7 @@ from collections.abc import Sequence
 from alembic import op
 
 revision: str = "0039_memory_learning_kind"
-down_revision: str | None = "0046_github_app"
+down_revision: str | None = "0047_plugin_oauth"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
