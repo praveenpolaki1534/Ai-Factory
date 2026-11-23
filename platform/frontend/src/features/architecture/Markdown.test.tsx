@@ -84,8 +84,8 @@ describe("Markdown renderer", () => {
   });
 
   it("lists sections for a long document and scrolls to them", () => {
-    const scrollIntoView = vi.fn();
-    Element.prototype.scrollIntoView = scrollIntoView;
+    const scrollTo = vi.fn();
+    vi.stubGlobal("scrollTo", scrollTo);
     render(<Markdown source={DOC} toc idPrefix="md-" />);
     const nav = screen.getByRole("navigation", { name: "On this page" });
     expect(
@@ -98,11 +98,44 @@ describe("Markdown renderer", () => {
       "md-goals",
     );
     fireEvent.click(within(nav).getByRole("link", { name: "Stack" }));
-    expect(scrollIntoView).toHaveBeenCalled();
+    expect(scrollTo).toHaveBeenCalled(); // no pane of its own: the page scrolls
     expect(screen.getByRole("heading", { name: "Stack", level: 2 })).toBeInTheDocument();
     expect(
       document.querySelector('a[title="Link to this section"][href="#md-stack"]'),
     ).not.toBeNull();
+  });
+
+  it("scrolls only the pane the document scrolls in, never the frame around it", () => {
+    // The Code Editor: a frame that hides its overflow, around a preview pane that scrolls.
+    // `scrollIntoView` used to scroll the frame too, pushing the editor's toolbars out of view.
+    const scrollIntoView = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoView;
+    const pageScroll = vi.fn();
+    vi.stubGlobal("scrollTo", pageScroll);
+    render(
+      <div data-testid="frame" style={{ overflow: "hidden", height: "600px" }}>
+        <div data-testid="pane" style={{ overflowY: "auto", height: "500px" }}>
+          <Markdown source={DOC} toc idPrefix="md-" />
+        </div>
+      </div>,
+    );
+    const frame = screen.getByTestId("frame");
+    const pane = screen.getByTestId("pane");
+    Object.defineProperty(pane, "scrollHeight", { configurable: true, value: 2000 });
+    Object.defineProperty(pane, "clientHeight", { configurable: true, value: 500 });
+    pane.scrollTop = 100;
+    pane.getBoundingClientRect = () => ({ top: 80 }) as DOMRect;
+    const heading = screen.getByRole("heading", { name: "Stack", level: 2 });
+    heading.getBoundingClientRect = () => ({ top: 700 }) as DOMRect;
+
+    const nav = screen.getByRole("navigation", { name: "On this page" });
+    fireEvent.click(within(nav).getByRole("link", { name: "Stack" }));
+
+    // 700 - 80 + 100 - 16: the heading 16 px below the pane's top.
+    expect(pane.scrollTop).toBe(704);
+    expect(frame.scrollTop).toBe(0);
+    expect(scrollIntoView).not.toHaveBeenCalled();
+    expect(pageScroll).not.toHaveBeenCalled();
   });
 
   it("leaves short documents without a contents list", () => {
