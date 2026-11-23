@@ -752,9 +752,7 @@ function ProposedScope({
             </>
           }
         />
-        {lookOffered ? (
-          <ScopeSteps step={step} onStep={goTo} lookReason={noFeatures} />
-        ) : null}
+        {lookOffered ? <ScopeSteps step={step} onStep={goTo} lookReason={noFeatures} /> : null}
       </div>
       <Overview
         scope={scope}
