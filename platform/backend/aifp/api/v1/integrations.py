@@ -647,7 +647,8 @@ async def github_app_callback(
     installation_id: int | None = Query(default=None, ge=1),
     setup_action: str | None = Query(default=None, max_length=40),
 ) -> RedirectResponse:
-    """Where GitHub sends the person after installing the app (its Setup URL)."""
+    """Where GitHub sends the person after installing the app: its Callback URL, since the app
+    requests user authorization during installation (GitHub then disables the Setup URL)."""
     del setup_action  # install or update: the same checks either way
     page = settings.app_base_url.rstrip("/") + "/settings/integrations"
     if principal is None:

@@ -54,7 +54,9 @@ APPS: dict[str, App] = {
         "jira",
         "https://auth.atlassian.com/authorize",
         "https://auth.atlassian.com/oauth/token",
-        "read:jira-work write:jira-work read:jira-user offline_access",
+        # manage:jira-webhook: the dynamic webhook E12 registers for a signed-in Jira (Atlassian
+        # requires it of OAuth apps; found checking the setup against Atlassian's reference).
+        "read:jira-work write:jira-work read:jira-user manage:jira-webhook offline_access",
         form=False,
         extra=(("audience", "api.atlassian.com"), ("prompt", "consent")),
     ),
@@ -78,7 +80,10 @@ APPS: dict[str, App] = {
         "github_projects",
         "https://github.com/login/oauth/authorize",
         "https://github.com/login/oauth/access_token",
-        "project repo read:org",
+        # admin:org_hook: only organization webhooks, which E12 registers for project items. Linear
+        # gets no such scope: its webhooks need `admin`, every admin endpoint, so a workspace
+        # administrator's key registers them, or the manual URL is used.
+        "project repo read:org admin:org_hook",
         form=True,
     ),
 }

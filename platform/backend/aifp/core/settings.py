@@ -270,9 +270,10 @@ class Settings(BaseSettings):
     oauth_github_client_id: str | None = None
     oauth_github_client_secret: SecretStr | None = None
     # The GitHub App (E14): installed by an organization, it reaches that organization's
-    # projects as the app. Its Setup URL is <app_base_url>/api/v1/integrations/github-app/callback
-    # with 'Request user authorization (OAuth) during installation'. The api needs the slug and
-    # client id; only the worker needs the id, the client secret and the private key.
+    # projects as the app. Its Callback URL is
+    # <app_base_url>/api/v1/integrations/github-app/callback, with 'Request user authorization
+    # (OAuth) during installation' (GitHub then disables the Setup URL). The api needs the slug
+    # and client id; only the worker needs the id, the client secret and the private key.
     github_app_id: int | None = None
     github_app_slug: str | None = None
     github_app_client_id: str | None = None

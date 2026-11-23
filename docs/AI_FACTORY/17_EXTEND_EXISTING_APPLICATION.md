@@ -210,6 +210,19 @@ The request itself is the approval. It is an explicit action by a maintainer wit
 
 Every feature can still be developed without any integration.
 
+**Setting up sign-in, the GitHub App and webhooks (operators).** All of this is optional: without it, people connect each tool with a token. `<base>` is `AIFP_APP_BASE_URL`. Sign-in returns only need the browser to reach it. Webhooks need the tool to reach it, so they require a public address.
+
+| Tool | Register | Return address | What the platform asks for | Settings |
+|---|---|---|---|---|
+| Jira Cloud | An OAuth 2.0 (3LO) app in the Atlassian developer console. Turn on sharing (distribution): Jira delivers a private app's dynamic webhooks only for its owner. | Callback URL `<base>/api/v1/integrations/oauth/callback` | `read:jira-work`, `write:jira-work`, `read:jira-user`, `manage:jira-webhook`, `offline_access` | `AIFP_OAUTH_JIRA_CLIENT_ID`, `_SECRET` |
+| Azure DevOps | An app registration in Microsoft Entra ID for accounts in any organizational directory, because the platform signs in through `/organizations`. Add a Web redirect URI, a client secret, and the delegated Azure DevOps permission `user_impersonation`. | Redirect URI as above | Azure DevOps' `.default` and `offline_access` | `AIFP_OAUTH_AZURE_DEVOPS_CLIENT_ID`, `_SECRET` |
+| Linear | An OAuth application (Linear settings → API) | Callback URL as above | `read,write`. Not `admin`, which every admin endpoint needs, so webhooks are registered with a workspace administrator's API key or added by hand from the manual URL. | `AIFP_OAUTH_LINEAR_CLIENT_ID`, `_SECRET` |
+| GitHub, as a person | An OAuth app (Developer settings → OAuth Apps) | Authorization callback URL as above | `project`, `repo`, `read:org`, `admin:org_hook` (organization webhooks only) | `AIFP_OAUTH_GITHUB_CLIENT_ID`, `_SECRET` |
+| GitHub, as the app (E14) | A GitHub App (Developer settings → GitHub Apps). Tick "Request user authorization (OAuth) during installation". GitHub then disables the Setup URL and returns people to the Callback URL. Leave the app's own webhook off: the platform registers organization webhooks itself. | Callback URL `<base>/api/v1/integrations/github-app/callback` | Organization: Projects (read and write), Webhooks (read and write). Repository: Issues and Pull requests (read and write, for comments), Metadata (read). Generate a private key. | `AIFP_GITHUB_APP_ID`, `_SLUG` (from `github.com/apps/<slug>`), `_CLIENT_ID`, `_CLIENT_SECRET`, `_PRIVATE_KEY` (worker only) |
+| Trello | The API key of a Trello Power-Up (Power-Up admin portal), with `<base>`'s origin in its allowed origins | Trello returns to `<base>/settings/integrations/trello` with the token in the address fragment | `read,write`, never expiring | `AIFP_TRELLO_API_KEY` |
+
+To check a new setup: sign in to the tool from Settings → Integrations, bind a project, run one pull, then use "Register it in <tool>" and edit an item in the tool. Then make sure the Work Items history shows the webhook's pull. For the GitHub App, the first install also confirms that GitHub hands back the install link's `state`. GitHub documents `state` for this purpose, and the callback depends on it.
+
 ## 7. Requirements
 
 | ID | Requirement | Phase | Acceptance |
@@ -645,7 +658,7 @@ E14 connects GitHub the way organizations prefer: the platform's GitHub App, ins
   - kept sealed, and minted again under the row lock when they expire within two minutes (they last an hour);
   - an uninstalled app fails the connection with "install the app again".
 - **The connection** (`auth_kind: github_app`) is named after the installation's owner, and reaches that organization's (or user's) projects. Its account is the owner, since an installation token has no person behind it.
-- Settings: `AIFP_GITHUB_APP_ID`, `_SLUG`, `_CLIENT_ID`, `_CLIENT_SECRET`, `_PRIVATE_KEY` (12 §9). The app's Setup URL is `<app>/api/v1/integrations/github-app/callback`.
+- Settings: `AIFP_GITHUB_APP_ID`, `_SLUG`, `_CLIENT_ID`, `_CLIENT_SECRET`, `_PRIVATE_KEY` (12 §9). The app's Callback URL is `<app>/api/v1/integrations/github-app/callback`, with "Request user authorization (OAuth) during installation" ticked (GitHub then disables the Setup URL and sends people to the Callback URL).
 - Web UI: **Install the AI Factory app on GitHub** among the sign-in options, followed back like a sign-in; connections labelled as installations.
 
 **Evidence**
@@ -701,6 +714,11 @@ The webhook receiver answered `404` to a wrong secret (POST and HEAD), to an unk
 **Found and fixed**
 - **Failed knowledge builds were queued again on every poll.** A knowledge build whose deliveries ran out was queued again each time the page polled (every 4 s), and the page said the base was being built forever. `GET /knowledge` now answers `failed` with the reason and `retry_at`, and queues nothing for ten minutes; the page says so and stops polling. Evidence: `test_knowledge_base.py::test_a_build_that_ran_out_is_reported_not_queued_on_every_poll` and `KnowledgePage.test.tsx`.
 - **`integrity_checks` rows outlived the test cleanup.** No organization references the table, so `TRUNCATE … CASCADE` never reached it, and the integrity test failed whenever an earlier test had run the daily checks. The table is now truncated with the other roots. The failure reproduced without this change.
+- **Office: a stopped run showed its code.** With no model provider set up, the Virtual Office showed "Stopped: the run failed" over the bare code `planning_failed`. Run progress now words each failure reason and says where to look next. When the planner recorded a model error, it says what to fix in Settings → Model providers; the recorded error text stays internal. Evidence: `test_run_progress.py::test_a_failed_run_says_what_to_do_not_its_code`.
+
+**Found checking the setup against each tool's reference**
+- **Jira dynamic webhooks lacked their scope.** Signed-in Jira connections register dynamic webhooks, and Atlassian requires OAuth apps to ask for `manage:jira-webhook` to do that; the sign-in did not ask. It does now. GitHub sign-in also asks for `admin:org_hook`, which covers only organization webhooks. Linear's sign-in does not ask for `admin`, which would cover every admin endpoint. Evidence: `test_integration_oauth.py::test_a_sign_in_can_register_the_webhook`.
+- **The GitHub App instructions named the wrong field.** They said to enter the callback as the app's Setup URL. GitHub disables that field once user authorization during installation is requested, and returns people to the Callback URL instead. `.env.example`, 12 §9, §22 and the code comments now say Callback URL, and §6 has the full setup per tool.
 
 **Environment issues, not product bugs**
 - On Windows, a local object store with a deep root (here a 98-character temporary path) passes the 260-character path limit, and every knowledge build fails with `FileNotFoundError`. Production stores objects in S3; locally, a short `AIFP_OBJECT_STORE_LOCAL_ROOT` is enough.

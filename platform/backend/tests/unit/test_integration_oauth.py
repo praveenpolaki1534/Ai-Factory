@@ -152,6 +152,23 @@ async def test_refused_codes_and_revoked_sign_ins() -> None:
     assert not jira.value.revoked  # a 403 is the provider's refusal, not a spent grant
 
 
+def test_a_sign_in_can_register_the_webhook() -> None:
+    """Registering a webhook (E12) through a signed-in connection needs its own scope: Jira's
+    dynamic webhooks ``manage:jira-webhook``, GitHub's organization webhooks
+    ``admin:org_hook``. Linear's would need ``admin`` (every admin endpoint), so it is not
+    asked for."""
+
+    def scopes(provider: str) -> set[str]:
+        url = oauth.authorize_url(
+            provider, client="c", redirect="https://f.test/cb", state="s", verifier="v" * 43
+        )
+        return set(query(url)["scope"].replace(",", " ").split())
+
+    assert "manage:jira-webhook" in scopes("jira")
+    assert "admin:org_hook" in scopes("github_projects")
+    assert "admin" not in scopes("linear")
+
+
 async def test_a_refresh_keeps_the_refresh_token_a_tool_does_not_rotate() -> None:
     endpoint = TokenEndpoint({
         "login.microsoftonline.com/organizations/oauth2/v2.0/token": {
