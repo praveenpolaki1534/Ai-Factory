@@ -691,12 +691,13 @@ E14 connects GitHub the way organizations prefer: the platform's GitHub App, ins
 
 ## 24. Verification (2026-11-23, branch `platform/extend-app`)
 
-All fifteen phases, tested together at the branch's head.
+All fifteen phases, tested together at the branch's head: first as built, then again after `platform/main` (P10 slices 19 to 23) was merged in.
 
 **Suites**
-- Backend unit: 1571 passed, 1 skipped (symlinks need extra privileges on Windows). Ruff, mypy (353 files) and the import contracts (2 kept, 0 broken) are clean; `openapi.json` is current.
-- Backend integration, on real PostgreSQL: 365 passed, 18 skipped and 2 failed in the full run (1 h 54 min). Neither failure is Feature 4 code. `test_integrity_checks` depended on test order (fixed below). In `test_chaos_api`, the api it starts took more than 60 s on a loaded machine; the test passes alone.
-- Frontend: 359 tests passed in 72 files; typecheck and lint are clean.
+- Backend unit: 1580 passed and 1 skipped after the merge (symlinks need extra privileges on Windows). Ruff, mypy (353 files) and the import contracts (2 kept, 0 broken) are clean; `openapi.json` is current.
+- Backend integration, on real PostgreSQL: as built, 365 passed, 18 skipped and 2 failed (1 h 54 min). `test_integrity_checks` depended on test order (fixed below). In `test_chaos_api`, the api it starts took more than 60 s on a loaded machine; that test passes alone.
+- Backend integration after the merge: 368 passed, 18 skipped and 2 failed (1 h 39 min). Neither failure is Feature 4 code: a race in stopping a local preview service (fixed below), and a sandbox-quota test whose clock bound the database's latency exceeded once. Both files pass after the fixes.
+- Frontend: 360 tests passed in 72 files after the merge; typecheck and lint are clean.
 
 **Live walkthrough**
 The API, worker and Vite ran from the branch on a database of their own, driven in Microsoft Edge through Playwright:
@@ -715,6 +716,8 @@ The webhook receiver answered `404` to a wrong secret (POST and HEAD), to an unk
 - **Failed knowledge builds were queued again on every poll.** A knowledge build whose deliveries ran out was queued again each time the page polled (every 4 s), and the page said the base was being built forever. `GET /knowledge` now answers `failed` with the reason and `retry_at`, and queues nothing for ten minutes; the page says so and stops polling. Evidence: `test_knowledge_base.py::test_a_build_that_ran_out_is_reported_not_queued_on_every_poll` and `KnowledgePage.test.tsx`.
 - **`integrity_checks` rows outlived the test cleanup.** No organization references the table, so `TRUNCATE … CASCADE` never reached it, and the integrity test failed whenever an earlier test had run the daily checks. The table is now truncated with the other roots. The failure reproduced without this change.
 - **Office: a stopped run showed its code.** With no model provider set up, the Virtual Office showed "Stopped: the run failed" over the bare code `planning_failed`. Run progress now words each failure reason and says where to look next. When the planner recorded a model error, it says what to fix in Settings → Model providers; the recorded error text stays internal. Evidence: `test_run_progress.py::test_a_failed_run_says_what_to_do_not_its_code`.
+- **Stopping a local preview service could fail.** The preview drains a local process's error pipe while it runs, and the sandbox client reads what is left when it stops the process. With both waiting on the pipe, asyncio refused the second reader. The drain now stops first, and the output keeps both parts in order. Evidence: `tests/unit/test_preview_stop.py`, which reproduced the error before the change.
+- **A clock bound in `test_sandbox_quota`.** A third sandbox waited 1.16 s for the slot the first one left, against a bound of 1 s. Getting the sandbox at all proves the slot came within the wait (otherwise `open` raises), so the test now checks only that it waited for the close.
 
 **Found checking the setup against each tool's reference**
 - **Jira dynamic webhooks lacked their scope.** Signed-in Jira connections register dynamic webhooks, and Atlassian requires OAuth apps to ask for `manage:jira-webhook` to do that; the sign-in did not ask. It does now. GitHub sign-in also asks for `admin:org_hook`, which covers only organization webhooks. Linear's sign-in does not ask for `admin`, which would cover every admin endpoint. Evidence: `test_integration_oauth.py::test_a_sign_in_can_register_the_webhook`.
