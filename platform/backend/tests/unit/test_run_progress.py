@@ -25,6 +25,7 @@ def run(**overrides: Any) -> Any:
         "summary": {},
         "failure_reason": None,
         "paused_reason": None,
+        "error": None,
     }
     values.update(overrides)
     return SimpleNamespace(**values)
@@ -164,7 +165,9 @@ def test_stages_before_and_after_the_build() -> None:
     paused = progress.describe(run(status="paused", paused_reason="budget"), [])
     assert paused.headline == "Paused (budget)"
     failed = progress.describe(run(status="failed", failure_reason="mandatory_gate_failed"), [])
-    assert (failed.stage, failed.detail) == ("failed", "mandatory_gate_failed")
+    assert (failed.stage, failed.headline) == ("failed", "Stopped: a required check failed")
+    assert failed.detail is not None
+    assert "Testing Center" in failed.detail
     assert progress.describe(run(status="completed"), []).headline == "Done"
 
 
@@ -207,3 +210,32 @@ def test_only_checkpoint_debugging_tasks_are_platform_managed() -> None:
     assert progress.is_platform_managed(task("debug-final-1", cause="debug"))
     assert not progress.is_platform_managed(task("service", cause="plan"))
     assert not progress.is_platform_managed(task("cr-1", cause="change_request"))
+
+
+def test_a_failed_run_says_what_to_do_not_its_code() -> None:
+    """Found in the Feature 4 live walkthrough: the office showed ``planning_failed``."""
+    no_model = run(
+        status="failed",
+        failure_reason="planning_failed",
+        error={"problems": ["the planner could not run: no_route_available"]},
+    )
+    found = progress.describe(no_model, [])
+    assert found.headline == "Stopped: planning failed"
+    assert found.detail is not None
+    assert "Add a model provider in Settings → Model providers" in found.detail
+    assert "no_route_available" not in found.detail  # the recorded text stays internal
+
+    rejected = run(
+        status="failed",
+        failure_reason="planning_failed",
+        error={"problems": ["task T3 depends on T9, which does not exist"]},
+    )
+    assert progress.describe(rejected, []).detail == progress.FAILURES["planning_failed"][1]
+    # Every reason the database allows has its words (0009_orchestration's CHECK).
+    for reason in ("planning_failed", "all_blocked", "mandatory_gate_failed",
+                   "wall_clock_exceeded", "baseline_unusable", "internal_error"):  # fmt: skip
+        assert (
+            "_" not in progress.describe(run(status="failed", failure_reason=reason), []).headline
+        )
+    unknown = progress.describe(run(status="failed"), [])
+    assert (unknown.headline, unknown.detail) == ("Stopped: the run failed", None)
