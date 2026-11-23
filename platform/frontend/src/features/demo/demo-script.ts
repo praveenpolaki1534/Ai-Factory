@@ -148,6 +148,18 @@ const DEBUG: TaskSpec = {
   deps: ["test"],
 };
 
+/** The follow-up a change request creates for the owner of the files (followups.request_change):
+ * the backend developer asks the database designer to add the cart total to the order schema. */
+const CHANGE: TaskSpec = {
+  id: "cr",
+  key: "cr-backend.orders.api-1",
+  role: "database",
+  type: "design_database",
+  title: "Change backend/app/models/order.py for backend.orders.api",
+  paths: ["backend/app/models/order.py"],
+  deps: [],
+};
+
 const taskId = (id: string) => `demo-task-${id}`;
 
 function toTask(spec: TaskSpec): Task {
@@ -241,7 +253,7 @@ export function demoSteps(): Step[] {
     add(at, "task.status_changed", { task_id: taskId(id), from, to, ...extra }, id);
   };
   const roleOf = (id: string) =>
-    id === DEBUG.id ? DEBUG.role : (TASKS.find((t) => t.id === id)?.role ?? "orchestrator");
+    [DEBUG, CHANGE, ...TASKS].find((t) => t.id === id)?.role ?? "orchestrator";
   const start = (at: number, id: string) => {
     const attempt = (attempts.get(id) ?? 0) + 1;
     attempts.set(id, attempt);
@@ -377,21 +389,40 @@ export function demoSteps(): Step[] {
   start(25.2, "fe");
   tool(26.0, "be", "fs.apply_patch", "fs.apply_patch backend/app/orders/router.py (+120 −0)", 1.6);
   tool(26.6, "fe", "fs.apply_patch", "fs.apply_patch frontend/src/pages/Cart.tsx (+96 −0)", 1.6);
+  // A change request, as the backend records one: the requester waits, a follow-up task appears
+  // for the files' owner, the two meet in the meeting room, then each goes back to work.
   add(
-    29.0,
+    28.8,
     "agent.message",
     {
       agent_execution_id: "demo-exec-be-1",
-      kind: "request_change",
-      preview:
-        "The order schema needs the cart total; asking the orchestrator to update the contract.",
+      kind: "agent_note",
+      preview: "The order schema needs the cart total; asking the database designer to add it.",
     },
     "be",
   );
-  tool(32.4, "be", "fs.apply_patch", "fs.apply_patch backend/app/orders/service.py (+74 −2)");
+  add(
+    29.0,
+    "agent.completed",
+    { agent_execution_id: "demo-exec-be-1", status: "change_request", tool_turns: 3 },
+    "be",
+  );
+  status(29.1, "be", "running", "waiting", { reason: "change_request" });
+  add(
+    29.2,
+    "task.created",
+    { task_id: taskId(CHANGE.id), key: CHANGE.key, role: CHANGE.role, cause: "change_request" },
+    CHANGE.id,
+  );
   tool(30.0, "fe", "fs.apply_patch", "fs.apply_patch frontend/src/pages/Checkout.tsx (+132 −0)");
-  tool(34.0, "be", "sandbox.exec", "sandbox.exec pytest -q backend/tests/test_orders.py");
-  finish(36.0, "be", ["backend/app/orders/router.py", "backend/app/orders/service.py"]);
+  ready(31.8, CHANGE.id);
+  start(32.2, CHANGE.id);
+  tool(32.8, CHANGE.id, "fs.apply_patch", "fs.apply_patch backend/app/models/order.py (+4 −0)");
+  finish(34.0, CHANGE.id, ["backend/app/models/order.py"]);
+  start(34.2, "be");
+  tool(34.6, "be", "fs.apply_patch", "fs.apply_patch backend/app/orders/service.py (+74 −2)");
+  tool(35.4, "be", "sandbox.exec", "sandbox.exec pytest -q backend/tests/test_orders.py", 0.9);
+  finish(36.4, "be", ["backend/app/orders/router.py", "backend/app/orders/service.py"]);
   finish(36.8, "fe", ["frontend/src/pages/Cart.tsx", "frontend/src/pages/Checkout.tsx"]);
   phase(37.2, "developing", "integrating");
   ready(37.4, "int");
@@ -518,10 +549,19 @@ export function demoSteps(): Step[] {
     from: "running",
     to: "completed",
   });
-  return steps.sort((a, b) => a.at - b.at);
+  // The two agents of the change request need time to walk to the meeting room and talk: the
+  // rest of the run waits for their meeting.
+  return steps
+    .map((s) => (s.at < MEETING_FROM ? s : { ...s, at: s.at + MEETING_TIME }))
+    .sort((a, b) => a.at - b.at);
 }
 
-export const DEMO_DURATION = 77;
+/** When the change request's follow-up is picked up (script seconds), and how long the meeting
+ * before it lasts at 1× speed. */
+const MEETING_FROM = 31;
+const MEETING_TIME = 18;
+
+export const DEMO_DURATION = 77 + MEETING_TIME;
 
 export function toEnvelope(step: Step, id: number, ts: string): EventEnvelope {
   return {

@@ -29,7 +29,8 @@ export function OfficeLabels({
 }) {
   const roles = useExecution(useShallow((s) => Object.keys(s.agents)));
   const showWorkstations = useOfficeUi((s) => s.showWorkstationLabels);
-  // Desks whose agent is away (in the meeting room) keep a name plate so the desk stays findable.
+  // Desks whose agent is away (in the hall or the meeting room) keep a name plate so the desk
+  // stays findable.
   const awayKey = useExecution((s) =>
     Object.values(s.agents)
       .filter((v) => stationOf(v.placement) !== "desk")
@@ -207,6 +208,9 @@ const RobotLabel = memo(function RobotLabel({
   // Only the states that need a look (working, blocked) spell out their badge; waiting, idle and
   // done agents keep the coloured icon alone, so the busy ones stand out.
   const quiet = !selected && !look.active && STATUS_BADGE[view.robot] !== "blocked";
+  // Agents sitting round a hall table are close together: their chip is the status icon alone,
+  // and the name opens on hover or keyboard focus (and stays for the selected agent).
+  const seatedInHall = !selected && stationOf(view.placement) === "hall";
   return (
     <Positioned id={robotKey(role)} registry={registry} top={selected}>
       <div
@@ -243,6 +247,8 @@ const RobotLabel = memo(function RobotLabel({
               : "border-slate-200 group-data-[density=compact]/labels:rounded-full group-data-[density=compact]/labels:p-0.5 dark:border-slate-700",
             quiet &&
               "bg-white/80 pr-1 text-slate-600 shadow-none dark:bg-slate-900/75 dark:text-slate-300",
+            seatedInHall &&
+              "group/chip rounded-full p-0.5 hover:pr-1.5 focus-visible:pr-1.5 hover:shadow-sm",
           )}
         >
           <span
@@ -252,8 +258,16 @@ const RobotLabel = memo(function RobotLabel({
           >
             <Icon className="size-2 text-white" />
           </span>
-          <span className={cn("font-medium", compact)}>{info.name}</span>
-          {quiet ? null : (
+          <span
+            className={cn(
+              "font-medium",
+              compact,
+              seatedInHall && "hidden group-hover/chip:inline group-focus-visible/chip:inline",
+            )}
+          >
+            {info.name}
+          </span>
+          {quiet || seatedInHall ? null : (
             <span
               aria-hidden="true"
               className={cn(
@@ -265,7 +279,7 @@ const RobotLabel = memo(function RobotLabel({
               {badge.label}
             </span>
           )}
-          {view.progress !== null && view.totals.total > 1 ? (
+          {!seatedInHall && view.progress !== null && view.totals.total > 1 ? (
             <span
               aria-hidden="true"
               className={cn(

@@ -22,6 +22,13 @@ export function createRobotGeometry() {
   selection.rotateX(-Math.PI / 2);
   const halo = new TorusGeometry(0.18, 0.022, 8, 28);
   halo.rotateX(Math.PI / 2);
+  // A speech bubble over a robot that is talking in the hall: a flattened ball with a tail.
+  const bubble = new SphereGeometry(0.28, 18, 12);
+  bubble.scale(1.25, 0.8, 0.3);
+  const bubbleTail = new ConeGeometry(0.08, 0.17, 8);
+  bubbleTail.rotateZ(Math.PI * 0.85);
+  // A cup held by an agent whose work is done.
+  const mug = new CylinderGeometry(0.06, 0.05, 0.12, 14);
   const geometry = {
     leg,
     arm,
@@ -48,6 +55,9 @@ export function createRobotGeometry() {
     ring,
     selection,
     dot: new SphereGeometry(0.04, 8, 6),
+    bubble,
+    bubbleTail,
+    mug,
   };
   return geometry;
 }

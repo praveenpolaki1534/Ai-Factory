@@ -99,6 +99,64 @@ describe("execution reducer", () => {
     });
   });
 
+  it("sends only agents with a task in hand to their rooms; the rest wait in the hall", () => {
+    const state = hydrated([
+      task("t1", "backend_dev", "running"),
+      task("t2", "testing", "ready"),
+      task("t3", "devops", "completed"),
+      task("t4", "database", "failed"),
+      task("t5", "uiux", "waiting", { wait_reason: "human_input" }),
+    ]);
+    expect(state.agents.backend_dev?.placement).toBe("desk");
+    expect(state.agents.uiux?.placement).toBe("desk"); // paused mid-task on an answer
+    expect(state.agents.testing?.placement).toBe("lounge");
+    expect(state.agents.devops?.placement).toBe("lounge");
+    expect(state.agents.database?.placement).toBe("lounge");
+  });
+
+  it("meets both agents of a change request in the meeting room, then sends each back to work", () => {
+    const requester = task("t1", "frontend_dev", "waiting", {
+      key: "ui-cart",
+      wait_reason: "change_request",
+    });
+    const follow = task("t2", "backend_dev", "pending", {
+      key: "cr-ui-cart-1",
+      inserted_cause: "change_request",
+    });
+    const state = hydrated([requester, follow, task("t3", "testing", "pending")]);
+    expect(state.agents.frontend_dev).toMatchObject({
+      robot: "collaborating",
+      placement: "meeting",
+      label: "Discussing a change with Backend Developer",
+    });
+    expect(state.agents.backend_dev).toMatchObject({
+      robot: "collaborating",
+      placement: "meeting",
+      label: "Discussing a change with Frontend Developer",
+    });
+    expect(state.agents.testing?.placement).toBe("lounge");
+
+    // The owner starts the change: it goes to its desk, the requester back to its own.
+    const next = applyEvents(state, [
+      env("task.status_changed", { task_id: "t2", from: "pending", to: "running" }, "t2"),
+    ]);
+    expect(next.agents.backend_dev?.placement).toBe("desk");
+    expect(next.agents.frontend_dev).toMatchObject({ robot: "waiting", placement: "desk" });
+  });
+
+  it("holds no meeting while either agent is busy with another task", () => {
+    const state = hydrated([
+      task("t1", "frontend_dev", "waiting", { key: "ui-cart", wait_reason: "change_request" }),
+      task("t2", "backend_dev", "pending", {
+        key: "cr-ui-cart-1",
+        inserted_cause: "change_request",
+      }),
+      task("t3", "backend_dev", "running", { key: "api-orders" }),
+    ]);
+    expect(state.agents.backend_dev?.placement).toBe("desk");
+    expect(state.agents.frontend_dev?.placement).toBe("desk");
+  });
+
   it("moves the robot to its desk when the orchestrator's task.status_changed arrives (backend payload)", () => {
     const state = hydrated([task("t2", "testing", "pending")]);
     // Exactly what aifp/orchestrator/service.py emit_task() writes.

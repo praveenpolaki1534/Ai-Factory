@@ -9,7 +9,18 @@ import {
   PlaneGeometry,
 } from "three";
 
-import { DESKS, FLOOR, MEETING_TABLE, seatOf, ZONES, type Zone } from "@/features/office/layout";
+import {
+  DESKS,
+  FLOOR,
+  HALL_SEATS,
+  HALL_TABLE_RADIUS,
+  HALL_TABLES,
+  MEETING_SEATS,
+  MEETING_TABLE,
+  seatOf,
+  ZONES,
+  type Zone,
+} from "@/features/office/layout";
 import { Instances, type InstanceItem } from "@/features/office/scene/Instances";
 import type { ScenePalette } from "@/features/office/scene/palette";
 
@@ -210,7 +221,8 @@ export function Environment({ palette, runColor, activeDepartments, dimmedZones 
 
       {/* Lounge, plants, rugs, meeting table. */}
       <Instances geometry={cylinder} material={rugM} items={layout.rugs} />
-      <Instances geometry={box} material={sofaM} items={layout.sofas} castShadow />
+      <Instances geometry={cylinder} material={sofaM} items={layout.stools} castShadow />
+      <Instances geometry={cylinder} material={deskBaseM} items={layout.stoolStems} />
       <Instances geometry={cylinder} material={deskTopM} items={layout.tables} castShadow />
       <Instances geometry={cylinder} material={potM} items={layout.pots} castShadow />
       <Instances geometry={ico} material={leavesM} items={layout.leaves} castShadow />
@@ -283,7 +295,8 @@ interface Layout {
   chairs: InstanceItem[];
   keyboards: InstanceItem[];
   rugs: InstanceItem[];
-  sofas: InstanceItem[];
+  stools: InstanceItem[];
+  stoolStems: InstanceItem[];
   tables: InstanceItem[];
   pots: InstanceItem[];
   leaves: InstanceItem[];
@@ -304,7 +317,8 @@ function buildLayout(palette: ScenePalette): Layout {
     chairs: [],
     keyboards: [],
     rugs: [],
-    sofas: [],
+    stools: [],
+    stoolStems: [],
     tables: [],
     pots: [],
     leaves: [],
@@ -387,15 +401,21 @@ function buildLayout(palette: ScenePalette): Layout {
     });
   }
 
-  // Lounge clusters in the command center.
-  for (const cx of [-7, 7]) {
-    L.rugs.push({ position: [cx, 0.015, 1.2], scale: [3.3, 0.02, 3.3] });
-    L.tables.push({ position: [cx, 0.3, 1.2], scale: [0.7, 0.6, 0.7] });
-    L.sofas.push({ position: [cx, 0.3, 4.05 - 0.2], scale: [2.6, 0.6, 0.75] });
-    L.sofas.push({ position: [cx, 0.7, 4.35 - 0.2], scale: [2.6, 0.7, 0.18] });
+  // The hall: a round table on a round rug in each lounge, ringed by stools where agents without
+  // a task in hand sit together.
+  for (const t of HALL_TABLES) {
+    L.rugs.push({ position: [t.x, 0.015, t.z], scale: [3.0, 0.02, 3.0] });
+    L.tables.push({
+      position: [t.x, 0.3, t.z],
+      scale: [HALL_TABLE_RADIUS, 0.6, HALL_TABLE_RADIUS],
+    });
   }
-  // Meeting room table and chairs.
+  // Meeting room table, with a stool at every place round it.
   L.tables.push({ position: [MEETING_TABLE.x, 0.38, MEETING_TABLE.z], scale: [1.6, 0.76, 1.05] });
+  for (const seat of [...HALL_SEATS, ...MEETING_SEATS]) {
+    L.stools.push({ position: [seat.x, 0.42, seat.z], scale: [0.27, 0.1, 0.27] });
+    L.stoolStems.push({ position: [seat.x, 0.19, seat.z], scale: [0.06, 0.38, 0.06] });
+  }
 
   // Plants in room corners and along the lounge.
   const plants: [number, number, number][] = [

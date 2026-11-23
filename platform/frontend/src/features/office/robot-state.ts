@@ -43,12 +43,14 @@ export function isActiveState(state: RobotState): boolean {
 }
 
 /**
- * Where a robot stands in the office, from the derived placement only. Every agent belongs at its
- * own workstation, also while it is idle or waits on dependencies; it walks to the meeting room
- * only while the run shows it in a real exchange with another agent (a requested change).
+ * Where a robot stands in the office, from the derived placement only. An agent goes to its
+ * department room while it has a task in hand, walks to the meeting room only while the run shows
+ * it in a real exchange with another agent (a requested change), and otherwise waits in the hall
+ * (queued, waiting on dependencies, finished, failed or not in this run).
  */
 export function stationOf(placement: Placement): Station {
-  return placement === "meeting" ? "meeting" : "desk";
+  if (placement === "meeting") return "meeting";
+  return placement === "desk" ? "desk" : "hall";
 }
 
 /**

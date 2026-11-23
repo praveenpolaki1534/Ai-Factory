@@ -165,6 +165,11 @@ interface Shape {
   label: string;
 }
 
+/**
+ * Placement follows the work: an agent sits in its department room only while it has a task in
+ * hand (running, or paused mid-task on an answer or a file). Queued, finished, failed and unused
+ * agents wait in the hall (the command center's lounge) until their next task starts.
+ */
 function shapeForTask(task: Task, exec: ExecutionInfo | null): Shape {
   switch (task.status) {
     case "running": {
@@ -181,21 +186,21 @@ function shapeForTask(task: Task, exec: ExecutionInfo | null): Shape {
     case "retrying":
       return {
         robot: "failed",
-        placement: "desk",
+        placement: "lounge",
         label: `Retrying ${String(task.attempt_count)}/${String(task.max_attempts)}`,
       };
     case "waiting":
       return { robot: "waiting", placement: "desk", label: waitLabel(task.wait_reason) };
     case "failed":
-      return { robot: "failed", placement: "desk", label: "Failed" };
+      return { robot: "failed", placement: "lounge", label: "Failed" };
     case "blocked":
-      return { robot: "failed", placement: "desk", label: "Blocked" };
+      return { robot: "failed", placement: "lounge", label: "Blocked" };
     case "ready":
-      return { robot: "waiting", placement: "desk", label: "Queued" };
+      return { robot: "waiting", placement: "lounge", label: "Queued" };
     case "pending":
       return { robot: "waiting", placement: "lounge", label: "Waiting on dependencies" };
     case "completed":
-      return { robot: "completed", placement: "desk", label: "Done" };
+      return { robot: "completed", placement: "lounge", label: "Done" };
     case "skipped":
       return { robot: "idle", placement: "lounge", label: "Skipped" };
     case "cancelled":
@@ -244,6 +249,44 @@ export function tasksByRole(tasks: Record<string, Task>): Map<string, Task[]> {
   return map;
 }
 
+/** Follow-up task kinds that one agent raises for another, and the key prefix that names the
+ * task they came from (aifp/orchestrator/followups.py). */
+const HANDOFF_PREFIX: Record<string, (requesterKey: string) => string> = {
+  change_request: (key) => `cr-${key}-`,
+  conflict_resolution: (key) => `resolve-${key}-a`,
+};
+
+/**
+ * The real discussions of a run, role → the role it is talking with. A discussion is a change
+ * request (or a merge conflict to resolve) that one agent has raised for another and that is
+ * agreed but not started yet: the two meet in the meeting room until the owner starts the
+ * follow-up, then each goes back to its own work. An agent busy with a running task never leaves
+ * it for a meeting.
+ */
+export function discussions(tasks: Record<string, Task>): Map<string, string> {
+  const all = Object.values(tasks);
+  const busy = new Set(all.filter((t) => t.status === "running").map((t) => t.role));
+  const pairs = new Map<string, string>();
+  for (const follow of all) {
+    const prefix = HANDOFF_PREFIX[follow.inserted_cause];
+    if (!prefix || (follow.status !== "pending" && follow.status !== "ready")) continue;
+    // The longest matching key, so `cr-api-1` is not taken for a request of task `api-1-x`.
+    let requester: Task | null = null;
+    for (const t of all) {
+      if (t.id === follow.id || !follow.key.startsWith(prefix(t.key))) continue;
+      if (!requester || t.key.length > requester.key.length) requester = t;
+    }
+    if (!requester || requester.role === follow.role) continue;
+    if (follow.inserted_cause === "change_request" && requester.status !== "waiting") continue;
+    const a = requester.role;
+    const b = follow.role;
+    if (busy.has(a) || busy.has(b) || pairs.has(a) || pairs.has(b)) continue;
+    pairs.set(a, b);
+    pairs.set(b, a);
+  }
+  return pairs;
+}
+
 export function deriveAgent(
   role: string,
   roleTasks: Task[],
@@ -252,6 +295,7 @@ export function deriveAgent(
     "run" | "executions" | "executionByTask" | "executionByRole" | "taskChangedAt" | "files"
   >,
   previous?: AgentView,
+  partner: string | null = null,
 ): AgentView {
   const task = currentTask(roleTasks);
   const execId = task
@@ -265,6 +309,13 @@ export function deriveAgent(
   else if (role === "orchestrator") shape = shapeForRun(state.run);
   else
     shape = { robot: "idle", placement: "lounge", label: state.run ? "Not in this run" : "Idle" };
+  if (partner && task?.status !== "running") {
+    shape = {
+      robot: "collaborating",
+      placement: "meeting",
+      label: `Discussing a change with ${roleInfo(partner).name}`,
+    };
+  }
 
   let completed = 0;
   let failed = 0;
@@ -284,7 +335,7 @@ export function deriveAgent(
 
   // A role with a finished task but more work queued is not "done" yet.
   if (task?.status === "completed" && open > 0) {
-    shape = { robot: "waiting", placement: "desk", label: "Waiting on dependencies" };
+    shape = { robot: "waiting", placement: "lounge", label: "Waiting on dependencies" };
   }
 
   const tool = liveExec?.lastTool ?? null;
@@ -355,11 +406,26 @@ export function deriveAgents(
   roles?: Iterable<string>,
 ): ExecutionState["agents"] {
   const byRole = tasksByRole(state.tasks);
+  const pairs = discussions(state.tasks);
   const targets = roles ? new Set(roles) : new Set(allRoles(state.tasks));
+  if (roles) {
+    // A discussion moves two agents, and its end releases both: recompute every agent that is
+    // in one now or was in the meeting room before.
+    for (const role of pairs.keys()) targets.add(role);
+    for (const view of Object.values(state.agents)) {
+      if (view.placement === "meeting") targets.add(view.role);
+    }
+  }
   let changed = false;
   const next: ExecutionState["agents"] = { ...state.agents };
   for (const role of targets) {
-    const view = deriveAgent(role, byRole.get(role) ?? [], state, state.agents[role]);
+    const view = deriveAgent(
+      role,
+      byRole.get(role) ?? [],
+      state,
+      state.agents[role],
+      pairs.get(role) ?? null,
+    );
     if (view !== state.agents[role]) {
       next[role] = view;
       changed = true;

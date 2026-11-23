@@ -4,7 +4,7 @@
  *   z = -16 ┌────────┬──────────┬────────┬────────┬────────┐
  *           │Planning│Architect.│ Design │  Docs  │ DevOps │   back row (rooms)
  *   z = -6  ├────────┼──────────┴────────┴────────┼────────┤
- *           │Frontend│   Command center + lounge   │Backend │   open plan (lounge is decor)
+ *           │Frontend│ Command center + lounge hall│Backend │   open plan (the hall: waiting agents)
  *   z = 5   ├────────┼──────────┬────────┬────────┼────────┤
  *           │  Data  │ Test lab │ Debug  │ Review │Meeting │   front row (rooms)
  *   z = 16  └────────┴──────────┴────────┴────────┴────────┘
@@ -227,8 +227,9 @@ function chain(ids: string[]) {
   }
 }
 
-// Lanes run along the open plan just inside each partition, with stops at every door.
-const laneXs = [-18.5, LEFT_X, -8, -7, 0, 1.5, 7, 10.5, RIGHT_X, 19.5];
+// Lanes run along the open plan just inside each partition, with stops at every door, by each
+// hall table (±7) and at the hall's two crossings (±3).
+const laneXs = [-18.5, LEFT_X, -8, -7, -3, 0, 1.5, 3, 7, 10.5, RIGHT_X, 19.5];
 chain(laneXs.map((x) => node(`back:${String(x)}`, x, BACK_LANE)));
 chain(laneXs.map((x) => node(`front:${String(x)}`, x, FRONT_LANE)));
 // Side connectors between the lanes, with stops for the frontend and backend bays.
@@ -244,11 +245,10 @@ chain([
 ]);
 link(node("bay:frontend", -14, -0.5), "left:mid");
 link(node("bay:backend", 14, -0.5), "right:mid");
-// The lounge clusters and the command desk sit between the lanes.
-link(node("lounge:left", -7, 1.2), "front:-7");
-link("lounge:left", "back:-7");
-link(node("lounge:right", 7, 1.2), "front:7");
-link("lounge:right", "back:7");
+// The hall's seating circles sit between the lanes; robots cross between the lanes beside them
+// (x = ±3), never through a table. Each seat is reached from the lane on its side.
+chain(["back:-3", node("hall:west", -3, -0.5), "front:-3"]);
+chain(["back:3", node("hall:east", 3, -0.5), "front:3"]);
 link(node("command:desk", 0, -2.2), "back:0");
 // Doors: one node on the partition, one just inside the room.
 for (const zone of ZONES) {
@@ -260,6 +260,9 @@ for (const zone of ZONES) {
   link(doorId, lane);
   link(node(`room:${zone.id}`, zone.door.x, inside), doorId);
 }
+// Inside the meeting room, robots walk round the table to the chairs on its far side.
+link(node("meeting:west", 16.6, 11), "room:meeting");
+link(node("meeting:east", 22.4, 11), "room:meeting");
 
 export const GRAPH_NODES: readonly GraphNode[] = NODES;
 
@@ -426,13 +429,18 @@ function meetingSpot(index: number): Spot {
   const angle = (index / 10) * Math.PI * 2;
   const x = MEETING_CENTER.x + Math.cos(angle) * 2.1;
   const z = MEETING_CENTER.z + Math.sin(angle) * 1.5;
+  // Chairs on the far side of the table are reached round its ends, not across it.
+  const farSide = z > MEETING_CENTER.z - 0.01;
   return {
     x,
     z,
     rot: Math.atan2(MEETING_CENTER.x - x, MEETING_CENTER.z - z),
-    access: "room:meeting",
+    access: farSide ? (x < MEETING_CENTER.x ? "meeting:west" : "meeting:east") : "room:meeting",
   };
 }
+
+/** Every chair around the meeting table, for the scene to draw. */
+export const MEETING_SEATS: readonly Spot[] = Array.from({ length: 10 }, (_, i) => meetingSpot(i));
 
 export const MEETING_TABLE = MEETING_CENTER;
 
@@ -444,12 +452,60 @@ function roleIndex(role: string): number {
   return ROLES.length + (hash % 8);
 }
 
-/** Where a robot stands: its own workstation, or a chair in the meeting room. */
-export type Station = "desk" | "meeting";
+/** The two round tables of the hall; agents without a task in hand sit in a circle around them. */
+export const HALL_TABLES: readonly Vec2[] = [
+  { x: -7, z: 1.2 },
+  { x: 7, z: 1.2 },
+];
+/** Radius of the round table top, and of the circle of stools around it. */
+export const HALL_TABLE_RADIUS = 0.95;
+const HALL_RADIUS = 2.2;
+const HALL_PER_TABLE = 8;
 
-/** Unknown roles get a spare seat by the command center desk. */
+/** A stool in the circle round one of the hall's tables, facing the table. Roles alternate
+ * between the tables so both circles fill evenly; a seat is reached from the lane on its side. */
+function hallSpot(index: number): Spot {
+  const slot = index % (HALL_TABLES.length * HALL_PER_TABLE);
+  const tableIndex = slot % HALL_TABLES.length;
+  const table = HALL_TABLES[tableIndex] ?? { x: 0, z: 0 };
+  const k = Math.floor(slot / HALL_TABLES.length);
+  // Half a step off the axes, so no stool blocks the straight walk in from either lane.
+  const angle = ((k + 0.5) / HALL_PER_TABLE) * Math.PI * 2;
+  const x = table.x + Math.cos(angle) * HALL_RADIUS;
+  const z = table.z + Math.sin(angle) * HALL_RADIUS;
+  return {
+    x,
+    z,
+    rot: Math.atan2(table.x - x, table.z - z),
+    access: `${z < table.z ? "back" : "front"}:${String(table.x)}`,
+  };
+}
+
+/** Which hall table a role sits at and its place round it (0-7), so a table's conversation can
+ * pass from seat to seat; null for the orchestrator, which waits at its own desk. */
+export function hallSeat(role: string): { table: number; place: number } | null {
+  if (role === "orchestrator") return null;
+  const slot = roleIndex(role) % (HALL_TABLES.length * HALL_PER_TABLE);
+  return { table: slot % HALL_TABLES.length, place: Math.floor(slot / HALL_TABLES.length) };
+}
+
+/** Every stool of the hall's circles, for the scene to draw. */
+export const HALL_SEATS: readonly Spot[] = Array.from(
+  { length: HALL_TABLES.length * HALL_PER_TABLE },
+  (_, i) => hallSpot(i),
+);
+
+/**
+ * Where a robot stands: its own workstation while it works, a chair in the meeting room during
+ * an exchange, or a place in the hall while it waits for work.
+ */
+export type Station = "desk" | "hall" | "meeting";
+
+/** The orchestrator's desk is in the hall itself, so it never leaves it to wait. Unknown roles get
+ * a spare seat by the command center desk. */
 export function spotFor(role: string, station: Station): Spot {
   if (station === "meeting") return meetingSpot(roleIndex(role) % 10);
+  if (station === "hall" && role !== "orchestrator") return hallSpot(roleIndex(role));
   const desk = deskOf(role);
   if (desk) return seatOf(desk);
   return { x: 4 + (roleIndex(role) % 4) * 1.2, z: -2.5, rot: FACE_BACK, access: "command:desk" };
