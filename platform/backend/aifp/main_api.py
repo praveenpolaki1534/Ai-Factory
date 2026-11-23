@@ -200,6 +200,7 @@ def create_app(
     v1.include_router(orgs.router)
     v1.include_router(playbooks.router)
     v1.include_router(plugins.router)
+    v1.include_router(plugins.callback_router)  # P10 slice 27
     v1.include_router(integrations.router)  # 17 §6: project-management tools
     v1.include_router(invitations.router)
     v1.include_router(projects.router)

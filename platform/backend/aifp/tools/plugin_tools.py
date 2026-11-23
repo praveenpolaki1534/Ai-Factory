@@ -36,6 +36,8 @@ class PluginToolSpec:
     tool: str
     has_token: bool
     kind: str = "http"  # http: POST to the endpoint; mcp: tools/call on the MCP server
+    # The MCP server's sign-in (plugin_oauth_grants) the call's access token comes from, P10 s27.
+    oauth_grant_id: UUID | None = None
 
     def llm_spec(self) -> ToolSpec:
         return ToolSpec(self.name, f"[{self.plugin} plugin] {self.description}", self.input_schema)

@@ -44,8 +44,8 @@ from aifp.agents import executor as agent_executor
 from aifp.agents import migration as agent_migration
 from aifp.agents import modernize as agent_modernize
 from aifp.agents import planner as agent_planner
+from aifp.agents import plugin_sign_in, scope_requests
 from aifp.agents import scope as agent_scope
-from aifp.agents import scope_requests
 from aifp.agents import triage as agent_triage
 from aifp.agents.playbooks import PlaybookLoader
 from aifp.agents.plugin_calls import HttpPluginCaller
@@ -160,6 +160,7 @@ UNSEAL_HANDLERS: dict[str, Handler] = {
     **scope_requests.HANDLERS,  # scope_feature_request: a person's feature, checked and applied
     **brand_designer.HANDLERS,  # brand_logo_ideas: four logos proposed for the application
     **agent_analysis.HANDLERS,  # run_analyze (13 §2.9)
+    **plugin_sign_in.HANDLERS,  # plugin_oauth_exchange: a plugin MCP server's sign-in
 }
 
 
@@ -169,6 +170,7 @@ ORCHESTRATOR_JOBS = frozenset(orchestrator_jobs.HANDLERS)
 CONTROL_JOBS = frozenset(
     {
         *agent_planner.HANDLERS,  # run_plan
+        *plugin_sign_in.HANDLERS,  # plugin_oauth_exchange: a person waits in the wizard
         *agent_triage.HANDLERS,  # run_triage
         *agent_scope.HANDLERS,  # propose_scope
         *scope_requests.HANDLERS,  # scope_feature_request

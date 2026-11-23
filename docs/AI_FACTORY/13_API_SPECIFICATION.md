@@ -404,7 +404,11 @@ Implementation notes (P10 slice 3, FR-PLG-05; 04 §6.5):
 | Method | Path | Role | Description |
 |---|---|---|---|
 | GET | `/orgs/{org_id}/plugins` | org:viewer | Every installed version, newest first per plugin |
-| POST | `/orgs/{org_id}/plugins` | org:admin | `{manifest, token?}` → `201`: validated, endpoints checked, texts scanned |
+| POST | `/orgs/{org_id}/plugins` | org:admin | `{manifest, token? \| oauth_grant_id?}` → `201`: validated, endpoints checked, texts scanned |
+| POST | `/orgs/{org_id}/plugins/discover` | org:admin | `{url, token?, timeout_s}`: what a remote MCP server offers, each tool checked and scanned; nothing stored (P10 slice 26) |
+| POST | `/orgs/{org_id}/plugins/oauth` | org:admin | `{url, client_id?, client_secret?, scope?}` → `201 {grant_id, authorize_url, redirect_uri}`: a sign-in to a server that asks for one (P10 slice 27) |
+| GET | `/orgs/{org_id}/plugins/oauth/{grant_id}` | org:admin | The sign-in: `started`, `exchanging`, `connected` (with `discovery`) or `failed` |
+| GET | `/plugins/oauth/callback` | signed-in user | Where the service sends the person back (not in the schema) |
 | POST | `/orgs/{org_id}/plugins/{plugin_id}/activate` | org:admin | `{acknowledge_warnings}`: its tools become available to their roles |
 | POST | `/orgs/{org_id}/plugins/{plugin_id}/retire` | org:admin | Switched off |
 
@@ -419,7 +423,7 @@ Implementation notes (P10 slice 4, FR-PLG-03; `aifp/agents/org_plugins.py`):
   - each `endpoint` passes the outbound rules (`aifp.core.netguard`, SC-29): https, a DNS name, no credentials, query or fragment, and no private, loopback or reserved address unless `AIFP_ALLOW_PRIVATE_PLUGIN_URLS`.
 - **Scanned:** every text a model reads (descriptions and schemas) gets a strict injection scan. A critical finding stores the version `blocked`, and activating it is `409`. A version with warnings needs `acknowledge_warnings`.
 - **`token`** is the endpoint's bearer token. It is sealed like a provider key (`token_*` columns, unreadable by the api), and only `has_token` and `token_fingerprint` are returned. Without sealing configured it is `422`.
-- **`PluginOut`** = `{id, name, version, manifest, sha256, hosts, status, scan, has_token, token_fingerprint, tools, created_by, created_at, activated_by, activated_at, retired_at}`.
+- **`PluginOut`** = `{id, name, version, manifest, sha256, hosts, status, scan, has_token, token_fingerprint, oauth, tools, created_by, created_at, activated_by, activated_at, retired_at}`.
 - **Versions:** activating one retires the plugin's active version, and versions are never edited.
 - **Audit:** `org.plugin_install`, `org.plugin_activate` and `org.plugin_retire`.
 - **Calling the tools from agents** (P10 slice 5, 04 §8.7): the role's agents are offered them as `plugin.<plugin>.<tool>`. Each call POSTs `{tool, input, context}` to the endpoint with the token, after validating the input and checking the endpoint again. The answer is scanned and withheld from the model when the scan finds an injection.
@@ -429,6 +433,20 @@ Implementation notes (P10 slice 4, FR-PLG-03; `aifp/agents/org_plugins.py`):
   - **Refused at install:** an allowlisted tool the server lacks (`unknown_tool`) and a server that does not answer (`mcp_unavailable`).
   - **A call** is an MCP `tools/call` with the token. Its text and structured content are the result, and an MCP tool error is `plugin_error`.
   - **Not supported:** local (`stdio`) servers.
+- **Looking before installing** (P10 slice 26, `POST …/plugins/discover`): the connect wizard's Discover step.
+  - The URL passes the outbound rules, and the server's tools are listed with the given token.
+  - Each tool is checked as an install checks it and scanned on its own: `verdict`, `findings`, `offerable` and `problem`.
+  - The answer also has the server's `name`, `title` and `version`, the agent `roles` and `max_tools`. Nothing is stored; the call is audited (`org.plugin_discover`).
+  - A server that answers `401`/`403` is `422` on `url` with type `auth_required`: "asks for sign-in", or "rejected the token" when one was given. The client probes once with a plain `initialize`, because the MCP client hides the status.
+- **Signing in with OAuth** (P10 slice 27, `aifp/agents/plugin_sign_in.py`, `aifp/agents/mcp_oauth.py`, the MCP authorization spec):
+  - **Start:** the server is asked without a token. Its `WWW-Authenticate` challenge, or its well-known path, gives its protected resource metadata (RFC 9728), which names the authorization server. That server's metadata (RFC 8414, or OpenID discovery) gives the endpoints; a server without resource metadata is its own authorization server (the 2025-03-26 revision).
+  - **The client:** the platform registers itself by dynamic client registration (RFC 7591) as a public client. A service without registration (Slack, GitHub) is `422` on `client_id` with type `client_required` and the redirect URL. The organization then gives its own app's `client_id` (and `client_secret`, sealed).
+  - **The person** is sent to `authorize_url`: the code flow with PKCE (S256), a one-use state (`<org>.<grant>.<secret>`, hashed, 10 minutes) and `resource` = the server (RFC 8707). PKCE is required: a server whose metadata omits S256 is refused.
+  - **The callback** checks the state (the person's own, unused, not expired), seals the code at once and queues `plugin_oauth_exchange`. It then redirects to `/settings/plugins/oauth?grant=<id>` (or `?error=signed_out|invalid`), which tells the wizard and closes the popup.
+  - **The worker** exchanges the code (with `resource`; the secret by POST, or Basic where that is all the server takes). With the new token still in hand it lists the server's tools and keeps that as `discovery`, then seals the tokens (`token_*`, a JSON object). The api never reads a code, a secret or a token back.
+  - **Install** with `oauth_grant_id` instead of `token`: the sign-in must be `connected`, for the same server, and have looked at it within the hour; its discovery is the version's snapshot. `PluginOut.oauth` says a version signs in.
+  - **At each call** the worker unseals the access token and refreshes it under a row lock when it expires within 2 minutes (keeping the refresh token when the service does not rotate it). A refresh the service refuses marks the sign-in `failed`, and the call is `plugin_unavailable`: "sign in again".
+  - **Audit:** `org.plugin_sign_in_started` and `org.plugin_sign_in_returned`.
 
 ### 2.3 Personal API tokens [P1]
 

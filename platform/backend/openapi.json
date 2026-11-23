@@ -4844,6 +4844,65 @@
         "title": "DiffStats",
         "type": "object"
       },
+      "DiscoveredToolOut": {
+        "properties": {
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "findings": {
+            "items": {
+              "$ref": "#/components/schemas/ScanFindingOut"
+            },
+            "title": "Findings",
+            "type": "array"
+          },
+          "input_schema": {
+            "additionalProperties": true,
+            "title": "Input Schema",
+            "type": "object"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "offerable": {
+            "title": "Offerable",
+            "type": "boolean"
+          },
+          "problem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Problem"
+          },
+          "verdict": {
+            "enum": [
+              "clean",
+              "warning",
+              "critical"
+            ],
+            "title": "Verdict",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "description",
+          "input_schema",
+          "verdict",
+          "findings",
+          "offerable",
+          "problem"
+        ],
+        "title": "DiscoveredToolOut",
+        "type": "object"
+      },
       "DocumentOut": {
         "properties": {
           "created_at": {
@@ -8545,6 +8604,29 @@
         "title": "LogoOut",
         "type": "object"
       },
+      "McpServerInfo": {
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "title",
+          "version"
+        ],
+        "title": "McpServerInfo",
+        "type": "object"
+      },
       "MeOut": {
         "properties": {
           "organizations": {
@@ -12148,6 +12230,81 @@
         "title": "PluginActivateIn",
         "type": "object"
       },
+      "PluginDiscoverIn": {
+        "additionalProperties": false,
+        "description": "A remote MCP server to look at before installing it (the connect wizard).",
+        "properties": {
+          "timeout_s": {
+            "default": 15,
+            "maximum": 60.0,
+            "minimum": 1.0,
+            "title": "Timeout S",
+            "type": "integer"
+          },
+          "token": {
+            "anyOf": [
+              {
+                "format": "password",
+                "type": "string",
+                "writeOnly": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Token"
+          },
+          "url": {
+            "maxLength": 2048,
+            "minLength": 1,
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "title": "PluginDiscoverIn",
+        "type": "object"
+      },
+      "PluginDiscoverOut": {
+        "properties": {
+          "host": {
+            "title": "Host",
+            "type": "string"
+          },
+          "max_tools": {
+            "title": "Max Tools",
+            "type": "integer"
+          },
+          "roles": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Roles",
+            "type": "array"
+          },
+          "server": {
+            "$ref": "#/components/schemas/McpServerInfo"
+          },
+          "tools": {
+            "items": {
+              "$ref": "#/components/schemas/DiscoveredToolOut"
+            },
+            "title": "Tools",
+            "type": "array"
+          }
+        },
+        "required": [
+          "host",
+          "server",
+          "tools",
+          "roles",
+          "max_tools"
+        ],
+        "title": "PluginDiscoverOut",
+        "type": "object"
+      },
       "PluginInstallIn": {
         "additionalProperties": false,
         "properties": {
@@ -12155,6 +12312,18 @@
             "additionalProperties": true,
             "title": "Manifest",
             "type": "object"
+          },
+          "oauth_grant_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Oauth Grant Id"
           },
           "token": {
             "anyOf": [
@@ -12260,6 +12429,10 @@
             "title": "Name",
             "type": "string"
           },
+          "oauth": {
+            "title": "Oauth",
+            "type": "boolean"
+          },
           "retired_at": {
             "anyOf": [
               {
@@ -12325,6 +12498,7 @@
           "scan",
           "has_token",
           "token_fingerprint",
+          "oauth",
           "tools",
           "created_by",
           "created_at",
@@ -12333,6 +12507,179 @@
           "retired_at"
         ],
         "title": "PluginOut",
+        "type": "object"
+      },
+      "PluginSignInIn": {
+        "additionalProperties": false,
+        "description": "A sign-in to a remote MCP server that asks for one. ``client_id`` (and ``client_secret``)\nfor a service that registers no clients itself: an app the organization registered there,\nwith the redirect URL the error names.",
+        "properties": {
+          "client_id": {
+            "anyOf": [
+              {
+                "maxLength": 400,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Id"
+          },
+          "client_secret": {
+            "anyOf": [
+              {
+                "format": "password",
+                "type": "string",
+                "writeOnly": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Secret"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope"
+          },
+          "url": {
+            "maxLength": 2048,
+            "minLength": 1,
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "title": "PluginSignInIn",
+        "type": "object"
+      },
+      "PluginSignInOut": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "discovery": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PluginDiscoverOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "issuer": {
+            "title": "Issuer",
+            "type": "string"
+          },
+          "registered": {
+            "title": "Registered",
+            "type": "boolean"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope"
+          },
+          "server_url": {
+            "title": "Server Url",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "started",
+              "exchanging",
+              "connected",
+              "failed"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "token_expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Token Expires At"
+          }
+        },
+        "required": [
+          "id",
+          "server_url",
+          "issuer",
+          "status",
+          "error",
+          "scope",
+          "registered",
+          "token_expires_at",
+          "created_at",
+          "discovery"
+        ],
+        "title": "PluginSignInOut",
+        "type": "object"
+      },
+      "PluginSignInStartOut": {
+        "properties": {
+          "authorize_url": {
+            "title": "Authorize Url",
+            "type": "string"
+          },
+          "grant_id": {
+            "format": "uuid",
+            "title": "Grant Id",
+            "type": "string"
+          },
+          "redirect_uri": {
+            "title": "Redirect Uri",
+            "type": "string"
+          }
+        },
+        "required": [
+          "grant_id",
+          "authorize_url",
+          "redirect_uri"
+        ],
+        "title": "PluginSignInStartOut",
         "type": "object"
       },
       "PreviewIn": {
@@ -16486,6 +16833,40 @@
           "created_at"
         ],
         "title": "SandboxOut",
+        "type": "object"
+      },
+      "ScanFindingOut": {
+        "properties": {
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "line": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line"
+          },
+          "match": {
+            "default": "",
+            "title": "Match",
+            "type": "string"
+          },
+          "severity": {
+            "title": "Severity",
+            "type": "string"
+          }
+        },
+        "required": [
+          "severity",
+          "description"
+        ],
+        "title": "ScanFindingOut",
         "type": "object"
       },
       "ScopeItemOut": {
@@ -24356,6 +24737,167 @@
           }
         },
         "summary": "Install Plugin",
+        "tags": [
+          "plugins"
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/plugins/discover": {
+      "post": {
+        "description": "What a remote MCP server offers, checked and scanned tool by tool; nothing is stored.",
+        "operationId": "discover_server_api_v1_orgs__org_id__plugins_discover_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Org Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PluginDiscoverIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginDiscoverOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Discover Server",
+        "tags": [
+          "plugins"
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/plugins/oauth": {
+      "post": {
+        "description": "Start signing in to a server that asked for it (see :mod:`aifp.agents.plugin_sign_in`).",
+        "operationId": "start_sign_in_api_v1_orgs__org_id__plugins_oauth_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Org Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PluginSignInIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginSignInStartOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Start Sign In",
+        "tags": [
+          "plugins"
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/plugins/oauth/{grant_id}": {
+      "get": {
+        "operationId": "get_sign_in_api_v1_orgs__org_id__plugins_oauth__grant_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Org Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "grant_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Grant Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginSignInOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Sign In",
         "tags": [
           "plugins"
         ]
