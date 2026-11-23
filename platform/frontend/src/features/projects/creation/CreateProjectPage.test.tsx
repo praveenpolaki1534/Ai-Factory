@@ -72,7 +72,7 @@ describe("project creation workspace", () => {
     });
   });
 
-  it("shows each option with what it means: examples, stack presets, models, approvals and budget", async () => {
+  it("shows each option with what it means: stack presets, models, approvals and budget", async () => {
     const requests = stubApi({
       ...catalogRoute(["POST /api/v1/projects"]),
       "GET /api/v1/auth/me": { status: 200, body: ME },
@@ -81,11 +81,13 @@ describe("project creation workspace", () => {
     });
     renderNew();
 
-    // An example fills the description.
-    fireEvent.click(await screen.findByRole("button", { name: "Booking app" }));
-    expect(screen.getByLabelText<HTMLTextAreaElement>("Describe the application").value).toMatch(
-      /^A booking app for a small clinic/,
+    // The description box has no example chips above it; it is still named for screen readers.
+    const description = await screen.findByLabelText<HTMLTextAreaElement>(
+      "Describe the application",
     );
+    expect(screen.queryByRole("button", { name: "Booking app" })).not.toBeInTheDocument();
+    fireEvent.change(description, { target: { value: "A booking app for a small clinic." } });
+    expect(description.value).toMatch(/^A booking app for a small clinic/);
     // A stack preset sets the stack, which stays adjustable below it.
     fireEvent.click(screen.getByRole("radio", { name: /Next\.js and NestJS/ }));
     expect(screen.getByLabelText<HTMLSelectElement>("Backend").value).toBe("nestjs");

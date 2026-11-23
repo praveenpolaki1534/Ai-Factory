@@ -107,25 +107,6 @@ const MODES: { id: Mode; title: string; text: string; icon: typeof PackagePlus }
   },
 ];
 
-const BUILD_EXAMPLES = [
-  {
-    title: "Online shop",
-    text: "An online shop with products, a cart, orders, Stripe payments and an admin dashboard for stock and orders.",
-  },
-  {
-    title: "Booking app",
-    text: "A booking app for a small clinic: patients book appointments, staff manage the calendar, and reminders go out by email.",
-  },
-  {
-    title: "Inventory tool",
-    text: "An internal inventory tool: products with stock levels, purchase orders, low-stock alerts and a report per warehouse.",
-  },
-  {
-    title: "Team task board",
-    text: "A task board for small teams: projects, tasks with assignees and due dates, comments, and a weekly summary email.",
-  },
-] as const;
-
 const FEATURE_EXAMPLES = [
   {
     title: "Tags and filters",
@@ -776,25 +757,18 @@ export function CreateProjectPage() {
 
           {mode === "build" ? (
             <>
-              <Section
-                title="What should the factory build?"
-                hint="Describe the product in your own words, or attach a PRD. Both is best."
-              >
-                <Examples
-                  label="Start from an example"
-                  examples={BUILD_EXAMPLES}
-                  onPick={(text) => {
-                    setPrompt(text);
-                  }}
-                />
+              <Section title="What should the factory build?">
                 <Field
-                  label="Describe the application"
+                  label=""
                   error={fields.description}
                   hint={`Markdown. ${String(prompt.length)} / ${String(PROMPT_MAX)} characters. Saved as a project document.`}
                 >
                   {(props) => (
                     <Textarea
                       {...props}
+                      // No visible label under the section's own title; screen readers still
+                      // name the box.
+                      aria-label="Describe the application"
                       rows={8}
                       value={prompt}
                       placeholder="An e-commerce app with products, cart, orders, Stripe payments and an admin dashboard."
