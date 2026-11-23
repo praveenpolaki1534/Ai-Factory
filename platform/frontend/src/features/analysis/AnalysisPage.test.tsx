@@ -668,6 +668,54 @@ describe("source analysis", () => {
     expect(screen.getByText(/Last replay .* on abcdef01/)).toBeInTheDocument();
   });
 
+  it("says why the equivalence warns and how many cases ran on the source", async () => {
+    // The live Laravel migration: 18 cases recorded on the running source, and a warning only
+    // because one endpoint had none. The page used to say the source could not run at all.
+    const job = {
+      id: "01a1a7f7-4444-7000-8000-000000000014",
+      run_id: "01a1a7f7-5555-7000-8000-000000000015",
+      run_no: 2,
+      run_status: "completed",
+      source_stack: { backend: "laravel@11" },
+      target_stack: {},
+      strategy: "complete",
+      preservation: "strict",
+      data_migration: "none",
+      stage: "done",
+      mapping_summary: { complete: true },
+      modules_total: 3,
+      modules_done: 3,
+      app_model_report_id: REPORT.id,
+      equivalence_summary: {
+        status: "warn",
+        reason: "1 of 8 endpoints have no case recorded on the source, only static ones",
+        golden: { cases: 26, critical: 17, by_kind: { route: 8, signed_in: 9 } },
+        cases_total: 26,
+        equal: 26,
+        different: 0,
+        critical_total: 17,
+        critical_equal: 17,
+        runtime_cases: 18,
+      },
+      error: null,
+      created_at: "2026-11-23T00:30:00.000Z",
+      completed_at: "2026-11-23T01:44:00.000Z",
+    };
+    stubApi({
+      ...catalogRoute([...OPS, "GET /api/v1/projects/{project_id}/migrations"]),
+      [`GET ${BASE}/reports`]: { status: 200, body: { items: [REPORT] } },
+      [`GET ${BASE}/reports/${REPORT.id}`]: { status: 200, body: { ...REPORT, content: CONTENT } },
+      [`GET ${BASE}/migrations`]: { status: 200, body: { items: [job] } },
+    });
+    renderPage();
+    expect(
+      await screen.findByText(
+        "26 of 26 golden cases answer as the source does, 18 of them recorded on the running source application. 1 of 8 endpoints have no case recorded on the source, only static ones.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/cannot run in a sandbox/)).toBeNull();
+  });
+
   it("shows the migration report on request and offers it as Markdown", async () => {
     const job = {
       id: "01a1a7f7-6666-7000-8000-000000000006",

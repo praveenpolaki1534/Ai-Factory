@@ -82,6 +82,7 @@ USAGE_WAIT_S = 5.0  # GET /v1/health, for the dispatch hold (aifp.sandbox.health
 DATABASE_WAIT_S = 180
 SNAPSHOT_WAIT_S = 90  # two read-only statements of at most 30 s each, plus the engine
 KILL_MARGIN_S = 60
+NODE_ONLY = frozenset({"node_modules"})  # the dependency dirs of a runner that does not say
 POLL_RETRIES = 5  # unanswered polls of a running command in a row before it is given up
 POLL_PAUSE_S = 3.0
 TIMEOUT_PAUSE_S = 2.0  # before a POST or DELETE whose answer timed out is asked again, once
@@ -206,6 +207,8 @@ class RunnerSandbox:
         # holds up only the commands of its own directory, not every create of the worker.
         self._creating: dict[tuple[Path, str], asyncio.Lock] = {}
         self._losses: dict[Path, int] = {}  # sandboxes found lost, per work directory
+        # The dependency directory names the runner takes (its health says), asked once.
+        self._dependency_names: frozenset[str] | None = None
         self.capacity_wait_s: float = CAPACITY_WAIT_S
         self.capacity_pause_s: float = CAPACITY_PAUSE_S
         self.health = RunnerHealth()
@@ -365,23 +368,47 @@ class RunnerSandbox:
             msg = f"{workdir} is outside the workspace root"
             raise RuntimeError(msg) from exc
 
-    def _dependency_dirs(self, workdir: Path, image: str) -> list[str]:
-        """The ``node_modules`` of each Node project in the work directory, kept in the sandbox's
-        memory (the runner's ``dependency_dirs``). Node reads packages file by file, which on a
-        bind mount through a VM (Docker Desktop) made a test run 30 times slower. Only where the
-        sandbox installs (egress): an empty directory would hide what is already installed.
+    async def _dependency_names_taken(self) -> frozenset[str]:
+        """The dependency directory names the runner takes (``dependency_dirs`` in its health),
+        asked once. A runner that does not say (one older than ``vendor``) takes only
+        ``node_modules``: asking it for ``vendor`` would fail every PHP sandbox's create. A
+        runner that did not answer is asked again next time."""
+        if self._dependency_names is None:
+            usage = await self.usage()
+            if usage is None:
+                return NODE_ONLY
+            listed = usage.get("dependency_dirs")
+            names = (
+                frozenset(n for n in listed if isinstance(n, str))
+                if isinstance(listed, list)
+                else NODE_ONLY
+            )
+            self._dependency_names = names
+        return self._dependency_names
+
+    def _dependency_dirs(self, workdir: Path, image: str, names: frozenset[str]) -> list[str]:
+        """The installed packages kept in the sandbox's memory (the runner's ``dependency_dirs``,
+        of the ``names`` it takes): the ``node_modules`` of each Node project, and a PHP
+        project's ``vendor``. Both are read file by file, which on a bind mount through a VM
+        (Docker Desktop) made a test run 30 times slower, and a Composer install of a Laravel
+        app ran past Composer's own 300 s for one package's unzip. Only where the sandbox
+        installs (egress): an empty directory would hide what is already installed.
 
         The mount points are created here, on the workspace: Docker Desktop could not create one
         inside a directory that had just been removed and checked out again (the preview's
         worktree), and the sandbox failed to start."""
-        if not self.egress or not image.startswith("node"):
+        if not self.egress:
             return []
         dirs: list[str] = []
-        for directory in FRONTEND_DIRS:
-            root = workdir / directory
-            if (root / "package.json").is_file():
-                (root / "node_modules").mkdir(exist_ok=True)
-                dirs.append("node_modules" if directory == "." else f"{directory}/node_modules")
+        if image.startswith("node") and "node_modules" in names:
+            for directory in FRONTEND_DIRS:
+                root = workdir / directory
+                if (root / "package.json").is_file():
+                    (root / "node_modules").mkdir(exist_ok=True)
+                    dirs.append("node_modules" if directory == "." else f"{directory}/node_modules")
+        if image.startswith("php") and "vendor" in names and (workdir / "composer.json").is_file():
+            (workdir / "vendor").mkdir(exist_ok=True)
+            dirs.append("vendor")
         return dirs
 
     async def _in_sandbox(
@@ -507,7 +534,8 @@ class RunnerSandbox:
                 "workspace_path": relative,
                 "ttl_s": SANDBOX_TTL_S,
             }
-            dirs = await asyncio.to_thread(self._dependency_dirs, workdir, image)
+            names = await self._dependency_names_taken() if self.egress else NODE_ONLY
+            dirs = await asyncio.to_thread(self._dependency_dirs, workdir, image, names)
             if dirs:
                 body["dependency_dirs"] = dirs
             await self._create(body)

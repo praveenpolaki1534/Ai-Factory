@@ -685,7 +685,7 @@ async def tick(
         await migration_progress.sync(
             session,
             run_id=run.id,
-            tasks=[(t.task_type, t.status) for t in tasks],
+            tasks=[(t.task_type, t.status, t.inserted_cause) for t in tasks],
             completed=run.status == R.COMPLETED,
             summary=run.summary,
         )

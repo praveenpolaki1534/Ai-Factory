@@ -54,6 +54,7 @@ from sandbox_runner.manager import (
 from sandbox_runner.preview import PreviewRouteRequest, PreviewRoutes
 from sandbox_runner.settings import SandboxRuntime, Settings
 from sandbox_runner.spec import (
+    DEPENDENCY_DIR_NAMES,
     BrowseRequest,
     CreateSandbox,
     DatabaseRequest,
@@ -234,6 +235,8 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
             "images": sorted(settings.sandbox_images),
             "egress": settings.egress_network is not None,
             "databases": sorted(settings.database_images),
+            # What `dependency_dirs` may name: a worker asks only for what this runner takes.
+            "dependency_dirs": sorted(DEPENDENCY_DIR_NAMES),
         }
 
     @app.post("/v1/sandboxes")

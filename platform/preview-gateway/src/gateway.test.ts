@@ -111,7 +111,9 @@ beforeEach(async () => {
     }
     res.writeHead(200, {
       "Content-Type": "text/plain",
-      "Content-Security-Policy": "default-src 'self'",
+      // A production-ready application forbids every frame; the workspace must still show it.
+      "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'",
+      "X-Frame-Options": "DENY",
       "Set-Cookie": ["session=abc; Domain=example.com; Path=/", "aifp_pv=stolen; Path=/"],
     });
     res.end(`app saw ${req.method ?? ""} ${req.url ?? ""}`);
@@ -198,6 +200,7 @@ describe("preview gateway", () => {
     expect(answer.headers.get("content-security-policy")).toBe(
       `default-src 'self', frame-ancestors ${APP}`,
     );
+    expect(answer.headers.get("x-frame-options")).toBeNull(); // framing is the gateway's
     expect(answer.headers.get("x-robots-tag")).toBe("noindex, nofollow");
     expect(answer.headers.getSetCookie()).toEqual(["session=abc; Path=/"]);
     // The application sees its own cookies, never the gateway's, and where the request came from.

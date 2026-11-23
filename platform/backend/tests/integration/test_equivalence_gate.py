@@ -272,7 +272,7 @@ async def test_the_golden_cases_fail_a_wrong_target_and_warn_on_a_faithful_one(
             await migration_progress.sync(
                 s,
                 run_id=w.run_id,
-                tasks=[("migrate_module", "completed")],
+                tasks=[("migrate_module", "completed", "plan")],
                 completed=True,
                 summary={"checkpoints": {"final": {"status": "passed"}}},
             )

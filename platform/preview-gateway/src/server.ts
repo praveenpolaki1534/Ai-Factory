@@ -11,7 +11,10 @@
  *
  * What it changes on the way (SC-36): the `aifp_pv` cookie never reaches the application; the
  * application's cookies lose any `Domain` and may not be named `aifp_*`; the response gets
- * `Content-Security-Policy: frame-ancestors <app>` and `X-Robots-Tag`. It adds no identity.
+ * `Content-Security-Policy: frame-ancestors <app>` and `X-Robots-Tag`. Framing is the gateway's
+ * alone: the application's `X-Frame-Options` and its CSP's `frame-ancestors` are dropped (its
+ * other directives stay), or a production-ready application could not be previewed at all. It
+ * adds no identity.
  *
  * Sessions and used tokens are in this process's memory: a restart, or a second gateway
  * instance, asks the browser to open the preview again.
@@ -190,6 +193,29 @@ function cleanSetCookie(values: string[] | undefined): string[] {
         .filter((attribute) => !attribute.trim().toLowerCase().startsWith("domain="))
         .join(";"),
     );
+}
+
+/**
+ * The application's Content-Security-Policy without its `frame-ancestors` directives: every
+ * other directive of every policy stays. A header may hold several policies joined by commas,
+ * each a `;`-separated list of directives. Undefined when nothing is left.
+ */
+export function withoutFrameAncestors(value: string | string[] | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  const policies = (Array.isArray(value) ? value.join(",") : value)
+    .split(",")
+    .map((policy) =>
+      policy
+        .split(";")
+        .map((directive) => directive.trim())
+        .filter(
+          (directive) =>
+            directive !== "" && directive.split(/\s+/)[0]?.toLowerCase() !== "frame-ancestors",
+        )
+        .join("; "),
+    )
+    .filter((policy) => policy !== "");
+  return policies.length > 0 ? policies.join(", ") : undefined;
 }
 
 function pick(route: PreviewRoute, target: Target, path: string): Upstream | null {
@@ -391,6 +417,9 @@ class Gateway {
       const headers: http.OutgoingHttpHeaders = {};
       for (const [name, value] of Object.entries(answer.headers)) {
         if (value === undefined || HOP_BY_HOP.has(name) || name === "set-cookie") continue;
+        // Framing is the gateway's (below): an application that forbids every frame, as a
+        // production-ready one does, could not be shown in the workspace's preview at all.
+        if (name === "x-frame-options") continue;
         headers[name] = value;
       }
       const cookies = cleanSetCookie(answer.headers["set-cookie"]);
@@ -404,13 +433,15 @@ class Gateway {
         headers.location = location.slice(own.length) || "/";
       }
       // SC-36: the two response headers the gateway always adds. An application's own CSP stays
-      // (policies combine restrictively).
+      // (policies combine restrictively), all but its frame-ancestors: who may frame a preview
+      // is the gateway's to say, the workspace only. A migrated application's production
+      // headers (frame-ancestors 'none', X-Frame-Options DENY) blanked its live preview.
       const policy = `frame-ancestors ${this.options.appBaseUrl ?? "'none'"}`;
       // Node joins repeated Content-Security-Policy headers with a comma; adding ours the same
       // way keeps every policy in force.
-      const existing = answer.headers["content-security-policy"];
+      const existing = withoutFrameAncestors(answer.headers["content-security-policy"]);
       headers["content-security-policy"] =
-        existing === undefined ? policy : `${String(existing)}, ${policy}`;
+        existing === undefined ? policy : `${existing}, ${policy}`;
       headers["x-robots-tag"] = "noindex, nofollow";
       res.writeHead(answer.statusCode ?? 502, headers);
       answer.pipe(res);

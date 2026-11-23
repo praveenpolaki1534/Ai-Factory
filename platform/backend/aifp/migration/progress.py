@@ -54,19 +54,36 @@ def stage(
     return max(reached, key=ORDER.index) if reached else "planning"
 
 
+MODULE_CAUSES = frozenset({"plan", "replan"})
+
+
+def modules_done(tasks: Iterable[tuple[str, str, str]]) -> int:
+    """The modules migrated: completed ``migrate_module`` tasks of the plan (one per module of
+    the AppModel, or a replan's). A change request or a debugging fix on a module's files is
+    inserted with the type of the task it changes, and is not another module: a live
+    migration of three modules said "4 of 3" after one change request."""
+    return sum(
+        1
+        for task_type, status, cause in tasks
+        if task_type == "migrate_module" and status == "completed" and cause in MODULE_CAUSES
+    )
+
+
 async def sync(
     session: AsyncSession,
     *,
     run_id: UUID,
-    tasks: list[tuple[str, str]],
+    tasks: list[tuple[str, str, str]],
     completed: bool,
     summary: dict[str, Any] | None,
 ) -> None:
     """Write the job's stage, its migrated modules and, once done, when it completed; a job
-    that just reached ``done`` gets its final report (15 §12) written by a worker job."""
+    that just reached ``done`` gets its final report (15 §12) written by a worker job.
+    ``tasks`` are the run's ``(task_type, status, inserted_cause)``."""
     final = ((summary or {}).get("checkpoints") or {}).get("final") or {}
-    current = stage(tasks, completed=completed, final_checkpoint=final.get("status"))
-    done = sum(1 for t, s in tasks if t == "migrate_module" and s == "completed")
+    pairs = [(t, s) for t, s, _ in tasks]
+    current = stage(pairs, completed=completed, final_checkpoint=final.get("status"))
+    done = modules_done(tasks)
     changed = (
         await session.execute(
             text(

@@ -201,7 +201,10 @@ async def test_v1_needs_a_signed_request() -> None:
     assert (await runner.http.get("/v1/health")).status_code == 401
     wrong = signed("GET", "/v1/health", key="x" * 40)
     assert (await runner.http.get("/v1/health", headers=wrong)).status_code == 401
-    assert (await runner.call("GET", "/v1/health")).json()["status"] == "ok"
+    health = (await runner.call("GET", "/v1/health")).json()
+    assert health["status"] == "ok"
+    # What a worker may keep in the sandbox's memory (it asks only for what is listed here).
+    assert health["dependency_dirs"] == ["node_modules", "vendor"]
     # Without configured keys nothing under /v1 is reachable.
     closed = Runner(FakeEngine(), settings(sandbox_runner_keys=None))
     assert (await closed.call("GET", "/v1/health")).status_code == 401
@@ -276,7 +279,13 @@ def test_dependency_directories_live_in_the_sandbox_memory() -> None:
     # A read-only workspace cannot take the mount points.
     readonly = CreateSandbox.model_validate(spec(mount_mode="ro", dependency_dirs=["node_modules"]))
     assert sum(a == "--tmpfs" for a in container_args(readonly, settings(), expires_at=1)) == 1
-    for bad in (["src"], ["../node_modules"], ["/node_modules"], ["a/b/.env"]):
+    # PHP's Composer packages too: an install on the mounted workspace of a loaded laptop ran
+    # past Composer's own 300 s for one package's unzip.
+    php = CreateSandbox.model_validate(spec(image="php83", dependency_dirs=["vendor"]))
+    php_args = container_args(php, settings(), expires_at=1)
+    tmpfs = [php_args[i + 1] for i, a in enumerate(php_args) if a == "--tmpfs"]
+    assert tmpfs[1].startswith("/workspace/vendor:rw,exec,nosuid,nodev,uid=10001")
+    for bad in (["src"], ["../node_modules"], ["/node_modules"], ["a/b/.env"], ["vendors"]):
         with pytest.raises(ValidationError):
             CreateSandbox.model_validate(spec(dependency_dirs=bad))
 
