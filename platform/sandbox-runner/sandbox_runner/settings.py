@@ -7,7 +7,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Annotated
 
-from pydantic import Field, SecretStr, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -136,6 +136,13 @@ class Settings(BaseSettings):
     # found those lost). Unset: no label, and only expired or stopped containers are reaped, so
     # runners sharing an engine (a laptop's live stack and its tests) never remove each other's.
     sandbox_runner_id: Annotated[str, Field(pattern=r"^[A-Za-z0-9_.-]{1,64}$")] | None = None
+
+    @field_validator("sandbox_max_active", "sandbox_runner_id", mode="before")
+    @classmethod
+    def _empty_is_unset(cls, value: object) -> object:
+        # deploy/.env.example lists these unset (`AIFP_SANDBOX_MAX_ACTIVE=`): an empty value is
+        # "not set", not a number or a name that fails to parse and stops the runner.
+        return None if isinstance(value, str) and value.strip() == "" else value
 
     @model_validator(mode="after")
     def _runc_only_in_dev(self) -> Settings:

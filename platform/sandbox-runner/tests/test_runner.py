@@ -211,6 +211,20 @@ async def test_v1_needs_a_signed_request() -> None:
     assert Settings(sandbox_runner_keys=SecretStr("a:short")).keys() == {}
 
 
+def test_settings_listed_unset_in_the_env_example_start_the_runner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """deploy/.env.example lists them empty (`AIFP_SANDBOX_MAX_ACTIVE=`): a runner started from a
+    copy of it treats them as not set instead of failing to parse "" as a number or a name."""
+    monkeypatch.setenv("AIFP_SANDBOX_MAX_ACTIVE", "")
+    monkeypatch.setenv("AIFP_SANDBOX_RUNNER_ID", "")
+    loaded = Settings()
+    assert loaded.sandbox_max_active is None
+    assert loaded.sandbox_runner_id is None
+    monkeypatch.setenv("AIFP_SANDBOX_MAX_ACTIVE", "6")
+    assert Settings().sandbox_max_active == 6
+
+
 # --- the container specification ----------------------------------------------------------------
 
 
@@ -629,7 +643,8 @@ async def test_making_room_keeps_a_sandbox_that_became_ready_during_the_listing(
 
     engine.containers = listing_while_it_starts  # type: ignore[method-assign]
     await manager._make_room(capacity=1)
-    assert sandbox.status == "ready"
+    # Read afresh: the listing changed the status behind the assignment above.
+    assert manager.get(request.sandbox_id).status == "ready"
     assert sandbox.name in engine.created
 
 
