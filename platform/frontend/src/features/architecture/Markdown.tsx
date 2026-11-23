@@ -70,12 +70,35 @@ const MarkdownContext = createContext<RenderContext>({
 const LINK_CLASS =
   "font-medium text-accent underline decoration-accent/35 underline-offset-[3px] hover:decoration-accent";
 
+/** The room left above a heading brought to the top. */
+const HEADING_OFFSET = 16;
+
+/**
+ * Bring a heading to the top of the pane the document scrolls in, and of that pane only (the
+ * page when the document has no pane of its own). `scrollIntoView` scrolled every ancestor that
+ * can scroll, those that hide their overflow included: in the Code Editor's preview it scrolled
+ * the editor's own frame, which pushed its toolbars out of sight and left an empty band below.
+ */
+function scrollToHeading(target: HTMLElement) {
+  for (let box = target.parentElement; box; box = box.parentElement) {
+    const { overflowY } = window.getComputedStyle(box);
+    if ((overflowY === "auto" || overflowY === "scroll") && box.scrollHeight > box.clientHeight) {
+      const top =
+        target.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop;
+      box.scrollTop = Math.max(0, top - HEADING_OFFSET);
+      return;
+    }
+  }
+  const top = target.getBoundingClientRect().top + window.scrollY;
+  window.scrollTo(0, Math.max(0, top - HEADING_OFFSET));
+}
+
 /** Scroll to a heading in this document and put its anchor in the address bar. */
 function useScrollTo(root: { current: HTMLElement | null }, idPrefix: string) {
   return (id: string) => {
     const target = document.getElementById(`${idPrefix}${id}`);
     if (!target || !root.current?.contains(target)) return;
-    target.scrollIntoView({ block: "start" });
+    scrollToHeading(target);
     try {
       // Keep the router's own history state; only the fragment changes.
       window.history.replaceState(window.history.state, "", `#${idPrefix}${id}`);
@@ -593,7 +616,7 @@ export function Outline({ source, idPrefix = "" }: { source: string; idPrefix?: 
                 const target = document.getElementById(`${idPrefix}${h.id}`);
                 if (!target) return;
                 event.preventDefault();
-                target.scrollIntoView({ block: "start" });
+                scrollToHeading(target);
               }}
             >
               {plainText(h.content) || "Untitled section"}
