@@ -77,15 +77,15 @@ async def test_a_laravel_app_is_planned_for_fastapi_and_react(
         error = refused.json()["errors"][0]
         assert (error["type"], error["loc"][-1]) == ("unsupported", field)
     # A redesigned UI needs one of the layouts.
-    for body, field in (
+    for ui_body, field in (
         ({"preservation": "rewrite_ui"}, "preservation"),
         ({"ui": {"mode": "modernize"}}, "ui"),
         ({"ui": {"mode": "modernize", "layout": "glass"}}, "ui"),
     ):
-        refused = await user.post(f"{base}/migrate", json=body)
+        refused = await user.post(f"{base}/migrate", json=ui_body)
         assert refused.status_code == 422, refused.text
         error = refused.json()["errors"][0]
-        assert (error["type"], error["loc"][-1]) == ("invalid_value", field), body
+        assert (error["type"], error["loc"][-1]) == ("invalid_value", field), ui_body
     layouts = (await user.get("/api/v1/migration/ui-layouts")).json()["items"]
     assert [x["id"] for x in layouts] == ["sidebar", "topnav", "dashboard", "split"]
 

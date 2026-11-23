@@ -67,6 +67,11 @@ def outcome(sent: list[tuple[str, dict[str, Any]]], word: str) -> list[int]:
     return [p["id"] for s, p in sent if f"status = {word}" in s or f"SET status = '{word}'" in s]
 
 
+def phase_of(w: Worker) -> Phase:
+    """The worker's phase, read afresh (an assert on `w.phase` would narrow it)."""
+    return w.phase
+
+
 def worker(
     handler: Callable[[Job, JobContext], Any],
     *,
@@ -77,7 +82,7 @@ def worker(
     sent: list[tuple[str, dict[str, Any]]] = []
     made = Worker(
         handlers={"t": handler},
-        system_sessions=lambda: Session(sent),  # type: ignore[arg-type, return-value]
+        system_sessions=lambda: Session(sent),  # type: ignore[arg-type]
         context=JobContext(app_sessions=None),  # type: ignore[arg-type]
         config=WorkerConfig(
             concurrency=4,
@@ -109,12 +114,12 @@ async def test_stop_drains_then_hands_back_what_is_still_running() -> None:
             cleaned.append(j.id)  # a handler's finally closes its sandbox
 
     w, sent = worker(handler, grace=0.3)
-    assert w.phase is Phase.RUNNING
+    assert phase_of(w) is Phase.RUNNING
     w._start(job(1), False)
     w._start(job(2), False)
     await asyncio.sleep(0)
     w.stop()
-    assert w.phase is Phase.DRAINING
+    assert phase_of(w) is Phase.DRAINING
     started = time.monotonic()
     await w._drain()
     assert 0.25 <= time.monotonic() - started < 2
@@ -219,7 +224,7 @@ class LoopWithoutSignals:
 
 def test_every_stop_signal_is_caught_on_windows_loops(monkeypatch: pytest.MonkeyPatch) -> None:
     installed: dict[int, Any] = {}
-    monkeypatch.setattr(main_worker.signal, "signal", lambda s, h: installed.__setitem__(s, h))
+    monkeypatch.setattr(signal, "signal", lambda s, h: installed.__setitem__(s, h))
     loop = LoopWithoutSignals()
     stops: list[str] = []
     main_worker.install_signal_handlers(loop, lambda: stops.append("stop"))  # type: ignore[arg-type]

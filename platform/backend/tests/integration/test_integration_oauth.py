@@ -305,8 +305,8 @@ class FakeGitHubApp:
                 org = {"id": "O", "login": "acme"}
                 return httpx.Response(200, json={"data": {"organization": org}})
             projects = {"nodes": [{"id": "PVT_9", "number": 4, "title": "Roadmap"}]}
-            org = {"login": "acme", "projectsV2": projects}
-            return httpx.Response(200, json={"data": {"organization": org}})
+            owner = {"login": "acme", "projectsV2": projects}
+            return httpx.Response(200, json={"data": {"organization": owner}})
         return httpx.Response(404)
 
 

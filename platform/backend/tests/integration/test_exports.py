@@ -302,7 +302,7 @@ async def test_the_export_carries_the_delivery_proof(
     (tmp_path / "001.webm").write_bytes(CLIP)
     (tmp_path / "001-01.png").write_bytes(b"\x89PNG\r\n\x1a\n\0one")
     (tmp_path / "002.webm").write_bytes(LONG_CLIP)
-    results = [
+    results: list[dict[str, Any]] = [
         {
             "story": "REQ-0001",
             "test": "test_create_item",

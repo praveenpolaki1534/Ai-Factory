@@ -299,7 +299,12 @@ def test_a_run_that_did_not_run_is_a_tool_error_with_its_reason() -> None:
     assert len(problem["excerpt"]) == e2e_tools.EXCERPT_CHARS
     assert code.value.details["dependency_install_failed"][0]["exit_code"] == 1
 
-    browser = {"results": None, "reason": "no browser", "problems": [], "infrastructure": True}
+    browser: dict[str, Any] = {
+        "results": None,
+        "reason": "no browser",
+        "problems": [],
+        "infrastructure": True,
+    }
     with pytest.raises(FileOpError) as infra:
         e2e_tools.summarize(browser)
     assert infra.value.code == "unavailable"

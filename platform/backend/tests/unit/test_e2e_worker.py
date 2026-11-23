@@ -124,8 +124,8 @@ def test_the_fastapi_adapter_finds_the_starter_kits_worker(tmp_path: Path) -> No
     (tmp_path / "app" / "worker.py").write_text("", encoding="utf-8")
     assert worker_cmd(adapter, tmp_path) == ["python", "-m", "app.worker"]
     # Adapters without one opt out by having no `worker_cmd`.
-    assert worker_cmd(ReactViteAdapter(), tmp_path) is None  # type: ignore[arg-type]
-    assert worker_cmd(SimpleNamespace(), tmp_path) is None  # type: ignore[arg-type]
+    assert worker_cmd(ReactViteAdapter(), tmp_path) is None
+    assert worker_cmd(SimpleNamespace(), tmp_path) is None
 
 
 async def test_the_worker_runs_beside_the_backend_while_the_browser_tests(

@@ -13,11 +13,11 @@ from aifp.agents.planner import brief, release_size, with_final_gates
 from aifp.orchestrator.plan import Checkpoint, validate
 from aifp.orchestrator.sprints import FOUNDATION, SPRINT_GATES, task_sprints, with_sprints
 from aifp.requirements.features import Feature, release_brief
+from aifp.requirements.phases import module_rank
 from aifp.requirements.sprints import (
     Planned,
     assign,
     capacity_for,
-    module_rank,
     order,
     points,
 )

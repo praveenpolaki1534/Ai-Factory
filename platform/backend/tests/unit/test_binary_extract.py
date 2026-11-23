@@ -4,6 +4,7 @@ limits, and the refusals (corrupt, encrypted, too slow)."""
 from __future__ import annotations
 
 import io
+import json
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -150,7 +151,7 @@ async def test_a_parser_runner_takes_the_place_of_the_child_process() -> None:
             self, kind: str, data: bytes, *, org_id: UUID, project_id: UUID, timeout_s: float
         ) -> bytes:
             seen.append((kind, len(data)))
-            return binary.json.dumps(binary.parse(kind, data)).encode()
+            return json.dumps(binary.parse(kind, data)).encode()
 
     data = xlsx_bytes(rows=3)
     with pytest.raises(ValueError, match="organization and project"):
@@ -164,4 +165,4 @@ def test_the_sandboxed_parser_needs_the_runner() -> None:
     from aifp.core.settings import Settings
 
     with pytest.raises(ValueError, match="AIFP_DOCUMENT_PARSER=sandbox"):
-        Settings(document_parser="sandbox", sandbox_backend="none")  # type: ignore[call-arg]
+        Settings(document_parser="sandbox", sandbox_backend="none")

@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import pytest
 
@@ -23,12 +23,11 @@ FRONT = Stack(ReactViteAdapter(), "frontend")
 def test_the_stacks_a_task_touched_come_from_its_paths() -> None:
     backend = frozenset({"backend"})
     assert touched_stacks(["app/modules/x/**", "tests/x/test_a.py"], FRONT) == backend
-    assert touched_stacks(["frontend/src/features/x/**"], FRONT) == {"frontend"}
-    assert touched_stacks(["./frontend/src/a.ts", "frontend"], FRONT) == {"frontend"}
-    assert touched_stacks(["app/main.py", "frontend/package.json"], FRONT) == {
-        "backend",
-        "frontend",
-    }
+    assert touched_stacks(["frontend/src/features/x/**"], FRONT) == frozenset({"frontend"})
+    assert touched_stacks(["./frontend/src/a.ts", "frontend"], FRONT) == frozenset({"frontend"})
+    assert touched_stacks(["app/main.py", "frontend/package.json"], FRONT) == frozenset(
+        {"backend", "frontend"}
+    )
     assert touched_stacks(["frontend-old/a.ts"], FRONT) == backend  # not the frontend's folder
     # What cannot be told: every stack.
     assert touched_stacks([], FRONT) is None
@@ -89,9 +88,10 @@ async def suites(
     monkeypatch.setattr(GateRunner, "_database_env", database_env)
     monkeypatch.setattr(GateRunner, "_persist", persist)
     runner = GateRunner(None, FakeSandboxes())  # type: ignore[arg-type]
-    ids: dict[str, UUID] = {"organization_id": uuid4(), "project_id": uuid4(), "run_id": uuid4()}
     [outcome] = await runner.run(
-        **ids,
+        organization_id=uuid4(),
+        project_id=uuid4(),
+        run_id=uuid4(),
         task_id=uuid4(),
         gates=["unit_tests"],
         workdir=workdir,

@@ -177,7 +177,7 @@ def test_the_report_says_whether_the_seed_data_was_captured() -> None:
 
 def test_the_report_says_how_the_seed_data_fared_in_the_target() -> None:
     """P6 slice 9: the copy the `equivalence` gate loaded and verified (15 §5.6 step 4)."""
-    loaded = {
+    loaded: dict[str, Any] = {
         "snapshot_id": "snap_1", "tables": 2, "rows": 2, "verified": True, "error": None,
         "missing_tables": [], "sequences": {"users": 1, "posts": 1},
         "per_table": {

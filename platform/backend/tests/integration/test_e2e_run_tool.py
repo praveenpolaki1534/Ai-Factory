@@ -68,7 +68,7 @@ STORY = "REQ-0001"
 def test_sign_in(page, app, step):
     step("AC-0001.1 Signed in")
 '''
-FILES = {
+FILES: dict[str, str | None] = {
     "app/main.py": "from fastapi import FastAPI\n\napp = FastAPI()\n",
     "frontend/package.json": PACKAGE,
     "e2e/test_req_0003.py": ORDER,

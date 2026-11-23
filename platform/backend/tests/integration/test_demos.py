@@ -5,6 +5,7 @@ clips, steps and screenshots, and played back with byte ranges. The recording it
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -40,7 +41,7 @@ async def test_a_recorded_phase_demo_is_listed_and_played_back(
     (tmp_path / "001.webm").write_bytes(CLIP)
     (tmp_path / "001-01.png").write_bytes(b"\x89PNG one")
     (tmp_path / "001-02.png").write_bytes(b"\x89PNG two")
-    results = [
+    results: list[dict[str, Any]] = [
         {
             "file": "e2e/test_req_0001.py",
             "test": "test_sign_in",

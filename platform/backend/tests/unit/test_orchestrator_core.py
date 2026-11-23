@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from uuid import UUID
 
 import pytest
@@ -545,7 +545,7 @@ def test_a_run_past_its_wall_clock_keeps_validating_once_every_planned_task_is_o
     assert not over_wall_clock(run, tasks(("plan", "completed")), late)  # a gate job runs
     beyond = NOW + timedelta(hours=CHECKPOINT_WALL_CLOCK_FACTOR, seconds=1)
     assert over_wall_clock(run, checking, beyond)  # a checkpoint that never settles
-    assert over_wall_clock(SimpleNamespace(**{**vars(run), "plan_version": 0}), [], late)
+    assert over_wall_clock(cast(Any, SimpleNamespace(**{**vars(run), "plan_version": 0})), [], late)
 
 
 def test_a_passing_checkpoint_supersedes_the_failed_ones_before_it() -> None:

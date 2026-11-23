@@ -390,17 +390,17 @@ async def test_a_jira_project_feeds_features_and_hears_back(
         f"{url}/export", json={"requirement_ids": [items["HR-7"]["requirement_id"]]}
     )
     assert held_back.status_code == 422, held_back.text
-    sent = await editor.post(f"{url}/export", json={"requirement_ids": [story_id]})
-    assert (sent.status_code, sent.json()) == (202, {"queued": 1})
+    queued = await editor.post(f"{url}/export", json={"requirement_ids": [story_id]})
+    assert (queued.status_code, queued.json()) == (202, {"queued": 1})
     export_id, export_payload = await job(EXPORT_JOB)
     await integration_export(
         Job(export_id, org, "ingestion", EXPORT_JOB, export_payload, 0, 3, 0), ctx
     )
-    [created] = jira.created
-    assert (created["summary"], created["issuetype"], created["project"]) == (
+    [issue] = jira.created
+    assert (issue["summary"], issue["issuetype"], issue["project"]) == (
         "Leave balances", {"id": "7"}, {"id": "100"},
     )  # fmt: skip
-    listed = [b["content"] for b in created["description"]["content"] if b["type"] == "bulletList"]
+    listed = [b["content"] for b in issue["description"]["content"] if b["type"] == "bulletList"]
     assert len(listed[0]) == 2
     linked = {i["key"]: i for i in (await user.get(f"{url}/items")).json()["items"]}
     assert linked["HR-101"]["requirement_id"] == story_id

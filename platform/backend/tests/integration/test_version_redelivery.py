@@ -87,7 +87,7 @@ async def test_a_version_job_delivered_again_is_not_done_twice(
             raise RuntimeError("worker lost")
         return await real_restore(*args, **kwargs)
 
-    monkeypatch.setattr(versions.memory, "restore", dies_once)
+    monkeypatch.setattr(memory, "restore", dies_once)
     with pytest.raises(RuntimeError, match="worker lost"):
         await versions.HANDLERS[versions.RESTORE_JOB](job, ctx)
     repo = ws.repo_dir(w.org, w.project)

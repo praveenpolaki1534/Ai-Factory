@@ -20,6 +20,7 @@ from aifp.core.ids import uuid7
 from aifp.jobs.queue import Job
 from aifp.jobs.worker import JobContext
 from aifp.orchestrator import approvals, golden, service
+from aifp.scorecard import service as scorecards
 from tests.integration.conftest import Users, make_settings, owner_sql
 from tests.integration.test_budget_gateway import (  # noqa: F401 - fixtures
     app_sessions,
@@ -221,7 +222,7 @@ async def test_a_night_starts_a_build_and_its_end_is_recorded(
         scored.append(commit)
         return {"overall": 8.7}
 
-    monkeypatch.setattr(golden.scorecards, "compute", compute)
+    monkeypatch.setattr(scorecards, "compute", compute)
     next_night = (datetime.fromisoformat(night) + timedelta(days=1)).date().isoformat()
     await golden.golden_build(job(org, next_night), context(app_sessions))
     [second] = await owner_sql(
