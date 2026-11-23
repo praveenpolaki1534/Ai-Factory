@@ -72,6 +72,68 @@ describe("project creation workspace", () => {
     });
   });
 
+  it("shows each option with what it means: examples, stack presets, models, approvals and budget", async () => {
+    const requests = stubApi({
+      ...catalogRoute(["POST /api/v1/projects"]),
+      "GET /api/v1/auth/me": { status: 200, body: ME },
+      "GET /api/v1/projects": { status: 200, body: { items: [], next_cursor: null } },
+      "POST /api/v1/projects": { status: 201, body: { id: PROJECT, name: "Clinic" } },
+    });
+    renderNew();
+
+    // An example fills the description.
+    fireEvent.click(await screen.findByRole("button", { name: "Booking app" }));
+    expect(screen.getByLabelText<HTMLTextAreaElement>("Describe the application").value).toMatch(
+      /^A booking app for a small clinic/,
+    );
+    // A stack preset sets the stack, which stays adjustable below it.
+    fireEvent.click(screen.getByRole("radio", { name: /Next\.js and NestJS/ }));
+    expect(screen.getByLabelText<HTMLSelectElement>("Backend").value).toBe("nestjs");
+    // Models, approvals, visibility and budget are shown with what they mean.
+    fireEvent.click(screen.getByRole("radio", { name: /Max quality/ }));
+    fireEvent.click(screen.getByRole("radio", { name: /Autonomous/ }));
+    expect(screen.getByText("Everyone in Ada Co can view it")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "$50" }));
+    // What happens next follows the choices (no scope review served here): no approval step
+    // when autonomous.
+    expect(screen.getByText("Plan the whole application")).toBeInTheDocument();
+    expect(screen.queryByText("You approve the plan")).toBeNull();
+    fireEvent.change(screen.getByLabelText("Project name"), { target: { value: "Clinic" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create project" }));
+
+    expect(await screen.findByText("Project set up")).toBeInTheDocument();
+    const created = requests.find((r) => r.method === "POST" && r.path === "/api/v1/projects");
+    expect(JSON.parse(created?.body ?? "{}")).toMatchObject({
+      name: "Clinic",
+      ai_mode: "quality",
+      autonomy: "autonomous",
+      budget_usd: "50",
+      tech_stack: {
+        frontend: { framework: "nextjs", language: "typescript" },
+        backend: { framework: "nestjs", language: "typescript" },
+      },
+    });
+  });
+
+  it("suggests the project name from the repository", async () => {
+    stubApi({
+      ...catalogRoute(["POST /api/v1/projects"]),
+      "GET /api/v1/auth/me": { status: 200, body: ME },
+      "GET /api/v1/projects": { status: 200, body: { items: [], next_cursor: null } },
+    });
+    renderNew();
+    fireEvent.click(await screen.findByLabelText(/Extend existing application/));
+    fireEvent.change(screen.getByLabelText("Repository URL"), {
+      target: { value: "https://github.com/fastapi/full-stack-fastapi-template.git" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /use “Full Stack Fastapi Template”/ }));
+    expect(screen.getByLabelText<HTMLInputElement>("Project name").value).toBe(
+      "Full Stack Fastapi Template",
+    );
+    expect(screen.getByText("Build, start and test the application as it is")).toBeInTheDocument();
+    expect(screen.getByText("You approve the plan")).toBeInTheDocument();
+  });
+
   it("proposes the product scope first and opens it for review, starting no build", async () => {
     const requests = stubApi({
       ...catalogRoute([

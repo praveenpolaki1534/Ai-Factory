@@ -1,5 +1,6 @@
 import {
   ArrowRightLeft,
+  Check,
   CheckCircle2,
   CircleDashed,
   FileText,
@@ -79,37 +80,212 @@ const START_CHOICES: { id: StartWith; label: string; hint: string }[] = [
   { id: "later", label: "Create only", hint: "Start it later from the Scope page or the office." },
 ];
 
-const MODES: { id: Mode; title: string; text: string; inputs: string; icon: typeof PackagePlus }[] =
-  [
-    {
-      id: "build",
-      title: "Build new application",
-      text: "Describe the app, attach your PRD and references, pick a stack.",
-      inputs: "Prompt, PRD, reference documents, technology, database",
-      icon: PackagePlus,
+const MODES: { id: Mode; title: string; text: string; icon: typeof PackagePlus }[] = [
+  {
+    id: "build",
+    title: "Build new application",
+    text: "Describe an idea or attach a PRD. The factory plans it, builds it and tests it.",
+    icon: PackagePlus,
+  },
+  {
+    id: "extend",
+    title: "Extend existing application",
+    text: "Add a feature to an application you already have, in its own code, components and look.",
+    icon: Puzzle,
+  },
+  {
+    id: "modernize",
+    title: "Modernize existing project",
+    text: "Import a repository and choose what to improve, checked against how it runs today.",
+    icon: Wrench,
+  },
+  {
+    id: "migrate",
+    title: "Migrate technology stack",
+    text: "Move a codebase to another framework or database, checked against the original.",
+    icon: ArrowRightLeft,
+  },
+];
+
+const BUILD_EXAMPLES = [
+  {
+    title: "Online shop",
+    text: "An online shop with products, a cart, orders, Stripe payments and an admin dashboard for stock and orders.",
+  },
+  {
+    title: "Booking app",
+    text: "A booking app for a small clinic: patients book appointments, staff manage the calendar, and reminders go out by email.",
+  },
+  {
+    title: "Inventory tool",
+    text: "An internal inventory tool: products with stock levels, purchase orders, low-stock alerts and a report per warehouse.",
+  },
+  {
+    title: "Team task board",
+    text: "A task board for small teams: projects, tasks with assignees and due dates, comments, and a weekly summary email.",
+  },
+] as const;
+
+const FEATURE_EXAMPLES = [
+  {
+    title: "Tags and filters",
+    text: "Add tags to the main records: set them when creating or editing one, show them in the list, and filter the list by a tag. Cover it with tests.",
+  },
+  {
+    title: "CSV export",
+    text: "Add a CSV export of the main list that respects the current filters and sorting.",
+  },
+  {
+    title: "Audit history",
+    text: "Record who changed what and when, and add a page to browse that history with filters by person and date.",
+  },
+  {
+    title: "Email notifications",
+    text: "Email people when something they own changes, with a setting on their profile to turn it off.",
+  },
+] as const;
+
+const STACK_PRESETS: {
+  id: string;
+  label: string;
+  detail: string;
+  stack: StackChoice;
+  recommended?: boolean;
+}[] = [
+  {
+    id: "react-fastapi",
+    label: "React and FastAPI",
+    detail: "TypeScript, Python, PostgreSQL",
+    stack: {
+      frontend: "react",
+      frontendLanguage: "typescript",
+      backend: "fastapi",
+      database: "postgresql",
     },
-    {
-      id: "modernize",
-      title: "Modernize existing project",
-      text: "Import a repository and choose what to improve.",
-      inputs: "Git repository or ZIP, modernization goals",
-      icon: Wrench,
+    recommended: true,
+  },
+  {
+    id: "next-nest",
+    label: "Next.js and NestJS",
+    detail: "TypeScript end to end, PostgreSQL",
+    stack: {
+      frontend: "nextjs",
+      frontendLanguage: "typescript",
+      backend: "nestjs",
+      database: "postgresql",
     },
-    {
-      id: "migrate",
-      title: "Migrate technology stack",
-      text: "Move a codebase to another framework or database, checked against the original.",
-      inputs: "Source and target stack, databases, requirements",
-      icon: ArrowRightLeft,
+  },
+  {
+    id: "laravel",
+    label: "Laravel",
+    detail: "Blade views, PHP, MySQL",
+    stack: {
+      frontend: "blade",
+      frontendLanguage: "typescript",
+      backend: "laravel",
+      database: "mysql",
     },
-    {
-      id: "extend",
-      title: "Extend existing application",
-      text: "Import your application and describe a new feature. It is built in your code, components and look, without disturbing what works.",
-      inputs: "Git repository or ZIP, the feature to add",
-      icon: Puzzle,
+  },
+  {
+    id: "react-dotnet",
+    label: "React and .NET",
+    detail: "TypeScript, C#, SQL Server",
+    stack: {
+      frontend: "react",
+      frontendLanguage: "typescript",
+      backend: "aspnet",
+      database: "sqlserver",
     },
+  },
+];
+
+/** Budget shortcuts in USD; "" is no limit. */
+const BUDGETS = ["", "10", "25", "50", "100"] as const;
+
+function sameStack(a: StackChoice, b: StackChoice): boolean {
+  return (
+    a.frontend === b.frontend &&
+    a.backend === b.backend &&
+    a.database === b.database &&
+    (a.frontend === "blade" || a.frontend === "none" || a.frontendLanguage === b.frontendLanguage)
+  );
+}
+
+/** A project name from the repository being imported: its last path segment, in words. */
+function suggestName(kind: "git" | "zip" | null, gitUrl: string, zip: File | null): string | null {
+  const raw =
+    kind === "git"
+      ? (gitUrl.trim().replace(/\/+$/, "").split("/").pop() ?? "").replace(/\.git$/i, "")
+      : kind === "zip" && zip
+        ? zip.name.replace(/\.zip$/i, "")
+        : "";
+  const words = raw.split(/[-_.\s]+/).filter(Boolean);
+  if (words.length === 0 || raw.length > 100) return null;
+  return words.map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
+}
+
+/** What happens after "Create", in order, for the chosen starting point; `you` marks a person's step. */
+function nextSteps(
+  mode: Mode,
+  start: StartWith,
+  autonomy: "supervised" | "autonomous",
+  repoKind: "git" | "zip",
+): { text: string; you?: boolean }[] {
+  const approve = autonomy === "supervised" ? [{ text: "You approve the plan", you: true }] : [];
+  const imported = {
+    text: repoKind === "git" ? "Import the repository" : "Unpack the ZIP",
+  };
+  if (mode === "build") {
+    if (start === "later") {
+      return [
+        { text: "Create the project" },
+        { text: "Start it from the Scope page or the office", you: true },
+      ];
+    }
+    if (start === "scope") {
+      return [
+        { text: "Create the project" },
+        { text: "Propose the features and split them into phases" },
+        { text: "You review and approve the scope", you: true },
+        { text: "Build, test and deliver phase 1" },
+      ];
+    }
+    return [
+      { text: "Create the project" },
+      { text: "Plan the whole application" },
+      ...approve,
+      { text: "Build, test and deliver it" },
+    ];
+  }
+  if (mode === "extend") {
+    return [
+      { text: "Create the project" },
+      imported,
+      { text: "Build, start and test the application as it is" },
+      { text: "Read the code and turn the feature into stories" },
+      { text: "Plan the feature inside your architecture" },
+      ...approve,
+      { text: "Build it in sprints, checked against the original" },
+    ];
+  }
+  if (mode === "modernize") {
+    return [
+      { text: "Create the project" },
+      imported,
+      { text: "Build, start and test the code as it is" },
+      { text: "Plan the improvements" },
+      ...approve,
+      { text: "Make them, checked against the original" },
+    ];
+  }
+  return [
+    { text: "Create the project" },
+    imported,
+    { text: "Analyse the endpoints, data and screens" },
+    { text: "Choose how the migrated UI looks", you: true },
+    { text: "Migrate, checked against the original" },
   ];
+}
 
 const PROMPT_MAX = 50_000;
 const FEATURE_MAX = 20_000;
@@ -526,26 +702,32 @@ export function CreateProjectPage() {
     );
   }
 
+  const presetId = STACK_PRESETS.find((p) => sameStack(p.stack, stack))?.id ?? "custom";
+  const suggested = name.trim()
+    ? null
+    : suggestName(mode === "build" ? null : repoKind, gitUrl, zip);
+  const timeline = nextSteps(mode, start, autonomy, repoKind);
+
   return (
-    <div className="mx-auto max-w-6xl space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">Build new application</h1>
-        <p className="text-sm text-muted-foreground">
-          Choose what you are starting from. The agents read everything you provide, and every
-          requirement traces back to it.
+    <div className="mx-auto max-w-6xl space-y-7">
+      <header className="space-y-1">
+        <h1 className="text-2xl font-bold tracking-tight">New project</h1>
+        <p className="max-w-3xl text-sm text-muted-foreground">
+          Start from an idea, or from code you already have. The agents read everything you give
+          them, and every requirement traces back to it.
         </p>
-      </div>
+      </header>
 
       <fieldset>
-        <legend className="sr-only">What are you starting from?</legend>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          {MODES.map(({ id, title, text, inputs, icon: Icon }) => (
+        <legend className="mb-2 text-sm font-medium">Start from</legend>
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
+          {MODES.map(({ id, title, text, icon: Icon }) => (
             <label
               key={id}
               className={cn(
-                "relative flex cursor-pointer flex-col gap-2 rounded-xl border bg-card p-5 transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring",
+                "relative flex cursor-pointer gap-3 rounded-xl border bg-card p-4 transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring",
                 mode === id
-                  ? "border-accent ring-1 ring-accent"
+                  ? "border-accent bg-accent-soft/40 ring-1 ring-accent"
                   : "border-border hover:border-accent/50",
               )}
             >
@@ -561,17 +743,19 @@ export function CreateProjectPage() {
               />
               <span
                 className={cn(
-                  "flex size-10 items-center justify-center rounded-lg",
+                  "flex size-9 shrink-0 items-center justify-center rounded-lg",
                   mode === id ? "bg-accent text-accent-foreground" : "bg-accent-soft text-accent",
                 )}
               >
-                <Icon aria-hidden="true" className="size-5" />
+                <Icon aria-hidden="true" className="size-[1.1rem]" />
               </span>
-              <span className="text-base font-semibold">{title}</span>
-              <span className="text-sm text-muted-foreground">{text}</span>
-              <span className="mt-auto pt-2 text-xs text-muted-foreground">
-                You provide: {inputs}
+              <span className="min-w-0 space-y-1 pr-5">
+                <span className="block text-sm font-semibold leading-snug">{title}</span>
+                <span className="block text-xs leading-relaxed text-muted-foreground">{text}</span>
               </span>
+              {mode === id ? (
+                <Check aria-hidden="true" className="absolute right-3 top-3 size-4 text-accent" />
+              ) : null}
             </label>
           ))}
         </div>
@@ -579,20 +763,30 @@ export function CreateProjectPage() {
 
       <form
         noValidate
-        className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]"
+        className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_21rem]"
         onSubmit={(event) => {
           event.preventDefault();
           void submit();
         }}
       >
-        <div className="space-y-6">
+        <div className="min-w-0 space-y-6">
           {create.error && Object.keys(fields).length === 0 ? (
             <ProblemAlert error={create.error} />
           ) : null}
 
           {mode === "build" ? (
             <>
-              <Section title="What should the factory build?">
+              <Section
+                title="What should the factory build?"
+                hint="Describe the product in your own words, or attach a PRD. Both is best."
+              >
+                <Examples
+                  label="Start from an example"
+                  examples={BUILD_EXAMPLES}
+                  onPick={(text) => {
+                    setPrompt(text);
+                  }}
+                />
                 <Field
                   label="Describe the application"
                   error={fields.description}
@@ -629,19 +823,66 @@ export function CreateProjectPage() {
                   )}
                 </Field>
               </Section>
-              <Section title="Technology">
-                <label className="flex items-center gap-2 text-sm">
+              <Section title="Technology" hint="Pick a starting stack; adjust any part below it.">
+                <fieldset>
+                  <legend className="sr-only">Stack</legend>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {STACK_PRESETS.map((preset) => (
+                      <label
+                        key={preset.id}
+                        className={cn(
+                          "flex cursor-pointer items-start gap-3 rounded-lg border px-3 py-2.5 text-sm transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring",
+                          presetId === preset.id
+                            ? "border-accent bg-accent-soft/40"
+                            : "border-border hover:border-accent/50",
+                        )}
+                      >
+                        <input
+                          type="radio"
+                          name="stack-preset"
+                          className="mt-0.5 size-4 accent-[#2563EB]"
+                          checked={presetId === preset.id}
+                          onChange={() => {
+                            setStack(preset.stack);
+                          }}
+                        />
+                        <span className="min-w-0">
+                          <span className="font-medium">{preset.label}</span>
+                          {preset.recommended ? (
+                            <span className="ml-1.5 rounded bg-accent-soft px-1.5 py-0.5 text-[0.7rem] font-medium text-accent">
+                              Recommended
+                            </span>
+                          ) : null}
+                          <span className="block text-xs text-muted-foreground">
+                            {preset.detail}
+                          </span>
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                  {presetId === "custom" ? (
+                    <p className="mt-2 text-xs text-muted-foreground">
+                      Custom stack: {describeStack(stack)}
+                    </p>
+                  ) : null}
+                </fieldset>
+                <StackPicker value={stack} onChange={setStack} />
+                <label className="flex items-start gap-2 text-sm">
                   <input
                     type="checkbox"
                     checked={recommend}
                     onChange={(e) => {
                       setRecommend(e.target.checked);
                     }}
-                    className="size-4 accent-[#2563EB]"
+                    className="mt-0.5 size-4 accent-[#2563EB]"
                   />
-                  Let the Researcher recommend a stack (your choice below is the starting point)
+                  <span>
+                    Let the Researcher recommend a stack
+                    <span className="block text-xs text-muted-foreground">
+                      Your choice above is the starting point it compares against.
+                    </span>
+                  </span>
                 </label>
-                <StackPicker value={stack} onChange={setStack} />
               </Section>
             </>
           ) : (
@@ -663,13 +904,10 @@ export function CreateProjectPage() {
                 servedZip={served.upload !== "missing"}
               />
               {mode === "modernize" ? (
-                <Section title="What should improve?">
-                  <p className="text-sm text-muted-foreground">
-                    The run first builds, starts and tests your code as it is. The changed code must
-                    pass what it passed, and every test that passed must still pass. This works for
-                    Laravel, ASP.NET Core (a web project at the repository's root), FastAPI,
-                    Express, NestJS, Next.js and React (Vite) code.
-                  </p>
+                <Section
+                  title="What should improve?"
+                  hint="The run first builds, starts and tests your code as it is. The changed code must pass what it passed, and every test that passed must still pass. This works for Laravel, ASP.NET Core (a web project at the repository's root), FastAPI, Express, NestJS, Next.js and React (Vite) code."
+                >
                   <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                     {MODERNIZE_OPERATIONS.map((op) => (
                       <li key={op.value}>
@@ -694,18 +932,20 @@ export function CreateProjectPage() {
                   </ul>
                 </Section>
               ) : mode === "extend" ? (
-                <Section title="What should the application gain?">
-                  <p className="text-sm text-muted-foreground">
-                    The run first builds, starts and tests your application as it is. The agents
-                    then study the modules, screens, components and APIs the feature touches and
-                    plan it inside your architecture, reusing your components and keeping your look.
-                    Your existing tests must still pass. This works for Laravel, ASP.NET Core (a web
-                    project at the repository&apos;s root), FastAPI, Express, NestJS, Next.js and
-                    React (Vite) code.
-                  </p>
+                <Section
+                  title="What should the application gain?"
+                  hint="The run first builds, starts and tests your application as it is. The agents then study the modules, screens, components and APIs the feature touches and plan it inside your architecture, reusing your components and keeping your look. Your existing tests must still pass. This works for Laravel, ASP.NET Core (a web project at the repository's root), FastAPI, Express, NestJS, Next.js and React (Vite) code."
+                >
+                  <Examples
+                    label="Common features"
+                    examples={FEATURE_EXAMPLES}
+                    onPick={(text) => {
+                      setFeature(text);
+                    }}
+                  />
                   <Field
                     label="Describe the feature"
-                    hint={`Markdown. ${String(feature.length)} / ${String(FEATURE_MAX)} characters.`}
+                    hint={`Markdown. ${String(feature.length)} / ${String(FEATURE_MAX)} characters. It becomes stories with acceptance criteria.`}
                   >
                     {(props) => (
                       <Textarea
@@ -739,7 +979,7 @@ export function CreateProjectPage() {
                   </Field>
                 </Section>
               ) : (
-                <Section title="Migration">
+                <Section title="Migration" hint="Pick a common migration, or set both stacks.">
                   <div className="flex flex-wrap gap-2" role="group" aria-label="Common migrations">
                     {MIGRATION_PRESETS.map((preset) => (
                       <button
@@ -797,9 +1037,7 @@ export function CreateProjectPage() {
               )}
             </>
           )}
-        </div>
 
-        <aside className="space-y-5 lg:sticky lg:top-4 lg:self-start">
           <Section title="Project">
             <Field
               label="Project name"
@@ -811,82 +1049,144 @@ export function CreateProjectPage() {
                   required
                   maxLength={120}
                   value={name}
+                  placeholder={suggested ?? undefined}
                   onChange={(e) => {
                     setName(e.target.value);
                   }}
                 />
               )}
             </Field>
-            <Field label="Visibility" error={fields.visibility}>
-              {(props) => (
-                <Select
-                  {...props}
-                  value={visibility}
-                  onChange={(e) => {
-                    setVisibility(e.target.value as typeof visibility);
+            {suggested ? (
+              <p className="-mt-2 text-xs text-muted-foreground">
+                From the repository:{" "}
+                <button
+                  type="button"
+                  className="font-medium text-accent underline-offset-2 hover:underline"
+                  onClick={() => {
+                    setName(suggested);
                   }}
                 >
-                  <option value="private">Private: invited members and org admins</option>
-                  <option value="organization">Organization: everyone can view</option>
-                </Select>
-              )}
-            </Field>
-            <Field label="Models" hint="Which model tiers the agents use.">
-              {(props) => (
-                <Select
-                  {...props}
-                  value={aiMode}
-                  onChange={(e) => {
-                    setAiMode(e.target.value as typeof aiMode);
-                  }}
-                >
-                  <option value="economy">Economy</option>
-                  <option value="balanced">Balanced</option>
-                  <option value="quality">Max quality</option>
-                </Select>
-              )}
-            </Field>
-            <Field label="Approvals">
-              {(props) => (
-                <Select
-                  {...props}
-                  value={autonomy}
-                  onChange={(e) => {
-                    setAutonomy(e.target.value as typeof autonomy);
-                  }}
-                >
-                  <option value="supervised">Supervised: I approve the plan first</option>
-                  <option value="autonomous">Autonomous: build without waiting</option>
-                </Select>
-              )}
-            </Field>
-            <Field label="AI budget in USD (optional)" error={fields.budget_usd}>
-              {(props) => (
+                  use “{suggested}”
+                </button>
+              </p>
+            ) : null}
+            <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+              <Choices
+                legend="Who can see it"
+                name="visibility"
+                value={visibility}
+                onChange={setVisibility}
+                error={fields.visibility}
+                options={[
+                  { value: "private", label: "Private", hint: "Invited members and org admins" },
+                  {
+                    value: "organization",
+                    label: "Organization",
+                    hint: `Everyone in ${org.name} can view it`,
+                  },
+                ]}
+              />
+              <Choices
+                legend="Approvals"
+                name="autonomy"
+                value={autonomy}
+                onChange={setAutonomy}
+                options={[
+                  {
+                    value: "supervised",
+                    label: "Supervised",
+                    hint: "You approve the plan before anything is built",
+                  },
+                  {
+                    value: "autonomous",
+                    label: "Autonomous",
+                    hint: "The plan is built as soon as it is ready",
+                  },
+                ]}
+              />
+            </div>
+            <Choices
+              legend="Models"
+              name="ai-mode"
+              value={aiMode}
+              onChange={setAiMode}
+              columns={3}
+              options={[
+                { value: "economy", label: "Economy", hint: "Lighter models, lowest cost" },
+                {
+                  value: "balanced",
+                  label: "Balanced",
+                  hint: "Stronger models where it matters",
+                },
+                {
+                  value: "quality",
+                  label: "Max quality",
+                  hint: "The strongest model for every task",
+                },
+              ]}
+            />
+            <fieldset className="space-y-2">
+              <legend className="text-sm font-medium">AI budget</legend>
+              <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Budget">
+                {BUDGETS.map((amount) => (
+                  <button
+                    key={amount || "none"}
+                    type="button"
+                    aria-pressed={budget === amount}
+                    onClick={() => {
+                      setBudget(amount);
+                    }}
+                    className={cn(
+                      "rounded-full border px-3 py-1 text-sm transition-colors",
+                      budget === amount
+                        ? "border-accent bg-accent-soft/60 font-medium text-accent"
+                        : "border-border hover:border-accent/50",
+                    )}
+                  >
+                    {amount ? `$${amount}` : "No limit"}
+                  </button>
+                ))}
                 <Input
-                  {...props}
+                  aria-label="AI budget in USD (optional)"
+                  aria-invalid={Boolean(fields.budget_usd)}
                   inputMode="decimal"
+                  className="h-8 w-28"
                   value={budget}
-                  placeholder="25.00"
+                  placeholder="Other"
                   onChange={(e) => {
                     setBudget(e.target.value);
                   }}
                 />
-              )}
-            </Field>
+              </div>
+              {fields.budget_usd ? (
+                <p className="text-sm text-destructive">{fields.budget_usd}</p>
+              ) : null}
+              <p className="text-xs text-muted-foreground">
+                When the run reaches it, the run pauses and asks you before spending more.
+              </p>
+            </fieldset>
           </Section>
+        </div>
 
-          <Section title="Summary">
-            <p className="text-sm text-muted-foreground">
-              {mode === "build"
-                ? describeStack(stack)
-                : mode === "migrate"
-                  ? `${describeStack(source)} to ${describeStack(target)}`
-                  : mode === "extend"
-                    ? feature.trim()
-                      ? `One feature, built into your application${constraints.length > 0 ? `; ${String(constraints.length)} thing${constraints.length === 1 ? "" : "s"} must not change` : ""}`
-                      : "Describe the feature to add"
-                    : `${String(operations.size)} goal${operations.size === 1 ? "" : "s"} selected`}
-            </p>
+        <aside className="space-y-4 lg:sticky lg:top-4 lg:self-start">
+          <section
+            aria-label="Summary"
+            className="space-y-4 rounded-xl border border-border bg-card p-5"
+          >
+            <div className="space-y-1">
+              <h2 className="font-semibold">{MODES.find((m) => m.id === mode)?.title}</h2>
+              <p className="text-sm text-muted-foreground">
+                {mode === "build"
+                  ? describeStack(stack)
+                  : mode === "migrate"
+                    ? `${describeStack(source)} to ${describeStack(target)}`
+                    : mode === "extend"
+                      ? feature.trim()
+                        ? `One feature, built into your application${constraints.length > 0 ? `; ${String(constraints.length)} thing${constraints.length === 1 ? "" : "s"} must not change` : ""}`
+                        : "Describe the feature to add"
+                      : `${String(operations.size)} goal${operations.size === 1 ? "" : "s"} selected`}
+              </p>
+            </div>
             {mode === "build" ? (
               <fieldset className="space-y-2">
                 <legend className="text-sm font-medium">How to start</legend>
@@ -920,6 +1220,28 @@ export function CreateProjectPage() {
                 })}
               </fieldset>
             ) : null}
+            <div className="space-y-2">
+              <h3 className="text-sm font-medium">What happens next</h3>
+              <ol className="space-y-2">
+                {timeline.map((step, index) => (
+                  <li key={step.text} className="flex gap-2.5 text-sm">
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        "flex size-5 shrink-0 items-center justify-center rounded-full text-[0.7rem] font-semibold",
+                        step.you ? "bg-warning/15 text-warning" : "bg-accent-soft text-accent",
+                      )}
+                    >
+                      {index + 1}
+                    </span>
+                    <span className={cn(step.you && "font-medium")}>
+                      {step.text}
+                      {step.you ? <span className="sr-only"> (your step)</span> : null}
+                    </span>
+                  </li>
+                ))}
+              </ol>
+            </div>
             {touched && problems.length > 0 ? (
               <ul className="space-y-1 text-sm text-destructive" aria-live="polite">
                 {problems.map((p) => (
@@ -940,19 +1262,111 @@ export function CreateProjectPage() {
                     ? "Create and propose the scope"
                     : "Create and start the factory"}
             </Button>
-          </Section>
+          </section>
         </aside>
       </form>
     </div>
   );
 }
 
-function Section({ title, children }: { title: string; children: ReactNode }) {
+function Section({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
   return (
     <section aria-label={title} className="space-y-4 rounded-xl border border-border bg-card p-5">
-      <h2 className="font-semibold">{title}</h2>
+      <div className="space-y-1">
+        <h2 className="font-semibold">{title}</h2>
+        {hint ? <p className="max-w-3xl text-sm text-muted-foreground">{hint}</p> : null}
+      </div>
       {children}
     </section>
+  );
+}
+
+/** A choice shown with what each option means, instead of hidden in a dropdown. */
+function Choices<T extends string>({
+  legend,
+  name,
+  value,
+  onChange,
+  options,
+  columns = 2,
+  error,
+}: {
+  legend: string;
+  name: string;
+  value: T;
+  onChange: (value: T) => void;
+  options: { value: T; label: string; hint: string }[];
+  columns?: 2 | 3;
+  error?: string | undefined;
+}) {
+  return (
+    <fieldset className="space-y-2">
+      <legend className="text-sm font-medium">{legend}</legend>
+      <div
+        className={cn(
+          "grid grid-cols-1 gap-2",
+          columns === 3 ? "sm:grid-cols-3" : "sm:grid-cols-2 md:grid-cols-1 xl:grid-cols-2",
+        )}
+      >
+        {options.map((option) => (
+          <label
+            key={option.value}
+            className={cn(
+              "flex cursor-pointer items-start gap-2.5 rounded-lg border px-3 py-2.5 text-sm transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring",
+              value === option.value
+                ? "border-accent bg-accent-soft/40"
+                : "border-border hover:border-accent/50",
+            )}
+          >
+            <input
+              type="radio"
+              name={name}
+              value={option.value}
+              checked={value === option.value}
+              onChange={() => {
+                onChange(option.value);
+              }}
+              className="mt-0.5 size-4 shrink-0 accent-[#2563EB]"
+            />
+            <span className="min-w-0">
+              <span className="font-medium">{option.label}</span>
+              <span className="block text-xs text-muted-foreground">{option.hint}</span>
+            </span>
+          </label>
+        ))}
+      </div>
+      {error ? <p className="text-sm text-destructive">{error}</p> : null}
+    </fieldset>
+  );
+}
+
+/** Example texts a person can start from; picking one replaces the text. */
+function Examples({
+  label,
+  examples,
+  onPick,
+}: {
+  label: string;
+  examples: readonly { title: string; text: string }[];
+  onPick: (text: string) => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-2" role="group" aria-label={label}>
+      <span className="text-xs text-muted-foreground">{label}:</span>
+      {examples.map((example) => (
+        <button
+          key={example.title}
+          type="button"
+          title={example.text}
+          onClick={() => {
+            onPick(example.text);
+          }}
+          className="rounded-full border border-border px-3 py-1 text-xs hover:border-accent hover:text-accent"
+        >
+          {example.title}
+        </button>
+      ))}
+    </div>
   );
 }
 

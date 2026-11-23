@@ -723,6 +723,33 @@ The webhook receiver answered `404` to a wrong secret (POST and HEAD), to an unk
 - **Jira dynamic webhooks lacked their scope.** Signed-in Jira connections register dynamic webhooks, and Atlassian requires OAuth apps to ask for `manage:jira-webhook` to do that; the sign-in did not ask. It does now. GitHub sign-in also asks for `admin:org_hook`, which covers only organization webhooks. Linear's sign-in does not ask for `admin`, which would cover every admin endpoint. Evidence: `test_integration_oauth.py::test_a_sign_in_can_register_the_webhook`.
 - **The GitHub App instructions named the wrong field.** They said to enter the callback as the app's Setup URL. GitHub disables that field once user authorization during installation is requested, and returns people to the Callback URL instead. `.env.example`, 12 §9, §22 and the code comments now say Callback URL, and §6 has the full setup per tool.
 
+**A real build: full-stack-fastapi-template**
+The public FastAPI + React template was imported by Git URL into an isolated stack of this branch, and the platform asked to add "tags on items, with a filter". The agents ran on the signed-in Claude account (`claude_session`), and the plan and its re-plan were approved in the inbox.
+- **Import and planning:** the branch picker listed the repository's branches, the import and the knowledge base completed, and the planner made 14 tasks in 3 sprints from 7 stories.
+- **Build:** all 14 tasks completed in about 21 minutes of building, touching 28 files (+2,223 lines):
+  - backend: models, a reversible Alembic migration and the items API with a tag filter;
+  - frontend: the generated client, the tags field in the item dialogs, and tag badges and a filter in the list;
+  - tests: 13 pytest tests and Playwright tests, each marked with its story.
+- **Checked independently, outside the platform:**
+  - the template's own suite and the new tests pass, 71 of 71 (58 before the change, all still passing), on PostgreSQL 16;
+  - the new migration goes down and up again;
+  - `tsc` and the production build pass, and Biome's lint passes on the changed files.
+- **In Edge,** the running app takes tags on new and edited items, shows them in the list, filters by a tag and back to all, and says when no item has the tag (10 of 10 steps).
+
+The build found these bugs, all fixed with tests:
+- **Git import:** symbolic links the clone wrote into a Windows workspace failed it (12d21e95).
+- **npm workspaces:** a workspace member's dependencies were cached from the wrong `node_modules`, so every task after the baseline failed its compile (c05ceca4).
+- **Approval cards:** "Expires just now" for a date a week away (743defb7).
+- **Plan fit:** it listed unused `Route` exports and a file twice (87803aa2).
+- **Stories:** an extend feature's stories were never judged for coverage, and Delivery counted constraints, and stories built but not verified by a test, as "not implemented" (2a51b4ee).
+
+**Still open: a backend in a subdirectory**
+The template keeps its backend in `backend/`, with `pyproject.toml` managed by uv and Python 3.14. Backend adapters are detected only at the repository's root, and the FastAPI adapter installs only from `requirements.txt` and runs on the `python312` image. So:
+- the baseline measured the frontend alone;
+- no gate ran the backend's tests or its migration, and coverage could only say "built but not verified by a test".
+
+Frontends are already found in `frontend/`, `web/` and similar folders. Doing the same for backends, with uv and `pyproject.toml` installs and a newer Python image, is the next step for monorepos like this one.
+
 **Environment issues, not product bugs**
 - On Windows, a local object store with a deep root (here a 98-character temporary path) passes the 260-character path limit, and every knowledge build fails with `FileNotFoundError`. Production stores objects in S3; locally, a short `AIFP_OBJECT_STORE_LOCAL_ROOT` is enough.
 - In a git worktree whose `node_modules` points into another checkout, Vite refuses to serve the self-hosted fonts (`403`, because they are outside `server.fs.allow`).
