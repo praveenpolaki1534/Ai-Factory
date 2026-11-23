@@ -698,18 +698,28 @@ def _clone_error(result: ExecResult, timeout_s: int, max_mb: int) -> tuple[str, 
 
 def _copy_clone(clone: Path, target: Path) -> tuple[int, int]:
     """The clone's files into the repository, without ``.git/`` and ``.ai-factory/``; symbolic
-    links are left out (counted as skipped) so nothing can point outside the project."""
+    links are left out (counted as skipped) so nothing can point outside the project.
+
+    An entry the system cannot even inspect is skipped the same way. A symbolic link the clone
+    made on Linux, through a Windows workspace mounted in the sandbox, is one: Windows refuses it
+    (WinError 1920) instead of reporting a link. Found importing full-stack-fastapi-template,
+    whose ``.agents/skills/`` holds such links; on Linux they are reported as links."""
     written = skipped = 0
     for path in sorted(clone.rglob("*")):
         rel = path.relative_to(clone)
         if rel.parts and rel.parts[0] in SKIPPED_ROOTS:
             continue
-        if path.is_symlink():
+        try:
+            link, folder, regular = path.is_symlink(), path.is_dir(), path.is_file()
+        except OSError:
             skipped += 1
             continue
-        if path.is_dir():
+        if link:
+            skipped += 1
             continue
-        if not path.is_file():
+        if folder:
+            continue
+        if not regular:
             skipped += 1
             continue
         destination = target.joinpath(*rel.parts)
