@@ -1,6 +1,6 @@
 # gstack and the AI Factory platform: gap analysis
 
-Date: 2026-11-22. Platform: `platform/` on `platform/main` at `490d5131`. gstack: `garrytan/gstack` at `00a6b7a3` (version 1.102.2.0).
+Date: 2026-11-22, status updated 2026-11-23. Platform: `platform/` on `platform/main` at `490d5131`. gstack: `garrytan/gstack` at `00a6b7a3` (version 1.102.2.0).
 
 Both codebases were read from source, not from their documentation. gstack was only read; none of its scripts were run and none of its files are copied here.
 
@@ -281,28 +281,61 @@ G-12 (merging Extend) is independent of these and can happen at any point.
 
 ## 9. Status
 
-Phase 1 is built on branch `platform/gstack-enhancements` (worktree `aif-wt/verify`), uncommitted. Nothing in it has run in a real build yet: the changes are covered by unit tests, and the browser harness change compiles but has not run in the browser image.
+As of 2026-11-23, phases 1 to 6 are built on branch `platform/gstack-enhancements` (local, not pushed, not merged into `platform/main`). No real project has been built with a live model on this branch; see "Not verified" below.
 
-| Item | State |
-|---|---|
-| G-03 gate-integrity scan | Built: `aifp/gates/tamper.py`, called when a task reports. Findings go back to the agent once; what remains is stored in the report as `test_integrity`. |
-| G-02 strict browser evidence | Partly built. A story test fails when the page throws an uncaught error or the application answers 500 or above. Overflow at phone width is measured and reported in the gate's metrics. Not built: screenshots kept at every checkpoint, story results stored as test runs. |
-| G-04 delivery status | Built for stories. Each checkpoint records which stories were verified in a browser and which were not (`summary.checkpoints.<name>.stories`), including when the gate's failure was softened to a warning. The run summary shows "N of M stories verified" and names the rest. Not built: treating a mandatory `not_run` gate as a failure at task scope. |
-| G-05 security gate by default | Built. The secret scan now blocks only on issuer-shaped keys, secret files and registry tokens; password-like values in application code are warnings; fixtures, example files, comments and messages are ignored. The starter kit is a regression fixture. `security` is added to every final checkpoint. For build and feature runs, dependency advisories alone are listed as warnings and do not fail the checkpoint. Not built: `pip-audit` in the sandbox image, a separate gate type for the security reviewer. |
-| G-07 tool manifest | Built differently from the proposal. The six unimplemented tools were never offered to a model, so the grants stay in `agents.yaml` as planned tools. They are now named in `PLANNED_TOOLS`, hidden from the Agents API, and a test fails on any grant that is neither built nor planned. |
+### What was built
 
-### Phase 2, package `browser` (branch `gs/browser`)
+| Item | State | Where |
+|---|---|---|
+| G-01 browser tools for agents | Built as one scripted tool, `browser.check` (open, click, fill, snapshot, screenshot; desktop, tablet or phone; optional sign-in). Granted to testing, debugging and uiux. | `sandbox_runner/browser.py`, `aifp/tools/browser_tools.py`, `GateRunner.browser_for_tool` |
+| G-02 strict browser evidence | Built. Uncaught page errors and 5xx answers fail a story test; phone-width overflow is reported; every checkpoint keeps the screenshot of each failing test; story results are stored as test runs and count toward requirements coverage. | `sandbox_runner/e2e.py`, `aifp/gates/e2e.py` |
+| G-03 gate-integrity scan | Built. | `aifp/gates/tamper.py` |
+| G-04 delivery status | Built for stories (verified, not verified, not run), shown in the run summary and the release report. Not built: a mandatory gate that did not run still lets a task land at task scope. | `orchestrator/checkpoints.py`, `features/office/story-proof.ts` |
+| G-05 security gate by default | Built. Not built: `pip-audit` in the Python sandbox image. | `aifp/gates/security.py`, `agents/planner.py` |
+| G-06 spend limits | Built. Default task ceiling by type and size; the session backend is admitted, limited and costed at list price like gateway calls. | `aifp/llm/ceilings.py`, `aifp/agents/session_spend.py` |
+| G-07 tool manifest | Built as `PLANNED_TOOLS` with a test; `browser.check` left the planned list when it was built. | `aifp/tools/specs.py` |
+| G-08 review by risk | Built. Risk classes choose reviews; each finding's quote is checked against the file; one independent call confirms blocking findings; the reviewers' references are all rendered; the security reviewer has its own gate type. | `orchestrator/risk.py`, `gates/review.py`, `gates/review_check.py` |
+| G-09 learnings from failures | Built. Written by the platform when a debug cycle or retry fixes a failure; retrieved by file overlap with decay. | `aifp/context/learnings.py`, `orchestrator/remember.py` |
+| G-10 requirement intelligence | Built. Clarifying questions on the scope page, a model pass over borderline contradictions, a specification quality score. | `aifp/requirements/questions.py`, `contradictions.py`, `quality.py` |
+| G-11 plan review | Built. Deterministic review plus one failure-mode call; plan approval for builds above a cost threshold. | `orchestrator/planreview.py`, `agents/planreview.py` |
+| G-12 merge Extend | Not done. It is a separate branch with uncommitted work of its own. |  |
+| G-13 findings, evidence and task cost in the interface | Built. Findings section and gate details on the Testing page, cost and dependencies in the task panel, a documentation viewer and the release report on Delivery. | `GET /projects/{id}/findings`, `features/testing`, `features/delivery` |
+| G-14 approvals | Built for destructive database changes and major dependency upgrades. | `orchestrator/sensitive.py`, `orchestrator/approvals.py` |
+| G-15 design review on real screens | Built. | `playbooks/standards/screen_review.md` |
+| G-16 context layers | Built. Deterministic project summary and conventions; one-hour cache lifetime for busy roles; observed cache share in estimates. | `aifp/context/facts.py`, `aifp/llm/cacheshare.py` |
+| G-17 release report and documentation | Built. A verdict computed by stated rules; `docs/API.md`, `docs/DATA_MODEL.md` and `docs/RELEASE_NOTES.md` generated at each checkpoint. | `aifp/exports/release_report.py`, `aifp/exports/appdocs.py` |
+| G-18 tree hash | Built. | `quality_gate_results.tree_sha` |
+| G-19 full-text search | Built as a tool, `code.search_text`. | `aifp/indexing/fulltext.py` |
+| G-20 hardened installs | Built for npm and pip sources; lifecycle scripts off for the React adapter. Not built: a vulnerability check before first install. | `aifp/adapters/manifests.py` |
+| G-21 pinned scanners | Parsers, rules and wiring built; the image has not been built or run, and the feature is off until `AIFP_SECURITY_SCANNER_IMAGE` is set. | `sandbox-images/scanners`, `aifp/gates/scanners.py` |
+| G-22 injection scan of output | Built. | `aifp/tools/gateway.py` |
+| G-23 second provider, G-25 batch pricing | Not built (P3, outside the six phases). |  |
+| G-24 latency-aware routing | Built. | `aifp/llm/router.py` |
 
-Covered by unit tests; nothing here has run in a real browser or a real build. The runner's
-browser script compiles and its page-reading JavaScript was run against a static document in
-jsdom; `platform/sandbox-runner/scripts/smoke_browser.py` runs the script against a live
-application with a system browser.
+Migrations `0039` to `0043` are new. New settings: `AIFP_PLAN_APPROVAL_BUILD_USD` (default 15), `AIFP_NPM_IGNORE_SCRIPTS` (default true), `AIFP_SECURITY_SCANNER_IMAGE` (default empty).
 
-| Item | State |
-|---|---|
-| G-01 browser tools | Built as one scripted tool, `browser.check`, instead of six session tools: the runner starts one browser companion per request and keeps nothing between requests, so a call carries its steps (open, click, fill, snapshot, screenshot) and returns the last screen as an outline with numbered refs, the console, page, request and 5xx errors, and at most one viewport screenshot. Capped at 15 calls and 6 screenshots per attempt. Page text is marked untrusted and scanned. The screenshot reaches the model as image content when the model that asked reads images, otherwise as a stored key. Granted to testing, debugging and uiux. Each call builds and serves the application again, so it takes minutes. |
-| G-02 strict browser evidence (rest) | Built. Every checkpoint keeps the screenshot each failing story test stopped on and names it in the test's blocker and in `metrics.screenshots`. The gate's results are stored as a `test_runs` row of suite `e2e` with a `test_results` row per test whose requirement keys are its story and the acceptance criteria its steps name, which `requirements_coverage` reads. An agent's own `e2e.run` stores no test run. |
-| G-15 design review on real screens | Built. The uiux design review looks at each screen with `browser.check` at desktop and phone width, checks the states and generic-pattern lists in `playbooks/standards/screen_review.md`, fixes what it owns and reports the rest as findings in the code review's shape (category `design`). A blocking finding becomes a change request to the screen's owner and the review runs again; after the change-request limit what is left is a warning. Not built: scored categories; a gate type of its own (the result is stored as `code_review` with `metrics.review = "design"`). |
+### Behaviour changes to expect
+
+- A build whose estimate exceeds 15 USD waits for plan approval.
+- Organizations on the Claude session backend now have their usage costed at list price, so the default 25 USD project budget can pause their builds.
+- A reviewer finding without a quote that matches the file warns instead of blocking.
+- Every checkpoint adds a documentation commit after the project-context commit.
+- A deployment that already has a routing policy in its database routes the three new task types through the fallback tier until the policy is re-seeded.
+
+### Verified
+
+- Backend unit suite, sandbox-runner suite, frontend type-check, lint and tests: all passing on the merged branch.
+- Integration suite against PostgreSQL, including the tests that use the real Docker sandbox.
+- Migrations applied, rolled back and re-applied on PostgreSQL.
+- The story-test harness and `browser.check` run in a real browser, and in the Docker sandbox with the Playwright image against the starter kit.
+- The API driven live over HTTP, and the changed pages opened in a browser at desktop and phone width.
+
+### Not verified
+
+- A complete build of a project with a live model. Every model-backed addition (the review check, contradictions, specification score, failure modes) has only run against scripted answers.
+- The scanner image (never built) and its Semgrep rules (never executed).
+- `--ignore-scripts` on a project other than the starter kit.
+- The release report, documentation viewer and plan-review panels with real run data in the browser; they are covered by component tests.
 
 ## 10. How this was produced
 

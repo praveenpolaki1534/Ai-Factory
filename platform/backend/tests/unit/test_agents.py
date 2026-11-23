@@ -57,8 +57,9 @@ def test_every_role_renders_within_budget_and_deterministically(role: str) -> No
 REVIEWER_ROLES = ("code_review", "security")
 
 
-def test_only_the_reviewers_have_a_larger_playbook_budget() -> None:
-    assert set(ROLE_L1_BUDGETS) == set(REVIEWER_ROLES)
+def test_only_the_reviewers_and_the_designer_have_a_larger_playbook_budget() -> None:
+    # The designer carries the screen-review standard beside its design references.
+    assert set(ROLE_L1_BUDGETS) == {*REVIEWER_ROLES, "uiux"}
     assert all(budget > L1_TOKEN_BUDGET for budget in ROLE_L1_BUDGETS.values())
     assert l1_budget("backend_dev") == L1_TOKEN_BUDGET
     assert l1_budget("code_review") == ROLE_L1_BUDGETS["code_review"]
