@@ -5,8 +5,12 @@ A succeeded ``source_zip`` export queues ``export_rebuild`` (:mod:`aifp.exports.
 job reads the stored ZIP, unpacks it into an empty directory (relative paths only, no links, at
 most ``MAX_FILES`` files and ``MAX_UNPACKED_BYTES``), and runs the gates of a fresh checkout on it
 in a new sandbox: ``compile``, ``backend_start`` and ``frontend_start`` (with ``install`` first
-when the runner has the egress proxy, as for any gate run). A gate that does not apply to the
-stack is ``not_run``. The results are recorded like any gate result (scope ``checkpoint``, named
+when the runner has the egress proxy, as for any gate run). Where the sandbox can install the
+project's dependencies (the egress proxy) it also runs ``build`` and ``unit_tests``
+(:func:`rebuild_gates`): the ZIP then proves that it builds and that its own tests pass, not
+only that it starts; without the proxy those two would fail on what is not installed, so they
+are not asked for. A gate that does not apply to the stack is ``not_run``. The results are
+recorded like any gate result (scope ``checkpoint``, named
 ``export_rebuild``, against the checkpoint's run, else the project's latest), so they carry their
 evidence and the false-pass audit covers them, and summarised on the export
 (``export_jobs.rebuild``):
@@ -55,6 +59,8 @@ from aifp.workspace.paths import PathPolicyError, check_relative
 log = get_logger(__name__)
 
 GATES = ["compile", "backend_start", "frontend_start"]
+# Asked for as well when the sandbox can install the project's own dependencies (G-17).
+INSTALLED_GATES = ["build", "unit_tests"]
 CHECKPOINT = "export_rebuild"
 MAX_FILES = 50_000
 MAX_UNPACKED_BYTES = 1024 * 1024 * 1024
@@ -105,6 +111,13 @@ async def _fetch(store: ObjectStore, key: str, destination: Path) -> None:
             offset += len(data)
             if not data or offset >= total:
                 return
+
+
+def rebuild_gates(sandboxes: Any) -> list[str]:
+    """The gates of the check on this sandbox backend: the three every backend can run, and the
+    build and the unit tests where the project's dependencies can be installed first."""
+    egress = bool(getattr(getattr(sandboxes, "client", None), "egress", False))
+    return [*GATES, *INSTALLED_GATES] if egress else list(GATES)
 
 
 def summary(outcomes: list[GateOutcome]) -> tuple[str, str | None]:
@@ -215,7 +228,7 @@ async def export_rebuild(job: Job, ctx: JobContext) -> None:
             project_id=project,
             run_id=row.run_id,
             task_id=None,
-            gates=GATES,
+            gates=rebuild_gates(gates.sandboxes),
             workdir=target,
             commit_sha=str(row.commit_sha).strip(),
             scope="checkpoint",

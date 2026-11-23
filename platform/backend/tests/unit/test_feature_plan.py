@@ -92,22 +92,26 @@ def plan(final_gates: list[str] | None = None, *, role: str = "documentation") -
 def test_a_feature_run_always_validates_with_its_regression_suites() -> None:
     feature = ExecutionRun(kind="feature", params={"regression": {"suites": ["unit", "api"]}})
     [final] = with_final_gates(plan(), feature).checkpoints
-    assert final.gates == ("compile", "unit_tests", "backend_start", "api_tests")
+    assert final.gates == ("compile", "unit_tests", "backend_start", "api_tests", "security")
     # The planner's own gates stay, and the suites are added to them.
     [chosen] = with_final_gates(plan(["compile"]), feature).checkpoints
-    assert chosen.gates == ("compile", "unit_tests", "api_tests")
+    assert chosen.gates == ("compile", "unit_tests", "api_tests", "security")
     # No suites given: the unit suite.
     [default] = with_final_gates(
         plan(["compile"]), ExecutionRun(kind="feature", params={})
     ).checkpoints
-    assert default.gates == ("compile", "unit_tests")
+    assert default.gates == ("compile", "unit_tests", "security")
 
     build = ExecutionRun(kind="build", params={})
     assert with_final_gates(plan(), build).checkpoints[0].gates == (
-        "compile", "unit_tests", "backend_start",
+        "compile", "unit_tests", "backend_start", "security",
     )  # fmt: skip
-    assert with_final_gates(plan(["compile"]), build).checkpoints[0].gates == ("compile",)
-    assert with_final_gates(plan(["compile"])).checkpoints[0].gates == ("compile",)
+    # Every delivery is scanned for credentials and unsafe code, whatever the planner listed.
+    listed = ("compile", "security")
+    assert with_final_gates(plan(["compile"]), build).checkpoints[0].gates == listed
+    assert with_final_gates(plan(["compile"])).checkpoints[0].gates == listed
+    twice = with_final_gates(plan(["security", "compile"]), build).checkpoints[0].gates
+    assert twice == ("security", "compile")
 
 
 def test_a_plan_with_screens_validates_the_frontend_at_the_end() -> None:
@@ -120,10 +124,11 @@ def test_a_plan_with_screens_validates_the_frontend_at_the_end() -> None:
         "build",
         "frontend_start",
         "api_contract",
+        "security",
     )
     # The planner's own choice still wins.
     [chosen] = with_final_gates(plan(["compile"], role="frontend_dev"), build).checkpoints
-    assert chosen.gates == ("compile",)
+    assert chosen.gates == ("compile", "security")
 
 
 # --- V11: a build plan covers every delivery stage ---------------------------------------------

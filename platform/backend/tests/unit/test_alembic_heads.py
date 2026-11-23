@@ -140,3 +140,19 @@ async def test_a_project_without_alembic_merges_as_before(
     assert (
         await workspace.merge_attempt(ORG, PROJECT, run_no=1, branch=tree.branch, title="x")
     ).merged
+
+
+def test_every_revision_id_fits_the_version_table() -> None:
+    """``alembic_version.version_num`` is varchar(32): a longer id applies its migration and
+    then fails to record it (found by running the chain against PostgreSQL)."""
+    import re
+    from pathlib import Path
+
+    versions = Path(__file__).resolve().parents[2] / "migrations" / "versions"
+    too_long = []
+    for path in sorted(versions.glob("*.py")):
+        match = re.search(r'^revision: str = "([^"]+)"', path.read_text(encoding="utf-8"), re.M)
+        assert match, path.name
+        if len(match.group(1)) > 32:
+            too_long.append(match.group(1))
+    assert too_long == []

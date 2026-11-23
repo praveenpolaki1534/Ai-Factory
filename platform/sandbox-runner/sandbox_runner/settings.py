@@ -33,6 +33,9 @@ DEFAULT_IMAGES = {
     "playwright": "aifp/sbx-playwright:latest",
     # Untrusted PDF, DOCX and XLSX documents are parsed here (09 SC-26, P10 slice 15).
     "parser": "aifp/parser:latest",
+    # Semgrep and gitleaks for the `security` gate (G-21); used only when the backend names it
+    # (AIFP_SECURITY_SCANNER_IMAGE=scanners).
+    "scanners": "aifp/sbx-scanners:latest",
 }
 DEFAULT_ENV_KEYS = (
     # ASP.NET Core's environment (its connection strings pass by prefix, see filter_env).

@@ -6900,6 +6900,172 @@
         "title": "FileTreeOut",
         "type": "object"
       },
+      "FindingOut": {
+        "properties": {
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category"
+          },
+          "commit_sha": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Commit Sha"
+          },
+          "confidence": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence"
+          },
+          "extra": {
+            "additionalProperties": true,
+            "title": "Extra",
+            "type": "object"
+          },
+          "file": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File"
+          },
+          "gate_result_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gate Result Id"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "line": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line"
+          },
+          "severity": {
+            "enum": [
+              "error",
+              "warning",
+              "info"
+            ],
+            "title": "Severity",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "open",
+                  "fixed",
+                  "listed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          },
+          "suggested_fix": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suggested Fix"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          },
+          "task_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Key"
+          }
+        },
+        "required": [
+          "id",
+          "source",
+          "severity",
+          "confidence",
+          "category",
+          "file",
+          "line",
+          "summary",
+          "suggested_fix",
+          "task_id",
+          "task_key",
+          "status",
+          "gate_result_id",
+          "commit_sha",
+          "extra"
+        ],
+        "title": "FindingOut",
+        "type": "object"
+      },
       "FontOut": {
         "properties": {
           "family": {
@@ -9318,8 +9484,15 @@
             "type": "string"
           },
           "cost_usd": {
-            "title": "Cost Usd",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Usd"
           },
           "created_at": {
             "format": "date-time",
@@ -9447,9 +9620,16 @@
             "type": "string"
           },
           "model_config_id": {
-            "format": "uuid",
-            "title": "Model Config Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Config Id"
           },
           "tier": {
             "title": "Tier",
@@ -11098,6 +11278,33 @@
           "items"
         ],
         "title": "Page[ExecOut]",
+        "type": "object"
+      },
+      "Page_FindingOut_": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/FindingOut"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "Page[FindingOut]",
         "type": "object"
       },
       "Page_GateOut_": {
@@ -13602,7 +13809,7 @@
       },
       "ProjectSettings": {
         "additionalProperties": false,
-        "description": "Known ProjectSettings keys (05 §4.2); unknown keys are rejected.\n\nToken limits (07 §7.2): ``max_tokens_per_task`` is the token limit of each new task's budget\n(input plus output across its attempts, default 400,000); ``max_tokens_per_agent_role`` caps\nthe tokens of each listed role's tasks in one run (no limit by default). The map is replaced\nas a whole; ``{}`` removes every role limit.",
+        "description": "Known ProjectSettings keys (05 §4.2); unknown keys are rejected.\n\nToken limits (07 §7.2): ``max_tokens_per_task`` is the token limit of each new task's budget\n(input plus output across its attempts; by default a ceiling scaled by the task's size and\ntype, 3,600,000 for a medium implementation task); ``max_tokens_per_agent_role`` caps\nthe tokens of each listed role's tasks in one run (no limit by default). The map is replaced\nas a whole; ``{}`` removes every role limit.",
         "properties": {
           "budget_enforced": {
             "anyOf": [
@@ -14779,6 +14986,91 @@
           "note"
         ],
         "title": "ReleaseIn",
+        "type": "object"
+      },
+      "ReleaseReportOut": {
+        "description": "The release report of the project's current version (``delivery/RELEASE_REPORT.md`` of\nits export): the verdict the evidence supports and everything it was computed from.",
+        "properties": {
+          "commit_sha": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Commit Sha"
+          },
+          "markdown": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Markdown"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "report": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Report"
+          },
+          "status": {
+            "enum": [
+              "available",
+              "unavailable"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "verdict": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verdict"
+          },
+          "version_no": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version No"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "ReleaseReportOut",
         "type": "object"
       },
       "ReleasesIn": {
@@ -16488,6 +16780,37 @@
         "title": "SandboxOut",
         "type": "object"
       },
+      "ScopeAnswerIn": {
+        "additionalProperties": false,
+        "properties": {
+          "option_id": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z0-9_-]{1,40}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Option Id"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Text"
+          }
+        },
+        "title": "ScopeAnswerIn",
+        "type": "object"
+      },
       "ScopeItemOut": {
         "properties": {
           "acceptance": {
@@ -16699,6 +17022,19 @@
             "title": "Modules",
             "type": "array"
           },
+          "quality": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The approved specification's quality: status (pending, scored or checks_only), checks made without a model (no_acceptance, must_without_surface, unknown_roles), and once scored: scores (completeness, consistency, clarity, scope, feasibility; 0-10), overall and at most five gaps. Advice only: it blocks nothing",
+            "title": "Quality"
+          },
           "releases": {
             "additionalProperties": {
               "additionalProperties": true,
@@ -16765,6 +17101,172 @@
           "releases"
         ],
         "title": "ScopeOut",
+        "type": "object"
+      },
+      "ScopeQuestionOption": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label"
+        ],
+        "title": "ScopeQuestionOption",
+        "type": "object"
+      },
+      "ScopeQuestionOut": {
+        "properties": {
+          "answer": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "answered: {option_id, text, clarification}; assumed: {assumption}",
+            "title": "Answer"
+          },
+          "answered_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answered At"
+          },
+          "answered_by": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answered By"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "default_option": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The suggested answer, when the requirement's note named alternatives",
+            "title": "Default Option"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "ambiguity",
+              "conflict"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The analyst's note the question was made from",
+            "title": "Note"
+          },
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/ScopeQuestionOption"
+            },
+            "title": "Options",
+            "type": "array"
+          },
+          "question": {
+            "title": "Question",
+            "type": "string"
+          },
+          "requirement_keys": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Requirement Keys",
+            "type": "array"
+          },
+          "status": {
+            "enum": [
+              "open",
+              "answered",
+              "assumed",
+              "cancelled"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "requirement_keys",
+          "question",
+          "options",
+          "default_option",
+          "note",
+          "status",
+          "answer",
+          "answered_by",
+          "answered_at",
+          "created_at"
+        ],
+        "title": "ScopeQuestionOut",
+        "type": "object"
+      },
+      "ScopeQuestionsOut": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ScopeQuestionOut"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "open": {
+            "title": "Open",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "open"
+        ],
+        "title": "ScopeQuestionsOut",
         "type": "object"
       },
       "ScorecardOut": {
@@ -17889,6 +18391,15 @@
               "type": "object"
             },
             "title": "Ambiguities",
+            "type": "array"
+          },
+          "assumptions": {
+            "description": "Questions nobody answered before a scope was approved, and what the build assumes for each",
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Assumptions",
             "type": "array"
           },
           "conflicts": {
@@ -19432,7 +19943,10 @@
           "analyze_repository",
           "equivalence_triage",
           "failure_triage",
-          "final_validation"
+          "final_validation",
+          "check_contradictions",
+          "score_specification",
+          "review_plan"
         ],
         "title": "TaskType",
         "type": "string"
@@ -28868,6 +29382,149 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/findings": {
+      "get": {
+        "operationId": "list_findings_api_v1_projects__project_id__findings_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "run_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Run Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "severity",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "error",
+                    "warning",
+                    "info"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Severity"
+            }
+          },
+          {
+            "in": "query",
+            "name": "source",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 80,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Source"
+            }
+          },
+          {
+            "in": "query",
+            "name": "task_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Task Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_FindingOut_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Findings",
+        "tags": [
+          "quality"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/gates": {
       "get": {
         "operationId": "list_gates_api_v1_projects__project_id__gates_get",
@@ -30882,6 +31539,50 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/release-report": {
+      "get": {
+        "description": "The report recorded when the current version's final checkpoint ran\n(``project:view_code``). Unavailable, with the reason, for a project without a validated\nversion and for a version validated before reports were recorded.",
+        "operationId": "get_release_report_api_v1_projects__project_id__release_report_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseReportOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Release Report",
+        "tags": [
+          "scorecard"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/reports": {
       "get": {
         "operationId": "list_reports_api_v1_projects__project_id__reports_get",
@@ -32791,6 +33492,136 @@
           }
         },
         "summary": "Propose Scope",
+        "tags": [
+          "scope"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/scope/questions": {
+      "get": {
+        "description": "The clarifying questions the requirements raise, the open ones first. They never block:\napproving the scope records the unanswered ones as assumptions.",
+        "operationId": "list_scope_questions_api_v1_projects__project_id__scope_questions_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "open",
+                    "answered",
+                    "assumed",
+                    "cancelled"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScopeQuestionsOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Scope Questions",
+        "tags": [
+          "scope"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/scope/questions/{question_id}/answer": {
+      "post": {
+        "description": "A person's answer becomes a confirmed clarification on the requirement (a conflict's\nanswer keeps the chosen statement), and the requirements are unified again.",
+        "operationId": "answer_scope_question_api_v1_projects__project_id__scope_questions__question_id__answer_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "question_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Question Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScopeAnswerIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScopeQuestionOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Answer Scope Question",
         "tags": [
           "scope"
         ]

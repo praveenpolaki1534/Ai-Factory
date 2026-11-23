@@ -12,8 +12,10 @@ from aifp.agents.definitions import load_definitions
 from aifp.agents.playbooks import (
     HUMAN_ASK_RULE,
     L1_TOKEN_BUDGET,
+    ROLE_L1_BUDGETS,
     PlaybookError,
     PlaybookLoader,
+    l1_budget,
     rewrite,
     select_sections,
 )
@@ -44,12 +46,61 @@ def test_every_role_renders_within_budget_and_deterministically(role: str) -> No
     first = loader.render(role)
     second = PlaybookLoader().render(role)
     assert first.sha256 == second.sha256 == hashlib.sha256(first.text.encode()).digest()
-    assert first.tokens <= L1_TOKEN_BUDGET
+    assert first.tokens <= l1_budget(role)
     assert f"You are the {role} agent" in first.text
     assert "task.report" in first.text
     for banned in ("AskUserQuestion", "config.yaml", "TaskCreate", "{{"):
         assert banned not in first.text
     assert any(s["included"] for s in first.sources) or not first.sources
+
+
+REVIEWER_ROLES = ("code_review", "security")
+
+
+def test_only_the_reviewers_and_the_designer_have_a_larger_playbook_budget() -> None:
+    # The designer carries the screen-review standard beside its design references.
+    assert set(ROLE_L1_BUDGETS) == {*REVIEWER_ROLES, "uiux"}
+    assert all(budget > L1_TOKEN_BUDGET for budget in ROLE_L1_BUDGETS.values())
+    assert l1_budget("backend_dev") == L1_TOKEN_BUDGET
+    assert l1_budget("code_review") == ROLE_L1_BUDGETS["code_review"]
+
+
+@pytest.mark.parametrize("role", REVIEWER_ROLES)
+def test_a_reviewers_playbook_drops_none_of_its_sources(role: str) -> None:
+    """A reference the budget drops is a check the reviewer never makes. When this fails, a
+    source grew or one was added: trim its sections in the manifest or raise the role's
+    budget (:data:`ROLE_L1_BUDGETS`), then bump the role's version."""
+    loader = PlaybookLoader()
+    rendered = loader.render(role)
+    listed = [s for s in loader.manifest["roles"][role]["sources"] if s.get("render") is not False]
+    assert [s["path"] for s in rendered.sources] == [s["path"] for s in listed]
+    dropped = [s["path"] for s in rendered.sources if not s["included"]]
+    assert dropped == [], f"{role} renders without {dropped}"
+    for source in rendered.sources:
+        assert f"## Reference: {source['path']}" in rendered.text
+
+
+def test_the_references_the_old_budget_dropped_are_rendered_now() -> None:
+    loader = PlaybookLoader()
+    review = loader.render("code_review").text
+    for name in (
+        "aif-review/references/VALIDATOR.md",
+        "aif-review/references/API-COMPATIBILITY.md",
+        "aif-review/references/COUPLING-REVIEW.md",
+        "aif-verify/references/VERIFY-AUDIT.md",
+        "aif-verify/references/VERIFY-CONSISTENCY.md",
+    ):
+        assert f"## Reference: skills/{name}" in review
+    security = loader.render("security").text
+    assert "## Reference: skills/aif-security-checklist/references/RACE-CONDITIONS.md" in security
+
+
+@pytest.mark.parametrize("role", REVIEWER_ROLES)
+def test_the_reviewers_are_told_to_quote_the_line_of_every_finding(role: str) -> None:
+    text = PlaybookLoader().render(role).text
+    assert '"quote":' in text
+    assert "`quote` is required" in text
+    assert "cannot block" in text
 
 
 BACKEND, FRONTEND = "Production standards: backend", "Production standards: frontend"

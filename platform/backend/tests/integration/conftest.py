@@ -62,7 +62,8 @@ _TRUNCATE = (
     "idempotency_keys",
     "model_providers",
     "maintenance_watermarks",
-    "integrity_checks",  # global: no organization references it, so CASCADE never reaches it
+    # Kept across organizations: a check a test ran today would stop the next test's daily run.
+    "integrity_checks",
 )
 
 

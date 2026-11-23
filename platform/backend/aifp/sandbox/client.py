@@ -171,6 +171,27 @@ class SandboxClient(Protocol):
         None when the backend cannot."""
         ...
 
+    async def browser(
+        self,
+        workdir: Path,
+        image: str | None,
+        *,
+        port: int,
+        out_dir: str,
+        steps: list[dict[str, Any]],
+        viewport: str = "desktop",
+        sign_in: bool = False,
+        admin_email: str = "",
+        admin_password: str = "",
+        timeout_s: int = 120,
+    ) -> dict[str, Any] | None:
+        """A few steps in the application the sandbox of ``image`` serves on ``port``, by the
+        runner's browser script (``browser.check``): ``steps`` are ``{action, path | ref | role
+        + name | label, text}``; ``result.json`` (the steps, the screen at the end as an
+        outline, what the page reported) and at most one ``shot.png`` land in ``out_dir``.
+        Returns ``{exit_code, timed_out, output_tail}``, or None when the backend cannot."""
+        ...
+
     async def audit(
         self,
         workdir: Path,
@@ -395,6 +416,22 @@ class LocalProcessSandbox:
         timeout_s: int = 900,
     ) -> dict[str, Any] | None:
         return None  # end-to-end tests need the runner's browser image
+
+    async def browser(
+        self,
+        workdir: Path,
+        image: str | None,
+        *,
+        port: int,
+        out_dir: str,
+        steps: list[dict[str, Any]],
+        viewport: str = "desktop",
+        sign_in: bool = False,
+        admin_email: str = "",
+        admin_password: str = "",
+        timeout_s: int = 120,
+    ) -> dict[str, Any] | None:
+        return None  # the agents' browser needs the runner's browser image
 
     async def audit(
         self,

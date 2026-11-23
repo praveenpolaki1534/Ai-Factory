@@ -114,7 +114,7 @@ async def test_a_feature_run_plans_with_impact_analysis_and_regression(world: Wo
     keys = [t["key"] for t in plan["tasks"]]
     assert keys == ["impact", "cancel-api", "cancel-tests", "review-cancel-api"]  # V9 review
     [final] = [c for c in plan["checkpoints"] if c["name"] == "final"]
-    assert final["gates"] == ["compile", "unit_tests", "backend_start", "api_tests"]
+    assert final["gates"] == ["compile", "unit_tests", "backend_start", "api_tests", "security"]
     # A feature plan waits for a person by default (08 §A12).
     assert planned.status == "waiting_approval"
     [approval] = (await w.user.get(f"{w.base}/approvals")).json()["items"]

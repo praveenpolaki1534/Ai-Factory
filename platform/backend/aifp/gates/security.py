@@ -14,7 +14,12 @@ vulnerable dependencies.
    advisories without a severity are warnings. When the audit cannot run, the gate says so and is
    at most ``warn``: it never reports dependencies as checked when they were not.
 
-gitleaks, SAST and the ``security`` role's own findings join in the full gate (P8).
+4. **Pinned scanners** (G-21), optional: Semgrep with the platform's own local rules and
+   gitleaks, in their own sandbox image without network (:mod:`aifp.gates.scanners`). Their
+   high-confidence findings block as code findings; when the image is not there they are
+   recorded as not run.
+
+The ``security`` role's own findings join in the full gate (P8).
 """
 
 from __future__ import annotations
@@ -27,7 +32,7 @@ from pathlib import PurePosixPath
 from typing import Any
 
 from aifp.exports import rules
-from aifp.security.injection_scan import credential_lines
+from aifp.security.injection_scan import ISSUED_RULES, credential_lines
 
 MAX_FILES = 5000
 MAX_BLOCKERS = 50
@@ -84,6 +89,56 @@ def scan_files(files: Mapping[str, bytes]) -> list[dict[str, Any]]:
                 }
             )
     return blockers[:MAX_BLOCKERS]
+
+
+# What a repository must never hold: a key in its issuer's shape, a secret-bearing file, a
+# registry token. The other rules (``credential_assignment``, ``url_credentials``, ``jwt``,
+# ``bearer_token``) also match ordinary code, so what they find is a warning to read.
+HARD_RULES = ISSUED_RULES | {"secret_file", "registry_credentials"}
+_EXAMPLE_NAMES = frozenset({".env.example", ".env.sample", ".env.template", ".env.dist"})
+# Stylesheets, markup and prose name passwords without holding one.
+_PROSE_FILES = frozenset({".css", ".scss", ".less", ".md", ".mdx", ".html", ".svg", ".txt"})
+_QUOTED = re.compile(r"""[:=]\s*(["'`])(.*?)\1""")
+
+
+def _sentence(text: str, line: int) -> bool:
+    """The assignment on ``line`` holds a sentence (a message that mentions a password), not a
+    value: a credential has no spaces."""
+    lines = text.splitlines()
+    if not 0 < line <= len(lines):
+        return False
+    match = _QUOTED.search(lines[line - 1])
+    return match is not None and " " in match.group(2).strip()
+
+
+def split_secrets(
+    found: list[dict[str, Any]], files: Mapping[str, bytes]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """``(blockers, warnings)`` of :func:`scan_files`' findings. A finding with a hard rule
+    blocks. Of the rest, a placeholder in an example settings file, a fixture in a test, and a
+    message or a comment that only mentions a password are expected and dropped; a password-like
+    value in application code is a warning."""
+    blockers: list[dict[str, Any]] = []
+    warnings: list[dict[str, Any]] = []
+    for finding in found:
+        if HARD_RULES.intersection(finding.get("rules", [])):
+            blockers.append(finding)
+            continue
+        path = PurePosixPath(finding["file"])
+        if (
+            rules.is_test(finding["file"])
+            or path.name.lower() in _EXAMPLE_NAMES
+            or path.suffix.lower() in _PROSE_FILES
+        ):
+            continue
+        text = files.get(finding["file"], b"").decode("utf-8", "replace")
+        places = credential_lines(text)
+        if places and all(
+            rule == "credential_assignment" and _sentence(text, line) for line, rule in places
+        ):
+            continue
+        warnings.append({**finding, "severity": "warning"})
+    return blockers, warnings
 
 
 # HTML set from data: React's prop, Vue's directive, and the DOM's own sinks (an empty string

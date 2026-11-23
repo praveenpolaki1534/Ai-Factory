@@ -24,7 +24,7 @@ from aifp.core.pagination import DEFAULT_LIMIT, MAX_LIMIT
 from aifp.iam.policy import ProjectPermission
 from aifp.integrations import service as integrations
 from aifp.projects import service as projects
-from aifp.requirements import architecture, service, unify, views
+from aifp.requirements import architecture, questions, service, unify, views
 
 router = APIRouter(prefix="/projects/{project_id}/requirements", tags=["requirements"])
 views_router = APIRouter(prefix="/projects/{project_id}", tags=["requirements"])
@@ -211,6 +211,9 @@ async def unify_requirements(project_id: UUID, db: DbDep, principal: PrincipalDe
         result = await unify.unify(
             db, organization_id=access.project.organization_id, project_id=access.project.id
         )
+        await questions.refresh(
+            db, organization_id=access.project.organization_id, project_id=access.project.id
+        )
         return UnifyOut(**result.summary())
 
 
@@ -269,6 +272,11 @@ class SpecOut(ResponseModel):
     conflicts: list[dict[str, Any]]
     ambiguities: list[dict[str, Any]]
     sources: list[dict[str, Any]]
+    assumptions: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="Questions nobody answered before a scope was approved, and what the build "
+        "assumes for each",
+    )
 
 
 class TraceabilityOut(ResponseModel):

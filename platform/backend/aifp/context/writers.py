@@ -12,6 +12,10 @@
 - ``known_issue`` (scope ``checkpoint:<name>``): opened when a checkpoint's gates fail, resolved
   (a new version) when that checkpoint passes.
 
+Two more kinds have their own modules: ``project_summary`` and ``convention`` are computed from
+the code index (:mod:`aifp.context.facts`), and ``learning`` keeps a fixed failure with what
+fixed it (:mod:`aifp.context.learnings`; the platform writes it, never a role's report).
+
 Writers that allocate identifiers or merge lists take the project's ``memory:<project>`` advisory
 lock, so concurrent task completions never race on ``D-NNNN`` or on a role's note list.
 """

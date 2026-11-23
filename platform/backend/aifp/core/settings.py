@@ -181,6 +181,11 @@ class Settings(BaseSettings):
     gate_accessibility_blocking: list[Literal["critical", "serious", "moderate", "minor"]] = [
         "critical"
     ]
+    # G-21: the sandbox-runner's image key of the pinned scanners (Semgrep and gitleaks,
+    # platform/sandbox-images/scanners; `scanners` in the runner's default image map). Empty =
+    # the `security` gate does not run them. Set it once the image is built on the sandbox host;
+    # a host that does not list the image leaves them "not run" with the reason.
+    security_scanner_image: str = Field(default="", max_length=64)
 
     # --- nightly golden build (aifp.orchestrator.golden) ---
     # A small fixed project built end to end every night from the fastapi-react kit, so a broken
@@ -255,6 +260,17 @@ class Settings(BaseSettings):
     # outage) never counts: a task attempt or a job it ends comes back after 30 s, doubling to
     # 5 minutes. Only this long of it in a row fails the task (infra_exhausted) or kills the job.
     infra_give_up_s: int = Field(default=3600, ge=60, le=86_400)
+    # npm installs of the stacks verified to build without them run with lifecycle scripts
+    # disabled (`--ignore-scripts`, then `npm rebuild` of the packages known to need theirs):
+    # a package's install script is code from the registry that runs with the install's
+    # network. False returns those stacks to plain `npm ci` / `npm install`.
+    npm_ignore_scripts: bool = True
+
+    # --- plan approval (08 §A12, aifp.orchestrator.approvals) ---
+    # A build run's plan is held for approval, like a feature run's, when its estimate's upper
+    # figure (p75, USD) is above this. 0 turns it off. An explicit require_plan_approval in the
+    # project or organization settings, or /execute's skip_plan_approval, still decides first.
+    plan_approval_build_usd: float = Field(default=15.0, ge=0, le=1_000_000)
 
     # --- signing in to project-management tools (17 §6, E7) ---
     # OAuth apps the organization registered with each tool, with the redirect URI

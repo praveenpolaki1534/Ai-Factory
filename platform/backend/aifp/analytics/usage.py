@@ -132,9 +132,12 @@ class UsageReport:
     totals: Totals
 
 
+UNREGISTERED_MODEL = "unregistered"  # usage of a model with no registry row (a session's)
+
+
 @dataclass(frozen=True, slots=True)
 class ModelCost:
-    model_config_id: UUID
+    model_config_id: UUID | None  # None: served by a model the registry does not know
     model: str
     tier: str
     cost_usd: Decimal
@@ -323,7 +326,9 @@ async def project_cost(
             c.id: c
             for c in await session.scalars(
                 select(ModelConfiguration).where(
-                    ModelConfiguration.id.in_([r.model_config_id for r in per_model])
+                    ModelConfiguration.id.in_(
+                        [r.model_config_id for r in per_model if r.model_config_id is not None]
+                    )
                 )
             )
         }
@@ -341,7 +346,9 @@ async def project_cost(
         by_model.append(
             ModelCost(
                 model_config_id=row.model_config_id,
-                model=config.model_id if config is not None else str(row.model_config_id),
+                model=config.model_id
+                if config is not None
+                else str(row.model_config_id or UNREGISTERED_MODEL),
                 tier=row.tier,
                 cost_usd=Decimal(row.cost),
                 tokens=int(row.tokens),
@@ -363,7 +370,8 @@ async def project_cost(
         row.day: Decimal(row.cost)
         for row in await session.execute(
             text(
-                "SELECT (u.created_at AT TIME ZONE 'UTC')::date AS day, sum(u.cost_usd) AS cost "
+                "SELECT (u.created_at AT TIME ZONE 'UTC')::date AS day, "
+                "COALESCE(sum(u.cost_usd), 0) AS cost "
                 "FROM model_usage u WHERE u.project_id = :project AND u.created_at >= :start "
                 "AND u.created_at < :end GROUP BY 1"
             ),

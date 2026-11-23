@@ -77,6 +77,12 @@ def _block_size(block: ContentBlock) -> tuple[int, bool, bool]:
     chars = len(block.text or "")
     if block.type in {"tool_use", "tool_result"} and block.data:
         payload = block.data.get("input", block.data.get("content"))
+        if block.type == "tool_result" and isinstance(payload, list):
+            # A result with a picture (ContentBlock.of_tool_result_with_image): the text parts
+            # by their length, the picture as one image, never by its base64.
+            pictures = [p for p in payload if isinstance(p, dict) and p.get("type") == "image"]
+            words = [p for p in payload if not (isinstance(p, dict) and p.get("type") == "image")]
+            return chars + len(_json(words)), bool(pictures), False
         if payload is not None:
             chars += len(payload if isinstance(payload, str) else _json(payload))
     return chars, False, False

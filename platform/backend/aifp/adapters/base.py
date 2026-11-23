@@ -265,12 +265,28 @@ def parse_junit(path: Path) -> TestReport | None:
     return _junit(root)
 
 
+_SOURCE_FILE = re.compile(r"\.(?:[cm]?[jt]sx?|py|php|cs|java|kt|rb|go)$")
+
+
+def _file_of(classname: str) -> str | None:
+    """The test file a JUnit ``classname`` names. pytest writes a dotted module
+    (``tests.unit.test_orders``); vitest and jest write the file's own path
+    (``src/auth/LoginPage.test.tsx``), which is kept as it is: read as a module it became
+    ``src/auth/LoginPage/test/tsx.py``, a file that does not exist, in every blocker, debugging
+    grant and learning made from a failing frontend test."""
+    if not classname:
+        return None
+    if "/" in classname or _SOURCE_FILE.search(classname):
+        return classname
+    return classname.replace(".", "/") + ".py"
+
+
 def _junit(root: ET.Element) -> TestReport:
     cases: list[TestCase] = []
     for case in root.iter("testcase"):
         classname = case.get("classname", "")
         name = case.get("name", "")
-        file_path = case.get("file") or (classname.replace(".", "/") + ".py" if classname else None)
+        file_path = case.get("file") or _file_of(classname)
         if file_path and file_path.startswith(SANDBOX_ROOT):
             # PHPUnit and others report absolute paths inside the sandbox: keep them relative
             # to the repository, as every other path the platform handles is.

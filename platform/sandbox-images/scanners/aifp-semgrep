@@ -1,0 +1,14 @@
+#!/bin/sh
+# The `security` gate's Semgrep run (G-21): the bundled rules on the work directory, the JSON
+# report on stdout. No registry, no metrics, no version check: nothing leaves the sandbox.
+# Semgrep's own exit code says whether it found something; the gate reads the report instead.
+mkdir -p "${HOME:-/tmp/home}"
+semgrep scan \
+  --config /opt/aifp/semgrep-rules \
+  --json --quiet \
+  --metrics=off --disable-version-check \
+  --timeout 20 --max-target-bytes 1000000 --jobs 2 \
+  --exclude node_modules --exclude vendor --exclude .venv --exclude dist --exclude build \
+  --exclude "*.min.js" \
+  "${1:-.}"
+exit 0

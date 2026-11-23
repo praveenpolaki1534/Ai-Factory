@@ -307,7 +307,9 @@ async def test_routing_policy_versions_validation_and_inheritance(
     assert body["scope"] == "platform"
     assert body["version"] == 0
     assert body["platform_version"] == 1
-    assert len(body["effective"]["table"]) == 30
+    assert (
+        len(body["effective"]["table"]) == 33
+    )  # 30 and the three calls of requirement and plan review
     assert body["effective"]["table"]["design_architecture"]["tier"] == "t3_reasoning"
 
     async def put(rules: dict[str, Any], **headers: str) -> Any:

@@ -15,8 +15,11 @@ inert. The rules, ported from the CLI's ``safeArgv`` (``src/core/command-catalog
   ``-u``/``-p``/``-P``/``-H``. Unlike the CLI's catalog filter, plain positional arguments are not
   matched, so ``pytest tests/test_auth.py`` stays allowed: a path names a file, it carries no
   credential.
-- **No installs:** dependencies change through ``task.report.deps_requested`` and platform install
-  steps with an egress profile (08 §C8); agent commands run without network.
+- **No installs:** dependencies change through the manifests a task writes (and names in
+  ``task.report.deps_requested``) and platform install steps with an egress profile (08 §C8);
+  agent commands run without network. What an attempt adds must come from the package registry
+  (:mod:`aifp.adapters.manifests`): the report is handed back otherwise, and the platform's
+  install of that manifest does not run.
 """
 
 from __future__ import annotations

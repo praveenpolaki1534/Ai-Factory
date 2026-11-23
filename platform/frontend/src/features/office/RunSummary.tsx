@@ -4,6 +4,8 @@ import { humanize } from "@/features/execution/roles";
 import { CHANGE_REPORT_KINDS } from "@/features/office/change-report";
 import { ChangeReportPanel } from "@/features/office/ChangeReportPanel";
 import { PushPanel } from "@/features/office/PushPanel";
+import { planReview, planReviewLine } from "@/features/office/plan-review";
+import { storyProof } from "@/features/office/story-proof";
 import { runStatusTone } from "@/features/projects/project-status";
 import { ConnectionBadge } from "@/features/workspace/ProjectWorkspace";
 import { estimateText, forecastText, formatUsd, isEstimate } from "@/features/execution/estimate";
@@ -49,6 +51,10 @@ export function RunSummary() {
     );
   }
   const status = runStatusTone(run.status);
+  const proof = storyProof(run.summary);
+  const stories = proof ? proof.verified + proof.failing.length : 0;
+  const review = planReview(run.summary.plan_review);
+  const reviewLine = review ? planReviewLine(review) : null;
   return (
     <section
       aria-label="Current run"
@@ -117,6 +123,35 @@ export function RunSummary() {
           </dd>
         </div>
       </dl>
+      {proof ? (
+        <p aria-label="Stories verified in a browser" className="text-sm">
+          {stories > 0 ? (
+            <>
+              <span className="tabular font-medium">
+                {proof.verified} of {stories}
+              </span>{" "}
+              {stories === 1 ? "story" : "stories"} verified in a browser
+              {proof.failing.length > 0 ? (
+                <span className="text-warning">
+                  {" "}
+                  · not verified: {proof.failing.slice(0, 6).join(", ")}
+                  {proof.failing.length > 6 ? ` and ${String(proof.failing.length - 6)} more` : ""}
+                </span>
+              ) : null}
+            </>
+          ) : (
+            <span className="text-warning">
+              No story was verified in a browser{proof.notRun ? `: ${proof.notRun}` : ""}
+            </span>
+          )}
+        </p>
+      ) : null}
+      {reviewLine ? (
+        <p aria-label="Plan review" className="text-sm">
+          <span className="font-medium">Plan review:</span>{" "}
+          <span className={reviewLine.clean ? undefined : "text-warning"}>{reviewLine.text}</span>
+        </p>
+      ) : null}
       {projectId &&
       CHANGE_REPORT_KINDS.has(run.kind) &&
       (run.status === "completed" || run.status === "failed") ? (

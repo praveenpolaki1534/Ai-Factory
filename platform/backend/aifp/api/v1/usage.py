@@ -86,7 +86,7 @@ class RoleCostOut(BaseModel):
 
 class ModelCostOut(BaseModel):
     model: str
-    model_config_id: UUID
+    model_config_id: UUID | None  # null: usage of a model the registry does not know
     tier: str
     cost_usd: MoneyOut
     tokens: int

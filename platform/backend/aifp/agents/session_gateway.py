@@ -11,8 +11,15 @@ The answer comes back as a normal :class:`~aifp.llm.gateway.GatewayResult`: the 
 ``response.text`` and repair rejected answers exactly as they do with a provider. Errors use the
 gateway's types: the plan's usage limit is :class:`~aifp.llm.types.QuotaExhausted` (the run
 pauses with the reason), a missing sign-in :class:`~aifp.llm.types.AuthError`, a failed CLI
-:class:`~aifp.llm.types.ProviderUnavailable` (the job retries). No budget is reserved and the call
-is not counted towards ``max_llm_calls_per_run``; its tokens are recorded at no cost.
+:class:`~aifp.llm.types.ProviderUnavailable` (the job retries).
+
+The answer is one model call and is accounted as one (:mod:`aifp.agents.session_spend`): counted
+towards ``max_llm_calls_per_run``, reserved on the budget chain before the session starts (a
+refusal is the gateway's :class:`~aifp.llm.types.BudgetDenied`,
+:class:`~aifp.llm.types.CallLimitReached` or :class:`~aifp.llm.types.RoleTokenLimitReached`),
+and settled with its tokens at the served model's list price. That imputed cost is in
+``model_usage.cost_usd`` with ``metadata.cost_basis = "imputed"``; a served model without a
+registry price gets a row with ``cost_usd`` NULL (``cost_basis = "unknown"``), never zero.
 
 Calls with tools, calls without a schema and organizations that chose their provider key go to
 the provider exactly as before.
@@ -20,6 +27,7 @@ the provider exactly as before.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Literal
 from uuid import UUID
@@ -27,6 +35,7 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from aifp.agents import session_spend
 from aifp.agents.session import ORG_SETTING, PROVIDER, ClaudeCodeBackend
 from aifp.core.db import tenant_transaction
 from aifp.core.logging import get_logger
@@ -35,6 +44,7 @@ from aifp.llm.gateway import CallContext, GatewayResult, LLMGateway
 from aifp.llm.router import AttemptCtx, RouteDecision, TaskCtx, base_route
 from aifp.llm.types import (
     ContentBlock,
+    LLMError,
     LLMRequest,
     LLMResponse,
     Message,
@@ -44,7 +54,8 @@ from aifp.llm.types import (
 )
 
 log = get_logger(__name__)
-UNREGISTERED = UUID(int=0)  # the served model is not in the registry: no ledger row
+UNREGISTERED = UUID(int=0)  # a route decision's model id when the registry has no such model
+DEFAULT_TIER = "t2_balanced"  # the tier written for a served model the registry does not know
 PREVIOUS = "Your previous answer was:"
 
 
@@ -78,6 +89,17 @@ async def routed_tier(
     return base.tier, base.effort
 
 
+@dataclass(frozen=True, slots=True)
+class Recorded:
+    """A session's ledger row: the registry row it was priced by (``None``: the served model is
+    not registered), the tier written, and the cost (``None``: unknown)."""
+
+    usage_id: UUID
+    model_config_id: UUID | None
+    tier: str
+    cost_usd: Decimal | None
+
+
 async def record_usage(
     sessions: async_sessionmaker[AsyncSession],
     *,
@@ -92,30 +114,38 @@ async def record_usage(
     task_id: UUID | None = None,
     agent_execution_id: UUID | None = None,
     metadata: dict[str, Any] | None = None,
-) -> tuple[UUID, str] | None:
-    """A session's tokens as one ``model_usage`` row at no cost: ``(model config, tier)``.
+    spent: session_spend.Spent | None = None,
+) -> Recorded:
+    """A session's tokens as one ``model_usage`` row, always.
 
-    ``model_usage`` needs a registry row, so a served model the registry does not know is only
-    logged. No reservation was made, so the row is written already settled."""
+    ``spent`` is what the session's calls were settled at (an attempt, settled call by call);
+    without it the row is priced here, at the served model's list price. Either way the cost is
+    imputed (``metadata.cost_basis``), or NULL when the model has no registry row or no price:
+    unknown is never written as zero. The reservations are settled by the caller, so the row
+    is written already settled."""
     async with (
         sessions() as session,
         tenant_transaction(session, user_id=None, org_id=organization_id),
     ):
         candidates = await registry.candidates_for(session, organization_id)
-        known = sorted(
-            (c for c in candidates if c.tiers and model.startswith(c.model_id)),
-            key=lambda c: len(c.model_id),
-        )
-        if not known:
+        served = session_spend.registered(model, candidates)
+        if spent is None:
+            cost = session_spend.imputed_cost(usage, served)
+            basis = session_spend.IMPUTED if cost is not None else session_spend.UNKNOWN
+        else:
+            cost, basis = spent.cost_usd, spent.basis
+        if served is None:
             log.warning(
-                "session.usage_unrecorded",
+                "session.usage_unregistered",
                 model=model,
                 input_tokens=usage.prompt_tokens,
                 output_tokens=usage.output_tokens,
             )
-            return None
-        served = known[-1]
-        tier = preferred_tier if preferred_tier in served.tiers else served.tiers[0]
+            cost, basis = None, session_spend.UNKNOWN  # no registry row: nothing to price by
+            tier = preferred_tier or DEFAULT_TIER
+        else:
+            tier = preferred_tier if preferred_tier in served.tiers else served.tiers[0]
+        config_id = served.model_config_id if served is not None else None
         usage_id = await ledger.record_usage(
             session,
             ledger.UsageRow(
@@ -124,22 +154,23 @@ async def record_usage(
                 run_id=run_id,
                 task_id=task_id,
                 agent_execution_id=agent_execution_id,
-                model_config_id=served.model_config_id,
+                model_config_id=config_id,
                 provider=PROVIDER,
                 model=model,
                 tier=tier,
                 status=status,
                 reason_codes=(PROVIDER,),
                 usage=usage,
+                cost_usd=cost,
                 latency_ms=latency_ms,
-                metadata={"billing": "subscription", **(metadata or {})},
+                metadata={"billing": "subscription", "cost_basis": basis, **(metadata or {})},
             ),
         )
         await session.execute(
             text("UPDATE model_usage SET settlement_status = 'settled' WHERE id = :id"),
             {"id": usage_id},
         )
-    return served.model_config_id, tier
+    return Recorded(usage_id, config_id, tier, cost)
 
 
 def _text(message: Message) -> str:
@@ -177,13 +208,36 @@ class SessionGateway(LLMGateway):
             attempt_no=ctx.attempt_no,
             failure=ctx.failure,
         )
-        answer = await self.backend.answer(
-            system="\n\n".join(b.text or "" for b in request.system),
-            prompt=render_prompt(request.messages),
-            schema=schema.json_schema,
-            effort=request.effort or effort,
-            tier=tier,
+        guards = session_spend.Guards(self._call_guard, self._reserve_guard)
+        expected = Usage(
+            input_tokens=self._heuristic.request_tokens(request), output_tokens=request.max_tokens
         )
+        candidates = await session_spend.load_candidates(self._sessions, ctx.organization_id)
+        # One model call: counted and reserved before the session starts, like any other.
+        reservation = await session_spend.admit(
+            self._sessions,
+            ctx,
+            guards,
+            tokens=session_spend.counted_tokens(expected),
+            amount_usd=session_spend.imputed_cost(
+                expected, session_spend.for_tier(tier, candidates)
+            )
+            or Decimal(0),
+        )
+        try:
+            answer = await self.backend.answer(
+                system="\n\n".join(b.text or "" for b in request.system),
+                prompt=render_prompt(request.messages),
+                schema=schema.json_schema,
+                effort=request.effort or effort,
+                tier=tier,
+            )
+        except LLMError:
+            # No answer and no usage reported: nothing was spent that the platform can count.
+            await session_spend.release(
+                self._sessions, ctx, reservation, note="the session gave no answer"
+            )
+            raise
         model = answer.model or PROVIDER
         usage = answer.usage or Usage(input_tokens=0, output_tokens=0, source="estimated")
         recorded = await record_usage(
@@ -200,7 +254,15 @@ class SessionGateway(LLMGateway):
             agent_execution_id=ctx.agent_execution_id,
             metadata={"agent_role": ctx.agent_role, "task_type": ctx.task_type},
         )
-        config_id, tier = recorded or (UNREGISTERED, "t2_balanced")
+        await session_spend.settle(
+            self._sessions,
+            ctx,
+            reservation,
+            cost=recorded.cost_usd,
+            tokens=session_spend.counted_tokens(usage),
+            reported=answer.usage is not None,
+        )
+        config_id, tier = recorded.model_config_id or UNREGISTERED, recorded.tier
         log.info(
             "session.answered",
             task_type=ctx.task_type,
@@ -230,10 +292,10 @@ class SessionGateway(LLMGateway):
                 fallback_chain=(),
                 reason_codes=(PROVIDER,),
                 routing_reason="default",
-                estimated_cost_usd=Decimal(0),
+                estimated_cost_usd=reservation.amount_usd,
             ),
             served_model_config_id=config_id,
-            cost_usd=Decimal(0),
-            usage_ids=(),
+            cost_usd=recorded.cost_usd or Decimal(0),
+            usage_ids=(recorded.usage_id,),
             events=(),
         )

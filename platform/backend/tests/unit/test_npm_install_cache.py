@@ -11,7 +11,13 @@ from pathlib import Path
 
 import pytest
 
-from aifp.adapters.node import NPM_INSTALL, NodeBackend, npm_install
+from aifp.adapters.node import (
+    NPM_HARDENED,
+    NPM_INSTALL,
+    SCRIPT_PACKAGES,
+    NodeBackend,
+    npm_install,
+)
 from aifp.adapters.react_vite import ReactViteAdapter
 
 TOOLS = ("sh", "sha256sum", "tar", "mktemp", "find", "xargs")
@@ -114,8 +120,9 @@ def test_the_node_adapters_install_through_it(tmp_path: Path) -> None:
     (tmp_path / "package.json").write_text("{}")
     plain = ["npm", "install", "--no-package-lock", "--no-audit", "--no-fund"]
     assert npm_install(tmp_path) == ["sh", "-c", NPM_INSTALL, "npm-install", *plain]
-    assert ReactViteAdapter().install_cmd(tmp_path) == NodeBackend().install_cmd(tmp_path)
+    assert NodeBackend().install_cmd(tmp_path) == npm_install(tmp_path)
     (tmp_path / "package-lock.json").write_text("{}")
+    # A lockfile is installed as it is written: `npm ci`.
     assert npm_install(tmp_path)[4:] == ["npm", "ci", "--prefer-offline", "--no-audit", "--no-fund"]
 
 
@@ -184,3 +191,86 @@ def test_a_project_outside_any_workspace_is_unchanged(tmp_path: Path) -> None:
     nested.mkdir(parents=True)
     (tmp_path / "outside" / ".git").mkdir()
     assert npm_install(nested)[2] == NPM_INSTALL
+
+
+# --- lifecycle scripts (G-20) --------------------------------------------------------------------
+
+# Stands in for npm: records each call in ../calls, and an install makes a tree with esbuild.
+RECORDING_NPM = (
+    'echo "$*" >> ../calls; case "$1" in install|ci) mkdir -p node_modules/esbuild '
+    "node_modules/left-pad;; esac"
+)
+
+
+def hardened(project: Path, *npm: str, keep: tuple[str, ...] = SCRIPT_PACKAGES) -> list[str]:
+    bin_dir = project.parent / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    fake = bin_dir / "npm"
+    fake.write_text(f"#!/bin/sh\n{RECORDING_NPM}\n", encoding="utf-8", newline="\n")
+    fake.chmod(0o755)
+    env = {**os.environ, "PATH": f"{bin_dir.as_posix()}{os.pathsep}{os.environ['PATH']}"}
+    env.pop("npm_config_cache", None)
+    done = subprocess.run(
+        ["sh", "-c", NPM_HARDENED, "npm-hardened", *keep, "--", "sh", str(fake.as_posix()), *npm],
+        cwd=project,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    calls = project.parent / "calls"
+    return calls.read_text().splitlines() if calls.is_file() else []
+
+
+def test_the_frontend_installs_without_lifecycle_scripts(tmp_path: Path) -> None:
+    (tmp_path / "package.json").write_text("{}")
+    plain = ["npm", "install", "--no-package-lock", "--no-audit", "--no-fund"]
+    command = ReactViteAdapter().install_cmd(tmp_path)
+    assert command == [
+        "sh", "-c", NPM_INSTALL, "npm-install",
+        "sh", "-c", NPM_HARDENED, "npm-hardened", "esbuild", "--", *plain,
+    ]  # fmt: skip
+    assert ReactViteAdapter.ignore_install_scripts
+    # A backend's packages may need their scripts (Prisma's client, native modules): unchanged.
+    assert not NodeBackend.ignore_install_scripts
+    assert "--ignore-scripts" not in " ".join(NodeBackend().install_cmd(tmp_path) or [])
+    (tmp_path / "package-lock.json").write_text("{}")
+    assert (ReactViteAdapter().install_cmd(tmp_path) or [])[-5:] == [
+        "npm", "ci", "--prefer-offline", "--no-audit", "--no-fund",
+    ]  # fmt: skip
+
+
+def test_the_operator_can_turn_the_hardening_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from aifp.core.settings import get_settings
+
+    (tmp_path / "package.json").write_text("{}")
+    monkeypatch.setenv("AIFP_NPM_IGNORE_SCRIPTS", "false")
+    get_settings.cache_clear()
+    try:
+        assert ReactViteAdapter().install_cmd(tmp_path) == npm_install(tmp_path)
+    finally:
+        monkeypatch.delenv("AIFP_NPM_IGNORE_SCRIPTS")
+        get_settings.cache_clear()
+
+
+def test_scripts_are_off_for_the_install_and_run_only_for_the_named_packages(
+    tmp_path: Path,
+) -> None:
+    project = tmp_path / "app"
+    project.mkdir()
+    calls = hardened(project, "ci", "--no-audit")
+    assert calls == ["ci --no-audit --ignore-scripts", "rebuild esbuild"]
+
+
+def test_a_named_package_that_is_not_in_the_tree_is_not_rebuilt(tmp_path: Path) -> None:
+    project = tmp_path / "app"
+    project.mkdir()
+    # Only what the install put in node_modules is rebuilt: nothing else is ever named to npm.
+    calls = hardened(project, "install", keep=("esbuild", "prisma"))
+    assert calls == ["install --ignore-scripts", "rebuild esbuild"]
+    (tmp_path / "calls").unlink()
+    assert hardened(project, "install", keep=("prisma",)) == ["install --ignore-scripts"]

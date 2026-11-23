@@ -32,6 +32,13 @@
      task. A task that owns paths but changed nothing completes at its base commit. **A job that
      comes back to an execution with a receipt** (its worker died while landing) finishes the
      landing without the model: a merge already made is found, not repeated (08 §A14);
+   - a ``completed`` report whose diff needs a person's approval (a migration that destroys
+     data of an earlier validated version, a major dependency upgrade in a feature, modernize
+     or migrate run; :mod:`aifp.orchestrator.sensitive`): after the gates and the receipt,
+     before the merge, the approvals are raised, the task waits (``approval``) with its attempt
+     given back and the execution left open. Approved, the task's next job finds the receipt
+     and lands it as above, without the model; rejected, the task fails with the reason
+     (:mod:`aifp.orchestrator.approvals`);
    - a merge conflict: an ``integrator`` conflict-resolution task gets the attempt's diff and the
      task waits (``change_request``); it completes when the resolution merges (08 §A15.3). A
      merge that would leave the migrations with two Alembic heads is a conflict too
@@ -66,6 +73,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from aifp.adapters import kits
+from aifp.agents import dependency_check, sensitive_diff
 from aifp.agents.definitions import (
     AgentDef,
     definition_id,
@@ -91,14 +99,23 @@ from aifp.core.db import tenant_transaction
 from aifp.core.ids import uuid7
 from aifp.core.logging import get_logger
 from aifp.events import service as events
-from aifp.gates import contract, review
+from aifp.gates import contract, review, review_check
 from aifp.gates.runner import GateRunner
 from aifp.indexing import jobs as indexing_jobs
 from aifp.jobs.queue import Job
 from aifp.jobs.worker import Handler, JobContext, PermanentJobError
 from aifp.llm.gateway import LLMGateway
 from aifp.llm.types import BudgetDenied
-from aifp.orchestrator import budgets, followups, guards, questions, service, tasktime
+from aifp.orchestrator import (
+    approvals,
+    budgets,
+    followups,
+    guards,
+    questions,
+    remember,
+    service,
+    tasktime,
+)
 from aifp.orchestrator.fingerprint import error_fingerprint
 from aifp.orchestrator.models import ExecutionRun, ExecutionTask, FileLease
 from aifp.orchestrator.service import TASK_EXECUTE_JOB, AttemptOutcome
@@ -115,12 +132,17 @@ from aifp.workspace.service import (
 )
 
 log = get_logger(__name__)
+
 LEASE_RENEW_S = 20.0
 FAILED_REPORT = {"partial", "blocked", "failed"}
 # Judges whose findings become a review gate result: blocking ones go to the files' owners.
 REVIEWER_ROLES = frozenset({"code_review", "security"})
 # Reviewers whose blocking findings stay blocking past the change-request limit.
 STRICT_REVIEWERS = frozenset({"security"})
+# Writers whose report is a review when it carries findings: the designer's review of built
+# screens (playbooks/standards/screen_review.md), what it saw in the browser and could not fix
+# in its own paths. Its other tasks (a design spec, a design system) report none.
+REVIEWING_WRITERS = frozenset({"uiux"})
 NOT_RETRYABLE = frozenset({"provider_refusal", tasktime.TASK_TIMEOUT})
 # A strict reviewer's security finding still open after every round of fixes a task may ask
 # for: the review has stopped making progress (``stagnation``), and retrying cannot help (a
@@ -141,6 +163,21 @@ MAX_CONTEXT_CHECKPOINTS = 2  # 07 §5.7: continuations after a full history, per
 MAX_ARCHITECTURE_SUMMARY = 8000  # characters of the rendered architecture kept in memory
 DIGEST_CALLS = 20
 DIGEST_DIFF_CHARS = 6000
+
+
+def is_review(role: str, report: dict[str, Any] | None) -> bool:
+    """Whether a finished task's report goes through the review cycle (:meth:`_review`: its
+    findings become the ``code_review`` gate result, blocking ones a change request to the
+    files' owners): a reviewer's always, so a reviewer cannot pass by reporting no findings
+    key; a reviewing writer's when it reports ``role_payload.findings``."""
+    if role in REVIEWER_ROLES:
+        return True
+    payload = (report or {}).get("role_payload")
+    return (
+        role in REVIEWING_WRITERS
+        and isinstance(payload, dict)
+        and isinstance(payload.get("findings"), list)
+    )
 
 
 def _describe_call(name: str, content: Any) -> str:
@@ -530,7 +567,7 @@ class TaskExecutor:
                 org, run_id, task_id, attempt_no, infra_retry, checkpoint_depth=checkpoint_depth + 1
             )
         attempt_commit = await self._apply(org, ctx, result, worktree)
-        await self._finish_execution(org, execution_id, result, attempt_commit)
+        await self._finish_execution(org, execution_id, result, attempt_commit, held=result.held)
         await self.workspace.remove_worktree(org, project_id, worktree.path)
         return result.outcome
 
@@ -882,7 +919,8 @@ class TaskExecutor:
         await session.execute(
             text(
                 """
-                UPDATE agent_executions SET status = :status, completed_at = now(),
+                UPDATE agent_executions SET status = :status,
+                  completed_at = COALESCE(agent_executions.completed_at, now()),
                   input_tokens = u.input, output_tokens = u.output,
                   cache_read_input_tokens = u.cache_read,
                   cache_write_input_tokens = u.cache_write, cost_usd = u.cost
@@ -1077,7 +1115,7 @@ class TaskExecutor:
                 result.error_message = f"report {status}: {blockers}"[:1000]
                 await self._failed(org, ctx, result)
                 return None
-            elif role in REVIEWER_ROLES:
+            elif is_review(role, result.report):
                 return await self._review(org, ctx, result, worktree)
             else:
                 return await self._complete(org, ctx, result, worktree)
@@ -1133,10 +1171,16 @@ class TaskExecutor:
     async def _review(
         self, org: UUID, ctx: AttemptContext, result: AttemptResult, worktree: Worktree
     ) -> str | None:
-        """A reviewer's report becomes the ``code_review`` gate result (04 §11.5): the code
-        reviewer's, and the security reviewer's, whose findings have the same shape (04 §11.6).
-        Blocking findings go to the files' owners as a change request; the review task waits for
-        their fixes and then reviews again."""
+        """A reviewer's report becomes a review gate result (04 §11.5): ``code_review`` for
+        the code reviewer, ``security_review`` for the security reviewer, whose findings have
+        the same shape (04 §11.6). Each finding's quote is checked against the file at the
+        reviewed commit, and the ones that would block get a second opinion that sees only the
+        claim and the code (:mod:`aifp.gates.review`, :mod:`aifp.gates.review_check`). What
+        still blocks goes to the files' owners as a change request; the review task waits for
+        their fixes and then reviews again. The designer's review of built screens
+        (:func:`is_review`; ``metrics.review`` says ``design``) goes the same way; its
+        evidence is the screen it saw, so its findings are checked only for naming a
+        file of the reviewed commit."""
         payload = (result.report or {}).get("role_payload") or {}
         try:
             findings = review.parse(payload)
@@ -1145,7 +1189,32 @@ class TaskExecutor:
             result.error_message = f"the review report is invalid: {exc}"[:1000]
             await self._failed(org, ctx, result)
             return None
-        outcome = review.outcome(findings, reviewed_commit=worktree.base_commit)
+        role = ctx.definition.role
+        design = role in REVIEWING_WRITERS
+        sources = await self._reviewed_files(
+            org, ctx.project_id, worktree.base_commit, [f.file for f in findings]
+        )
+        if design:
+            findings = review.with_screen_evidence(findings, sources.get)
+        else:
+            findings = review.with_evidence(findings, sources.get)
+            findings = await review_check.confirm(
+                findings,
+                llm=getattr(self.runtime, "llm", None),
+                sources=sources,
+                organization_id=org,
+                project_id=ctx.project_id,
+                run_id=ctx.run_id,
+                task_id=ctx.task_id,
+                agent_role=role,
+            )
+        outcome = review.outcome(
+            findings,
+            reviewed_commit=worktree.base_commit,
+            gate_type=review.GATE_TYPES.get(role, "code_review"),
+        )
+        if design:
+            outcome.metrics["review"] = "design"
         made = sum(
             1
             for h in (ctx.spec or {}).get("change_requests") or []
@@ -1203,6 +1272,18 @@ class TaskExecutor:
         result.change_request = review.change_request(findings)
         await self._request_change(org, ctx, result)
         return None
+
+    async def _reviewed_files(
+        self, org: UUID, project_id: UUID, commit: str, paths: list[str]
+    ) -> dict[str, str | None]:
+        """The text of the files the findings name, at the reviewed commit (None for a path
+        that is not a file there): what the findings' quotes are checked against."""
+        wanted = list(dict.fromkeys(paths))
+        found = await self.workspace.read_files(org, project_id, commit, wanted)
+        return {
+            path: found[path].decode("utf-8", "replace") if path in found else None
+            for path in wanted
+        }
 
     async def _failed(
         self,
@@ -1476,13 +1557,103 @@ class TaskExecutor:
                 )
                 return commit
             gates_passed = tuple(o.gate_type for o in outcomes if o.status in {"pass", "warn"})
+        if commit is not None and commit != worktree.base_commit and result.report is not None:
+            # What the task's manifests bring in new, kept with its result (G-20): the record a
+            # release report lists new dependencies from.
+            added = await dependency_check.new_dependencies(self.workspace, worktree, commit)
+            if added:
+                result.report = {**result.report, "new_dependencies": added}
+        # A change that needs a person's approval is held before any receipt exists: a job that
+        # comes back to a receipt lands it, so the question must be asked first (G-14). If the
+        # worker dies between the two, the approved task runs its attempt again and is not
+        # asked twice for the same change.
+        held = await self._hold_for_approval(org, ctx, result, worktree, commit)
         # The receipt (08 §A14): from here on a lost worker's job finishes this attempt from the
         # stored report and commit instead of running the model again.
         await self._write_receipt(org, ctx.execution_id, result.report or {}, commit)
+        if held:
+            return commit  # lands from the receipt once the change is approved
         await self._land(org, ctx, result, worktree, commit, gates_passed)
         if gaps:
             await self._contract_followups(org, ctx, gaps)
         return commit
+
+    async def _hold_for_approval(
+        self,
+        org: UUID,
+        ctx: AttemptContext,
+        result: AttemptResult,
+        worktree: Worktree,
+        commit: str | None,
+    ) -> bool:
+        """Whether the attempt's diff needs an approval before it lands (G-14), raising it.
+
+        Nothing is read for a project with no earlier validated version in a build run: a new
+        project's first build never asks. Otherwise the changed migrations and manifests are
+        judged (:mod:`aifp.agents.sensitive_diff`), and for what they find the approvals are
+        raised and the task made to wait, in one transaction (run row, then task). The attempt
+        is given back and its execution stays open with the receipt the caller writes next, so
+        the approval's job lands this very commit."""
+        if commit is None or commit == worktree.base_commit:
+            return False
+        async with (
+            self.sessions() as session,
+            tenant_transaction(session, user_id=None, org_id=org),
+        ):
+            run = await session.scalar(select(ExecutionRun).where(ExecutionRun.id == ctx.run_id))
+            if run is None:
+                return False
+            context = await approvals.sensitive_context(session, run)
+        if not context.applies:
+            return False
+        migrations, upgrades = await sensitive_diff.findings(
+            self.workspace, worktree, commit, context
+        )
+        requests = approvals.task_approval_requests(
+            context, migrations=migrations, upgrades=upgrades
+        )
+        if not requests:
+            return False
+        async with (
+            self.sessions() as session,
+            tenant_transaction(session, user_id=None, org_id=org),
+        ):
+            run = await session.scalar(
+                select(ExecutionRun).where(ExecutionRun.id == ctx.run_id).with_for_update()
+            )
+            task = await session.scalar(
+                select(ExecutionTask).where(ExecutionTask.id == ctx.task_id).with_for_update()
+            )
+            if run is None or task is None or task.status != "running":
+                return False  # settled meanwhile (cancelled, fenced): the landing decides
+            pending = await approvals.request_task_approvals(
+                session, run, task, requests, execution_id=ctx.execution_id
+            )
+            if not pending:
+                return False  # approved for this task before: it lands
+            kinds = sorted({kind for kind, _, _ in requests})
+            await service.record_outcome(
+                session,
+                task,
+                AttemptOutcome(
+                    "waiting",
+                    wait_reason="approval",
+                    error_class=approvals.APPROVAL_REQUIRED,
+                    error={
+                        "message": "waiting for approval: " + ", ".join(kinds),
+                        "approval_ids": [str(a) for a in pending],
+                    },
+                    counted=False,
+                ),
+            )
+        result.held = True
+        log.info(
+            "executor.held_for_approval",
+            task=ctx.task_key,
+            approvals=len(pending),
+            kinds=kinds,
+        )
+        return True
 
     async def _contract_followups(
         self, org: UUID, ctx: AttemptContext, gaps: list[dict[str, Any]]
@@ -1640,7 +1811,8 @@ class TaskExecutor:
         merged: str | None,
         gates_passed: tuple[str, ...],
     ) -> None:
-        """Execution summary, decisions and role notes from the validated report (14 §5, §9)."""
+        """Execution summary, decisions and role notes from the validated report (14 §5, §9),
+        and, when this attempt landed after the task's gates had failed, what fixed them."""
         facts = writers.TaskFacts(
             task_id=ctx.task_id,
             task_key=ctx.task_key,
@@ -1661,6 +1833,17 @@ class TaskExecutor:
                 project_id=ctx.project_id,
                 facts=facts,
                 report=report,
+            )
+            await remember.retry_fixed(
+                session,
+                organization_id=org,
+                project_id=ctx.project_id,
+                task_id=ctx.task_id,
+                task_key=ctx.task_key,
+                last_error=ctx.last_error,
+                report=report,
+                gates_passed=gates_passed,
+                agent_execution_id=ctx.execution_id,
             )
             # Traceability (08 §B4): the task implements the requirements it was planned for.
             await coverage.link_task(
@@ -1758,8 +1941,17 @@ class TaskExecutor:
                 )
 
     async def _finish_execution(
-        self, org: UUID, execution_id: UUID, result: AttemptResult, attempt_commit: str | None
+        self,
+        org: UUID,
+        execution_id: UUID,
+        result: AttemptResult,
+        attempt_commit: str | None,
+        *,
+        held: bool = False,
     ) -> None:
+        """``held``: the attempt waits for an approval before it lands. Its figures are stored
+        and its clock stopped (the wait is not the task's time), but it stays ``running`` and
+        the task's current execution, which is what the receipt path looks for."""
         status = {
             Outcome.REPORTED: "reported",
             Outcome.NEEDS_HUMAN_INPUT: "needs_human_input",
@@ -1773,6 +1965,8 @@ class TaskExecutor:
             Outcome.CONTEXT_FULL: "interrupted",
             Outcome.CANCELLED: "cancelled",
         }[result.outcome]
+        if held:
+            status = "running"
         async with (
             self.sessions() as session,
             tenant_transaction(session, user_id=None, org_id=org),
@@ -1821,7 +2015,9 @@ class TaskExecutor:
                     "commit": attempt_commit,
                 },
             )
-            if status != "interrupted":  # a checkpoint stays current until its continuation
+            if status not in {"interrupted", "running"}:
+                # A checkpoint stays current until its continuation, a held attempt until its
+                # approval is decided.
                 await session.execute(
                     text(
                         "UPDATE execution_tasks SET current_agent_execution_id = NULL "

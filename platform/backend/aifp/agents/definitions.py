@@ -18,7 +18,7 @@ import yaml
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from aifp.agents.playbooks import L1_TOKEN_BUDGET, PlaybookLoader, default_repo_root
+from aifp.agents.playbooks import PlaybookLoader, default_repo_root, l1_budget
 from aifp.core.ids import uuid7
 from aifp.tools.specs import ReportIn
 
@@ -120,7 +120,7 @@ async def seed_agent_definitions(
             "skills_commit": loader.manifest.get("skills_commit"),
             "platform_playbook": f"roles/{role}.md",
             "sources": list(rendered.sources),
-            "token_budget": L1_TOKEN_BUDGET,
+            "token_budget": l1_budget(role),
             "write_scope": list(spec.write_scope),
         }
         await session.execute(
