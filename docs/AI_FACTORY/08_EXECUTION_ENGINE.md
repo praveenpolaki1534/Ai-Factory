@@ -955,6 +955,8 @@ restart: per service or all (keeps the sandbox; re-runs readiness)
 
 `last_activity_at` is reported by the gateway every 60 s for sessions with traffic. The reaper expires sessions idle for 30 minutes.
 
+**A restart the runner cannot serve (P10 slice 25).** When the runner does not answer in time (`SandboxUnavailableError`, a loaded host), a restart ends the preview in `error` with "The sandbox is not available", as a start does, and the job succeeds. Before, it ended as "an unexpected error" and failed the job. A sandbox the runner no longer knows is still started again in a new sandbox.
+
 ## D3. Routing (`preview-gateway`, ADR-006)
 
 - Primary URL: `https://{preview_id}.{PREVIEW_DOMAIN}` (dev: `http://{preview_id}.preview.localhost:8200`). `preview_id` is 26 characters of random base32 (≥ 128 bits), unguessable and unrelated to project IDs.

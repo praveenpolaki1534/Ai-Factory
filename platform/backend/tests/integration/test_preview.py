@@ -34,8 +34,8 @@ from aifp.jobs.queue import Job
 from aifp.jobs.worker import JobContext
 from aifp.main_api import create_app
 from aifp.preview import tokens
-from aifp.preview.service import HANDLERS, UNEXPECTED, PreviewManager
-from aifp.sandbox.client import LocalProcessSandbox, ServiceHandle
+from aifp.preview.service import HANDLERS, SANDBOX_UNAVAILABLE, UNEXPECTED, PreviewManager
+from aifp.sandbox.client import LocalProcessSandbox, SandboxUnavailableError, ServiceHandle
 from aifp.sandbox.runner import UnknownSandboxError, sign
 from aifp.sandbox.service import SandboxService
 from aifp.sources.service import IMPORT_JOB, source_import
@@ -366,6 +366,42 @@ async def test_a_start_that_fails_unexpectedly_ends_in_an_error(
     assert retry.json()["preview_id"] != failed["preview_id"]
     assert sorted(await h.pump()) == ["preview_start", "preview_stop"]
     assert (await h.state())["status"] == "ready"
+    await h.user.post(f"{h.base}/preview/stop")
+    await h.pump()
+
+
+async def test_a_restart_the_runner_does_not_answer_says_so(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A live restart during a build's checkpoint gates got a ReadTimeout from the loaded runner
+    and ended as "an unexpected error". It is infrastructure: the preview says the sandbox is not
+    available, the job does not fail, and a restart afterwards brings it back."""
+    h = harness
+    await h.import_zip({"app/__init__.py": "", "app/main.py": APP, "requirements.txt": "fastapi\n"})
+    sandbox_client = h.manager.sandboxes.client
+    start_service = sandbox_client.start_service
+    await h.user.post(f"{h.base}/preview/start")
+    assert await h.pump() == ["preview_start"]
+
+    async def late(*args: Any, **kwargs: Any) -> ServiceHandle:
+        msg = "sandbox-runner unreachable: ReadTimeout"
+        raise SandboxUnavailableError(msg)
+
+    monkeypatch.setattr(sandbox_client, "start_service", late)
+    assert (await h.user.post(f"{h.base}/preview/restart")).status_code == 202
+    assert await h.pump() == ["preview_restart"]  # no exception: the job succeeds
+    failed = await h.state()
+    [backend] = failed["sessions"]
+    assert (failed["status"], failed["error"]) == ("error", SANDBOX_UNAVAILABLE)
+    assert backend["status"] == "error"
+
+    monkeypatch.setattr(sandbox_client, "start_service", start_service)
+    assert (await h.user.post(f"{h.base}/preview/restart")).status_code == 202
+    assert await h.pump() == ["preview_restart"]
+    ready = await h.state()
+    [backend] = ready["sessions"]
+    assert (ready["status"], backend["status"]) == ("ready", "ready")
+    assert await answers(backend["container_port"]) == 200
     await h.user.post(f"{h.base}/preview/stop")
     await h.pump()
 

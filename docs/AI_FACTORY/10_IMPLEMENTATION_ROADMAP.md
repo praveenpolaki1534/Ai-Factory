@@ -1855,6 +1855,23 @@ Exit criteria reference the TS → phase and AS → milestone tables in 00 §3.2
     - The live runner and preview gateway are the user's processes, so the vendor and framing fixes take effect when they restart. The worker and API changes apply when those restart, or on the API's reload.
     - The migration report shows "Model cost: $0.00" for plan-billed (`claude_session`) runs. The top bar shows 30.6M tokens for the same project.
     - The readiness security round took 9 gate runs to clear credential-like defaults. Telling the agents the scanner's placeholder rules up front would save rounds.
+- **Status (2026-11-23), slice 25 of P10, "the demo builds in the user's organization":**
+  - **Built for the demo**, in the user's "Praveen" organization with organization visibility. The UI test account joined as a member through the app's own invitation (invited by the user, accepted from the local mail outbox), so no credential of the user's was handled.
+    - **"Notes API Modernization":** run #1 (6 tasks) and its readiness round (6 tasks), 9 minutes each. The preview shows the API's docs with every endpoint.
+    - **"Blog Platform: Laravel to FastAPI + React":**
+      - the analysis, which this time also ran the source's `artisan route:list`: 9 routes, all in the inventory;
+      - the migration, run #2: 43 tasks in 88 minutes;
+      - the readiness round, run #3: 10 tasks.
+      - The preview shows the "Mini Blog" pages in the source's layout.
+  - **What happened on the way:**
+    - **The live runner process died** with no error in its log (killed from outside) while run #3 was in its gates. Every gate then answered "sandbox-runner unreachable" until it was started again, with the same command and settings: the 27 `AIFP_*` values the stack shares, read from the worker's environment and never printed.
+    - **The Claude account reached its five-hour usage limit** (`provider_quota`) during run #3. The run paused and resumed by itself.
+    - **A preview restart during a build's gates** got a `ReadTimeout` from the loaded runner and ended as "an unexpected error".
+  - **Done:** a restart the runner cannot serve now ends with "The sandbox is not available" and the job succeeds, as a start does. A shared helper (`_interrupted`) records the services of a restart that stopped part-way, for both kinds of failure.
+  - **Tests:** a new integration test in `test_preview.py` (11 pass, on a database of their own): a restart whose runner does not answer, then a restart that brings the preview back. ruff and `mypy aifp` are clean.
+  - **Not done:**
+    - **A stale preview status:** a preview whose sandbox died with the runner still showed "Running" until it was restarted (the gateway answered "No such preview").
+    - **No demo data or sign-in:** the migrated app's preview has an empty database and no account. The readiness round removed the credential-like defaults its admin seeding read, and the preview does not seed. A change through "Ask for changes" can add a demo seed.
 
 ## 5. Milestones
 

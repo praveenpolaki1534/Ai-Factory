@@ -79,6 +79,8 @@ SQLITE_FILE = ".aifp-preview.sqlite3"  # in the preview worktree; never committe
 TAIL_CHARS = 4000
 # A start or restart that failed on something unforeseen; the worker's log has the details.
 UNEXPECTED = "The preview stopped on an unexpected error"
+# The sandbox runner did not answer or had no room: infrastructure, worth another try.
+SANDBOX_UNAVAILABLE = "The sandbox is not available"
 _BASE32 = "abcdefghijklmnopqrstuvwxyz234567"
 _COLUMNS = (
     "id, public_id, sandbox_id, commit_sha, source_ref, services, routes, status, stop_reason, "
@@ -468,7 +470,7 @@ class PreviewManager:
                     failure = f"The {name} did not start"
         except SandboxUnavailableError as exc:
             log.warning("preview.sandbox_unavailable", preview_id=str(preview_id), error=str(exc))
-            failure = "The sandbox is not available"
+            failure = SANDBOX_UNAVAILABLE
         except Exception:
             # The job runs once (twice would start the servers twice): the preview must end in
             # an error a person can act on, not stay starting for ever. The services it did not
@@ -535,18 +537,17 @@ class PreviewManager:
                     restarting = None
                 if services[-1].get("status") != "ready":
                     failure = f"The {name} did not start"
+        except SandboxUnavailableError as exc:
+            # The runner did not answer in time (a loaded host): an error to try again, as a
+            # start says, not "unexpected". A live restart during a build's checkpoint gates got
+            # a ReadTimeout and ended as an unexpected error.
+            log.warning("preview.sandbox_unavailable", preview_id=str(preview_id), error=str(exc))
+            kept = _interrupted(services, preview.services, restarting, SANDBOX_UNAVAILABLE)
+            await self._finish(org, project, preview_id, kept, ref, SANDBOX_UNAVAILABLE)
+            return
         except Exception:
-            # As in a start: an error, not starting for ever. The service being restarted is in
-            # error; the ones not reached yet still run as they were, so a stop still ends them.
-            kept = [
-                *services,
-                *(
-                    {**s, "status": "error", "error": UNEXPECTED}
-                    if s.get("name") == restarting
-                    else s
-                    for s in preview.services[len(services) :]
-                ),
-            ]
+            # As in a start: an error, not starting for ever.
+            kept = _interrupted(services, preview.services, restarting, UNEXPECTED)
             await self._finish(org, project, preview_id, kept, ref, UNEXPECTED)
             raise
         await self._finish(org, project, preview_id, services, ref, failure)
@@ -883,6 +884,24 @@ class PreviewManager:
             self._databases.pop(preview_id, None)
             with contextlib.suppress(WorkspaceError):
                 await self.workspace.remove_worktree(org, project, ref.workdir)
+
+
+def _interrupted(
+    done: list[dict[str, Any]],
+    before: list[dict[str, Any]],
+    restarting: str | None,
+    error: str,
+) -> list[dict[str, Any]]:
+    """The services of a restart that stopped part-way: those it got through, the one it was
+    restarting in ``error``, and the ones not reached yet as they were (still running, so a
+    stop still ends them)."""
+    return [
+        *done,
+        *(
+            {**s, "status": "error", "error": error} if s.get("name") == restarting else s
+            for s in before[len(done) :]
+        ),
+    ]
 
 
 async def _drain(stream: asyncio.StreamReader, tail: deque[str]) -> None:
