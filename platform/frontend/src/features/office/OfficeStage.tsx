@@ -389,9 +389,7 @@ function ToggleButton({
       onClick={onClick}
       className={cn(
         "rounded-md p-1.5 hover:bg-muted disabled:pointer-events-none disabled:opacity-40",
-        pressed
-          ? "bg-accent-soft text-accent"
-          : "text-muted-foreground hover:text-foreground",
+        pressed ? "bg-accent-soft text-accent" : "text-muted-foreground hover:text-foreground",
       )}
     >
       <Icon aria-hidden="true" className="size-4" />
