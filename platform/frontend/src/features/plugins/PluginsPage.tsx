@@ -7,20 +7,36 @@
  * and scans every text a model would read for prompt injection: a critical finding blocks the
  * version for good, warnings must be acknowledged before it is activated. The endpoint token is
  * sealed and never shown again. Owners and admins install and activate; everyone reads.
+ *
+ * The page is a directory of everything agents are connected to: each plugin is a card that opens
+ * its versions in a side panel, and the organization's model providers are listed beside them
+ * (they are managed on their own page).
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Plug, Power, PowerOff } from "lucide-react";
+import { ChevronRight, Plus, Power, PowerOff, Search } from "lucide-react";
 import { type SubmitEvent, useMemo, useState } from "react";
+import { Link } from "react-router";
 
 import { api, call, type Schemas } from "@/api/http";
 import { EndpointGate } from "@/components/EndpointGate";
 import { EmptyState, ProblemAlert, Skeleton, StatusBadge, type Tone } from "@/components/status";
 import { Button } from "@/components/ui/button";
-import { Card, Field, Input, Textarea } from "@/components/ui/field";
+import { Field, Input, Textarea } from "@/components/ui/field";
+import { SidePanel } from "@/components/ui/side-panel";
 import { scanOf, type Verdict } from "@/features/playbooks/playbooks";
-import { groupPlugins, mcpServerOf, parseManifest } from "@/features/plugins/plugins";
+import {
+  currentVersion,
+  groupPlugins,
+  mcpServerOf,
+  parseManifest,
+  type PluginGroup,
+  tileOf,
+} from "@/features/plugins/plugins";
+import { ConnectionBadge } from "@/features/providers/ProvidersPage";
+import { useProviders } from "@/features/providers/queries";
 import { useSession } from "@/features/session/org-context";
 import { canManage } from "@/features/session/queries";
+import { cn } from "@/lib/utils";
 
 type Plugin = Schemas["PluginOut"];
 
@@ -33,20 +49,28 @@ const STATUS_TONE: Record<Plugin["status"], Tone> = {
 
 const VERDICT_TONE: Record<Verdict, Tone> = { clean: "ok", warning: "warn", critical: "fail" };
 
+/** What a card says about its plugin, in the words of someone deciding what to do next. */
+function cardStatus(plugin: Plugin): { tone: Tone; label: string } {
+  if (plugin.status === "active") return { tone: "ok", label: "In use" };
+  if (plugin.status === "blocked") return { tone: "fail", label: "Blocked" };
+  if (plugin.status === "retired") return { tone: "idle", label: "Retired" };
+  return scanOf(plugin).verdict === "warning"
+    ? { tone: "warn", label: "Has warnings" }
+    : { tone: "idle", label: "Not switched on" };
+}
+
+type Filter = "all" | "active" | "waiting" | "blocked";
+
+const FILTERS: { value: Filter; label: string; match: (plugin: Plugin) => boolean }[] = [
+  { value: "all", label: "All", match: () => true },
+  { value: "active", label: "In use", match: (p) => p.status === "active" },
+  { value: "waiting", label: "Not switched on", match: (p) => p.status === "scanned" },
+  { value: "blocked", label: "Blocked", match: (p) => p.status === "blocked" },
+];
+
 export function PluginsPage() {
   return (
-    <div className="max-w-4xl space-y-6">
-      <div>
-        <h1 className="flex items-center gap-2 text-2xl font-bold tracking-tight">
-          <Plug aria-hidden="true" className="size-6 text-accent" />
-          Plugins
-        </h1>
-        <p className="mt-1 text-sm text-muted-foreground">
-          Tools your organization offers its agents: your own HTTP endpoints or a remote MCP server.
-          Agents’ tool input goes to the endpoints you name; every answer comes back scanned and
-          marked as outside data.
-        </p>
-      </div>
+    <div className="max-w-5xl space-y-10">
       <EndpointGate
         operation="GET /api/v1/orgs/{org_id}/plugins"
         feature="Organization plugins"
@@ -54,9 +78,33 @@ export function PluginsPage() {
       >
         <Plugins />
       </EndpointGate>
+      <ModelProviders />
     </div>
   );
 }
+
+function Tile({ name, className }: { name: string; className?: string }) {
+  const { initials, hue } = tileOf(name);
+  const ink = `hsl(${String(hue)} 70% 48%)`;
+  return (
+    <span
+      aria-hidden="true"
+      className={cn(
+        "flex size-11 shrink-0 items-center justify-center rounded-lg text-sm font-semibold",
+        className,
+      )}
+      style={{
+        backgroundColor: `color-mix(in srgb, ${ink} 16%, var(--card))`,
+        color: `color-mix(in srgb, ${ink} 65%, var(--foreground))`,
+      }}
+    >
+      {initials}
+    </span>
+  );
+}
+
+const card =
+  "group flex w-full items-center gap-3.5 rounded-xl border border-border bg-card p-4 text-left transition-colors hover:border-accent";
 
 function Plugins() {
   const { org } = useSession();
@@ -75,42 +123,240 @@ function Plugins() {
   const refresh = () => client.invalidateQueries({ queryKey: key });
   const groups = useMemo(() => groupPlugins(plugins.data?.items ?? []), [plugins.data]);
 
+  const [adding, setAdding] = useState(false);
+  const [opened, setOpened] = useState<string | null>(null);
+  const [installed, setInstalled] = useState<Plugin | null>(null);
+  const [filter, setFilter] = useState<Filter>("all");
+  const [query, setQuery] = useState("");
+
+  const needle = query.trim().toLowerCase();
+  const match = FILTERS.find((f) => f.value === filter)?.match ?? (() => true);
+  const shown = groups.filter((group) => {
+    const current = currentVersion(group);
+    if (!match(current)) return false;
+    if (!needle) return true;
+    return [group.name, ...current.tools, ...current.hosts].some((text) =>
+      text.toLowerCase().includes(needle),
+    );
+  });
+  const openGroup = groups.find((group) => group.name === opened);
+
   return (
-    <>
-      {manager ? <InstallForm orgId={orgId} onInstalled={refresh} /> : null}
+    <section className="space-y-5" aria-labelledby="plugins-title">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h1 id="plugins-title" className="text-2xl font-bold tracking-tight">
+            Plugins and integrations
+          </h1>
+          <p className="mt-1 max-w-2xl text-sm text-muted-foreground">
+            Tools your organization offers its agents: your own HTTP endpoints or a remote MCP
+            server. Agents’ tool input goes to the endpoints you name; every answer comes back
+            scanned and marked as outside data.
+          </p>
+        </div>
+        {manager ? (
+          <Button
+            onClick={() => {
+              setAdding(true);
+            }}
+          >
+            <Plus aria-hidden="true" className="size-4" />
+            Add a plugin
+          </Button>
+        ) : null}
+      </div>
+
+      {groups.length > 0 ? (
+        <div className="flex flex-wrap items-center gap-3">
+          <div
+            role="radiogroup"
+            aria-label="Show"
+            className="flex rounded-lg border border-border bg-card p-0.5"
+          >
+            {FILTERS.map(({ value, label, match: counts }) => (
+              <button
+                key={value}
+                type="button"
+                role="radio"
+                aria-checked={filter === value}
+                className={cn(
+                  "rounded-md px-3 py-1.5 text-sm text-muted-foreground hover:text-foreground",
+                  filter === value && "bg-accent-soft font-medium text-foreground",
+                )}
+                onClick={() => {
+                  setFilter(value);
+                }}
+              >
+                {label}{" "}
+                <span className="tabular text-muted-foreground">
+                  {groups.filter((group) => counts(currentVersion(group))).length}
+                </span>
+              </button>
+            ))}
+          </div>
+          <div className="relative min-w-48 flex-1 sm:max-w-xs">
+            <Search
+              aria-hidden="true"
+              className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
+            />
+            <Input
+              type="search"
+              aria-label="Find a plugin"
+              placeholder="Find by name, tool or host"
+              className="bg-card pl-9"
+              value={query}
+              onChange={(e) => {
+                setQuery(e.target.value);
+              }}
+            />
+          </div>
+        </div>
+      ) : null}
+
       {plugins.isPending ? (
-        <Skeleton className="h-32" />
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <Skeleton className="h-20" />
+          <Skeleton className="h-20" />
+        </div>
       ) : plugins.isError ? (
         <ProblemAlert error={plugins.error} onRetry={() => void plugins.refetch()} />
       ) : groups.length === 0 ? (
-        <EmptyState title="No plugins yet">
+        <EmptyState
+          title="No plugins yet"
+          action={
+            manager ? (
+              <Button
+                variant="outline"
+                onClick={() => {
+                  setAdding(true);
+                }}
+              >
+                Add the first one
+              </Button>
+            ) : undefined
+          }
+        >
           {manager
-            ? "Install one above from its manifest."
-            : "An owner or admin of the organization can install one."}
+            ? "A plugin gives agents a tool of your own, such as looking up a ticket or a customer. You add one by pasting its manifest."
+            : "An owner or admin of the organization can add one."}
         </EmptyState>
+      ) : shown.length === 0 ? (
+        <p className="rounded-lg border border-dashed border-border px-4 py-8 text-center text-sm text-muted-foreground">
+          No plugin matches. Clear the search or show all.
+        </p>
       ) : (
-        <ul className="space-y-4" aria-label="Plugins">
-          {groups.map((group) => (
+        <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2" aria-label="Plugins">
+          {shown.map((group) => (
             <li key={group.name}>
-              <Card className="space-y-3">
-                <h2 className="font-mono text-sm font-semibold">{group.name}</h2>
-                <ul className="divide-y divide-border rounded-md border border-border">
-                  {group.versions.map((plugin) => (
-                    <VersionRow
-                      key={plugin.id}
-                      plugin={plugin}
-                      orgId={orgId}
-                      manager={manager}
-                      onChanged={refresh}
-                    />
-                  ))}
-                </ul>
-              </Card>
+              <PluginCard
+                group={group}
+                onOpen={() => {
+                  setOpened(group.name);
+                }}
+              />
             </li>
           ))}
         </ul>
       )}
-    </>
+
+      {adding ? (
+        <SidePanel
+          title="Add a plugin"
+          description="Nothing reaches agents until you switch a version on."
+          onClose={() => {
+            setAdding(false);
+          }}
+        >
+          <InstallForm
+            orgId={orgId}
+            onInstalled={async (plugin) => {
+              await refresh();
+              setInstalled(plugin);
+              setOpened(plugin.name);
+              setAdding(false);
+            }}
+          />
+        </SidePanel>
+      ) : null}
+
+      {openGroup && !adding ? (
+        <SidePanel
+          title={
+            <span className="flex items-center gap-3">
+              <Tile name={openGroup.name} className="size-9 text-xs" />
+              <span className="truncate font-mono text-base">{openGroup.name}</span>
+            </span>
+          }
+          description={describe(currentVersion(openGroup))}
+          onClose={() => {
+            setOpened(null);
+            setInstalled(null);
+          }}
+        >
+          {installed?.name === openGroup.name ? (
+            <p
+              role="status"
+              className="mb-4 rounded-md border border-border bg-muted/60 p-3 text-sm"
+            >
+              Installed {installed.name} v{installed.version} with {installed.tools.length} tool
+              {installed.tools.length === 1 ? "" : "s"}:{" "}
+              {installed.status === "blocked"
+                ? "blocked by the injection check. It can never be activated."
+                : scanOf(installed).verdict === "warning"
+                  ? "it has warnings to read before you activate it."
+                  : "the check found nothing. Activate it below when ready."}
+            </p>
+          ) : null}
+          <h3 className="mb-2 text-sm font-semibold">Versions</h3>
+          <ul className="divide-y divide-border rounded-lg border border-border">
+            {openGroup.versions.map((plugin) => (
+              <VersionRow
+                key={plugin.id}
+                plugin={plugin}
+                orgId={orgId}
+                manager={manager}
+                onChanged={refresh}
+              />
+            ))}
+          </ul>
+        </SidePanel>
+      ) : null}
+    </section>
+  );
+}
+
+/** One line on what a plugin is: how it is reached and how much it offers. */
+function describe(plugin: Plugin): string {
+  const kind = mcpServerOf(plugin) ? "MCP server" : "HTTP tools";
+  const tools = `${String(plugin.tools.length)} tool${plugin.tools.length === 1 ? "" : "s"}`;
+  const host = plugin.hosts[0];
+  const more = plugin.hosts.length > 1 ? ` and ${String(plugin.hosts.length - 1)} more` : "";
+  return host ? `${kind}, ${tools}, at ${host}${more}` : `${kind}, ${tools}`;
+}
+
+function PluginCard({ group, onOpen }: { group: PluginGroup; onOpen: () => void }) {
+  const current = currentVersion(group);
+  const status = cardStatus(current);
+  return (
+    <button type="button" className={card} onClick={onOpen} aria-label={`Open ${group.name}`}>
+      <Tile name={group.name} />
+      <span className="min-w-0 flex-1">
+        <span className="flex items-center gap-2">
+          <span className="truncate font-medium">{group.name}</span>
+          <span className="shrink-0 text-xs text-muted-foreground">v{current.version}</span>
+          <span className="ml-auto shrink-0">
+            <StatusBadge tone={status.tone} label={status.label} />
+          </span>
+        </span>
+        <span className="mt-0.5 block truncate text-sm text-muted-foreground">
+          {describe(current)}
+        </span>
+      </span>
+      <ChevronRight
+        aria-hidden="true"
+        className="size-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5"
+      />
+    </button>
   );
 }
 
@@ -146,17 +392,11 @@ function VersionRow({
   });
   const label = `version ${String(plugin.version)}`;
   return (
-    <li className="space-y-2 px-3 py-3 text-sm" aria-label={`${plugin.name} ${label}`}>
+    <li className="space-y-3 px-4 py-4 text-sm" aria-label={`${plugin.name} ${label}`}>
       <div className="flex flex-wrap items-center gap-2">
-        <span className="font-medium">v{plugin.version}</span>
+        <span className="font-semibold">v{plugin.version}</span>
         <StatusBadge tone={STATUS_TONE[plugin.status]} label={plugin.status} />
         <StatusBadge tone={VERDICT_TONE[verdict]} label={`scan: ${verdict}`} />
-        <span className="text-muted-foreground">
-          installed {new Date(plugin.created_at).toLocaleString()}
-          {plugin.activated_at
-            ? `, active since ${new Date(plugin.activated_at).toLocaleString()}`
-            : ""}
-        </span>
         <span className="flex-1" />
         {manager && plugin.status === "scanned" ? (
           <Button
@@ -173,7 +413,7 @@ function VersionRow({
         {manager && plugin.status === "active" ? (
           <Button
             size="sm"
-            variant="ghost"
+            variant="outline"
             disabled={retire.isPending}
             onClick={() => {
               if (window.confirm(`Stop offering ${plugin.name} ${label} to agents?`)) {
@@ -186,15 +426,25 @@ function VersionRow({
           </Button>
         ) : null}
       </div>
-      <dl className="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1">
+      <p className="text-muted-foreground">
+        Installed {new Date(plugin.created_at).toLocaleString()}
+        {plugin.activated_at
+          ? `, active since ${new Date(plugin.activated_at).toLocaleString()}`
+          : ""}
+      </p>
+      <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1.5">
         <dt className="text-muted-foreground">Tools</dt>
-        <dd className="font-mono text-xs">{plugin.tools.join(", ") || "none"}</dd>
+        <dd className="font-mono text-xs leading-5 break-all">
+          {plugin.tools.join(", ") || "none"}
+        </dd>
         <dt className="text-muted-foreground">Hosts</dt>
-        <dd className="font-mono text-xs">{plugin.hosts.join(", ") || "none"}</dd>
+        <dd className="font-mono text-xs leading-5 break-all">
+          {plugin.hosts.join(", ") || "none"}
+        </dd>
         {server ? (
           <>
             <dt className="text-muted-foreground">MCP server</dt>
-            <dd className="font-mono text-xs break-all">{server}</dd>
+            <dd className="font-mono text-xs leading-5 break-all">{server}</dd>
           </>
         ) : null}
         <dt className="text-muted-foreground">Token</dt>
@@ -251,7 +501,13 @@ function VersionRow({
   );
 }
 
-function InstallForm({ orgId, onInstalled }: { orgId: string; onInstalled: () => Promise<void> }) {
+function InstallForm({
+  orgId,
+  onInstalled,
+}: {
+  orgId: string;
+  onInstalled: (plugin: Plugin) => Promise<void>;
+}) {
   const [text, setText] = useState("");
   const [token, setToken] = useState("");
   const parsed = parseManifest(text);
@@ -263,24 +519,22 @@ function InstallForm({ orgId, onInstalled }: { orgId: string; onInstalled: () =>
         api.POST("/api/v1/orgs/{org_id}/plugins", { params: { path: { org_id: orgId } }, body }),
       );
     },
-    onSuccess: async () => {
+    onSuccess: async (plugin) => {
       setToken(""); // sealed by the server; never kept in the page
-      await onInstalled();
+      await onInstalled(plugin);
     },
   });
-  const installed = install.data;
   const onSubmit = (event: SubmitEvent) => {
     event.preventDefault();
     install.mutate();
   };
   return (
-    <Card>
-      <h2 className="mb-1 text-lg font-semibold">Install a plugin</h2>
+    <>
       <p className="mb-4 text-sm text-muted-foreground">
         Paste its manifest (JSON). Installing checks the endpoints, discovers an MCP server’s tools
-        and scans every description; nothing reaches agents until a version is activated.
+        and scans every description for prompt injection.
       </p>
-      <form aria-label="Install a plugin" className="space-y-3" onSubmit={onSubmit} noValidate>
+      <form aria-label="Install a plugin" className="space-y-4" onSubmit={onSubmit} noValidate>
         {install.error ? <ProblemAlert error={install.error} /> : null}
         <Field
           label="Manifest"
@@ -290,7 +544,8 @@ function InstallForm({ orgId, onInstalled }: { orgId: string; onInstalled: () =>
           {(props) => (
             <Textarea
               {...props}
-              rows={10}
+              rows={12}
+              spellCheck={false}
               className="font-mono text-xs"
               value={text}
               onChange={(e) => {
@@ -319,17 +574,77 @@ function InstallForm({ orgId, onInstalled }: { orgId: string; onInstalled: () =>
           {install.isPending ? "Checking…" : "Check and install"}
         </Button>
       </form>
-      {installed ? (
-        <p role="status" className="mt-3 text-sm">
-          Installed {installed.name} v{installed.version} with {installed.tools.length} tool
-          {installed.tools.length === 1 ? "" : "s"}:{" "}
-          {installed.status === "blocked"
-            ? "blocked by the injection check. It can never be activated."
-            : scanOf(installed).verdict === "warning"
-              ? "it has warnings to read before you activate it."
-              : "the check found nothing. Activate it below when ready."}
-        </p>
-      ) : null}
-    </Card>
+    </>
+  );
+}
+
+const PROVIDER_KIND: Record<Schemas["ProviderOut"]["kind"], string> = {
+  anthropic: "Anthropic",
+  openai: "OpenAI",
+  gemini: "Google Gemini",
+  openai_compatible: "OpenAI-compatible endpoint",
+};
+
+/** The model providers agents run on, read-only here: keys are managed on their own page. */
+function ModelProviders() {
+  const { org } = useSession();
+  const orgId = org?.id ?? "";
+  const manager = canManage(org?.role);
+  const providers = useProviders(orgId);
+  return (
+    <section className="space-y-4" aria-labelledby="providers-title">
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h2 id="providers-title" className="text-lg font-semibold tracking-tight">
+            Model providers
+          </h2>
+          <p className="mt-0.5 max-w-2xl text-sm text-muted-foreground">
+            The AI services your agents run on. Keys are added and tested on the providers page.
+          </p>
+        </div>
+        <Link to="/settings/providers" className="text-sm font-medium text-accent hover:underline">
+          Manage providers
+        </Link>
+      </div>
+      {providers.isPending ? (
+        <Skeleton className="h-20" />
+      ) : providers.isError ? (
+        <ProblemAlert error={providers.error} onRetry={() => void providers.refetch()} />
+      ) : providers.data.items.length === 0 ? (
+        <EmptyState title="No provider connected">
+          {manager
+            ? "Agents cannot run until a provider has a working key."
+            : "An owner or admin has to connect one before agents can run."}
+        </EmptyState>
+      ) : (
+        <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2" aria-label="Model providers">
+          {providers.data.items.map((provider) => (
+            <li key={provider.id}>
+              <Link to="/settings/providers" className={card}>
+                <Tile name={provider.name} />
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-center gap-2">
+                    <span className="truncate font-medium">{provider.name}</span>
+                    <span className="ml-auto shrink-0">
+                      <ConnectionBadge status={provider.connection_status} />
+                    </span>
+                  </span>
+                  <span className="mt-0.5 block truncate text-sm text-muted-foreground">
+                    {provider.name === PROVIDER_KIND[provider.kind]
+                      ? "Model provider"
+                      : PROVIDER_KIND[provider.kind]}
+                    {provider.scope === "platform" ? ", provided by the platform" : ""}
+                  </span>
+                </span>
+                <ChevronRight
+                  aria-hidden="true"
+                  className="size-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5"
+                />
+              </Link>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   );
 }

@@ -11,6 +11,7 @@ import { api, ApiProblem, call, type Schemas } from "@/api/http";
 import { EmptyState, ProblemAlert, Skeleton, StatusBadge, type Tone } from "@/components/status";
 import { Button } from "@/components/ui/button";
 import { Card, Field, Input, Select } from "@/components/ui/field";
+import { providersKey, useProviders } from "@/features/providers/queries";
 import { SessionBackendCard } from "@/features/providers/SessionBackendCard";
 import { useSession } from "@/features/session/org-context";
 import { canManage } from "@/features/session/queries";
@@ -35,10 +36,6 @@ const CONNECTION: Record<Provider["connection_status"], { tone: Tone; label: str
   unreachable: { tone: "warn", label: "Unreachable" },
 };
 
-function providersKey(orgId: string) {
-  return ["providers", orgId] as const;
-}
-
 export function ConnectionBadge({ status }: { status: Provider["connection_status"] }) {
   const { tone, label } = CONNECTION[status];
   return <StatusBadge tone={tone} label={label} />;
@@ -48,17 +45,7 @@ export function ProvidersPage() {
   const { org } = useSession();
   const orgId = org?.id ?? "";
   const admin = canManage(org?.role);
-  const providers = useQuery({
-    queryKey: providersKey(orgId),
-    enabled: Boolean(orgId),
-    queryFn: ({ signal }) =>
-      call(
-        api.GET("/api/v1/orgs/{org_id}/models/providers", {
-          params: { path: { org_id: orgId } },
-          signal,
-        }),
-      ),
-  });
+  const providers = useProviders(orgId);
 
   return (
     <div className="max-w-4xl space-y-6">

@@ -210,6 +210,18 @@ body {
   animation: aifp-stage-in 0.22s ease-out;
 }
 
+/* A side panel arrives from the edge it sits on (off for reduced motion). */
+@keyframes aifp-panel-in {
+  from {
+    transform: translateX(24px);
+    opacity: 0;
+  }
+}
+
+.side-panel-in {
+  animation: aifp-panel-in 0.18s ease-out;
+}
+
 /* Thin scrollbars inside IDE panels. */
 .ide-scroll {
   scrollbar-width: thin;

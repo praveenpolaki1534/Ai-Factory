@@ -39,3 +39,27 @@ export function groupPlugins(items: Plugin[]): { name: string; versions: Plugin[
       versions: [...versions].sort((a, b) => b.version - a.version),
     }));
 }
+
+export interface PluginGroup {
+  name: string;
+  versions: Plugin[];
+}
+
+/** The version a plugin's card speaks for: the one agents use now, else the newest. */
+export function currentVersion(group: PluginGroup): Plugin {
+  const current = group.versions.find((v) => v.status === "active") ?? group.versions[0];
+  if (!current) throw new Error(`plugin ${group.name} has no versions`);
+  return current;
+}
+
+/** Two letters and a hue for a name's tile, the same every time for the same name. */
+export function tileOf(name: string): { initials: string; hue: number } {
+  const words = name.split(/[^a-zA-Z0-9]+/).filter(Boolean);
+  const letters =
+    words.length > 1
+      ? `${words[0]?.[0] ?? ""}${words[1]?.[0] ?? ""}`
+      : (words[0] ?? "?").slice(0, 2);
+  let hash = 0;
+  for (const char of name) hash = (hash * 31 + char.charCodeAt(0)) % 360;
+  return { initials: letters.charAt(0).toUpperCase() + letters.slice(1).toLowerCase(), hue: hash };
+}

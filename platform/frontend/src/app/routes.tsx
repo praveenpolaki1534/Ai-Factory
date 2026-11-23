@@ -15,6 +15,7 @@ import {
   VerifyEmailPage,
 } from "@/features/session/AccountPages";
 import { LoginPage, RegisterPage } from "@/features/session/AuthPages";
+import { SettingsLayout } from "@/features/settings/SettingsLayout";
 import { SettingsPage } from "@/features/settings/SettingsPage";
 import { TokensPage } from "@/features/tokens/TokensPage";
 import { ProjectWorkspace } from "@/features/workspace/ProjectWorkspace";
@@ -135,34 +136,50 @@ export const routes: RouteObject[] = [
         path: "analytics",
         lazy: page(() => import("@/features/analytics/OrgAnalyticsPage"), "OrgAnalyticsPage"),
       },
-      { path: "settings", element: <SettingsPage /> },
-      { path: "settings/providers", element: <ProvidersPage /> },
-      { path: "settings/models", element: <ModelsPage /> },
-      { path: "settings/members", element: <MembersPage /> },
-      { path: "settings/tokens", element: <TokensPage /> },
       {
-        path: "settings/integrations",
-        lazy: page(() => import("@/features/integrations/IntegrationsPage"), "IntegrationsPage"),
-      },
-      {
-        path: "settings/integrations/trello",
-        lazy: page(() => import("@/features/integrations/TrelloReturnPage"), "TrelloReturnPage"),
-      },
-      {
-        path: "settings/routing",
-        lazy: page(() => import("@/features/routing/RoutingPage"), "RoutingPage"),
-      },
-      {
-        path: "settings/budget",
-        lazy: page(() => import("@/features/budgets/OrgBudgetPage"), "OrgBudgetPage"),
-      },
-      {
-        path: "settings/playbooks",
-        lazy: page(() => import("@/features/playbooks/PlaybooksPage"), "PlaybooksPage"),
-      },
-      {
-        path: "settings/plugins",
-        lazy: page(() => import("@/features/plugins/PluginsPage"), "PluginsPage"),
+        path: "settings",
+        element: <SettingsLayout />,
+        children: [
+          { index: true, element: <SettingsPage /> },
+          { path: "providers", element: <ProvidersPage /> },
+          { path: "models", element: <ModelsPage /> },
+          { path: "members", element: <MembersPage /> },
+          { path: "tokens", element: <TokensPage /> },
+          {
+            path: "integrations",
+            lazy: page(
+              () => import("@/features/integrations/IntegrationsPage"),
+              "IntegrationsPage",
+            ),
+          },
+          {
+            path: "integrations/trello",
+            lazy: page(
+              () => import("@/features/integrations/TrelloReturnPage"),
+              "TrelloReturnPage",
+            ),
+          },
+          {
+            path: "routing",
+            lazy: page(() => import("@/features/routing/RoutingPage"), "RoutingPage"),
+          },
+          {
+            path: "budget",
+            lazy: page(() => import("@/features/budgets/OrgBudgetPage"), "OrgBudgetPage"),
+          },
+          {
+            path: "playbooks",
+            lazy: page(() => import("@/features/playbooks/PlaybooksPage"), "PlaybooksPage"),
+          },
+          {
+            path: "plugins",
+            lazy: page(() => import("@/features/plugins/PluginsPage"), "PluginsPage"),
+          },
+          {
+            path: "account",
+            lazy: page(() => import("@/features/account/AccountPage"), "AccountPage"),
+          },
+        ],
       },
       {
         path: "admin/routing",
@@ -175,10 +192,6 @@ export const routes: RouteObject[] = [
       {
         path: "admin/organizations",
         lazy: page(() => import("@/features/admin/DeletedOrgsPage"), "DeletedOrgsPage"),
-      },
-      {
-        path: "settings/account",
-        lazy: page(() => import("@/features/account/AccountPage"), "AccountPage"),
       },
       { path: "*", element: <NotFound /> },
     ],

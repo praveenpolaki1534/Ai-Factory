@@ -9,6 +9,12 @@ import { stubApi } from "@/test/api-stub";
 
 const ORG = "01a1a7f7-3080-74e4-9f43-033752341ca7";
 const PATH = `/api/v1/orgs/${ORG}/plugins`;
+const PROVIDERS = {
+  [`GET /api/v1/orgs/${ORG}/models/providers`]: {
+    status: 200,
+    body: { items: [], next_cursor: null },
+  },
+};
 // Built at runtime so secret scanners do not flag a token-shaped literal in the repo.
 const TOKEN = `tok_${"q".repeat(28)}`;
 
@@ -74,6 +80,7 @@ describe("Plugins page", () => {
   it("installs a manifest with a token, shows its tools and server, and activates it", async () => {
     let items: ReturnType<typeof plugin>[] = [];
     const requests = stubApi({
+      ...PROVIDERS,
       "GET /api/v1/auth/me": { status: 200, body: me("admin") },
       [`GET ${PATH}`]: () => ({ status: 200, body: { items } }),
       [`POST ${PATH}`]: () => {
@@ -88,6 +95,7 @@ describe("Plugins page", () => {
     renderPage();
 
     expect(await screen.findByText("No plugins yet")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Add a plugin" }));
     const form = within(screen.getByRole("form", { name: "Install a plugin" }));
     const install = form.getByRole("button", { name: "Check and install" });
     fireEvent.change(form.getByLabelText("Manifest"), { target: { value: "{not json" } });
@@ -103,8 +111,8 @@ describe("Plugins page", () => {
     expect(await screen.findByText(/Installed tickets v1 with 1 tool/)).toBeVisible();
     const sent = requests.find((r) => r.method === "POST" && r.path === PATH);
     expect(JSON.parse(sent?.body ?? "{}")).toEqual({ manifest: MANIFEST, token: TOKEN });
-    // The token is sealed by the server and not kept in the form.
-    expect(form.getByLabelText("Endpoint token (optional)")).toHaveValue("");
+    // The token is sealed by the server; the form that held it is gone.
+    expect(screen.queryByRole("form", { name: "Install a plugin" })).toBeNull();
 
     const row = await screen.findByRole("listitem", { name: "tickets version 1" });
     expect(within(row).getByText("plugin.tickets.lookup")).toBeVisible();
@@ -119,6 +127,7 @@ describe("Plugins page", () => {
 
   it("shows why a blocked version can never be activated", async () => {
     stubApi({
+      ...PROVIDERS,
       "GET /api/v1/auth/me": { status: 200, body: me("owner") },
       [`GET ${PATH}`]: {
         status: 200,
@@ -140,6 +149,10 @@ describe("Plugins page", () => {
       },
     });
     renderPage();
+    // The card says where the plugin stands; its versions open beside the page.
+    const open = await screen.findByRole("button", { name: "Open tickets" });
+    expect(within(open).getByText("Blocked")).toBeVisible();
+    fireEvent.click(open);
     const row = await screen.findByRole("listitem", { name: "tickets version 1" });
     expect(within(row).getByText(/Blocked: Instruction override \(line 3\)/)).toBeVisible();
     expect(within(row).getByText(/can never be switched on/)).toBeVisible();

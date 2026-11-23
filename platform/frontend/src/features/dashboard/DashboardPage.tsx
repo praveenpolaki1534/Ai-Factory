@@ -144,8 +144,10 @@ function RunCounts({ dashboard }: { dashboard: Dashboard }) {
     return (
       <>
         <Skeleton className="h-14" />
+        {/* Placeholders for the hidden Failed tasks and Run success rate tiles.
         <Skeleton className="h-14" />
         <Skeleton className="h-14" />
+        */}
       </>
     );
   }
@@ -163,6 +165,7 @@ function RunCounts({ dashboard }: { dashboard: Dashboard }) {
   return (
     <>
       <StatTile size="lg" label="Running agents" value={d.agents.running.toLocaleString("en-US")} />
+      {/* Hidden for now: Failed tasks and Run success rate.
       <StatTile
         size="lg"
         label="Failed tasks"
@@ -175,6 +178,7 @@ function RunCounts({ dashboard }: { dashboard: Dashboard }) {
         value={percent(d.success_rate.value)}
         detail={d.success_rate.definition}
       />
+      */}
     </>
   );
 }

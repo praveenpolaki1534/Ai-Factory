@@ -1,141 +1,97 @@
-import {
-  BookText,
-  Building2,
-  Cpu,
-  KanbanSquare,
-  KeyRound,
-  KeySquare,
-  type LucideIcon,
-  Plug,
-  Route,
-  ShieldCheck,
-  UserRound,
-  Users,
-  Wallet,
-} from "lucide-react";
+import { ChevronRight, Search } from "lucide-react";
+import { useState } from "react";
 import { Link } from "react-router";
 
 import { ThemeSwitch } from "@/app/shell/TopBar";
+import { Input } from "@/components/ui/field";
 import { DangerZone } from "@/features/settings/DangerZone";
+import { filterGroups, settingsGroups } from "@/features/settings/sections";
 import { useSession } from "@/features/session/org-context";
-
-const SECTIONS: { to: string; title: string; detail: string; icon: LucideIcon }[] = [
-  {
-    to: "/settings/account",
-    title: "Your account",
-    detail: "Your name, password and the sessions signed in as you.",
-    icon: UserRound,
-  },
-  {
-    to: "/settings/members",
-    title: "Members and roles",
-    detail: "Invite people, change roles and revoke invitations.",
-    icon: Users,
-  },
-  {
-    to: "/settings/providers",
-    title: "Model providers",
-    detail: "Connect providers with write-only API keys and test the connection.",
-    icon: KeyRound,
-  },
-  {
-    to: "/settings/models",
-    title: "Models",
-    detail: "Tiers, prices per million tokens and which models agents may use.",
-    icon: Cpu,
-  },
-  {
-    to: "/settings/routing",
-    title: "Model routing",
-    detail: "Which models agents use for each kind of work, with a simulator.",
-    icon: Route,
-  },
-  {
-    to: "/settings/budget",
-    title: "Organization budget",
-    detail: "The ceiling on AI spend across all projects, and what happens when it is reached.",
-    icon: Wallet,
-  },
-  {
-    to: "/settings/playbooks",
-    title: "Playbooks",
-    detail: "Your own instructions for an agent role, checked for prompt injection first.",
-    icon: BookText,
-  },
-  {
-    to: "/settings/plugins",
-    title: "Plugins",
-    detail: "Your own tools for agents, by manifest: HTTP endpoints or a remote MCP server.",
-    icon: Plug,
-  },
-  {
-    to: "/settings/integrations",
-    title: "Integrations",
-    detail: "Connect Jira, Azure DevOps, Linear, Trello or GitHub Projects for work items.",
-    icon: KanbanSquare,
-  },
-  {
-    to: "/settings/tokens",
-    title: "Personal API tokens",
-    detail: "Create and revoke tokens for scripts and CI.",
-    icon: KeySquare,
-  },
-];
-
-const PLATFORM_SECTIONS: typeof SECTIONS = [
-  {
-    to: "/admin/routing",
-    title: "Platform routing policy",
-    detail:
-      "The defaults every organization’s routing rules apply on top of. Platform admins only.",
-    icon: ShieldCheck,
-  },
-  {
-    to: "/admin/integrity",
-    title: "Integrity checks",
-    detail:
-      "The daily audit chain, anchor and false-pass checks of this platform. Platform admins only.",
-    icon: ShieldCheck,
-  },
-  {
-    to: "/admin/organizations",
-    title: "Deleted organizations",
-    detail: "Restore an organization deleted in the last 30 days. Platform admins only.",
-    icon: Building2,
-  },
-];
 
 export function SettingsPage() {
   const { me, org } = useSession();
-  const sections = me.user.is_platform_admin ? [...SECTIONS, ...PLATFORM_SECTIONS] : SECTIONS;
+  const [query, setQuery] = useState("");
+  const groups = filterGroups(settingsGroups(me.user.is_platform_admin), query);
   return (
-    <div className="mx-auto max-w-3xl space-y-8">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">Settings</h1>
-        <p className="text-sm text-muted-foreground">
-          Organization access, models and your own preferences.
-        </p>
+    <div className="max-w-3xl space-y-8">
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight">Settings</h1>
+          <p className="text-sm text-muted-foreground">
+            {org ? (
+              <>
+                {org.name}, where you are {/^[aeiou]/.test(org.role) ? "an" : "a"} {org.role}.
+              </>
+            ) : (
+              "Organization access, models and your own preferences."
+            )}
+          </p>
+        </div>
+        <div className="relative w-full sm:w-64">
+          <Search
+            aria-hidden="true"
+            className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
+          />
+          <Input
+            type="search"
+            aria-label="Find a setting"
+            placeholder="Find a setting"
+            className="bg-card pl-9"
+            value={query}
+            onChange={(e) => {
+              setQuery(e.target.value);
+            }}
+          />
+        </div>
       </div>
-      <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        {sections.map(({ to, title, detail, icon: Icon }) => (
-          <li key={to}>
-            <Link
-              to={to}
-              className="flex h-full gap-3 rounded-lg border border-border bg-card p-4 transition-colors hover:border-accent"
-            >
-              <Icon aria-hidden="true" className="mt-0.5 size-5 shrink-0 text-accent" />
-              <span>
-                <span className="block font-medium">{title}</span>
-                <span className="block text-sm text-muted-foreground">{detail}</span>
-              </span>
-            </Link>
-          </li>
-        ))}
-      </ul>
-      <section className="space-y-2">
-        <h2 className="text-lg font-semibold">Appearance</h2>
-        <div className="flex items-center gap-3 text-sm">
-          <span className="text-muted-foreground">Theme</span>
+
+      {groups.length === 0 ? (
+        <p className="rounded-lg border border-dashed border-border px-4 py-8 text-center text-sm text-muted-foreground">
+          No setting matches “{query.trim()}”. Try a single word, like “key” or “budget”.
+        </p>
+      ) : (
+        groups.map((group) => (
+          <section key={group.name} aria-labelledby={`settings-${group.name}`}>
+            <h2 id={`settings-${group.name}`} className="mb-2 text-sm font-semibold">
+              {group.name}
+            </h2>
+            <ul className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card">
+              {group.sections.map(({ to, title, detail, icon: Icon }) => (
+                <li key={to}>
+                  <Link
+                    to={to}
+                    className="group flex items-center gap-4 px-4 py-3.5 transition-colors hover:bg-muted/60 focus-visible:-outline-offset-2"
+                  >
+                    <span className="flex size-9 shrink-0 items-center justify-center rounded-md bg-accent-soft text-accent">
+                      <Icon aria-hidden="true" className="size-[18px]" />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block font-medium">{title}</span>
+                      <span className="block text-sm text-muted-foreground">{detail}</span>
+                    </span>
+                    <ChevronRight
+                      aria-hidden="true"
+                      className="size-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5"
+                    />
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </section>
+        ))
+      )}
+
+      <section aria-labelledby="settings-appearance">
+        <h2 id="settings-appearance" className="mb-2 text-sm font-semibold">
+          Appearance
+        </h2>
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card px-4 py-3.5">
+          <div>
+            <p className="font-medium">Theme</p>
+            <p className="text-sm text-muted-foreground">
+              Light, dark, or whatever your device is set to. Saved in this browser.
+            </p>
+          </div>
           <div className="[&>div]:flex">
             <ThemeSwitch />
           </div>

@@ -10,7 +10,7 @@ import { api, ApiProblem, call } from "@/api/http";
 import { ProblemAlert, Skeleton } from "@/components/status";
 import { Button } from "@/components/ui/button";
 import { Field, Input } from "@/components/ui/field";
-import { AuthLayout } from "@/features/session/AuthPages";
+import { AuthLayout } from "@/features/session/AuthLayout";
 import {
   forgetInvite,
   rememberedInvite,
@@ -31,7 +31,7 @@ function useLinkToken(): string | null {
   return token;
 }
 
-const linkClass = "font-medium text-foreground underline";
+const linkClass = "font-medium text-accent hover:underline";
 
 export function ForgotPasswordPage() {
   const [email, setEmail] = useState("");
@@ -73,7 +73,7 @@ export function ForgotPasswordPage() {
           </Button>
         </form>
       )}
-      <p className="mt-4 text-center text-sm text-muted-foreground">
+      <p className="mt-6 border-t border-border pt-5 text-sm text-muted-foreground">
         <Link className={linkClass} to="/login">
           Back to sign in
         </Link>

@@ -1,23 +1,33 @@
-import { type SubmitEvent, type ReactNode, useState } from "react";
+import { Eye, EyeOff } from "lucide-react";
+import { type ComponentProps, type SubmitEvent, useState } from "react";
 import { Link, Navigate, useLocation, useNavigate } from "react-router";
 
 import { ApiProblem } from "@/api/http";
 import { ProblemAlert } from "@/components/status";
 import { Button } from "@/components/ui/button";
-import { Card, Field, Input } from "@/components/ui/field";
+import { Field, Input } from "@/components/ui/field";
+import { AuthLayout } from "@/features/session/AuthLayout";
 import { useLogin, useMe, useRegister } from "@/features/session/queries";
 
-export function AuthLayout({ title, children }: { title: string; children: ReactNode }) {
+/** A password field with a button to read back what was typed. */
+function PasswordInput(props: ComponentProps<"input">) {
+  const [shown, setShown] = useState(false);
+  const Icon = shown ? EyeOff : Eye;
   return (
-    <main className="flex min-h-dvh items-center justify-center px-4 py-12">
-      <div className="w-full max-w-sm space-y-6">
-        <header className="text-center">
-          <p className="text-sm font-medium text-muted-foreground">AI Factory Platform</p>
-          <h1 className="mt-1 text-2xl font-bold tracking-tight">{title}</h1>
-        </header>
-        <Card>{children}</Card>
-      </div>
-    </main>
+    <div className="relative">
+      <Input {...props} type={shown ? "text" : "password"} className="pr-10" />
+      <button
+        type="button"
+        aria-label={shown ? "Hide what you typed" : "Show what you typed"}
+        aria-pressed={shown}
+        className="absolute inset-y-0 right-0 flex w-10 items-center justify-center rounded-md text-muted-foreground hover:text-foreground"
+        onClick={() => {
+          setShown((v) => !v);
+        }}
+      >
+        <Icon aria-hidden="true" className="size-4" />
+      </button>
+    </div>
   );
 }
 
@@ -51,7 +61,7 @@ export function LoginPage() {
   };
 
   return (
-    <AuthLayout title="Sign in">
+    <AuthLayout title="Sign in" subtitle="Pick up where your agents left off.">
       <form className="space-y-4" onSubmit={onSubmit} noValidate>
         {login.error && !Object.keys(fields).length ? <ProblemAlert error={login.error} /> : null}
         <Field label="Email" error={fields.email}>
@@ -70,9 +80,8 @@ export function LoginPage() {
         </Field>
         <Field label="Password" error={fields.password}>
           {(props) => (
-            <Input
+            <PasswordInput
               {...props}
-              type="password"
               autoComplete="current-password"
               required
               value={password}
@@ -82,22 +91,20 @@ export function LoginPage() {
             />
           )}
         </Field>
-        <Button type="submit" className="w-full" disabled={login.isPending}>
+        <Button type="submit" className="h-10 w-full" disabled={login.isPending}>
           {login.isPending ? "Signing in…" : "Sign in"}
         </Button>
       </form>
-      <div className="mt-4 space-y-1 text-center text-sm text-muted-foreground">
+      <div className="mt-6 flex flex-wrap justify-between gap-x-6 gap-y-2 border-t border-border pt-5 text-sm text-muted-foreground">
         <p>
           No account?{" "}
-          <Link className="font-medium text-foreground underline" to="/register">
+          <Link className="font-medium text-accent hover:underline" to="/register">
             Create one
           </Link>
         </p>
-        <p>
-          <Link className="font-medium text-foreground underline" to="/forgot-password">
-            Forgot your password?
-          </Link>
-        </p>
+        <Link className="font-medium text-accent hover:underline" to="/forgot-password">
+          Forgot your password?
+        </Link>
       </div>
     </AuthLayout>
   );
@@ -134,7 +141,10 @@ export function RegisterPage() {
   };
 
   return (
-    <AuthLayout title="Create your account">
+    <AuthLayout
+      title="Create your account"
+      subtitle="You get your own organization and can invite people once you are in."
+    >
       <form className="space-y-4" onSubmit={onSubmit} noValidate>
         {register.error && !Object.keys(fields).length ? (
           <ProblemAlert error={register.error} />
@@ -168,9 +178,8 @@ export function RegisterPage() {
           hint="At least 12 characters. Common or breached passwords are rejected."
         >
           {(props) => (
-            <Input
+            <PasswordInput
               {...props}
-              type="password"
               autoComplete="new-password"
               required
               value={form.password}
@@ -192,13 +201,13 @@ export function RegisterPage() {
             />
           )}
         </Field>
-        <Button type="submit" className="w-full" disabled={register.isPending}>
+        <Button type="submit" className="h-10 w-full" disabled={register.isPending}>
           {register.isPending ? "Creating account…" : "Create account"}
         </Button>
       </form>
-      <p className="mt-4 text-center text-sm text-muted-foreground">
+      <p className="mt-6 border-t border-border pt-5 text-sm text-muted-foreground">
         Already registered?{" "}
-        <Link className="font-medium text-foreground underline" to="/login">
+        <Link className="font-medium text-accent hover:underline" to="/login">
           Sign in
         </Link>
       </p>

@@ -117,11 +117,11 @@ function OrgSummary({ orgId }: { orgId: string }) {
               label="Failed tasks"
               value={dashboard.query.data.executions.failed.toLocaleString("en-US")}
             />
-            <StatTile
+            {/* <StatTile
               label="Run success rate"
               value={percent(dashboard.query.data.success_rate.value)}
               detail={dashboard.query.data.success_rate.definition}
-            />
+            /> */}
             <StatTile
               label="Month to date"
               // Null without org:view_costs.
