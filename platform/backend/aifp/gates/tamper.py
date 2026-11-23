@@ -195,7 +195,7 @@ def scan(diff: str) -> list[dict[str, Any]]:
                         )
         # Only in a file that was there before: a new file has no earlier check to weaken, and
         # its markers are ordinary code (a real build's new SQLAlchemy models were handed back
-        # for the `# noqa: F821` that forward references need).
+        # for the F821 suppression that forward references need).
         if _CODE.search(f.path) and not f.deleted and not f.created:
             before = _count(_SUPPRESS, f.removed)
             marks = [(n, t) for n, t in f.added if _SUPPRESS.search(t)]
