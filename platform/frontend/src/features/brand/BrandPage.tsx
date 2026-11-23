@@ -1,4 +1,4 @@
-import { Info, Loader2, Moon, Palette, Save, Sun } from "lucide-react";
+import { Info, Loader2, Palette, Save } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useParams } from "react-router";
 
@@ -21,8 +21,10 @@ import {
   useStylePreviews,
   useUpdateBrand,
 } from "@/features/brand/queries";
+import { ModeSwitch, Segmented } from "@/features/brand/stage-controls";
+import { STAGE_VIEWS, type StageView } from "@/features/brand/stage-views";
 import { StyleList } from "@/features/brand/StyleList";
-import { type StageScreen, StyleSheets, StyleStage } from "@/features/brand/StylePreview";
+import { StyleSheets, StyleStage } from "@/features/brand/StylePreview";
 import { loadFonts } from "@/features/brand/theme-fonts";
 import { ThemeChip, ThemeList } from "@/features/brand/ThemeList";
 import type { Mode } from "@/features/brand/palette";
@@ -97,51 +99,7 @@ function BrandView({ projectId }: { projectId: string }) {
   );
 }
 
-function ModeSwitch({ mode, onChange }: { mode: Mode; onChange: (mode: Mode) => void }) {
-  const name = useId();
-  return (
-    <fieldset className="flex w-fit rounded-lg border border-border bg-card p-0.5">
-      <legend className="sr-only">Preview in</legend>
-      {(
-        [
-          ["light", "Light", Sun],
-          ["dark", "Dark", Moon],
-        ] as const
-      ).map(([value, label, Icon]) => (
-        <label
-          key={value}
-          className={cn(
-            "relative flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-sm text-muted-foreground hover:text-foreground has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring",
-            mode === value && "bg-muted font-medium text-foreground",
-          )}
-        >
-          <input
-            type="radio"
-            name={name}
-            value={value}
-            checked={mode === value}
-            onChange={() => {
-              onChange(value);
-            }}
-            className="sr-only"
-          />
-          <Icon aria-hidden="true" className="size-3.5" />
-          {label}
-        </label>
-      ))}
-    </fieldset>
-  );
-}
-
 type EditorTab = "theme" | "style" | "colours" | "identity";
-type StageView = StageScreen | "signin";
-
-const STAGE_VIEWS: readonly (readonly [StageView, string])[] = [
-  ["dashboard", "Dashboard"],
-  ["board", "Board"],
-  ["form", "Form"],
-  ["signin", "Sign-in"],
-];
 
 function Studio({
   projectId,
@@ -543,47 +501,6 @@ function StyleGlyph({ styleKey }: { styleKey: string }) {
         )}
       />
     </span>
-  );
-}
-
-/** A small segmented control: a radio group that looks like buttons. */
-function Segmented<T extends string>({
-  legend,
-  value,
-  options,
-  onChange,
-}: {
-  legend: string;
-  value: T;
-  options: readonly (readonly [T, string])[];
-  onChange: (value: T) => void;
-}) {
-  const name = useId();
-  return (
-    <fieldset className="flex w-fit flex-wrap rounded-lg border border-border bg-card p-0.5">
-      <legend className="sr-only">{legend}</legend>
-      {options.map(([key, label]) => (
-        <label
-          key={key}
-          className={cn(
-            "relative flex cursor-pointer items-center rounded-md px-2.5 py-1 text-sm text-muted-foreground hover:text-foreground has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring",
-            value === key && "bg-muted font-medium text-foreground",
-          )}
-        >
-          <input
-            type="radio"
-            name={name}
-            value={key}
-            checked={value === key}
-            onChange={() => {
-              onChange(key);
-            }}
-            className="sr-only"
-          />
-          {label}
-        </label>
-      ))}
-    </fieldset>
   );
 }
 

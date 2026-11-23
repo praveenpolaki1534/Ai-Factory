@@ -3,6 +3,8 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { useToasts } from "@/components/toast-store";
+import type { Brand, Palette, StyleInfo, StylePreviews, ThemeInfo } from "@/features/brand/queries";
 import { StaticExecutionProvider } from "@/features/execution/ExecutionProvider";
 import { createExecutionStore } from "@/features/execution/store";
 import type { Scope, ScopeItem } from "@/features/scope/queries";
@@ -758,5 +760,267 @@ describe("product scope", () => {
     expect(
       await screen.findByText("The product scope is not served by the API yet"),
     ).toBeInTheDocument();
+  });
+});
+
+// ---------------------------------------------------------------- the look step (brand served)
+
+const LOOK_OPS = [
+  ...OPS,
+  "GET /api/v1/projects/{project_id}/brand",
+  "PATCH /api/v1/projects/{project_id}/brand",
+  "GET /api/v1/projects/{project_id}/brand/styles",
+];
+const PALETTE: Palette = {
+  bg: "#f7f8fa", surface: "#ffffff", surface_2: "#f1f3f7", border: "#e4e7ec",
+  border_strong: "#cdd3dd", text: "#111827", text_muted: "#4b5563", text_faint: "#6b7280",
+  primary: "#4338ca", primary_hover: "#3730a3", primary_soft: "#eef0fd", on_primary: "#ffffff",
+  accent: "#0e7490", sidebar_bg: "#ffffff", sidebar_border: "#e4e7ec", sidebar_text: "#4b5563",
+  sidebar_text_strong: "#111827", sidebar_section: "#6b7280", sidebar_hover_bg: "#f3f4f6",
+  sidebar_active_bg: "#eef0fd", sidebar_active_text: "#3730a3", hero_from: "#312e81",
+  hero_to: "#3730a3", on_hero: "#ffffff",
+}; // prettier-ignore
+
+function theme(key: string, name: string): ThemeInfo {
+  return {
+    key,
+    name,
+    mood: `${name} mood.`,
+    best_for: [],
+    heading: { label: "Inter", family: "Inter Variable", serif: false },
+    body: { label: "Inter", family: "Inter Variable", serif: false },
+    radius: 8,
+    default_mode: "light",
+    light: PALETTE,
+    dark: PALETTE,
+  };
+}
+
+const BAKERY = theme("bakery", "Warm Bakery");
+const THEMES = [BAKERY, theme("indigo", "Indigo Pro"), theme("clinic", "Clinic")];
+const STYLES: StyleInfo[] = (
+  [
+    ["minimalism", "Minimalism"],
+    ["bento", "Bento Grid"],
+    ["glassmorphism", "Glassmorphism"],
+  ] as const
+).map(([key, name]) => ({
+  key,
+  name,
+  summary: `${name} surfaces.`,
+  suits: "Any product.",
+  approximate: false,
+}));
+const PREVIEWS: StylePreviews = {
+  base_css: "",
+  styles: STYLES.map((s) => ({ ...s, css: "" })),
+};
+// The platform's suggestion, not chosen by anyone yet: the step starts from it.
+const BRAND: Brand = {
+  app_name: "Bakery",
+  app_name_set: false,
+  tagline: "Order baked goods for pickup.",
+  tagline_set: false,
+  theme_key: "bakery",
+  theme_chosen: false,
+  style_key: "minimalism",
+  style_chosen: false,
+  styles: STYLES,
+  suggested: ["bakery", "indigo"],
+  domain: "Online shop for a bakery",
+  logo: { kind: "monogram", media_type: "image/svg+xml", url: `${BASE}/brand/logo?v=1` },
+  ideas: { status: "none", items: [], error: null, cost_usd: null },
+  themes: THEMES,
+  colors: null,
+  effective: BAKERY,
+  highlights: ["Ordering", "Catalogue"],
+  highlights_set: false,
+  font_pairings: [],
+  updated_at: null,
+};
+
+function lookRoutes(extra: Routes, role = "editor"): Routes {
+  return routes(
+    {
+      ...catalogRoute(LOOK_OPS),
+      [`GET ${BASE}/brand`]: { status: 200, body: BRAND },
+      [`GET ${BASE}/brand/styles`]: { status: 200, body: PREVIEWS },
+      ...extra,
+    },
+    role,
+  );
+}
+
+async function openLookStep() {
+  const summary = await screen.findByRole("region", { name: "Selection summary" });
+  fireEvent.click(within(summary).getByRole("button", { name: /Next: choose the look/ }));
+  return screen.findByRole("region", { name: "Look summary" });
+}
+
+describe("the look step of a proposed scope", () => {
+  beforeEach(() => {
+    window.localStorage.removeItem("aifp.scope.layout");
+    useToasts.setState({ toasts: [] });
+  });
+
+  it("chooses the look on a second step, starting from the suggestion, and goes back", async () => {
+    stubApi(lookRoutes({ [`GET ${BASE}/scope`]: { status: 200, body: PROPOSED } }));
+    renderPage("list");
+
+    const steps = await screen.findByRole("navigation", { name: "Approval steps" });
+    expect(within(steps).getByRole("button", { name: /Features and phases/ })).toHaveAttribute(
+      "aria-current",
+      "step",
+    );
+    // Step 1 leads to the look; it does not approve.
+    const summary = screen.getByRole("region", { name: "Selection summary" });
+    expect(within(summary).queryByRole("button", { name: /Approve/ })).not.toBeInTheDocument();
+
+    const bar = await openLookStep();
+    expect(within(steps).getByRole("button", { name: /Look and feel/ })).toHaveAttribute(
+      "aria-current",
+      "step",
+    );
+    expect(screen.getByRole("heading", { name: "UI style" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Theme" })).toBeInTheDocument();
+    // The project's current look is chosen, the platform's suggestion said as such.
+    expect(screen.getByRole("radio", { name: /Minimalism/ })).toBeChecked();
+    expect(screen.getByRole("radio", { name: /Warm Bakery/ })).toBeChecked();
+    expect(screen.getByText("Suggested for Online shop for a bakery")).toBeInTheDocument();
+    expect(within(bar).getByText("Minimalism, Warm Bakery theme")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("radio", { name: /Bento Grid/ }));
+    expect(within(bar).getByText("Bento Grid, Warm Bakery theme")).toBeInTheDocument();
+
+    fireEvent.click(within(bar).getByRole("button", { name: "Back to features" }));
+    expect(await screen.findByRole("checkbox", { name: "Browse products" })).toBeInTheDocument();
+    // The choice is kept while the person moves between the steps.
+    await openLookStep();
+    expect(screen.getByRole("radio", { name: /Bento Grid/ })).toBeChecked();
+  });
+
+  it("saves the look, then approves, then builds phase 1 in it", async () => {
+    let approved = false;
+    const requests = stubApi(
+      lookRoutes({
+        [`GET ${BASE}/scope`]: () => ({ status: 200, body: approved ? APPROVED : PROPOSED }),
+        [`PATCH ${BASE}/brand`]: {
+          status: 200,
+          body: { ...BRAND, theme_key: "clinic", style_key: "bento", theme_chosen: true },
+        },
+        [`POST ${BASE}/scope/${SCOPE_ID}/approve`]: () => {
+          approved = true;
+          return { status: 200, body: APPROVED };
+        },
+        [`POST ${BASE}/execute`]: {
+          status: 202,
+          body: { id: "run-1", run_no: 1, kind: "build", status: "queued" },
+        },
+      }),
+    );
+    renderPage("list");
+
+    const bar = await openLookStep();
+    fireEvent.click(screen.getByRole("radio", { name: /Bento Grid/ }));
+    fireEvent.click(screen.getByRole("radio", { name: /Clinic/ }));
+    fireEvent.click(within(bar).getByRole("button", { name: "Approve and build" }));
+    const dialog = await screen.findByRole("dialog", { name: "Approve scope" });
+    expect(within(dialog).getByText("Built in Bento Grid, Clinic theme.")).toBeInTheDocument();
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Approve and build Phase 1 (MVP)" }),
+    );
+
+    expect(await screen.findByText("Office page")).toBeInTheDocument();
+    const at = (method: string, path: string) =>
+      requests.findIndex((r) => r.method === method && r.path === path);
+    const look = at("PATCH", `${BASE}/brand`);
+    const approval = at("POST", `${BASE}/scope/${SCOPE_ID}/approve`);
+    const build = at("POST", `${BASE}/execute`);
+    expect(look).toBeGreaterThanOrEqual(0);
+    expect(approval).toBeGreaterThan(look); // the build starts in the chosen look
+    expect(build).toBeGreaterThan(approval);
+    expect(JSON.parse(requests[look]?.body ?? "{}")).toEqual({
+      theme_key: "clinic",
+      style_key: "bento",
+    });
+  });
+
+  it("does not approve when the look cannot be saved", async () => {
+    const requests = stubApi(
+      lookRoutes({
+        [`GET ${BASE}/scope`]: { status: 200, body: PROPOSED },
+        [`PATCH ${BASE}/brand`]: {
+          status: 422,
+          body: { title: "Request validation failed", detail: "The platform has no UI style" },
+        },
+      }),
+    );
+    renderPage("list");
+
+    const bar = await openLookStep();
+    fireEvent.click(within(bar).getByRole("button", { name: "Approve and build" }));
+    const dialog = await screen.findByRole("dialog", { name: "Approve scope" });
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Approve and build Phase 1 (MVP)" }),
+    );
+
+    await waitFor(() => {
+      expect(useToasts.getState().toasts).toContainEqual(
+        expect.objectContaining({
+          tone: "fail",
+          title: "Could not save the look, so the scope was not approved",
+        }),
+      );
+    });
+    expect(requests.some((r) => r.path === `${BASE}/scope/${SCOPE_ID}/approve`)).toBe(false);
+    expect(requests.some((r) => r.path === `${BASE}/execute`)).toBe(false);
+  });
+
+  it("shows a viewer the look step without letting them change or approve it", async () => {
+    stubApi(lookRoutes({ [`GET ${BASE}/scope`]: { status: 200, body: PROPOSED } }, "viewer"));
+    renderPage("list");
+
+    const bar = await openLookStep();
+    expect(screen.getByRole("radio", { name: /Bento Grid/ })).toBeDisabled();
+    expect(screen.getByRole("radio", { name: /Clinic/ })).toBeDisabled();
+    expect(within(bar).getByRole("button", { name: "Approve scope" })).toBeDisabled();
+  });
+
+  it("keeps step 2 closed until a feature is selected", async () => {
+    stubApi(
+      lookRoutes({
+        [`GET ${BASE}/scope`]: {
+          status: 200,
+          body: { ...PROPOSED, items: [{ ...BROWSE, selected: false }, REVIEWS] },
+        },
+      }),
+    );
+    renderPage("list");
+
+    const summary = await screen.findByRole("region", { name: "Selection summary" });
+    expect(within(summary).getByRole("button", { name: /Next: choose the look/ })).toBeDisabled();
+    const steps = screen.getByRole("navigation", { name: "Approval steps" });
+    expect(within(steps).getByRole("button", { name: /Look and feel/ })).toBeDisabled();
+  });
+
+  it("shows the chosen look on an approved scope", async () => {
+    stubApi(
+      lookRoutes({
+        [`GET ${BASE}/scope`]: { status: 200, body: APPROVED },
+        [`GET ${BASE}/brand`]: {
+          status: 200,
+          body: { ...BRAND, style_key: "bento", style_chosen: true, theme_chosen: true },
+        },
+      }),
+    );
+    renderPage("list");
+
+    expect(await screen.findByRole("heading", { name: "Look and feel" })).toBeInTheDocument();
+    expect(screen.getByText(/UI style: Bento Grid\./)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Choose theme and logo" })).toHaveAttribute(
+      "href",
+      `/projects/${PROJECT}/brand`,
+    );
+    expect(screen.queryByRole("navigation", { name: "Approval steps" })).not.toBeInTheDocument();
   });
 });

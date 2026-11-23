@@ -1,4 +1,6 @@
 import {
+  ArrowLeft,
+  ArrowRight,
   Check,
   ChevronDown,
   Columns3,
@@ -6,6 +8,7 @@ import {
   ListTree,
   Rows3,
   Loader2,
+  Palette,
   RefreshCw,
   Search,
   Sparkles,
@@ -19,6 +22,7 @@ import {
   useDeferredValue,
   useId,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import { useNavigate, useParams } from "react-router";
@@ -35,7 +39,17 @@ import { activeRun, useExecution } from "@/features/execution/store";
 import { useProject } from "@/features/projects/queries";
 import { PRIORITY_LABEL } from "@/features/requirements/labels";
 import { LookCard } from "@/features/brand/LookCard";
+import { type BrandChange, useBrand, useUpdateBrand } from "@/features/brand/queries";
+import { canEditProject } from "@/features/preview/queries";
 import { AddFeatureButton, AddFeaturePanel } from "@/features/scope/AddFeature";
+import {
+  type LookDraft,
+  lookChange,
+  lookOf,
+  lookSummary,
+  type ScopeStep,
+} from "@/features/scope/look";
+import { LookStep, ScopeSteps } from "@/features/scope/LookStep";
 import { SizeBadge, TierBadge } from "@/features/scope/badges";
 import { BuildButton, FeatureDetails } from "@/features/scope/parts";
 import { PhasePanel } from "@/features/scope/PhasePanel";
@@ -127,6 +141,9 @@ function ScopeView({ projectId }: { projectId: string }) {
   // Approval lives here, not in the proposal view: that view unmounts when the scope it shows
   // turns `approved`, and the approval's own callbacks still have to run.
   const approve = useApproveScope(projectId);
+  // The look chosen on the proposal's second step is saved before the scope is approved, so the
+  // build that approval starts already wears it.
+  const saveLook = useUpdateBrand(projectId);
   // Approving the first scope starts its phase 1 build: development begins from what was approved.
   const navigate = useNavigate();
   const start = useStartRun(projectId);
@@ -177,6 +194,43 @@ function ScopeView({ projectId }: { projectId: string }) {
   }
 
   const scope = query.data;
+  const approveScope = (items: ScopeChoice[], build: boolean) => {
+    approve.mutation.mutate(
+      { scopeId: scope.id ?? "", items },
+      {
+        onSuccess: () => {
+          if (!build) {
+            toast.ok(
+              "Scope approved",
+              "The selected features are now confirmed requirements. Build phase 1 when you are ready.",
+            );
+            return;
+          }
+          start.mutation.mutate(
+            { mode: "build", release: 1 },
+            {
+              onSuccess: (created) => {
+                toast.ok(
+                  "Scope approved: building phase 1",
+                  `Run #${String(created.run_no)} plans and builds the phase 1 (MVP) features.`,
+                );
+                void navigate(projectUrl(projectId, "office"));
+              },
+              onError: (error) => {
+                toast.error(
+                  "The scope is approved, but phase 1 did not start",
+                  readableProblem(error),
+                );
+              },
+            },
+          );
+        },
+        onError: (error) => {
+          toast.error("Could not approve the scope", readableProblem(error));
+        },
+      },
+    );
+  };
   switch (scopeState(scope)) {
     case "none":
       return (
@@ -215,44 +269,27 @@ function ScopeView({ projectId }: { projectId: string }) {
           control={control}
           note={note}
           approveMissing={approve.available === "missing"}
-          approving={approve.mutation.isPending || start.mutation.isPending}
+          approving={
+            saveLook.mutation.isPending || approve.mutation.isPending || start.mutation.isPending
+          }
           buildFirst={buildFirst}
-          onApprove={(items, build) => {
-            approve.mutation.mutate(
-              { scopeId: scope.id ?? "", items },
-              {
-                onSuccess: () => {
-                  if (!build) {
-                    toast.ok(
-                      "Scope approved",
-                      "The selected features are now confirmed requirements. Build phase 1 when you are ready.",
-                    );
-                    return;
-                  }
-                  start.mutation.mutate(
-                    { mode: "build", release: 1 },
-                    {
-                      onSuccess: (created) => {
-                        toast.ok(
-                          "Scope approved: building phase 1",
-                          `Run #${String(created.run_no)} plans and builds the phase 1 (MVP) features.`,
-                        );
-                        void navigate(projectUrl(projectId, "office"));
-                      },
-                      onError: (error) => {
-                        toast.error(
-                          "The scope is approved, but phase 1 did not start",
-                          readableProblem(error),
-                        );
-                      },
-                    },
-                  );
-                },
-                onError: (error) => {
-                  toast.error("Could not approve the scope", readableProblem(error));
-                },
+          canEditLook={canEditProject(project.data?.my_role)}
+          onApprove={(items, build, look) => {
+            if (look === null) {
+              approveScope(items, build);
+              return;
+            }
+            saveLook.mutation.mutate(look, {
+              onSuccess: () => {
+                approveScope(items, build);
               },
-            );
+              onError: (error) => {
+                toast.error(
+                  "Could not save the look, so the scope was not approved",
+                  readableProblem(error),
+                );
+              },
+            });
           }}
         />
       );
@@ -292,7 +329,7 @@ function Frame({
 }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div data-scope-scroll className="min-h-0 flex-1 overflow-y-auto">
         <div className={cn("mx-auto space-y-5 p-4 md:p-6", pageWidth(wide))}>{children}</div>
       </div>
       {footer}
@@ -534,7 +571,10 @@ interface ProposedProps {
   approving: boolean;
   /** Approval can start the phase 1 build: no build has started and none is running. */
   buildFirst: boolean;
-  onApprove: (items: ScopeChoice[], build: boolean) => void;
+  /** The person may change the application's look (the Look and feel page's rule). */
+  canEditLook: boolean;
+  /** `look`: the UI style and theme to save before approving, or null to approve as it is. */
+  onApprove: (items: ScopeChoice[], build: boolean, look: BrandChange | null) => void;
 }
 
 function ProposedScope({
@@ -545,6 +585,7 @@ function ProposedScope({
   approveMissing,
   approving,
   buildFirst,
+  canEditLook,
   onApprove,
 }: ProposedProps) {
   const items = scope.items;
@@ -598,14 +639,79 @@ function ProposedScope({
     );
   }, []);
 
+  // The look step: the UI style and theme, chosen before approval and saved with it. An API that
+  // does not serve the brand keeps approval in one step.
+  const brand = useBrand(projectId);
+  const lookOffered = brand.available !== "missing";
+  const brandData = brand.query.data;
+  const [step, setStep] = useState<ScopeStep>("features");
+  const [look, setLook] = useState<LookDraft | null>(null);
+  const draft = look ?? (brandData ? lookOf(brandData) : null);
+  const top = useRef<HTMLDivElement>(null);
+  const goTo = (target: ScopeStep) => {
+    setStep(target);
+    // The new step starts at its top: the page's own scroll area goes back up (scrolling the
+    // element into view would also scroll the shell above it, hiding the project's tabs).
+    const scroller = top.current?.closest<HTMLElement>("[data-scope-scroll]");
+    if (scroller) scroller.scrollTop = 0;
+  };
+
+  const noFeatures = totals.features === 0 ? "Select at least one feature to build" : null;
   const approveReason = readOnly
     ? WRITERS_ONLY
     : approveMissing
       ? "Approving the scope is not served by the API yet"
-      : totals.features === 0
-        ? "Select at least one feature to build"
-        : null;
+      : (noFeatures ??
+        (lookOffered && step === "look" && !brandData ? "The look is still loading" : null));
   const next = (scope.version ?? 0) + 1;
+  const approveWithLook = (build: boolean) => {
+    const change = lookOffered && brandData && draft ? lookChange(brandData, draft) : null;
+    onApprove(approvalChoices(items, choices), build, change);
+  };
+
+  if (lookOffered && step === "look") {
+    return (
+      <Frame
+        wide
+        footer={
+          <LookBar
+            summary={brandData && draft ? lookSummary(brandData, draft) : null}
+            totals={totals}
+            unselected={items.length - totals.features}
+            disabledReason={approveReason}
+            pending={approving}
+            buildFirst={buildFirst}
+            onBack={() => {
+              goTo("features");
+            }}
+            onApprove={approveWithLook}
+          />
+        }
+      >
+        <div ref={top} className="scroll-mt-4 space-y-5">
+          <Header />
+          <ScopeSteps step={step} onStep={goTo} lookReason={noFeatures} />
+        </div>
+        {note ? <p className="text-xs text-muted-foreground">{note}</p> : null}
+        {brand.query.isError ? (
+          <ProblemAlert error={brand.query.error} onRetry={() => void brand.query.refetch()} />
+        ) : brandData && draft ? (
+          <LookStep
+            projectId={projectId}
+            brand={brandData}
+            draft={draft}
+            canEdit={canEditLook}
+            onChange={setLook}
+          />
+        ) : (
+          <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
+            <Skeleton className="h-80 w-full" />
+            <Skeleton className="h-80 w-full" />
+          </div>
+        )}
+      </Frame>
+    );
+  }
 
   return (
     <Frame
@@ -618,25 +724,38 @@ function ProposedScope({
           disabledReason={approveReason}
           pending={approving}
           buildFirst={buildFirst}
-          onApprove={(build) => {
-            onApprove(approvalChoices(items, choices), build);
-          }}
+          onApprove={approveWithLook}
+          next={
+            lookOffered
+              ? {
+                  reason: noFeatures,
+                  onClick: () => {
+                    goTo("look");
+                  },
+                }
+              : undefined
+          }
         />
       }
     >
-      <Header
-        actions={
-          <>
-            {asking.offered ? <AddFeatureButton onClick={asking.open} /> : null}
-            <LayoutSwitch layout={layout} onChange={setLayout} />
-            <ProposeAgain
-              control={control}
-              label="Propose again"
-              detail={`The analyst reads the PRD again and writes version ${String(next)}. This version and the choices made on this page are replaced.`}
-            />
-          </>
-        }
-      />
+      <div ref={top} className="scroll-mt-4 space-y-5">
+        <Header
+          actions={
+            <>
+              {asking.offered ? <AddFeatureButton onClick={asking.open} /> : null}
+              <LayoutSwitch layout={layout} onChange={setLayout} />
+              <ProposeAgain
+                control={control}
+                label="Propose again"
+                detail={`The analyst reads the PRD again and writes version ${String(next)}. This version and the choices made on this page are replaced.`}
+              />
+            </>
+          }
+        />
+        {lookOffered ? (
+          <ScopeSteps step={step} onStep={goTo} lookReason={noFeatures} />
+        ) : null}
+      </div>
       <Overview
         scope={scope}
         roles={roles}
@@ -672,11 +791,9 @@ function ProposedScope({
             onChoice={onChoice}
             focus={asking.focus}
           />
-          <LookCard projectId={projectId} />
         </>
       ) : (
         <ProposedList
-          projectId={projectId}
           items={items}
           modules={modules}
           choices={choices}
@@ -699,7 +816,6 @@ function ProposedScope({
 
 /** The scope as a list by module, with the complex-features panel (the page's List view). */
 function ProposedList({
-  projectId,
   items,
   modules,
   choices,
@@ -715,7 +831,6 @@ function ProposedList({
   onChoice,
   onModule,
 }: {
-  projectId: string;
   items: readonly ScopeItem[];
   modules: readonly ModuleInfo[];
   choices: Choices;
@@ -743,7 +858,6 @@ function ProposedList({
         onToggleGroup={onPhaseGroup}
         phaseTotal={phaseTotal}
       />
-      <LookCard projectId={projectId} />
       <Toolbar filter={filter} counts={counts} onChange={onFilter} />
       {groups.length === 0 ? (
         <EmptyState
@@ -1073,11 +1187,14 @@ interface SummaryProps {
   pending: boolean;
   buildFirst: boolean;
   onApprove: (build: boolean) => void;
+  /** The look the application is built in, said in the approval's confirmation. */
+  look?: string | null;
 }
 
 /**
  * Pinned under the page, one slim row: the total and approval. The list also shows each release's
  * share, in one line that scrolls sideways; on the board each column's header already shows it.
+ * With the look step, the row leads to it instead of approving (`next`).
  */
 function SummaryBar({
   totals,
@@ -1087,7 +1204,11 @@ function SummaryBar({
   buildFirst,
   onApprove,
   board = false,
-}: SummaryProps & { board?: boolean }) {
+  next,
+}: SummaryProps & {
+  board?: boolean;
+  next?: { reason: string | null; onClick: () => void } | undefined;
+}) {
   return (
     <section
       aria-label="Selection summary"
@@ -1141,14 +1262,63 @@ function SummaryBar({
             <span className="text-muted-foreground">Total </span>
             <span className="tabular font-semibold">{summaryLine(totals)}</span>
           </p>
-          <ApproveButton
-            totals={totals}
-            unselected={unselected}
-            disabledReason={disabledReason}
-            pending={pending}
-            buildFirst={buildFirst}
-            onApprove={onApprove}
-          />
+          {next ? (
+            <Button
+              onClick={next.onClick}
+              disabled={next.reason !== null}
+              title={next.reason ?? "Choose the UI style and theme the application is built in"}
+              className={cn("ml-auto shrink-0", ACCENT)}
+            >
+              Next: choose the look
+              <ArrowRight aria-hidden="true" className="size-4" />
+            </Button>
+          ) : (
+            <ApproveButton
+              totals={totals}
+              unselected={unselected}
+              disabledReason={disabledReason}
+              pending={pending}
+              buildFirst={buildFirst}
+              onApprove={onApprove}
+            />
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+/**
+ * The look step's row: the look in a few words, the way back to the features, and approval,
+ * which saves the look and then approves (and builds) with it.
+ */
+function LookBar({
+  summary,
+  onBack,
+  ...approval
+}: SummaryProps & { summary: string | null; onBack: () => void }) {
+  return (
+    <section
+      aria-label="Look summary"
+      className="shrink-0 border-t border-border bg-card px-4 py-2.5 shadow-[0_-2px_8px_rgb(0_0_0/0.05)] md:px-6"
+    >
+      <div
+        className={cn(
+          "mx-auto flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4",
+          pageWidth(true),
+        )}
+      >
+        <p className="min-w-0 text-sm" aria-live="polite">
+          <span className="text-muted-foreground">Built in </span>
+          <span className="font-semibold">{summary ?? "the suggested look"}</span>
+          <span className="text-muted-foreground">{`, ${summaryLine(approval.totals)}`}</span>
+        </p>
+        <div className="flex items-center justify-end gap-2">
+          <Button variant="outline" onClick={onBack}>
+            <ArrowLeft aria-hidden="true" className="size-4" />
+            Back to features
+          </Button>
+          <ApproveButton {...approval} look={summary} />
         </div>
       </div>
     </section>
@@ -1162,6 +1332,7 @@ function ApproveButton({
   pending,
   buildFirst,
   onApprove,
+  look,
 }: SummaryProps) {
   const [build, setBuild] = useState(true);
   const building = buildFirst && build;
@@ -1215,6 +1386,17 @@ function ApproveButton({
           <p className="text-xs text-muted-foreground">
             Tasks and costs are rough estimates from each feature&apos;s size, not a quote.
           </p>
+          {look ? (
+            <p className="flex items-start gap-2 rounded-md bg-muted/60 p-2">
+              <Palette aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-accent" />
+              <span>
+                {`Built in ${look}.`}
+                <span className="block text-xs text-muted-foreground">
+                  The look is saved first, then the scope is approved.
+                </span>
+              </span>
+            </p>
+          ) : null}
           {buildFirst ? (
             <label className="flex items-start gap-2">
               <input
