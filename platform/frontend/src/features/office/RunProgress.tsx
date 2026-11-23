@@ -1,5 +1,7 @@
+import { useEffect, useRef, useState } from "react";
 import {
   CheckCircle2,
+  ChevronDown,
   Clock,
   Gauge,
   Hand,
@@ -8,6 +10,7 @@ import {
   PauseCircle,
   ShieldCheck,
   Wrench,
+  X,
   XCircle,
 } from "lucide-react";
 
@@ -45,7 +48,23 @@ const UNKNOWN_STAGE = { icon: Clock, className: "border-border", label: "Run" };
  * fails, the readiness review), its task counts and an estimate of the time left. Nothing renders
  * before the backend serves it or when it cannot be read: the rest of the page still shows the run.
  */
-export function RunProgress({ className }: { className?: string | undefined }) {
+export function RunProgress({
+  className,
+  dismissible = false,
+}: {
+  className?: string | undefined;
+  /** Over the office: the card can be hidden to a one-line pill that opens it again. */
+  dismissible?: boolean;
+}) {
+  const [hidden, setHidden] = useState(false);
+  // Hiding or showing swaps the focused button for the other one: keep focus on the swap.
+  const toggle = useRef<HTMLButtonElement>(null);
+  const toggled = useRef(false);
+  useEffect(() => {
+    if (!toggled.current) return;
+    toggled.current = false;
+    toggle.current?.focus();
+  }, [hidden]);
   const projectId = useExecution((s) => s.projectId);
   const source = useExecution((s) => s.source);
   const run = useExecution((s) => s.run);
@@ -58,15 +77,87 @@ export function RunProgress({ className }: { className?: string | undefined }) {
   );
   const progress = query.data;
   if (!live || !run || progress?.run_id !== run.id) return null;
-  return <RunProgressCard progress={progress} className={className} />;
+  if (dismissible && hidden) {
+    return (
+      <RunProgressPill
+        ref={toggle}
+        progress={progress}
+        onShow={() => {
+          toggled.current = true;
+          setHidden(false);
+        }}
+      />
+    );
+  }
+  return (
+    <RunProgressCard
+      progress={progress}
+      className={className}
+      hideRef={toggle}
+      onHide={
+        dismissible
+          ? () => {
+              toggled.current = true;
+              setHidden(true);
+            }
+          : undefined
+      }
+    />
+  );
+}
+
+/** The hidden card: stage and headline on one line; a click opens the card again. */
+function RunProgressPill({
+  progress,
+  onShow,
+  ref,
+}: {
+  progress: Progress;
+  onShow: () => void;
+  ref: React.Ref<HTMLButtonElement>;
+}) {
+  const stage = STAGES[progress.stage] ?? UNKNOWN_STAGE;
+  const Icon = stage.icon;
+  return (
+    <button
+      ref={ref}
+      type="button"
+      onClick={onShow}
+      aria-expanded={false}
+      aria-label={`Show what the run is doing: ${stage.label}. ${progress.headline}`}
+      className={cn(
+        "flex max-w-full items-center gap-1.5 self-center rounded-full border bg-card/95 py-1 pr-2 pl-2.5 text-xs shadow-md backdrop-blur hover:bg-card focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+        stage.className,
+      )}
+    >
+      <Icon
+        aria-hidden="true"
+        className={cn(
+          "size-3.5 shrink-0",
+          progress.stage === "fixing" ? "text-amber-600 dark:text-amber-400" : "text-accent",
+        )}
+      />
+      <span className="shrink-0 font-medium">{stage.label}</span>
+      <span aria-hidden="true" className="text-muted-foreground">
+        ·
+      </span>
+      <span className="min-w-0 truncate text-muted-foreground">{progress.headline}</span>
+      <ChevronDown aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+    </button>
+  );
 }
 
 export function RunProgressCard({
   progress,
   className,
+  onHide,
+  hideRef,
 }: {
   progress: Progress;
   className?: string | undefined;
+  /** Shows a close button that hides the card (the caller keeps a way to open it again). */
+  onHide?: (() => void) | undefined;
+  hideRef?: React.Ref<HTMLButtonElement> | undefined;
 }) {
   const stage = STAGES[progress.stage] ?? UNKNOWN_STAGE;
   const Icon = stage.icon;
@@ -76,11 +167,23 @@ export function RunProgressCard({
     <section
       aria-label="What the run is doing"
       className={cn(
-        "rounded-lg border bg-card/95 p-3 text-sm shadow-sm backdrop-blur",
+        "relative rounded-lg border bg-card/95 p-3 text-sm shadow-sm backdrop-blur",
         stage.className,
         className,
       )}
     >
+      {onHide ? (
+        <button
+          ref={hideRef}
+          type="button"
+          onClick={onHide}
+          aria-label="Hide what the run is doing"
+          title="Hide"
+          className="absolute top-2 right-2 rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+        >
+          <X aria-hidden="true" className="size-4" />
+        </button>
+      ) : null}
       <div className="flex items-start gap-2.5">
         <Icon
           aria-hidden="true"
@@ -89,7 +192,7 @@ export function RunProgressCard({
             progress.stage === "fixing" ? "text-amber-600 dark:text-amber-400" : "text-accent",
           )}
         />
-        <div className="min-w-0 flex-1 space-y-1">
+        <div className={cn("min-w-0 flex-1 space-y-1", onHide && "pr-6")}>
           <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
             {stage.label} · Run #{progress.run_no}
           </p>

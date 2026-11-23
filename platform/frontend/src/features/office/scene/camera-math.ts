@@ -1,8 +1,9 @@
 /**
  * Pure camera geometry for the office (no three.js objects), so framing and bounds are testable.
  *
- * The default view is a classic isometric angle: looking down at 30° from the horizon, rotated 45°
- * around the floor. Users may pan, zoom and rotate within bounds, but never tilt to a top-down plan.
+ * The default view looks square at the front of the office from 55° above the floor, so the floor
+ * reads as a rectangle with its rooms in tidy rows (not a diamond). Users may pan, zoom and turn a
+ * little either way, but never tilt to a flat top-down plan.
  */
 import { FLOOR } from "@/features/office/layout";
 
@@ -12,14 +13,14 @@ export interface V3 {
   z: number;
 }
 
-/** Elevation above the floor plane (30° gives the 2:1 isometric look). */
-export const ISO_ELEVATION = Math.PI / 6;
-/** Polar angle from straight up, as OrbitControls measures it; locked to the isometric angle. */
+/** Elevation above the floor plane: high enough that front rooms never hide the back ones. */
+export const ISO_ELEVATION = (55 * Math.PI) / 180;
+/** Polar angle from straight up, as OrbitControls measures it; locked to the default angle. */
 export const ISO_POLAR = Math.PI / 2 - ISO_ELEVATION;
-/** Default azimuth: the camera sits over the +x/+z corner, looking at the back walls. */
-export const ISO_AZIMUTH = Math.PI / 4;
+/** Default azimuth: the camera sits square in front of the office (+z), facing the back wall. */
+export const ISO_AZIMUTH = 0;
 /** How far rotation may turn from the default azimuth either way. */
-export const AZIMUTH_RANGE = Math.PI / 4;
+export const AZIMUTH_RANGE = Math.PI / 6;
 const DISTANCE = 80;
 
 export function isoOffset(azimuth = ISO_AZIMUTH): V3 {

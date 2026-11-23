@@ -61,7 +61,7 @@ export const DAY: ScenePalette = {
   hemiIntensity: 1.55,
   sunIntensity: 1.9,
   ambientGlow: 0.6,
-  zoneTintStrength: 0.5,
+  zoneTintStrength: 1,
 };
 
 export const NIGHT: ScenePalette = {

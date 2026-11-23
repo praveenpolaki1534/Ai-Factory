@@ -15,13 +15,17 @@ import {
 } from "@/features/office/scene/camera-math";
 
 describe("office camera", () => {
-  it("looks at the office from the isometric angle, never top-down", () => {
+  it("looks square at the front of the office, so the floor is a rectangle, never top-down", () => {
     const o = isoOffset();
     const elevation = Math.atan2(o.y, Math.hypot(o.x, o.z));
-    expect(elevation).toBeCloseTo(Math.PI / 6);
+    expect(elevation).toBeCloseTo((55 * Math.PI) / 180);
+    // Straight on: the camera sits in front (+z) with no sideways offset.
+    expect(ISO_AZIMUTH).toBe(0);
+    expect(o.x).toBeCloseTo(0);
+    expect(o.z).toBeGreaterThan(0);
     expect(azimuthOf(o)).toBeCloseTo(ISO_AZIMUTH);
-    // Polar angle measured from straight up: far from 0 (a flat plan).
-    expect(ISO_POLAR).toBeGreaterThan(1);
+    // Polar angle measured from straight up: well away from 0 (a flat plan).
+    expect(ISO_POLAR).toBeGreaterThan(0.5);
   });
 
   it("fits the whole floor at the default framing for any viewport", () => {
@@ -31,9 +35,12 @@ describe("office camera", () => {
       [390, 514],
     ] as const) {
       const zoom = fitZoom(w, h);
-      // Floor corners projected onto the screen's horizontal axis stay inside the viewport.
-      const span = Math.SQRT1_2 * (FLOOR.x1 - FLOOR.x0 + (FLOOR.z1 - FLOOR.z0)) * zoom;
+      // Front-on, the floor's width is its horizontal span on screen, and its depth (seen at the
+      // camera's elevation) plus the back wall its vertical span: both stay inside the viewport.
+      const span = (FLOOR.x1 - FLOOR.x0) * zoom;
+      const depth = (FLOOR.z1 - FLOOR.z0) * Math.sin((55 * Math.PI) / 180) * zoom;
       expect(span).toBeLessThanOrEqual(w);
+      expect(depth).toBeLessThanOrEqual(h);
       expect(zoom).toBeGreaterThan(0);
     }
     expect(fitZoom(1000, 680)).toBeGreaterThan(fitZoom(644, 478));

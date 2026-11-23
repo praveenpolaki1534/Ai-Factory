@@ -453,6 +453,15 @@ describe("what the run is doing", () => {
     expect(status).toHaveTextContent("Tasks: 11 done · 0 running · 0 left · 1 stopped");
     expect(status).toHaveTextContent("About 25m 00s left (estimate)");
 
+    // The card closes to a one-line pill (keeping focus) and the pill opens it again.
+    fireEvent.click(within(status).getByRole("button", { name: "Hide what the run is doing" }));
+    expect(screen.queryByRole("region", { name: "What the run is doing" })).toBeNull();
+    const pill = screen.getByRole("button", { name: /^Show what the run is doing: Fixing/ });
+    expect(pill).toHaveFocus();
+    fireEvent.click(pill);
+    expect(screen.getByRole("region", { name: "What the run is doing" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Hide what the run is doing" })).toHaveFocus();
+
     fireEvent.click(await screen.findByRole("button", { name: /^Debugger:/ }));
     const panel = await screen.findByRole("complementary", { name: "Debugger details" });
     fireEvent.click(within(panel).getByRole("tab", { name: "Current task" }));

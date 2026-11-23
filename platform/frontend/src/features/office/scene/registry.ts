@@ -12,6 +12,11 @@ export interface Anchor {
   position?: [number, number, number];
   /** Height above the object origin at which the label sits. */
   lift: number;
+  /**
+   * Room signs only: spots to try in order; the projector takes the first one no agent's name
+   * plate covers, so a sign is never half hidden under a plate.
+   */
+  candidates?: [number, number, number][];
 }
 
 export interface OfficeRegistry {

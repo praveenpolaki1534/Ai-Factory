@@ -151,7 +151,9 @@ export function OfficeLayout({
           <OfficeStage pairs={pairs} className="min-h-[320px] flex-1">
             {overlay ? (
               <div className="pointer-events-none absolute inset-x-0 top-4 bottom-4 z-10 flex items-start justify-center px-4">
-                <div className="pointer-events-auto flex max-h-full w-full max-w-md min-h-0 flex-col shadow-lg">
+                {/* Click-through: only the notices themselves take clicks, so a hidden run card
+                    leaves the office under it usable. */}
+                <div className="pointer-events-none flex max-h-full w-full max-w-md min-h-0 flex-col">
                   {overlay}
                 </div>
               </div>
@@ -212,7 +214,7 @@ function OfficeNotice({ projectId }: { projectId: string }) {
   const project = useProject(projectId);
   if (runs === "missing") {
     return (
-      <div className="rounded-lg border border-border bg-card/95 p-1 shadow-lg backdrop-blur">
+      <div className="pointer-events-auto rounded-lg border border-border bg-card/95 p-1 shadow-lg backdrop-blur">
         <WaitingOnBackend
           operation="GET /api/v1/projects/{project_id}/runs"
           feature="Run status"
@@ -224,23 +226,27 @@ function OfficeNotice({ projectId }: { projectId: string }) {
   }
   if (!hydrated) {
     return (
-      <p role="status" className="mx-auto w-fit rounded-full bg-card px-3 py-1 text-sm shadow">
+      <p
+        role="status"
+        className="pointer-events-auto mx-auto w-fit rounded-full bg-card px-3 py-1 text-sm shadow"
+      >
         Loading the run…
       </p>
     );
   }
   if (run) {
     // What the run is doing, then a decision it waits on, right where its robots stand still.
+    // The run card can be hidden to a pill so it never sits over the office for good.
     return (
-      <div className="flex min-h-0 flex-col gap-2">
-        <RunProgress />
+      <div className="flex min-h-0 flex-col gap-2 *:pointer-events-auto">
+        <RunProgress dismissible className="shadow-lg" />
         {project.data ? <InboxInline projectId={projectId} myRole={project.data.my_role} /> : null}
       </div>
     );
   }
   return (
     <div>
-      <div className="space-y-3 rounded-lg border border-border bg-card/95 p-5 text-sm shadow-lg backdrop-blur">
+      <div className="pointer-events-auto space-y-3 rounded-lg border border-border bg-card/95 p-5 text-sm shadow-lg backdrop-blur">
         <p className="text-base font-semibold">The agents are waiting for their first run</p>
         <p className="text-muted-foreground">
           Start Factory and the Requirements Analyst reads your documents first, then the Architect,

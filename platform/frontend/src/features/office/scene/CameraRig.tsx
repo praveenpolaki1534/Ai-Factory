@@ -45,8 +45,8 @@ interface Goal {
 /**
  * Pan / zoom / bounded rotation for the office (02 §8.3 office interactions).
  *
- * Drag (one finger) pans, wheel or pinch zooms, right-drag rotates within ±45° of the default
- * isometric angle. The tilt is locked, so the view never becomes a flat top-down plan, and the
+ * Drag (one finger) pans, wheel or pinch zooms, right-drag turns within ±30° of the default
+ * front-on angle. The tilt is locked, so the view never becomes a flat top-down plan, and the
  * look-at point stays over the floor. Selecting an agent never moves the camera; only the toolbar
  * and an explicit "locate" request do.
  */

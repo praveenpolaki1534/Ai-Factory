@@ -51,6 +51,17 @@ export function stationOf(placement: Placement): Station {
   return placement === "meeting" ? "meeting" : "desk";
 }
 
+/**
+ * The activity line over a working agent: its own words when they already name a file
+ * ("Editing cart.py"), otherwise the words plus the file it last touched ("Running the tests ·
+ * cart_test.py"), so every busy agent points at something concrete.
+ */
+export function doingText(label: string, file: string | null): string {
+  const name = file?.split(/[\\/]/).pop() ?? "";
+  if (!name || label.includes(name)) return label;
+  return `${label} · ${name}`;
+}
+
 /** The five states a person scans for at a glance, one badge per robot. */
 export type StatusBadgeKind = "working" | "waiting" | "blocked" | "done" | "idle";
 
