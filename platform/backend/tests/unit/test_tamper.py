@@ -207,3 +207,22 @@ async def test_the_runtime_hands_the_findings_back_once_then_records_what_is_lef
     reviewer = AttemptResult(Outcome.FAILED)
     assert await runtime._integrity(ctx("code_review"), reviewer) == []  # type: ignore[arg-type]
     assert reviewer.integrity_asked is False
+
+
+def test_markers_in_a_file_the_task_created_are_not_weakened_checks() -> None:
+    """A real build's new SQLAlchemy models were handed back for `# noqa: F821`, which a
+    forward reference between models needs: a new file has no earlier check to weaken."""
+    created = diff(
+        "app/models/project.py",
+        "@@ -0,0 +1,2 @@\n+class Project(Base):\n"
+        '+    owner: Mapped["User"] = relationship(back_populates="projects")  # noqa: F821\n',
+        old="/dev/null",
+    )
+    assert tamper.scan(created) == []
+    # The same marker added to a file that was there is still found.
+    existing = diff(
+        "app/models/project.py",
+        "@@ -3,1 +3,1 @@\n-    owner = relationship()\n"
+        '+    owner: Mapped["User"] = relationship()  # noqa: F821\n',
+    )
+    assert [f["rule"] for f in tamper.scan(existing)] == ["suppression"]

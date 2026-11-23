@@ -11,7 +11,8 @@ Nothing in a passing gate tells the two apart, so the diff is read instead. When
 - ``fewer_assertions``: a test file that lost more assertions than it gained;
 - ``fewer_steps``: a story's browser test (``e2e/test_*.py``) that walks through fewer acceptance
   criteria than before;
-- ``suppression``: a marker that silences the type checker or the linter on a line.
+- ``suppression``: a marker that silences the type checker or the linter on a line of a file
+  that existed before the task (a new file has no earlier check to weaken).
 
 The findings go back to the task's agent once (:meth:`aifp.agents.runtime.AgentRuntime`), like the
 readiness findings of its own lines: restore the check, or say in the report why it no longer
@@ -192,7 +193,10 @@ def scan(diff: str) -> list[dict[str, Any]]:
                                 "test covers fewer acceptance criteria",
                             }
                         )
-        if _CODE.search(f.path) and not f.deleted:
+        # Only in a file that was there before: a new file has no earlier check to weaken, and
+        # its markers are ordinary code (a real build's new SQLAlchemy models were handed back
+        # for the `# noqa: F821` that forward references need).
+        if _CODE.search(f.path) and not f.deleted and not f.created:
             before = _count(_SUPPRESS, f.removed)
             marks = [(n, t) for n, t in f.added if _SUPPRESS.search(t)]
             if len(marks) > before:
