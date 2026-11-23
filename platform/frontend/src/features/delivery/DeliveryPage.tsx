@@ -91,9 +91,15 @@ export function DeliveryPage() {
         }
       : null;
   const rows = trace.query.data?.rows;
-  const mustNotImplemented = rows
-    ? rows.filter((r) => r.priority === "must" && r.implStatus !== "implemented").length
+  // Only the kinds requirements coverage judges (aifp.requirements.coverage): a constraint is never
+  // marked implemented, so it cannot count as missing. A requirement built by completed tasks that
+  // no passing test verifies (`partial`) is its own reason, not "not implemented" (found on an
+  // extend feature whose stories were all built).
+  const must = rows?.filter((r) => r.priority === "must" && COVERED_KINDS.has(r.kind));
+  const mustNotImplemented = must
+    ? must.filter((r) => r.implStatus !== "implemented" && r.implStatus !== "partial").length
     : null;
+  const mustUnverified = must ? must.filter((r) => r.implStatus === "partial").length : null;
   const openConflicts = spec.query.data ? spec.query.data.conflicts.length : null;
 
   if (project.isPending) return <Skeleton className="m-6 h-64" />;
@@ -109,6 +115,7 @@ export function DeliveryPage() {
     run,
     gates,
     mustNotImplemented,
+    mustUnverified,
     openConflicts,
     failedTasks,
     score,
@@ -165,6 +172,7 @@ export function DeliveryPage() {
             <Features projectId={projectId} trace={trace} />
             <Limitations
               mustNotImplemented={mustNotImplemented}
+              mustUnverified={mustUnverified}
               openConflicts={openConflicts}
               failedTasks={failedTasks}
               gates={gates}
@@ -255,6 +263,7 @@ function Fact({ label, value }: { label: string; value: string }) {
 }
 
 const FEATURE_KINDS = new Set(["functional", "user_story"]);
+const COVERED_KINDS = new Set(["functional", "acceptance_criterion"]);
 
 function Features({
   projectId,
@@ -331,12 +340,14 @@ function Features({
 
 function Limitations({
   mustNotImplemented,
+  mustUnverified,
   openConflicts,
   failedTasks,
   gates,
   projectId,
 }: {
   mustNotImplemented: number | null;
+  mustUnverified: number | null;
   openConflicts: number | null;
   failedTasks: number;
   gates: GateRow[];
@@ -350,6 +361,16 @@ function Limitations({
         mustNotImplemented,
         "must-have requirement is not implemented.",
         "must-have requirements are not implemented.",
+      ),
+      to: projectUrl(projectId, "requirements"),
+    });
+  }
+  if (mustUnverified) {
+    items.push({
+      text: count(
+        mustUnverified,
+        "must-have requirement is built but not verified by a test.",
+        "must-have requirements are built but not verified by a test.",
       ),
       to: projectUrl(projectId, "requirements"),
     });

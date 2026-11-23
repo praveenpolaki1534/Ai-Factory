@@ -40,6 +40,9 @@ describe("production readiness (FR-QG-03)", () => {
       failedTasks: 1,
     });
     expect(result.ready).toBe(false);
+    expect(readiness({ ...base, projectStatus: "failed", mustUnverified: 3 }).reasons).toContain(
+      "3 must-have requirements are built but not verified by a test.",
+    );
     expect(result.reasons).toEqual([
       "Run #3 failed: gates failed.",
       "The api tests gate failed (2 blocking findings).",

@@ -314,12 +314,19 @@ def with_gate_policy(plan: ValidatedPlan, run: ExecutionRun) -> ValidatedPlan:
     )
     final = final_gates(baseline, operations, writes_tests=writes_tests)
     if run.params.get("extend"):
-        # An extend project's change is also held to the extend rules (17 §5.3, E4).
-        final = (*final, "extend_rules")
+        # An extend project's change is also held to the extend rules (17 §5.3, E4), and its
+        # stories get their coverage: built by the run's tasks, verified by tests. Without it they
+        # stayed "not implemented" after a completed run (found building
+        # full-stack-fastapi-template). Whether coverage blocks: checkpoints.coverage_enforced.
+        final = (*final, "requirements_coverage", "extend_rules")
     # Tasks that write tests check them with the regression gate even when the final checkpoint
-    # has nothing to compare (code without tests). The extend rules are the whole run's, never a
-    # task's.
-    allowed = frozenset(final) - {"extend_rules"} | {"install", "code_review", "regression_tests"}
+    # has nothing to compare (code without tests). The extend rules and the coverage are the
+    # whole run's, never a task's.
+    allowed = frozenset(final) - {"extend_rules", "requirements_coverage"} | {
+        "install",
+        "code_review",
+        "regression_tests",
+    }
 
     def mapped(gates: tuple[str, ...]) -> tuple[str, ...]:
         out: list[str] = []

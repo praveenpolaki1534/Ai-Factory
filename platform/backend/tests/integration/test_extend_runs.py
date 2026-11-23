@@ -193,7 +193,7 @@ async def test_an_extend_project_measures_the_imported_code_then_plans_the_featu
     assert gates_of["pin-tests"] == ["regression_tests"]
     [final] = [c for c in plan["checkpoints"] if c["name"] == "final"]
     # ... and, as an extend project's feature, to the extend rules (E4).
-    assert final["gates"] == [*expected["final_gates"], "extend_rules"]
+    assert final["gates"] == [*expected["final_gates"], "requirements_coverage", "extend_rules"]
     # E6: the feature is built in layered sprints; the first ends at a checkpoint held to the
     # baseline like the final one (test gates as the regression check).
     sprint_of = {t["key"]: t.get("sprint") for t in plan["tasks"]}

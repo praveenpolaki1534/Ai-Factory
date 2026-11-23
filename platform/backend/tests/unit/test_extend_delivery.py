@@ -13,6 +13,7 @@ from aifp.agents.planner import role_scopes, with_final_gates
 from aifp.integrations import service as integration_service
 from aifp.knowledge import checks
 from aifp.migration import change_report
+from aifp.orchestrator import checkpoints
 from aifp.orchestrator.models import ExecutionRun
 from aifp.orchestrator.plan import validate
 from aifp.sources import git, push
@@ -158,9 +159,10 @@ def test_an_extend_features_final_checkpoint_checks_the_extend_rules() -> None:
     run = ExecutionRun(kind="feature", params=params, summary={"baseline": BASELINE})
     shaped = with_final_gates(plan, run)
     final = next(c for c in shaped.checkpoints if c.name == "final")
-    assert final.gates[-1] == "extend_rules"
+    assert final.gates[-2:] == ("requirements_coverage", "extend_rules")
     # Never on a task: a task sees only its own part of the change.
     assert all("extend_rules" not in t.gates for t in shaped.tasks)
+    assert all("requirements_coverage" not in t.gates for t in shaped.tasks)
     # A built project's baselined feature is not held to them.
     plain = ExecutionRun(
         kind="feature",
@@ -254,3 +256,22 @@ def test_the_change_report_says_what_is_left_and_how_to_get_it() -> None:
     assert "| Reviews report page | failed |" in markdown
     assert "Pushed to the branch `ai-factory/feature-7` of the source repository" in markdown
     assert "can be pushed to a branch of the source repository" in markdown
+
+
+def test_an_extend_features_coverage_blocks_only_where_its_tests_can_run() -> None:
+    """Found building full-stack-fastapi-template: its stories stayed "not implemented" after a
+    completed run (the final checkpoint had no coverage), and the gates could not run its backend
+    tests, so blocking on coverage would fail a delivery on a check the platform cannot make."""
+    params = {"prompt": "x", "regression": {"suites": ["unit"], "baseline": True}, "extend": True}
+
+    def run(regression: str, **extra: Any) -> ExecutionRun:
+        gates = {"compile": "pass", "regression_tests": regression}
+        return ExecutionRun(kind="feature", params={**params, **extra},
+                            summary={"baseline": {"gates": gates}})  # fmt: skip
+
+    assert checkpoints.coverage_enforced(run("pass"))  # its suites ran: tests verify the stories
+    assert not checkpoints.coverage_enforced(run("warn"))  # no suite the platform could run
+    assert not checkpoints.coverage_enforced(run("not_run"))
+    # Every other run keeps coverage as it was.
+    assert checkpoints.coverage_enforced(run("warn", extend=False))
+    assert checkpoints.coverage_enforced(ExecutionRun(kind="build", params={}, summary={}))
