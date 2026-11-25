@@ -99,6 +99,18 @@ def test_a_failing_gates_blockers_are_open_findings_of_that_gate() -> None:
     assert found.id == f"{UUID(int=1)}:b-1"
 
 
+def test_two_blockers_with_the_same_own_id_are_two_findings_with_distinct_ids() -> None:
+    # A failing test's blocker and the output tail's are both `unit_tests-1`; the page keys its
+    # list by id, so a repeat would hide a finding.
+    same = [blocker("test_a failed", id="unit_tests-1"), blocker("exit 1", id="unit_tests-1")]
+    found = findings.collect([row(1, "unit_tests", "fail", blockers=same)], [])
+    assert sorted(f.id for f in found) == [
+        f"{UUID(int=1)}:unit_tests-1",
+        f"{UUID(int=1)}:unit_tests-1#2",
+    ]
+    assert {f.summary for f in found} == {"test_a failed", "exit 1"}
+
+
 def test_a_passing_gate_has_no_findings() -> None:
     assert findings.collect([row(1, "unit_tests", "pass")], []) == []
 

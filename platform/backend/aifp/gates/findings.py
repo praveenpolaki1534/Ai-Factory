@@ -29,7 +29,7 @@ earlier ones were fixed, and the latest verdict lists what is left.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 from uuid import UUID
 
@@ -178,6 +178,19 @@ def _shape(
     )
 
 
+def _unique(found: list[Finding]) -> list[Finding]:
+    """Findings of one result with distinct ids: two blockers can carry the same own id (a failing
+    test's and the output tail's are both ``unit_tests-1``); the first keeps it, a repeat gets
+    ``#2``, ``#3`` so a list keyed by id shows each one."""
+    seen: dict[str, int] = {}
+    out: list[Finding] = []
+    for f in found:
+        n = seen.get(f.id, 0) + 1
+        seen[f.id] = n
+        out.append(f if n == 1 else replace(f, id=f"{f.id}#{n}"))
+    return out
+
+
 def softened(row: GateRow, checkpoints: dict[str, Any]) -> bool:
     """Whether the checkpoint turned this failing result into a warning (dependency advisories
     alone, story tests still failing after their debugging cycles): the row keeps the gate's own
@@ -214,11 +227,13 @@ def _latest(row: GateRow, checkpoints: dict[str, Any]) -> list[Finding]:
     fallback: Severity = "error" if row.status == "fail" else "warning"
     out: list[Finding] = []
     if row.status in {"fail", "warn"}:
-        out += [
-            f
-            for n, b in enumerate(found, start=1)
-            if (f := _shape(row, b, n, fallback=fallback, status=status)) is not None
-        ]
+        out += _unique(
+            [
+                f
+                for n, b in enumerate(found, start=1)
+                if (f := _shape(row, b, n, fallback=fallback, status=status)) is not None
+            ]
+        )
         reason = _text(row.result.get("reason"), SUMMARY_MAX)
         if not out and reason is not None and row.gate_type not in REVIEW_GATES:
             # A gate that failed or warned without naming a blocker still says why.

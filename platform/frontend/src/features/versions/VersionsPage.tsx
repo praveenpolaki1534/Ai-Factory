@@ -932,6 +932,9 @@ function VersionRow({
 
 function CommitsSection({ projectId }: { projectId: string }) {
   const commits = useCommits(projectId, "head");
+  // A project nothing has been built for yet has no repository: its main branch answers 404.
+  const noRepository =
+    commits.query.error instanceof ApiProblem && commits.query.error.status === 404;
   return (
     <Card className="space-y-4" aria-labelledby="commits-title">
       <SectionTitle
@@ -943,15 +946,15 @@ function CommitsSection({ projectId }: { projectId: string }) {
         <WaitingOnBackend operation={VERSION_OPS.commits} feature="Commit history" phase="P4" />
       ) : commits.query.isPending ? (
         <Skeleton className="h-24" />
-      ) : commits.query.isError ? (
+      ) : commits.query.isError && !noRepository ? (
         <ProblemAlert error={commits.query.error} onRetry={() => void commits.query.refetch()} />
-      ) : commits.query.data.length === 0 ? (
+      ) : noRepository || commits.query.data?.length === 0 ? (
         <p className="text-sm text-muted-foreground">
           No commits yet. Agents commit as they finish tasks.
         </p>
       ) : (
         <ol aria-label="Commits" className="space-y-3">
-          {commits.query.data.map((commit) => (
+          {(commits.query.data ?? []).map((commit) => (
             <CommitRow key={commit.sha} projectId={projectId} commit={commit} />
           ))}
         </ol>
