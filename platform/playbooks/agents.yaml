@@ -103,7 +103,9 @@ agents:
     # (standards/screen_review.md) and reports what it cannot fix as findings in the code
     # review's shape, which go to the files' owners as change requests.
     # v13: code.search_text (the full-text index of file contents) beside fs.search
-    version: 13
+    # v14: motion (standards/design.md): the kit's entrance and feedback kept, added motion only
+    # to show a change, its level fitted to the product, reduced motion respected.
+    version: 14
     name: UI/UX Designer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -135,7 +137,8 @@ agents:
     # standards (prompt budget: IMPLEMENTATION-GUIDE fits instead of IMPLEMENT-TASK).
     # v15: browser.check is no longer granted (the testing, debugging and uiux roles have it).
     # v16: code.search_text (the full-text index of file contents) beside fs.search
-    version: 16
+    # v17: motion (standards/design.md), the same as the designer's v14.
+    version: 17
     name: Frontend Developer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.

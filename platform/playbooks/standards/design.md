@@ -26,9 +26,19 @@ Layout
   `lucide-react` icons, never emoji; illustrations inline SVG in the theme's colours.
 - The UI style (its guide is in your context) changes surfaces only, never heights or spacing.
 
+Motion
+- Kit projects animate the page entrance (direct children of `.content` and `.grid`), dialogs,
+  drawers, menus, toasts, hover, press and loading: keep header, cards and grids as the page's
+  direct children; never rebuild these.
+- Add motion only to show a change (row added or removed, status or step changed, value saved):
+  `--duration-*` and `--ease` tokens, `transform` and `opacity` only, no layout shift.
+- Data-heavy apps (finance, admin, health) keep to entrance and feedback; consumer, booking and
+  learning apps may animate their signature screen. Your own animation stops under
+  `prefers-reduced-motion`; no animation library unless the spec asks.
+
 Avoid: random gradients, glow, off-theme colours, mixed or oversized radii, headings over 24 px,
-decorative animation, more than 3 form columns, wrapping toolbars, misaligned inputs, invented
-numbers, anything that looks functional but is not, and apps that all look the same.
+motion that explains nothing, more than 3 form columns, wrapping toolbars, misaligned inputs,
+invented numbers, anything that looks functional but is not, and apps that all look the same.
 
 Design review checklist (the UI/UX task checks it; a frontend task self-checks before reporting)
 1. Alignment: forms on `FormGrid`, labels above, row controls share a height.
@@ -41,4 +51,5 @@ Design review checklist (the UI/UX task checks it; a frontend task self-checks b
 7. Spec: headings, labels, buttons and fields match `docs/design/<module>.md` and `SCREENS.md`.
 8. Real: every button and link works; no sample data shown as real.
 9. Product: the signature screen and the product rules the spec names work.
+10. Motion: entrance and feedback play, added motion shows a change, reduced motion respected.
 A look change keeps labels, accessible names, button and link texts and `data-testid`s.

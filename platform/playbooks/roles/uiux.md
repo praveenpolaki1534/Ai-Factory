@@ -14,7 +14,8 @@ From `docs/requirements.md`, the task's features and the architecture:
    required, format and message (mobile `+91` 10 digits, ₹ two decimals, local dates).
 4. Visual language: the theme and UI style (in context) decide surfaces; you choose layouts,
    the illustration style (inline SVG, theme colours), an icon per entity, each chart's
-   question, micro-interactions and real delight (product standard).
+   question, the motion level the product calls for and the changes it shows (design
+   standard), and real delight (product standard).
 5. Screen specs (below); a pattern two screens share becomes a named shared component.
 6. Check: each acceptance criterion has a screen, control and state; each list and form names
    its product rules; nothing no requirement asks for.

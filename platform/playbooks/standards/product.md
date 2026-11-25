@@ -55,8 +55,8 @@ Power and trust
   alternative; results and saves announced (`role="status"`).
 
 Real delight only: a greeting with today's date, progress toward a goal in the data, a real
-milestone ("All invoices paid this month"), 150-250 ms transitions, no layout shift; never
-invented numbers or decorative motion.
+milestone ("All invoices paid this month"), motion as the design standard says; never invented
+numbers.
 
 <!--
 Sources (checked 2026-11; maintainers' notes, not rendered into prompts):
