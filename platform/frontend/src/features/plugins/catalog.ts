@@ -4,7 +4,24 @@
  * only fills the form in; the connection is tested for real (POST …/plugins/discover) and every
  * value stays editable. Servers that offer only SSE are left out: the platform's MCP client
  * speaks streamable HTTP.
+ *
+ * Tiles show the vendor's own mark from simple-icons (CC0) where it has one; Slack (removed at
+ * Slack's request), Context7 and DeepWiki keep a tile of their initials.
  */
+import {
+  siAtlassian,
+  siCloudflare,
+  siFigma,
+  siGithub,
+  siHuggingface,
+  siLinear,
+  siModelcontextprotocol,
+  siNotion,
+  siSentry,
+  siStripe,
+  siSupabase,
+  siVercel,
+} from "simple-icons";
 
 export type ConnectorCategory = "dev" | "tracking" | "docs" | "design" | "chat" | "payments";
 
@@ -23,8 +40,28 @@ export interface Connector {
   keyHint?: string;
   /** One line on what agents get from it. */
   summary: string;
-  /** The vendor's colour for its tile (initials on a tint, no logo files). */
+  /** The vendor's colour: its logo's, or its initials' tile where it has no logo. */
   color: string;
+  /** The vendor's mark: an SVG path on a 24×24 grid and its brand colour. */
+  logo?: Logo;
+}
+
+export interface Logo {
+  path: string;
+  hex: string;
+}
+
+/** How a logo is filled: its brand colour, or the text colour for a near-black mark (GitHub,
+ * Vercel, Notion, Sentry), which would vanish on a dark background. */
+export function logoFill(hex: string): string {
+  const value = Number.parseInt(hex, 16);
+  if (Number.isNaN(value) || hex.length !== 6) return "currentColor";
+  const channel = (shift: number) => {
+    const c = ((value >> shift) & 255) / 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  };
+  const luminance = 0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0);
+  return luminance < 0.05 ? "currentColor" : `#${hex}`;
 }
 
 export const CATEGORIES: { id: ConnectorCategory | "all"; label: string }[] = [
@@ -45,6 +82,7 @@ export const ANY_SERVER: Connector = {
   auth: ["api_key", "oauth", "none"],
   summary: "Your own or a partner's server, by its URL",
   color: "#7c3aed",
+  logo: siModelcontextprotocol,
 };
 
 export const CONNECTORS: Connector[] = [
@@ -57,6 +95,7 @@ export const CONNECTORS: Connector[] = [
     keyHint: "A fine-grained personal access token",
     summary: "Repositories, issues and pull requests",
     color: "#24292f",
+    logo: siGithub,
   },
   {
     id: "sentry",
@@ -66,6 +105,7 @@ export const CONNECTORS: Connector[] = [
     auth: ["oauth"],
     summary: "Errors, issues and releases",
     color: "#362d59",
+    logo: siSentry,
   },
   {
     id: "vercel",
@@ -75,6 +115,7 @@ export const CONNECTORS: Connector[] = [
     auth: ["oauth"],
     summary: "Projects, deployments and logs",
     color: "#000000",
+    logo: siVercel,
   },
   {
     id: "supabase",
@@ -85,6 +126,7 @@ export const CONNECTORS: Connector[] = [
     keyHint: "A personal access token",
     summary: "Projects, tables and SQL",
     color: "#3ecf8e",
+    logo: siSupabase,
   },
   {
     id: "huggingface",
@@ -95,6 +137,7 @@ export const CONNECTORS: Connector[] = [
     keyHint: "A Hugging Face access token (optional)",
     summary: "Models, datasets and Spaces",
     color: "#ff9d00",
+    logo: siHuggingface,
   },
   {
     id: "linear",
@@ -105,6 +148,7 @@ export const CONNECTORS: Connector[] = [
     keyHint: "A Linear personal API key",
     summary: "Issues, projects and cycles",
     color: "#5e6ad2",
+    logo: siLinear,
   },
   {
     id: "atlassian",
@@ -114,6 +158,7 @@ export const CONNECTORS: Connector[] = [
     auth: ["oauth"],
     summary: "Jira issues and Confluence pages",
     color: "#0052cc",
+    logo: siAtlassian,
   },
   {
     id: "notion",
@@ -123,6 +168,7 @@ export const CONNECTORS: Connector[] = [
     auth: ["oauth"],
     summary: "Pages and databases",
     color: "#191919",
+    logo: siNotion,
   },
   {
     id: "deepwiki",
@@ -151,6 +197,7 @@ export const CONNECTORS: Connector[] = [
     auth: ["none"],
     summary: "Search Cloudflare's documentation",
     color: "#f38020",
+    logo: siCloudflare,
   },
   {
     id: "figma",
@@ -160,6 +207,7 @@ export const CONNECTORS: Connector[] = [
     auth: ["oauth"],
     summary: "Design files, frames and variables",
     color: "#a259ff",
+    logo: siFigma,
   },
   {
     id: "slack",
@@ -179,6 +227,7 @@ export const CONNECTORS: Connector[] = [
     keyHint: "A restricted API key (rk_…), with only the access agents need",
     summary: "Customers, payments and products",
     color: "#635bff",
+    logo: siStripe,
   },
 ];
 

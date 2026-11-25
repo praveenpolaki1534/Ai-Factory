@@ -39,6 +39,7 @@ import {
   CONNECTORS,
   findConnectors,
   initialsOf,
+  logoFill,
   pluginIdOf,
 } from "@/features/plugins/catalog";
 import {
@@ -228,6 +229,33 @@ function Footer({ children, onBack }: { children: ReactNode; onBack?: () => void
 const primary = "bg-foreground text-background hover:bg-foreground/90";
 
 function ConnectorMark({ connector, className }: { connector: Connector; className?: string }) {
+  const logo = connector.logo;
+  if (logo) {
+    const any = connector === ANY_SERVER;
+    return (
+      <span
+        aria-hidden="true"
+        className={cn(
+          "flex size-10 shrink-0 items-center justify-center rounded-lg border",
+          any ? "border-violet-200 dark:border-violet-800" : "border-border bg-card",
+          className,
+        )}
+        style={
+          any
+            ? { backgroundColor: `color-mix(in srgb, ${connector.color} 12%, var(--card))` }
+            : undefined
+        }
+      >
+        <svg
+          viewBox="0 0 24 24"
+          className="size-[55%]"
+          fill={any ? connector.color : logoFill(logo.hex)}
+        >
+          <path d={logo.path} />
+        </svg>
+      </span>
+    );
+  }
   return (
     <span
       aria-hidden="true"
@@ -237,7 +265,7 @@ function ConnectorMark({ connector, className }: { connector: Connector; classNa
       )}
       style={{
         backgroundColor: `color-mix(in srgb, ${connector.color} 14%, var(--card))`,
-        color: `color-mix(in srgb, ${connector.color} 80%, var(--foreground))`,
+        color: `color-mix(in srgb, ${connector.color} 40%, var(--foreground))`,
         boxShadow: `inset 0 0 0 1px color-mix(in srgb, ${connector.color} 22%, transparent)`,
       }}
     >
@@ -316,11 +344,18 @@ function ChooseStep({ onChoose }: { onChoose: (connector: Connector) => void }) 
                 type="button"
                 aria-label={connector.name}
                 className={cn(
-                  "group flex h-full w-full items-center gap-3 rounded-lg border p-3 text-left transition-colors hover:border-foreground/40 hover:bg-muted/40",
-                  connector === ANY_SERVER
-                    ? "border-violet-300 bg-violet-50/60 dark:border-violet-800 dark:bg-violet-950/30"
-                    : "border-border",
+                  "group flex h-full w-full items-center gap-3 rounded-lg border p-3 text-left transition-colors hover:border-foreground/40",
+                  connector === ANY_SERVER ? "" : "border-border hover:bg-muted/40",
                 )}
+                // Tinted from the card's own colour, so it reads in the light and dark themes.
+                style={
+                  connector === ANY_SERVER
+                    ? {
+                        backgroundColor: `color-mix(in srgb, ${connector.color} 7%, var(--card))`,
+                        borderColor: `color-mix(in srgb, ${connector.color} 35%, transparent)`,
+                      }
+                    : undefined
+                }
                 onClick={() => {
                   onChoose(connector);
                 }}

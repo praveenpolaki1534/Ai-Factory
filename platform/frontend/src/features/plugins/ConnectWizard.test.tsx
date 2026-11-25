@@ -4,7 +4,13 @@ import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { routes } from "@/app/routes";
-import { findConnectors, pluginIdOf } from "@/features/plugins/catalog";
+import {
+  ANY_SERVER,
+  CONNECTORS,
+  findConnectors,
+  logoFill,
+  pluginIdOf,
+} from "@/features/plugins/catalog";
 import { defaultRoles, manifestOf } from "@/features/plugins/connect";
 import { stubApi } from "@/test/api-stub";
 import { catalogRoute } from "@/test/catalog";
@@ -344,6 +350,20 @@ describe("Connect wizard", () => {
 });
 
 describe("the connect wizard's logic", () => {
+  it("gives every preset its vendor's logo where simple-icons has one", () => {
+    const without = CONNECTORS.filter((c) => !c.logo).map((c) => c.id);
+    // Slack asked simple-icons to remove its mark; Context7 and DeepWiki have none there.
+    expect(without).toEqual(["deepwiki", "context7", "slack"]);
+    expect(ANY_SERVER.logo?.path).toBeTruthy(); // the Model Context Protocol mark
+    // Near-black marks follow the text colour, so they show on a dark background too.
+    expect(logoFill("181717")).toBe("currentColor");
+    expect(logoFill("000000")).toBe("currentColor");
+    expect(logoFill("362D59")).toBe("currentColor"); // Sentry's dark purple, too
+    expect(logoFill("F38020")).toBe("#F38020");
+    expect(logoFill("5E6AD2")).toBe("#5E6AD2");
+    expect(logoFill("nope")).toBe("currentColor");
+  });
+
   it("finds connectors, names plugins and builds the manifest", () => {
     expect(findConnectors("", "all")[0]?.id).toBe("any");
     expect(findConnectors("", "tracking").map((c) => c.id)).toEqual(["linear", "atlassian"]);
