@@ -204,3 +204,46 @@ def test_the_notice_says_what_was_and_was_not_researched() -> None:
     assert on.title == "0 sources were read for this section"
     assert "3 searches were made with brave and 2 reused" in on.body_md
     assert on.data["provider"] == "brave"
+
+
+async def test_the_keyless_provider_reads_the_results_page_and_nothing_else() -> None:
+    """DuckDuckGo's HTML page (free, no key): a redirect link is resolved to the page it points
+    at, its own links and advertisements are not results, and markup never reaches a writer."""
+    page = """
+    <div class="result"><a rel="nofollow" class="result__a"
+      href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org%2Fclinics%3Fa%3D1&amp;rut=x">Clinic
+      <b>software</b> market</a>
+      <a class="result__snippet" href="x">Booking &amp; reminders <b>grew</b> 12%.</a></div>
+    <div class="result"><a class="result__a" href="https://example.com/report">A report</a>
+      <a class="result__snippet">Second passage.</a></div>
+    <div class="result result--ad"><a class="result__a"
+      href="https://duckduckgo.com/y.js?ad_provider=x">An advertisement</a></div>
+    <a class="other" href="https://example.net/">Not a result</a>
+    """
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        assert request.method == "POST"
+        assert request.url.host == "html.duckduckgo.com"
+        assert b"q=clinic+software" in request.content
+        assert "authorization" not in request.headers  # no key exists to send
+        return httpx.Response(200, text=page, headers={"content-type": "text/html"})
+
+    provider = research.DuckDuckGo("", transport=httpx.MockTransport(answer))
+    found = await provider.search("clinic software", 5)
+    assert [(f.url, f.title, f.passage) for f in found] == [
+        ("https://example.org/clinics?a=1", "Clinic software market",
+         "Booking & reminders grew 12%."),
+        ("https://example.com/report", "A report", "Second passage."),
+    ]  # fmt: skip
+    assert len(await provider.search("clinic software", 1)) == 1
+    # It is on with the provider named and no key; the others still need theirs.
+    on = research.from_settings(Settings(research_provider="duckduckgo"))
+    assert on is not None
+    assert on.name == "duckduckgo"
+    assert research.from_settings(Settings(research_provider="tavily")) is None
+
+    def refused(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(202, text="try again later")
+
+    with pytest.raises(research.ResearchError, match="answered 202"):
+        await research.DuckDuckGo("", transport=httpx.MockTransport(refused)).search("x", 3)

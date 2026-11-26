@@ -3,7 +3,10 @@
 **Off unless configured.** The operator names a search provider and its key
 (``AIFP_RESEARCH_PROVIDER``, ``AIFP_RESEARCH_API_KEY``). Without one, :func:`from_settings`
 returns None and the research section is written from the code's facts alone, every market or
-competitor claim an assumption and a notice saying so.
+competitor claim an assumption and a notice saying so. ``duckduckgo`` is the one provider that
+needs no key and costs nothing: it reads DuckDuckGo's public HTML results page. That page is
+not an API with a service promise, so it is best effort: a refused or reshaped answer is a
+:class:`ResearchError` and the section says what could not be searched.
 
 **What leaves the platform** is the query text only, and a query must not identify the client:
 :func:`safe_queries` drops one that names the project, a host, an e-mail address or an
@@ -30,7 +33,9 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from html.parser import HTMLParser
 from typing import Any, Protocol
+from urllib.parse import parse_qs, urlsplit
 from uuid import UUID
 
 import httpx
@@ -142,7 +147,7 @@ class _HttpProvider:
     async def search(self, query: str, limit: int) -> list[Found]:
         raise NotImplementedError
 
-    async def _send(self, method: str, **kwargs: Any) -> Any:
+    async def _send(self, method: str, *, raw: bool = False, **kwargs: Any) -> Any:
         transport = self._transport
         if transport is None:
             try:
@@ -164,6 +169,8 @@ class _HttpProvider:
             raise ResearchError(f"the search provider answered {response.status_code}")
         if len(response.content) > MAX_RESPONSE_BYTES:
             raise ResearchError("the search provider's answer was too large")
+        if raw:
+            return response.text
         try:
             return response.json()
         except ValueError as exc:
@@ -197,15 +204,85 @@ class Tavily(_HttpProvider):
         return _results(data.get("results") if isinstance(data, dict) else None, "content")[:limit]
 
 
-PROVIDERS: dict[str, type[_HttpProvider]] = {"brave": Brave, "tavily": Tavily}
+class _ResultsPage(HTMLParser):
+    """DuckDuckGo's HTML results: each result is an ``a.result__a`` (the link and title)
+    followed by an ``a.result__snippet`` (the passage)."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.entries: list[dict[str, str]] = []
+        self._field: str | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag != "a":
+            return
+        given = dict(attrs)
+        classes = (given.get("class") or "").split()
+        if "result__a" in classes:
+            self.entries.append({"url": _target(given.get("href") or ""), "title": "",
+                                 "passage": ""})  # fmt: skip
+            self._field = "title"
+        elif "result__snippet" in classes and self.entries:
+            self._field = "passage"
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "a":
+            self._field = None
+
+    def handle_data(self, data: str) -> None:
+        if self._field is not None and self.entries:
+            self.entries[-1][self._field] += data
+
+
+def _target(href: str) -> str:
+    """The page a result links to: the link itself, or the ``uddg`` target of a redirect link."""
+    if href.startswith("//"):
+        href = "https:" + href
+    parts = urlsplit(href)
+    if parts.netloc.endswith("duckduckgo.com") and parts.path.startswith("/l/"):
+        return (parse_qs(parts.query).get("uddg") or [""])[0]
+    if parts.netloc.endswith("duckduckgo.com"):
+        return ""  # an advertisement or one of its own pages, not a result
+    return href
+
+
+class DuckDuckGo(_HttpProvider):
+    """Keyless and free, best effort: the public HTML results page, not an API."""
+
+    name = "duckduckgo"
+    endpoint = "https://html.duckduckgo.com/html/"
+    needs_key = False
+
+    async def search(self, query: str, limit: int) -> list[Found]:
+        page = await self._send(
+            "POST",
+            raw=True,
+            data={"q": query},
+            headers={"User-Agent": "Mozilla/5.0 (compatible; research-client)",
+                     "Accept": "text/html"},
+        )  # fmt: skip
+        parser = _ResultsPage()
+        try:
+            parser.feed(str(page))
+        except (ValueError, AssertionError) as exc:
+            raise ResearchError("the search provider's answer could not be read") from exc
+        return _results(parser.entries, "passage")[:limit]
+
+
+PROVIDERS: dict[str, type[_HttpProvider]] = {
+    "brave": Brave,
+    "tavily": Tavily,
+    "duckduckgo": DuckDuckGo,
+}
 
 
 def from_settings(settings: Settings | None = None) -> SearchProvider | None:
-    """The configured provider, or None when research is off (no provider, or no key)."""
+    """The configured provider, or None when research is off (no provider, or no key for a
+    provider that needs one)."""
     settings = settings or get_settings()
     kind = PROVIDERS.get(settings.research_provider)
     key = settings.research_api_key.get_secret_value() if settings.research_api_key else ""
-    if kind is None or not key:
+    if kind is None or (not key and getattr(kind, "needs_key", True)):
         return None
     return kind(key)
 

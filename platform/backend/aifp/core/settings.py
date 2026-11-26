@@ -303,7 +303,9 @@ class Settings(BaseSettings):
     # --- web research for transformation dossiers (18 §2 decision 8) ---
     # Off unless a provider and its key are set. Only the worker calls it, with the query text
     # alone; a dossier written without it marks every market claim an assumption.
-    research_provider: Literal["none", "brave", "tavily"] = "none"
+    # ``duckduckgo`` needs no key: it reads DuckDuckGo's public HTML results page, which is
+    # free but not an API with a service promise (results may be refused or change shape).
+    research_provider: Literal["none", "brave", "tavily", "duckduckgo"] = "none"
     research_api_key: SecretStr | None = None
 
     # --- sealed credentials (09 SC-14/SC-17, 12 §8-9) ---

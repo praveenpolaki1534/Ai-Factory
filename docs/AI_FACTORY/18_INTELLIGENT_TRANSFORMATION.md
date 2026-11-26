@@ -419,7 +419,7 @@ T0 is safe to start at once. T1 and T2 can run in parallel worktrees after T0. T
 
 ## 10. Open questions for the owner
 
-1. **Search provider.** Decided in T2: the operator sets `AIFP_RESEARCH_PROVIDER` (`brave` or `tavily`) and its key. Research is off until then, and a dossier says so. Still open: whether each organization should bring its own key (sealed like a model provider's).
+1. **Search provider.** Decided in T2: the operator sets `AIFP_RESEARCH_PROVIDER` (`brave`, `tavily`, or the keyless and free `duckduckgo`) and its key. Research is off until then, and a dossier says so. Still open: whether each organization should bring its own key (sealed like a model provider's).
 2. **Team-cost rates.** Decided in T3: the person starting a study may state what a person-day costs them (`day_rate_usd` in the business context). Without it, people's time is shown in days only.
 3. **Migration numbering.** `platform/enterprise` (brand kit 0048, sprint sync 0049) is not merged. Merging it first lets T1's migration follow it cleanly.
 4. **Incremental (T7):** is it part of this track or scheduled separately?
@@ -519,7 +519,7 @@ T0 is safe to start at once. T1 and T2 can run in parallel worktrees after T0. T
 
 **The search service** (`aifp/transform/research.py`).
 
-- **Off unless configured.** `AIFP_RESEARCH_PROVIDER` (`brave` or `tavily`) and `AIFP_RESEARCH_API_KEY`. `GET /transformation/sections` reports whether it is on, and the start form says so before a study begins.
+- **Off unless configured.** `AIFP_RESEARCH_PROVIDER` (`brave`, `tavily`, or the keyless and free `duckduckgo`) and `AIFP_RESEARCH_API_KEY`. `GET /transformation/sections` reports whether it is on, and the start form says so before a study begins.
 - **What leaves the platform** is the search text only. A query is dropped, and the drop noted, when it:
   - names the client: the project's name or the application's own name, when the name is one that identifies someone. A made-up or compound name does; an everyday word (`Blog`) or an acronym (`CRM`) does not;
   - contains a host name, an e-mail address or an identifier-shaped token.
