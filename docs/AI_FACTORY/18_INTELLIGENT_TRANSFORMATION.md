@@ -1,6 +1,6 @@
 # 18 · Intelligent Transformation (Migrate, extended)
 
-> **Status:** T0–T7 built on `platform/transformation`; T8 (a live run) not done · **Owner:** platform · **Last updated:** 2026-11-26
+> **Status:** T0–T7 built on `platform/transformation`; T8 run live in part (§19) · **Owner:** platform · **Last updated:** 2026-11-26
 > **Applies to:** `platform/` · Requirements prefix `FR-TRN-nn` · Extends [15](15_MIGRATION_ENGINE.md) (Mode C) and reuses [17](17_EXTEND_EXISTING_APPLICATION.md) (Mode D)
 
 The brief asks for more than a stack migration. Before any code is written, the platform should understand the business, research better approaches, find commercial opportunities, compare strategies, write a PRD and show a clickable prototype. The person approves each recommendation on its own. Only then does the platform migrate, and it migrates only what was approved.
@@ -809,24 +809,74 @@ It has the brief's sections, from the executive summary to the long-term roadmap
 
 **Another session's work.** The worktree `aif-wt/incremental` (branch `platform/incremental-migration`) holds three uncommitted files that import an `aifp.migration.incremental` module which no longer exists there. It was not touched. This slice uses the same module name, so the two cannot both be merged as they are: one has to be chosen.
 
-## 19. T8 status
+## 19. T8 status (2026-11-26): a live run
 
-**Not done.** T8 is a real run on a real repository with a live model: cost and time per depth measured, a sample of claims checked by hand, the office walked through. It spends model budget and uses the running stack, so it waits for a go-ahead.
+**Done in part.** A real study, its rewrite as a later version, its approval and a migration started from it were run with a live model on an isolated stack. The follow-up feature steps were not run.
 
-**What it would settle.**
+**How it was run.**
 
-- Whether each section writer's prompt produces useful items with a real model. Every test here scripts the model's answers.
-- The budget each depth needs. `llm/ceilings.py` holds placeholders until measured.
-- Whether a migration started from an approved dossier, and the feature runs after it, complete end to end.
-- Whether an incremental plan's cut-over checkpoints pass mid-plan.
-- How the prototype frame and the three new desks look in the running UI.
+- Its own database (`aifp_t8`), API and worker from this branch. The live application was not used.
+- Model: the Claude session backend. Web research: the keyless `duckduckgo` provider.
+- Source: the Flask library fixture (30 files, 14 endpoints, 3 tables). It is a small application.
+- Drivers, logs and results are in `C:\Users\ppolaki\aifp-t8`.
 
-**Done without a model.** Every part that calls no model was run on all five source-stack fixtures (Laravel, ASP.NET Core, Express, Flask, Spring Boot): the facts, the screens as they are, the prototype page, the size figures, the cut-over order, the routing files and a validated incremental plan. None failed. The fixtures are small applications, so this says nothing about a large one.
+**Measured.**
 
-**Known before it starts.**
+| Step | Time | Cost (USD, at list price) | Result |
+|---|---|---|---|
+| Standard study, 12 sections | 11 min | 2.30 | 281 items: 187 from code, 27 client, 3 web, 64 assumptions |
+| Rewrite of two sections and what follows from them (version 3) | 9 min | 1.34 | 283 items |
+| Approval | seconds | 0 | approved in the inbox; payload hash checked |
+| Migration from the approved dossier (business transformation, redesigned UI) | 95 min | 23.34 | failed at the final checkpoint: see below |
 
-- `tests/scenarios/test_build_from_prompt.py` fails on `platform/main` too (no script for the `starter-kit` task). It is not part of this work.
-- `platform/enterprise` adds migrations 0048 and 0049 after the same parent as `0050_transformation`. Merging both gives two Alembic heads: one of them has to be re-parented.
+The migration's estimate before it started was 3.60 to 11.63 USD (median 6.92). It cost twice the upper figure. Review follow-up rounds and a debugging cycle account for most of the difference.
+
+**A sample of claims was checked by hand.** Six business rules and validation items were read against the files and lines they cite (`library/api/loans.py:15-17`, `library/models.py:37`, `library/api/users.py:12-15`, `library/auth.py:18`, `library/api/books.py:27-30` and `:49-53`). All six say what the code does, at the lines given. One research finding said the client "has asked for" something the stated objective only implies.
+
+**The migration.**
+
+- All six modules were migrated. Build, compile, install, unit tests, backend start, frontend start and requirements coverage passed. No recorded answer differed.
+- It failed on one mandatory check that could not run: the scaffold task had turned the OpenAPI document off "because the source has none", and the contract check reads it.
+- With that one line changed by hand on the run branch, the final checks were run again without a model: `api_contract` passes (14 routes, none missing) and equivalence is 27 of 27 equal, 19 of 19 critical. Two endpoints have only static cases.
+- The plan now tells the scaffold to keep the document published. Whether a new run then passes by itself has not been run.
+- One review follow-up (a login rate limit) stagnated: it needed files outside its task. The run went on without it.
+- The run asked a person one question (where the rate limit is stored) and waited for the answer.
+
+**What the live run found, and what was done.**
+
+| Found | Done |
+|---|---|
+| The process section answered with no redesign, silently, for three workflows with manual steps | Instructions say when a redesign is worth proposing; an empty answer is noted. Version 3 has three redesigns |
+| Asking for named sections to be written again did nothing while their inputs were unchanged | A section a person names is written again; what follows from it may still be carried over |
+| A finding resting on a web page showed as verified in code | Its basis is capped at web |
+| The free search endpoint refused a burst (HTTP 202) | Searches are spaced and tried once more. One search was still refused in version 3 |
+| A column named beside the operation was dropped from the prototype | It is read |
+| One follow-up step held 45 requirements | A step holds at most ten, musts first |
+| The migrated application had no OpenAPI document | The scaffold is told to keep it |
+
+**Seen in the running UI** (the page against the live data, in a browser).
+
+- The Transformation page: version, status, chosen strategy, counts, the approval panel with the migration and its steps, the requirements document and the prototype view.
+- The prototype drawn in a real browser, with the approved changes marked.
+- The office with 19 agents, the three new desks among them.
+
+**Not done.**
+
+- **The follow-up feature steps.** They need a completed migration, and this one failed. Running the migration again and then a step is about two more hours and 25 to 30 USD at list price.
+- **An incremental migration.** None was run live.
+- **A large application.** The source was a fixture of 30 files.
+- **Depth budgets.** `llm/ceilings.py` still holds placeholders. One standard study is not enough to set them.
+
+**Limits seen.**
+
+- When a section is written again with other wording, its items get new keys. Version 3 replaced 109 items with 111, and decisions made on the replaced ones do not carry over.
+- 62 of 283 items are assumptions. Most are market and cost statements, which is the intended labelling.
+- The free search provider is best effort. It gave 25 sources for the first study and refused one search in each run.
+
+**Known beside this work.**
+
+- `tests/scenarios/test_build_from_prompt.py` fails on `platform/main` too (no script for the `starter-kit` task).
+- `platform/enterprise` adds migrations 0048 and 0049 after the same parent as `0050_transformation`. Merging both gives two Alembic heads: one has to be re-parented.
 
 ---
 **Related:** [15 Migration Engine](15_MIGRATION_ENGINE.md) · [17 Extend](17_EXTEND_EXISTING_APPLICATION.md) · [04 Agents](04_AGENT_ARCHITECTURE.md) · [07 Token Optimization](07_TOKEN_OPTIMIZATION.md) · [09 Security](09_SECURITY_ARCHITECTURE.md) · [13 API](13_API_SPECIFICATION.md)
