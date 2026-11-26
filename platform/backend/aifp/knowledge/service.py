@@ -353,7 +353,10 @@ async def compute(
             )
     else:  # never expected; the documents cap their lists
         log.warning("knowledge.too_large", project_id=str(project_id), bytes=len(body))
-    log.info("knowledge.built", project_id=str(project_id), commit=commit, **knowledge["summary"])
+    # As one field: a summary key named "stack" collides with the log renderer's own.
+    log.info(
+        "knowledge.built", project_id=str(project_id), commit=commit, summary=knowledge["summary"]
+    )
     return knowledge
 
 
