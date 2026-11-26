@@ -23,6 +23,7 @@ const KIND_LABEL: Record<string, string> = {
   external_side_effect: "External side effect",
   network_egress: "Network access",
   dependency_major_upgrade: "Major dependency upgrade",
+  transformation: "Transformation dossier",
 };
 
 function str(value: unknown): string | null {
@@ -56,6 +57,77 @@ interface Props {
   projectId: string;
   approval: Approval;
   myRole: string | null;
+}
+
+/** A submitted transformation dossier (docs 18 §4.9): the strategy, what is built after the
+ * migration and the differences accepted. Approving it lets the migration start. */
+function TransformationDetails({ details }: { details: Record<string, unknown> }) {
+  const strategy = isRecord(details.strategy) ? details.strategy : {};
+  const requirements = isRecord(details.requirements) ? details.requirements : {};
+  const steps = records(details.steps);
+  const differences = records(details.known_differences);
+  return (
+    <dl className="space-y-2">
+      <div>
+        <dt className="font-medium">Strategy</dt>
+        <dd>
+          {str(strategy.name) ?? "Direct migration"}
+          {str(strategy.executed_as) ? (
+            <span className="block text-muted-foreground">{str(strategy.executed_as)}</span>
+          ) : null}
+          {str(strategy.limits) ? (
+            <span className="block text-warning">Not built here: {str(strategy.limits)}</span>
+          ) : null}
+        </dd>
+      </div>
+      <div>
+        <dt className="font-medium">Requirements</dt>
+        <dd>
+          {num(requirements.existing, "0")} existing to preserve, {num(requirements.mandatory, "0")}{" "}
+          mandatory, {num(requirements.improvement, "0")} improvements,{" "}
+          {num(requirements.future, "0")} left for the future
+        </dd>
+      </div>
+      <div>
+        <dt className="font-medium">After the migration</dt>
+        <dd>
+          {steps.length === 0 ? (
+            "Nothing: the migration preserves the application as it is."
+          ) : (
+            <ol className="list-decimal pl-5">
+              {steps.map((step) => (
+                <li key={num(step.step, "0")}>
+                  {str(step.name)}:{" "}
+                  {Array.isArray(step.requirements) ? step.requirements.join(", ") : ""}
+                </li>
+              ))}
+            </ol>
+          )}
+        </dd>
+      </div>
+      <div>
+        <dt className="font-medium">Known differences</dt>
+        <dd>
+          {differences.length === 0 ? (
+            "None approved."
+          ) : (
+            <ul className="list-disc pl-5">
+              {differences.map((d) => (
+                <li key={str(d.item) ?? ""}>
+                  {str(d.item)} {str(d.title)}:{" "}
+                  {Array.isArray(d.endpoints) ? d.endpoints.join(", ") : ""}
+                </li>
+              ))}
+            </ul>
+          )}
+        </dd>
+      </div>
+      <p className="text-muted-foreground">
+        Version {num(details.version, "?")} of the study. Read it on the Transformation page before
+        deciding.
+      </p>
+    </dl>
+  );
 }
 
 /** One pending approval with what the person is approving, and the decision (13 §2.13). */
@@ -97,6 +169,8 @@ export function ApprovalCard({ projectId, approval, myRole }: Props) {
           <DestructiveDbDetails details={details} />
         ) : approval.kind === "dependency_major_upgrade" ? (
           <DependencyUpgradeDetails details={details} />
+        ) : approval.kind === "transformation" ? (
+          <TransformationDetails details={details} />
         ) : approval.kind !== "plan" && !budget ? (
           <GenericDetails details={details} />
         ) : null}

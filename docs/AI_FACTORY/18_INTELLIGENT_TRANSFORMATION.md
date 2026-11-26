@@ -1,6 +1,6 @@
 # 18 · Intelligent Transformation (Migrate, extended)
 
-> **Status:** T0–T5 built on `platform/transformation`; T6–T8 planned · **Owner:** platform · **Last updated:** 2026-11-26
+> **Status:** T0–T6 built on `platform/transformation`; T7–T8 planned · **Owner:** platform · **Last updated:** 2026-11-26
 > **Applies to:** `platform/` · Requirements prefix `FR-TRN-nn` · Extends [15](15_MIGRATION_ENGINE.md) (Mode C) and reuses [17](17_EXTEND_EXISTING_APPLICATION.md) (Mode D)
 
 The brief asks for more than a stack migration. Before any code is written, the platform should understand the business, research better approaches, find commercial opportunities, compare strategies, write a PRD and show a clickable prototype. The person approves each recommendation on its own. Only then does the platform migrate, and it migrates only what was approved.
@@ -653,7 +653,7 @@ It has the brief's sections, from the executive summary to the long-term roadmap
 **Decided against.**
 
 - **Storing the PRD as an artifact per version:** the items are the versioned record, and a stored copy could drift from them. The export (T6) renders it at delivery.
-- **Writing `project_requirements` rows now:** they are written when the dossier is approved (T6), so only approved requirements reach the migration.
+- **Writing `project_requirements` rows now:** they are written when the dossier is approved (T6), so only approved requirements reach the migration. (T6 decided otherwise: see §17.)
 
 ## 16. T5 status (2026-11-26, branch `platform/transformation`)
 
@@ -703,6 +703,72 @@ It has the brief's sections, from the executive summary to the long-term roadmap
 
 - **A separate renderer kit served by the preview gateway** (§2 decision 7's first sketch): a document the API draws needs no sandbox, no install and no build, and it also opens from the delivered ZIP.
 - **Showing the source's screenshots in the frame:** they are on the Source Analysis page. "As it is" here is the structure the proposal is compared against.
+
+## 17. T6 status (2026-11-26, branch `platform/transformation`)
+
+**Built.** The approval of a dossier, and what it starts. Nothing is migrated or built from a study nobody approved.
+
+**Submitting a version** (`aifp/transform/approval.py`, no model).
+
+- `GET …/dossiers/{v}/approval` says whether the version can be submitted and what stands in the way:
+  - a section still being written, or stale;
+  - no strategy chosen, or one this platform cannot execute (incremental, until T7);
+  - a requirement or a screen change nobody decided on. Existing behaviour needs no decision: the migration preserves it.
+- `POST …/submit` creates an approval of kind `transformation`. It belongs to no run, and a project maintainer decides it in the inbox.
+- Its payload, which the approval's hash covers:
+  - the strategy and what the migration is asked for;
+  - every approved item with a hash of its content;
+  - a hash of the requirements document;
+  - the screen changes that stand;
+  - the steps after the migration and the known differences.
+- A version that waits cannot be edited, decided on or regenerated. `POST …/withdraw` takes it back.
+- Approved: the version is read-only and the project's earlier approved version is superseded. Rejected or expired: it is back in review.
+
+**The migration follows the approved version** (`POST …/migrate`, field `dossier_version`).
+
+- A project with a study under review starts no migration (409).
+- A project with an approved version migrates only from it (422 without `dossier_version`, or with another version).
+- The approved strategy decides what is preserved. One that keeps the UI is always `strict`; one that redesigns it needs a layout.
+- A project with no dossier migrates exactly as before.
+
+**Known differences reach the equivalence gate** (FR-TRN-13, fills 15 §5.9).
+
+- A person names, on an item, the endpoints that may answer differently because of it (an endpoint id, or `METHOD /path`, checked against the application's endpoints).
+- Approved with the item, they travel in the migration's parameters.
+- The gate takes a differing case of such an endpoint out of its counts and its blockers and reports it with the item that accepts it (`equivalence.waive`). A case that answers the same still counts as equal, and a difference nobody approved still fails.
+- The migration report's "Known differences" section lists them. It said "None approved" unconditionally before.
+
+**After the migration: one feature run per step** (FR-TRN-14).
+
+- `GET …/execution` lists the migration and the steps, with what can start now and why not.
+- A step holds the approved requirements of one phase of the requirements document that are not existing behaviour. Mandatory ones come first.
+- `POST …/steps/{n}/start` starts a `feature` run with the step's requirements, their acceptance criteria and the approved screen changes as its brief. It records what the migrated code passes first and is held to it at its final check.
+- Steps run in order: the migration must have completed, then each earlier step.
+- No table was added. A run names its dossier and step in its parameters.
+
+**The delivery folder** (FR-TRN-16). An export of a project with an approved dossier adds `delivery/transformation/`: the approval record, the dossier, the requirements document, the roadmap and both prototype pages.
+
+**Choosing a strategy needs no rewrite when nothing changes.** The requirements section records the strategy it was written for. Choosing that one marks nothing stale; choosing another still does.
+
+**Web UI.**
+
+- An **Approval** panel on the Transformation page:
+  - before: the blockers, or what the approval covers, and Submit;
+  - while it waits: who decides it, and Withdraw;
+  - after: the migration and each step, with a button for the one that can start.
+- An item's **Known difference** field.
+- The inbox card of a submitted dossier.
+- The Source Analysis page starts the migration from the approved version, and refuses to start one while a study is under review.
+
+**Tests.** `tests/unit/test_transform_approval.py` (5), two more in `tests/integration/test_transformation.py` (the whole path from an unapproved study to a started step and the delivery documents; a rejected dossier), three more page tests.
+
+**Decided against.**
+
+- **Writing `project_requirements` rows at approval** (planned in §15): the migration creates its own requirements from the code, and rows for improvements it does not build would fail its coverage gate. An improvement's requirements are created by the feature run that builds it.
+- **A `dossier_runs` table:** a run's parameters already say which dossier and step it serves.
+- **Building improvements inside the migration run:** parity is proven first, on its own. An improvement mixed into it would make every difference ambiguous.
+
+**Not proven here.** No migration or feature run was executed end to end from an approved dossier with a real model: the tests stop at the runs being created with the right parameters. That is T8.
 
 ---
 **Related:** [15 Migration Engine](15_MIGRATION_ENGINE.md) · [17 Extend](17_EXTEND_EXISTING_APPLICATION.md) · [04 Agents](04_AGENT_ARCHITECTURE.md) · [07 Token Optimization](07_TOKEN_OPTIMIZATION.md) · [09 Security](09_SECURITY_ARCHITECTURE.md) · [13 API](13_API_SPECIFICATION.md)

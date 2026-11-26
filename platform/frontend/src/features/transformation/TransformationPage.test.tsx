@@ -493,6 +493,161 @@ describe("transformation dossier", () => {
     );
   });
 
+  it("is submitted only when nothing stands in the way, and can be withdrawn", async () => {
+    const reviewed = dossier();
+    const state = {
+      version: 1,
+      status: "in_review",
+      approval_id: null,
+      approval_status: null,
+      payload_sha256: null,
+      can_submit: false,
+      blockers: ["No strategy is chosen: approve one of the strategies."],
+      strategy: null,
+      strategy_name: null,
+      steps: [],
+      known_differences: [],
+    };
+    const requests = stubApi({
+      ...catalogRoute(OPS),
+      [`GET ${BASE}/dossiers`]: { status: 200, body: { items: [reviewed] } },
+      [`GET ${BASE}/dossiers/1`]: { status: 200, body: { ...reviewed, items: ITEMS } },
+      [`GET ${BASE}/dossiers/1/approval`]: { status: 200, body: state },
+    });
+    renderPage();
+
+    const panel = within(await screen.findByRole("region", { name: "Approval" }));
+    expect(panel.getByText("No strategy is chosen: approve one of the strategies.")).toBeVisible();
+    expect(panel.getByRole("button", { name: "Submit version 1 for approval" })).toBeDisabled();
+    expect(requests.some((r) => r.method === "POST")).toBe(false);
+  });
+
+  it("shows what an approval covers, submits it and lets it be taken back", async () => {
+    const reviewed = dossier();
+    const ready = {
+      version: 1,
+      status: "in_review",
+      approval_id: null,
+      approval_status: null,
+      payload_sha256: null,
+      can_submit: true,
+      blockers: [],
+      strategy: "direct",
+      strategy_name: "Direct migration",
+      steps: [{ step: 1, name: "Improvements, round 1", requirements: ["RQ-003"], must: 0 }],
+      known_differences: [
+        { item: "RQ-003", title: "Comments wait for approval", endpoints: ["EP-comment-store"] },
+      ],
+    };
+    const waiting = {
+      ...ready,
+      approval_id: "ap-1",
+      approval_status: "pending",
+      can_submit: false,
+    };
+    const routes: Parameters<typeof stubApi>[0] = {
+      ...catalogRoute(OPS),
+      [`GET ${BASE}/dossiers`]: { status: 200, body: { items: [reviewed] } },
+      [`GET ${BASE}/dossiers/1`]: { status: 200, body: { ...reviewed, items: ITEMS } },
+      [`GET ${BASE}/dossiers/1/approval`]: { status: 200, body: ready },
+      [`POST ${BASE}/dossiers/1/submit`]: { status: 200, body: waiting },
+      [`POST ${BASE}/dossiers/1/withdraw`]: { status: 200, body: ready },
+    };
+    const requests = stubApi(routes);
+    renderPage();
+
+    const panel = within(await screen.findByRole("region", { name: "Approval" }));
+    expect(panel.getByText("Direct migration")).toBeInTheDocument();
+    expect(panel.getByText("Improvements, round 1: RQ-003")).toBeInTheDocument();
+    expect(
+      panel.getByText("RQ-003 Comments wait for approval: EP-comment-store"),
+    ).toBeInTheDocument();
+    // Once submitted, the backend says it waits.
+    routes[`GET ${BASE}/dossiers/1/approval`] = { status: 200, body: waiting };
+    fireEvent.click(panel.getByRole("button", { name: "Submit version 1 for approval" }));
+    await waitFor(() => {
+      expect(requests.some((r) => r.method === "POST" && r.path.endsWith("/submit"))).toBe(true);
+    });
+    expect(await panel.findByText("Waiting for approval")).toBeInTheDocument();
+    fireEvent.click(panel.getByRole("button", { name: "Withdraw to change it" }));
+    await waitFor(() => {
+      expect(requests.some((r) => r.method === "POST" && r.path.endsWith("/withdraw"))).toBe(true);
+    });
+  });
+
+  it("starts the migration from the approved version, then its steps in order", async () => {
+    const approved = dossier({ status: "approved", editable: false });
+    const plan = {
+      version: 1,
+      approved: true,
+      strategy: "direct",
+      migration: { strategy: "complete", preservation: "strict", ui_mode: "same" },
+      migration_run: null,
+      can_migrate: true,
+      reason: null,
+      steps: [
+        {
+          step: 1,
+          name: "Improvements, round 1",
+          requirements: ["RQ-003"],
+          must: 0,
+          run: null,
+          can_start: false,
+          reason: "The migration comes first.",
+        },
+      ],
+    };
+    const migrated = {
+      ...plan,
+      migration_run: { run_id: "run-9", run_no: 9, status: "completed" },
+      can_migrate: false,
+      reason: "Run #9 migrated the application.",
+      steps: [{ ...plan.steps[0], can_start: true, reason: null }],
+    };
+    const routes: Parameters<typeof stubApi>[0] = {
+      ...catalogRoute([...OPS, "POST /api/v1/projects/{project_id}/migrate"]),
+      [`GET ${BASE}/dossiers`]: { status: 200, body: { items: [approved] } },
+      [`GET ${BASE}/dossiers/1`]: { status: 200, body: { ...approved, items: ITEMS } },
+      [`GET ${BASE}/dossiers/1/approval`]: {
+        status: 200,
+        body: {
+          version: 1,
+          status: "approved",
+          approval_id: "ap-1",
+          approval_status: "approved",
+          payload_sha256: null,
+          can_submit: false,
+          blockers: ["This version is approved."],
+          strategy: "direct",
+          strategy_name: "Direct migration",
+          steps: [],
+          known_differences: [],
+        },
+      },
+      [`GET ${BASE}/dossiers/1/execution`]: { status: 200, body: plan },
+      [`POST ${BASE}/migrate`]: { status: 202, body: { id: "run-9", migration_job_id: "job-9" } },
+      [`POST ${BASE}/dossiers/1/steps/1/start`]: { status: 202, body: { id: "run-10" } },
+    };
+    const requests = stubApi(routes);
+    renderPage();
+
+    const panel = within(await screen.findByRole("region", { name: "Approval" }));
+    expect(await panel.findByText("The migration comes first.")).toBeInTheDocument();
+    routes[`GET ${BASE}/dossiers/1/execution`] = { status: 200, body: migrated };
+    fireEvent.click(panel.getByRole("button", { name: "Start the migration" }));
+    await waitFor(() => {
+      const sent = requests.find((r) => r.method === "POST" && r.path.endsWith("/migrate"));
+      expect(JSON.parse(sent?.body ?? "{}")).toMatchObject({
+        dossier_version: 1,
+        ui: { mode: "same" },
+      });
+    });
+    fireEvent.click(await panel.findByRole("button", { name: "Build step 1" }));
+    await waitFor(() => {
+      expect(requests.some((r) => r.path.endsWith("/dossiers/1/steps/1/start"))).toBe(true);
+    });
+  });
+
   it("is read-only once approved and shows a study while it is written", async () => {
     const approved = dossier({ version: 1, status: "approved", editable: false });
     const writing = dossier({

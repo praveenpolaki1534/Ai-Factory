@@ -18,6 +18,7 @@ import { EmptyState, ProblemAlert, Skeleton, StatusBadge, type Tone } from "@/co
 import { Button } from "@/components/ui/button";
 import { Card, Field, Input, Select, Textarea } from "@/components/ui/field";
 import { Markdown } from "@/features/architecture/Markdown";
+import { ApprovalPanel } from "@/features/transformation/ApprovalPanel";
 import { PrototypeView } from "@/features/transformation/PrototypeView";
 import {
   assumedFigures,
@@ -555,6 +556,10 @@ function DossierView({
         ) : null}
       </Card>
 
+      {writing ? null : (
+        <ApprovalPanel projectId={projectId} version={dossier.version} status={dossier.status} />
+      )}
+
       {has("requirements") || has("prototype") ? (
         <div className="flex gap-1" role="group" aria-label="View">
           {(
@@ -932,6 +937,10 @@ function ItemCard({
   const [body, setBody] = useState(item.body_md);
   const [itemClass, setItemClass] = useState<ItemClass>(asClass(item.item_class));
   const [note, setNote] = useState(item.note ?? "");
+  const accepted = Array.isArray(item.data.accepts_difference)
+    ? item.data.accepts_difference.filter((e): e is string => typeof e === "string")
+    : [];
+  const [differs, setDiffers] = useState(accepted.join(", "));
   const [answer, setAnswer] = useState(
     typeof item.data.answer === "string" ? item.data.answer : "",
   );
@@ -1220,6 +1229,51 @@ function ItemCard({
               Save note
             </Button>
           </form>
+          {item.item_class === "existing" ? null : (
+            <details className="text-sm" open={accepted.length > 0}>
+              <summary className="cursor-pointer text-muted-foreground">
+                Known difference{accepted.length > 0 ? `: ${accepted.join(", ")}` : ""}
+              </summary>
+              <form
+                className="mt-2 flex flex-wrap items-end gap-2"
+                aria-label={`Known difference of ${item.key}`}
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  send({
+                    accepts_difference: differs
+                      .split(",")
+                      .map((e) => e.trim())
+                      .filter((e) => e !== ""),
+                  });
+                }}
+              >
+                <div className="min-w-48 flex-1">
+                  <Field
+                    label="Endpoints that may answer differently after the migration"
+                    hint="Such as POST /posts. Approved with this item; every other answer must stay the same."
+                  >
+                    {(props) => (
+                      <Input
+                        {...props}
+                        value={differs}
+                        onChange={(e) => {
+                          setDiffers(e.target.value);
+                        }}
+                      />
+                    )}
+                  </Field>
+                </div>
+                <Button
+                  type="submit"
+                  size="sm"
+                  variant="outline"
+                  disabled={patch.isPending || differs === accepted.join(", ")}
+                >
+                  Save
+                </Button>
+              </form>
+            </details>
+          )}
         </div>
       ) : item.note ? (
         <p className="text-sm text-muted-foreground">Note: {item.note}</p>

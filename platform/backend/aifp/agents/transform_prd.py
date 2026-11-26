@@ -171,6 +171,7 @@ async def requirements(job: SectionJob) -> list[Draft]:
     upstream = job.upstream_items()
     existing = existing_requirements(job)
     strategy = chosen_strategy(job)
+    job.written_for = strategy
     sources = prd.requirement_sources(upstream, strategy)
     written: list[Draft] = []
     if job.gateway is None:

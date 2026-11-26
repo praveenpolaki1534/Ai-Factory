@@ -188,6 +188,8 @@ class SectionJob:
     route: dict[str, Any] | None = None
     notes: list[str] = field(default_factory=list)
     calls: int = 0
+    # The strategy a section was written for, when it depends on one (the requirements).
+    written_for: str | None = None
 
     @property
     def org(self) -> UUID:
@@ -1126,6 +1128,7 @@ async def _complete(
             cost_usd=f"{float(job.cost_usd):.6f}", model=job.model_id, calls=job.calls,
             notes=job.notes[:20], carried=carried,
             generated_at=datetime.now(UTC).isoformat(),
+            **({"written_for": job.written_for} if job.written_for else {}),
         )  # fmt: skip
         fresh = await store.by_id(session, dossier.id)
         done = fresh is not None and all(

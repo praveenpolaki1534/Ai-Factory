@@ -92,6 +92,7 @@ from aifp.orchestrator.service import (
 )
 from aifp.orchestrator.sprints import sprint_names
 from aifp.orchestrator.states import TERMINAL_TASK, RunStatus, TaskStatus
+from aifp.transform import store as dossiers
 
 R, T = RunStatus, TaskStatus
 # ``last_error.error_class`` of a task whose attempt a budget refused (07 §7.6).
@@ -104,6 +105,7 @@ APPROVAL_KIND_PERMISSION = {
     "network_egress": ProjectPermission.APPROVE_UPGRADE_OR_EGRESS,
     "deployment": ProjectPermission.APPROVE_DEPLOYMENT,
     "external_side_effect": ProjectPermission.APPROVE_DEPLOYMENT,
+    "transformation": ProjectPermission.APPROVE_PLAN,
 }
 APPROVAL_BY_DEFAULT = frozenset({"feature", "modernize", "migrate"})
 # Projects whose code someone else wrote: every plan waits for approval unless a setting says no.
@@ -125,7 +127,10 @@ APPROVAL_REJECTED = "approval_rejected"
 # checkpoint a person made. A run's own integration checkpoints do not.
 VALIDATED_VERSION_KINDS = ("baseline", "run_final", "manual")
 # The other kinds are decided with the features that raise them.
-DECIDABLE = frozenset({"plan", "budget_overrun"}) | TASK_KINDS
+# A submitted transformation dossier (18 §4.9). It belongs to no run: the study that wrote it
+# has finished, and the migration it allows has not started.
+TRANSFORMATION = "transformation"
+DECIDABLE = frozenset({"plan", "budget_overrun", TRANSFORMATION}) | TASK_KINDS
 
 
 class ApprovalError(ValueError):
@@ -594,6 +599,8 @@ async def decide(
     )
     if run is not None and approval.kind == "budget_overrun":
         await _release_budget_waits(session, run)
+    if approval.kind == TRANSFORMATION:
+        await _settle_dossier(session, approval, new_status, user_id)
     if approval.kind in TASK_KINDS:
         await _settle_task(session, approval, new_status, note)
     others = (
@@ -637,13 +644,87 @@ async def decide(
             action=f"approval.{new_status}",
             meta=meta,
             actor_id=user_id,
-            organization_id=run.organization_id if run is not None else None,
+            organization_id=run.organization_id
+            if run is not None
+            else await session.scalar(
+                text("SELECT organization_id FROM approvals WHERE id = :a"), {"a": approval.id}
+            ),
             project_id=approval.project_id,
             target_type="approval",
             target_id=approval.id,
             details=details,
         )
     return new_status
+
+
+async def request_transformation(
+    session: AsyncSession,
+    *,
+    organization_id: UUID,
+    project_id: UUID,
+    title: str,
+    details: dict[str, Any],
+) -> UUID:
+    """A pending approval of a transformation dossier. It suspends no run; the dossier is
+    read-only while it waits."""
+    approval_id = uuid7()
+    await session.execute(
+        text(
+            "INSERT INTO approvals (id, organization_id, project_id, kind, title, details, "
+            "payload_sha256, required_role) VALUES (:id, :org, :project, :kind, :title, "
+            "CAST(:details AS jsonb), :sha, 'maintainer')"
+        ),
+        {
+            "id": approval_id,
+            "org": organization_id,
+            "project": project_id,
+            "kind": TRANSFORMATION,
+            "title": title[:200],
+            "details": json.dumps(details),
+            "sha": digest(details),
+        },
+    )
+    await events.emit(
+        session,
+        organization_id=organization_id,
+        project_id=project_id,
+        type="approval.requested",
+        data={"approval_id": str(approval_id), "kind": TRANSFORMATION, "title": title[:200],
+              "required_role": "maintainer"},
+    )  # fmt: skip
+    return approval_id
+
+
+async def withdraw(session: AsyncSession, approval_id: UUID) -> bool:
+    """Cancel a pending approval that belongs to no run (the person took the dossier back)."""
+    done = await session.execute(
+        text(
+            "UPDATE approvals SET status = 'cancelled', decided_at = now() "
+            "WHERE id = :a AND status = 'pending' AND run_id IS NULL RETURNING id"
+        ),
+        {"a": approval_id},
+    )
+    return done.first() is not None
+
+
+async def _settle_dossier(
+    session: AsyncSession, approval: Approval, new_status: str, user_id: UUID | None
+) -> None:
+    """Approved: the dossier is the project's approved one. Anything else leaves it in review,
+    to be changed and submitted again."""
+    dossier = await dossiers.by_approval(session, approval.id)
+    if dossier is None:
+        return
+    if new_status == "approved":
+        await dossiers.approve(session, dossier, user_id)
+    await events.emit(
+        session,
+        organization_id=dossier.organization_id,
+        project_id=dossier.project_id,
+        type="approval.decided",
+        data={"approval_id": str(approval.id), "kind": TRANSFORMATION, "status": new_status,
+              "dossier_version": dossier.version},
+    )  # fmt: skip
 
 
 async def _pending_for_run(session: AsyncSession, run_id: UUID) -> int:

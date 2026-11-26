@@ -27,7 +27,7 @@ import json
 import tempfile
 import zipfile
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, fields, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol
@@ -684,6 +684,34 @@ class DeliverySources(Protocol):
     ) -> delivery.DeliveryInputs: ...
 
 
+class TransformationDocuments(Protocol):
+    """The worker's ``transformation_documents`` service
+    (``aifp.transform.delivery.documents``): the approved dossier's documents."""
+
+    async def __call__(
+        self, session: AsyncSession, objects: ObjectStore | None, org_id: UUID, project_id: UUID
+    ) -> list[tuple[str, str]]: ...
+
+
+async def _transformation(
+    ctx: JobContext, org_id: UUID, project_id: UUID, store: ObjectStore
+) -> list[tuple[str, str]]:
+    """The approved transformation dossier's documents; none when the project has no approved
+    dossier, the worker has no such service, or they cannot be rendered."""
+    source: TransformationDocuments | None = ctx.services.get("transformation_documents")
+    if source is None:
+        return []
+    try:
+        async with (
+            ctx.app_sessions() as session,
+            tenant_transaction(session, user_id=None, org_id=org_id),
+        ):
+            return await source(session, store, org_id, project_id)
+    except (ObjectStoreError, ValueError, KeyError, OSError) as exc:
+        log.warning("export.transformation_failed", project_id=str(project_id), error=str(exc))
+        return []
+
+
 # A readiness fix run's parent is the build it raised: how far back its demo is looked for.
 MAX_RUN_ANCESTORS = 6
 
@@ -740,6 +768,7 @@ async def _delivery(
     except (WorkspaceError, ObjectStoreError, ValueError, OSError) as exc:
         log.warning("export.delivery_failed", export_id=str(export.id), error=str(exc))
         return [], {"included": False, "reason": "the delivery folder could not be built"}
+    inputs = replace(inputs, documents=await _transformation(ctx, org_id, project_id, store))
     budget = min(delivery.MAX_DELIVERY_BYTES, max(0, room))
     used = 0
     included: list[delivery.MediaFile] = []

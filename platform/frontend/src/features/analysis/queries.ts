@@ -460,6 +460,8 @@ export interface StartMigration {
   ui: UiChoice;
   /** One of `useMigrationTargets`: the stack the migration is built to. */
   target: MigrationTarget;
+  /** The approved transformation dossier the migration follows (18 §4.9), when there is one. */
+  dossierVersion?: number | undefined;
 }
 
 export function useStartMigration(projectId: string) {
@@ -468,7 +470,7 @@ export function useStartMigration(projectId: string) {
   return {
     served,
     mutation: useMutation({
-      mutationFn: ({ ui, target }: StartMigration) =>
+      mutationFn: ({ ui, target, dossierVersion }: StartMigration) =>
         request<Run & { migration_job_id: string }>("POST", projectPath(projectId, "/migrate"), {
           idempotencyKey: newIdempotencyKey(),
           body: {
@@ -478,6 +480,7 @@ export function useStartMigration(projectId: string) {
             data_migration: "none",
             scope: "all",
             ui,
+            ...(dossierVersion === undefined ? {} : { dossier_version: dossierVersion }),
           },
         }),
       onSettled: () => client.invalidateQueries({ queryKey: ["project", projectId] }),

@@ -17,6 +17,8 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { type ReactNode, useState } from "react";
+
+import { isRecord } from "@/api/client";
 import { Link, useParams } from "react-router";
 
 import { projectUrl } from "@/app/shell/current-project";
@@ -55,6 +57,7 @@ import {
   useAnalyseSource,
   useSourceAnalysis,
 } from "@/features/analysis/queries";
+import { useDossiers } from "@/features/transformation/queries";
 import { stackName, targetMismatch } from "@/features/analysis/target";
 import { useProject } from "@/features/projects/queries";
 import { formatDateTime } from "@/lib/format";
@@ -655,6 +658,34 @@ function EquivalenceLine({ job }: { job: MigrationJob }) {
 }
 
 /** Where the newest migration is: its run, stage and what the person can do now. */
+/** An incremental migration's cut-over order (15 §10): the modules move one at a time, each
+ * checked before the next starts, behind a routing layer the run generates. */
+function CutoverOrder({ job }: { job: MigrationJob }) {
+  const cutover = job.mapping_summary.cutover;
+  const order =
+    isRecord(cutover) && Array.isArray(cutover.order) ? cutover.order.filter(isRecord) : [];
+  if (job.strategy !== "incremental" || order.length === 0) return null;
+  return (
+    <div className="space-y-1 text-sm">
+      <p className="font-medium">Incremental: the modules move in this order</p>
+      <ol aria-label="Cut-over order" className="list-decimal space-y-0.5 pl-5">
+        {order.map((entry) => (
+          <li key={String(entry.key)}>
+            {String(entry.name)}{" "}
+            <span className="text-muted-foreground">({String(entry.reason)})</span>
+          </li>
+        ))}
+      </ol>
+      <p className="text-muted-foreground">
+        The routing layer and the cut-over runbook are in the repository under{" "}
+        <code className="font-mono">docs/migration/routing/</code>. Each module is checked against
+        the source’s recorded answers before the next one starts; switching production routes is
+        your step.
+      </p>
+    </div>
+  );
+}
+
 function MigrationStatus({ job, projectId }: { job: MigrationJob; projectId: string }) {
   const waiting = job.run_status === "waiting_approval";
   const failed = job.run_status === "failed";
@@ -701,6 +732,7 @@ function MigrationStatus({ job, projectId }: { job: MigrationJob; projectId: str
         </div>
       ) : null}
       <EquivalenceLine job={job} />
+      <CutoverOrder job={job} />
       {failed && problems.length > 0 ? (
         <ul className="list-disc pl-5 text-sm text-destructive">
           {problems.map((p) => (
@@ -876,6 +908,12 @@ export function AnalysisPage() {
   const project = useProject(projectId);
   const mismatch = targetMismatch(project.data?.target_stack, target);
   const [choosing, setChoosing] = useState(false);
+  // 18 §4.9: a project with a transformation study migrates from its approved version only.
+  const studies = useDossiers(projectId).query.data?.items ?? [];
+  const approvedStudy = studies.find((d) => d.status === "approved");
+  const openStudy = approvedStudy
+    ? undefined
+    : studies.find((d) => d.status === "draft" || d.status === "in_review");
   const mappable = analysis.detail.data?.compatibility?.summary.complete === true;
   const migrating = isActiveMigration(migrations.latest);
   const running =
@@ -901,11 +939,19 @@ export function AnalysisPage() {
                 onClick={() => {
                   setChoosing(true); // the UI choice comes first (15 §4 preservation)
                 }}
-                disabled={migrate.mutation.isPending || migrating || running || choosing}
+                disabled={
+                  migrate.mutation.isPending ||
+                  migrating ||
+                  running ||
+                  choosing ||
+                  openStudy !== undefined
+                }
                 title={
                   migrating
                     ? "A migration is already planned or running"
-                    : `Plan the migration of the whole application to ${stackName(target)}`
+                    : openStudy
+                      ? "The transformation study is not approved yet"
+                      : `Plan the migration of the whole application to ${stackName(target)}`
                 }
               >
                 {migrate.mutation.isPending ? (
@@ -946,7 +992,7 @@ export function AnalysisPage() {
             error={migrate.mutation.error}
             onStart={(choice) => {
               migrate.mutation.mutate(
-                { ui: choice, target },
+                { ui: choice, target, dossierVersion: approvedStudy?.version },
                 {
                   onSuccess: () => {
                     setChoosing(false);
@@ -960,7 +1006,21 @@ export function AnalysisPage() {
           />
         ) : null}
 
-        {mappable && !migrations.latest ? (
+        {(approvedStudy ?? openStudy) && !migrations.latest ? (
+          <Card className="flex flex-wrap items-center gap-3" role="note">
+            <p className="min-w-0 flex-1 text-sm">
+              {approvedStudy
+                ? `The migration follows transformation study version ${String(approvedStudy.version)}, which was approved: its strategy decides what is preserved.`
+                : "This project has a transformation study that is not approved yet. Nothing is migrated before it is."}
+            </p>
+            <Link
+              className="text-sm font-medium text-accent hover:underline"
+              to={projectUrl(projectId, "transformation")}
+            >
+              Open Transformation
+            </Link>
+          </Card>
+        ) : mappable && !migrations.latest ? (
           <Card className="flex flex-wrap items-center gap-3" role="note">
             <div className="min-w-0 flex-1">
               <h3 className="font-semibold">Study the application before migrating it</h3>

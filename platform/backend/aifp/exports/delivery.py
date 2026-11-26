@@ -63,6 +63,9 @@ class DeliveryInputs:
     target: float = 8.5
     # The release report recorded at the version's final check (None when it had none).
     release_report: Mapping[str, Any] | None = None
+    # More documents for the folder, as (path under it, text): the approved transformation
+    # dossier, its requirements document and prototype (18 §4.9).
+    documents: Sequence[tuple[str, str]] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -288,6 +291,15 @@ def readme_markdown(
                 parts.append(f"{shots} screenshot{'s' if shots != 1 else ''} in `demos/{base}/`")
             lines.append(entry + (": " + ", ".join(parts) if parts else ""))
         lines.append("")
+    if inputs.documents:
+        lines += [
+            "## Transformation",
+            "",
+            "What was studied and approved before this version was built:",
+            "",
+            *(f"- `{path}`" for path, _ in inputs.documents),
+            "",
+        ]
     if skipped:
         lines += ["## Left out", ""]
         for item in skipped:
@@ -332,6 +344,7 @@ def text_files(
             json.dumps(inputs.readiness or {}, indent=2, sort_keys=True) + "\n",
         ),
     ]
+    candidates += [(f"{root}/{path}", text) for path, text in inputs.documents]
     files: list[tuple[str, bytes]] = []
     for path, text in candidates:
         content = text.encode("utf-8")

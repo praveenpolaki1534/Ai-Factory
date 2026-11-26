@@ -116,6 +116,7 @@ from aifp.sandbox.service import SandboxService, close_orphans
 from aifp.scorecard import service as scorecard_service
 from aifp.sources import push as source_push
 from aifp.sources import service as source_service
+from aifp.transform import delivery as transformation_delivery
 from aifp.workspace import remote as workspace_remote
 from aifp.workspace.service import WorkspaceService
 
@@ -402,6 +403,8 @@ def build_worker(
         "readiness_reports": scorecard_service.report_files,
         # An export's delivery/ folder: the demo and readiness review of its version.
         "delivery_sources": orchestrator_delivery.gather,
+        # The approved transformation dossier's documents in that folder.
+        "transformation_documents": transformation_delivery.documents,
     }
     # Organization plugin tools (FR-PLG-03): the caller unseals endpoint tokens with the keyring.
     services["plugins"] = HttpPluginCaller(

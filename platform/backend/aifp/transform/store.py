@@ -558,10 +558,12 @@ async def edit(
     body_md: str | None = None,
     data: dict[str, Any] | None = None,
     item_class: str | None = None,
+    rewrites: bool = True,
 ) -> tuple[Item, list[str]] | None:
     """A person's edit: a new revision (origin ``person``) that keeps the item's decision; the
     earlier revision stays as history. ``data`` is merged into the item's. An edit that changes
-    nothing returns the item as it is."""
+    nothing returns the item as it is. ``rewrites`` is False for a statement nothing else is
+    written from (the endpoints a known difference covers): no section becomes stale."""
     before = await item(session, dossier.id, key, lock=True)
     if before is None:
         return None
@@ -594,7 +596,7 @@ async def edit(
         position=before.position, status=before.status, note=before.note, edited_by=user_id,
         decided_by=before.decided_by, decided_at=before.decided_at,
     )  # fmt: skip
-    return after, await _stale_dependants(session, dossier, before.section)
+    return after, await _stale_dependants(session, dossier, before.section) if rewrites else []
 
 
 async def add(
@@ -734,3 +736,47 @@ def counts(listed: Sequence[Item]) -> dict[str, Any]:
         out["by_class"][i.item_class] = out["by_class"].get(i.item_class, 0) + 1
         out["by_basis"][i.basis] = out["by_basis"].get(i.basis, 0) + 1
     return out
+
+
+# --- approval ----------------------------------------------------------------------------------
+
+
+async def by_approval(session: AsyncSession, approval_id: UUID) -> Dossier | None:
+    return await _one(session, "approval_id = :a", {"a": approval_id}, lock=True)
+
+
+async def set_approval(session: AsyncSession, dossier_id: UUID, approval_id: UUID | None) -> None:
+    """The approval a version waits on (None: withdrawn)."""
+    await session.execute(
+        text("UPDATE transformation_dossiers SET approval_id = :a WHERE id = :d"),
+        {"a": approval_id, "d": dossier_id},
+    )
+
+
+async def approval_status(session: AsyncSession, dossier: Dossier) -> str | None:
+    """The status of the approval the version was last submitted with, or None."""
+    if dossier.approval_id is None:
+        return None
+    found = await session.scalar(
+        text("SELECT status FROM approvals WHERE id = :a"), {"a": dossier.approval_id}
+    )
+    return str(found) if found is not None else None
+
+
+async def approve(session: AsyncSession, dossier: Dossier, user_id: UUID | None) -> None:
+    """The version is approved: it becomes read-only, and the project's earlier approved
+    version is superseded (one approved dossier drives the migration)."""
+    await session.execute(
+        text(
+            "UPDATE transformation_dossiers SET status = 'superseded' "
+            "WHERE project_id = :p AND status = 'approved' AND id <> :d"
+        ),
+        {"p": dossier.project_id, "d": dossier.id},
+    )
+    await session.execute(
+        text(
+            "UPDATE transformation_dossiers SET status = 'approved', approved_by = :u, "
+            "approved_at = now() WHERE id = :d"
+        ),
+        {"u": user_id, "d": dossier.id},
+    )

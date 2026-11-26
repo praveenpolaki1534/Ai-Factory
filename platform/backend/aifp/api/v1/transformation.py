@@ -20,8 +20,15 @@
 - ``POST …/dossiers/{version}/regenerate`` (``project:start_run``): a new version from this
   one, writing again the stale sections (or the ones named) and everything written from them.
 - ``GET …/dossiers/{a}/diff/{b}``: what changed between two versions.
+- ``GET …/dossiers/{version}/approval``: whether the version can be submitted and why not, and
+  what its approval would cover. ``POST …/submit`` (``project:start_run``) asks for the
+  approval, decided in the inbox by a maintainer; ``POST …/withdraw`` takes it back.
+- ``GET …/dossiers/{version}/execution``: the migration and the feature runs that follow it,
+  with what can start now. ``POST …/steps/{step}/start`` (``project:start_run``) starts a step:
+  a feature run for its approved requirements, held to the migrated version.
 
-Reading needs ``project:view``. A dossier that is approved or superseded is read-only.
+Reading needs ``project:view``. A dossier that is approved or superseded is read-only, and so
+is one that waits for its approval.
 """
 
 from __future__ import annotations
@@ -47,10 +54,11 @@ from aifp.core.errors import ProblemCode, conflict, field_error, not_found
 from aifp.core.objectstore import ObjectStore
 from aifp.iam import audit
 from aifp.iam.policy import ProjectPermission
-from aifp.orchestrator import budgets, service
+from aifp.orchestrator import approvals, budgets, service
 from aifp.projects.service import load_access, require
+from aifp.transform import approval as dossier_approval
 from aifp.transform import facts as fact_pack
-from aifp.transform import model, prd, prototype, render, research, store
+from aifp.transform import model, prd, prototype, render, research, store, strategies
 
 router = APIRouter(tags=["transformation"])
 
@@ -149,6 +157,8 @@ class DossierOut(BaseModel):
     sections: list[DossierSectionOut]
     counts: dict[str, Any]
     editable: bool
+    approval_id: UUID | None
+    approval_status: str | None
     created_at: datetime
     approved_at: datetime | None
 
@@ -200,6 +210,12 @@ class DossierItemPatchIn(RequestModel):
     body_md: str | None = Field(default=None, max_length=20_000)
     item_class: ItemClass | None = None
     answer: str | None = Field(default=None, max_length=4000, description="a question's answer")
+    accepts_difference: list[str] | None = Field(
+        default=None,
+        max_length=20,
+        description="Endpoints (an id, or METHOD /path) that may answer differently after the "
+        "migration because of this item; approved with it as known differences",
+    )
 
 
 class DossierItemPatchOut(BaseModel):
@@ -267,6 +283,56 @@ class PrototypeOut(BaseModel):
     theme: str
 
 
+class DossierStepOut(BaseModel):
+    step: int
+    name: str
+    requirements: list[str]
+    must: int
+
+
+class KnownDifferenceOut(BaseModel):
+    item: str
+    title: str
+    endpoints: list[str]
+
+
+class DossierApprovalOut(BaseModel):
+    version: int
+    status: str
+    approval_id: UUID | None
+    approval_status: str | None
+    payload_sha256: str | None
+    can_submit: bool
+    blockers: list[str]
+    strategy: str | None
+    strategy_name: str | None
+    steps: list[DossierStepOut]
+    known_differences: list[KnownDifferenceOut]
+
+
+class ExecutionRunRefOut(BaseModel):
+    run_id: UUID
+    run_no: int
+    status: str
+
+
+class ExecutionStepOut(DossierStepOut):
+    run: ExecutionRunRefOut | None
+    can_start: bool
+    reason: str | None
+
+
+class DossierExecutionOut(BaseModel):
+    version: int
+    approved: bool
+    strategy: str | None
+    migration: dict[str, Any]
+    migration_run: ExecutionRunRefOut | None
+    can_migrate: bool
+    reason: str | None
+    steps: list[ExecutionStepOut]
+
+
 class DossierDiffEntryOut(BaseModel):
     key: str
     section: str
@@ -324,7 +390,8 @@ def _when(value: Any) -> datetime | None:
 
 
 def _dossier(dossier: store.Dossier, counts: dict[str, Any],
-             per_section: dict[str, int] | None = None) -> dict[str, Any]:  # fmt: skip
+             per_section: dict[str, int] | None = None,
+             approval_status: str | None = None) -> dict[str, Any]:  # fmt: skip
     sections = []
     for key in model.ORDER:
         state = dossier.sections.get(key)
@@ -359,7 +426,9 @@ def _dossier(dossier: store.Dossier, counts: dict[str, Any],
         "selected_strategy": dossier.selected_strategy,
         "sections": sections,
         "counts": counts,
-        "editable": dossier.open,
+        "editable": dossier.open and approval_status != "pending",
+        "approval_id": dossier.approval_id,
+        "approval_status": approval_status,
         "created_at": dossier.created_at,
         "approved_at": dossier.approved_at,
     }
@@ -458,6 +527,14 @@ async def _get(db: DbDep, project_id: UUID, version: int, *, lock: bool = False)
     return dossier
 
 
+async def _not_waiting(db: DbDep, dossier: store.Dossier) -> None:
+    if await store.approval_status(db, dossier) == "pending":
+        raise conflict(
+            f"Version {dossier.version} waits for its approval: withdraw it to change it",
+            ProblemCode.INVALID_STATE_TRANSITION,
+        )
+
+
 def _per_section(items: list[store.Item]) -> dict[str, int]:
     counted: dict[str, int] = {}
     for item in items:
@@ -473,7 +550,8 @@ async def list_dossiers(project_id: UUID, db: DbDep, principal: PrincipalDep) ->
         out = []
         for dossier, by_status in await store.listing(db, project_id):
             counts = {"total": sum(by_status.values()), "by_status": by_status}
-            out.append(DossierOut(**_dossier(dossier, counts)))
+            waiting = await store.approval_status(db, dossier)
+            out.append(DossierOut(**_dossier(dossier, counts, approval_status=waiting)))
     return DossierListOut(items=out)
 
 
@@ -486,8 +564,9 @@ async def get_dossier(
         require(access, ProjectPermission.VIEW)
         dossier = await _get(db, project_id, version)
         items = await store.items(db, dossier.id)
+        waiting = await store.approval_status(db, dossier)
     return DossierDetailOut(
-        **_dossier(dossier, store.counts(items), _per_section(items)),
+        **_dossier(dossier, store.counts(items), _per_section(items), waiting),
         items=[_item(i) for i in items],
     )
 
@@ -699,6 +778,7 @@ async def patch_item(
     version: int,
     key: str,
     body: DossierItemPatchIn,
+    request: Request,
     db: DbDep,
     principal: PrincipalDep,
     meta: MetaDep,
@@ -714,18 +794,42 @@ async def patch_item(
                 f"Version {version} is {dossier.status}: start a new version to change it",
                 ProblemCode.INVALID_STATE_TRANSITION,
             )
+        await _not_waiting(db, dossier)
         current = await store.item(db, dossier.id, key)
         if current is None:
             raise not_found()
+        accepted: list[str] | None = None
+        if body.accepts_difference is not None:
+            objects: ObjectStore | None = getattr(request.app.state, "object_store", None)
+            facts = (
+                await fact_pack.stored(
+                    objects, access.project.organization_id, project_id, dossier.commit_sha
+                )
+                if objects is not None
+                else None
+            )
+            accepted, unknown = dossier_approval.clean_endpoints(body.accepts_difference, facts)
+            if unknown:
+                raise field_error(
+                    "accepts_difference",
+                    f"The application has no endpoint {unknown[0]!r}: give its id or its "
+                    "method and path, such as POST /posts/{post}/comments",
+                    "invalid_value",
+                )
         if body.answer is not None and current.kind != "question":
             raise field_error("answer", "Only a question takes an answer", "invalid_value")
         stale: list[str] = []
         edits = body.title is not None or body.body_md is not None or body.item_class is not None
-        if edits or body.answer is not None:
+        stated: dict[str, Any] = {}
+        if body.answer is not None:
+            stated["answer"] = body.answer
+        if accepted is not None:
+            stated["accepts_difference"] = accepted
+        if edits or stated:
             edited = await store.edit(
                 db, dossier, key, user_id=principal.user_id, title=body.title,
-                body_md=body.body_md, item_class=body.item_class,
-                data={"answer": body.answer} if body.answer is not None else None,
+                body_md=body.body_md, item_class=body.item_class, data=stated or None,
+                rewrites=edits or body.answer is not None,
             )  # fmt: skip
             if edited is not None:
                 current, stale = edited
@@ -743,7 +847,9 @@ async def patch_item(
                 # written for a strategy (the requirements, the prototype) no longer follows
                 # when the choice changes.
                 selected = await store.select_strategy(db, dossier, current)
-                if selected != dossier.selected_strategy:
+                written_for = (dossier.sections.get("requirements") or {}).get("written_for")
+                # Choosing the strategy the requirements were written for changes nothing.
+                if selected != dossier.selected_strategy and selected not in {None, written_for}:
                     marked = await store.mark_stale(db, dossier, ["requirements", "prototype"])
                     stale = list(dict.fromkeys([*stale, *marked]))
         await audit.record(
@@ -756,7 +862,7 @@ async def patch_item(
             target_type="dossier_item",
             target_id=current.id,
             details={"version": version, "key": key, "status": current.status,
-                     "revision": current.revision, "edited": edits or body.answer is not None,
+                     "revision": current.revision, "edited": edits or bool(stated),
                      "stale_sections": stale},
         )  # fmt: skip
     return DossierItemPatchOut(item=_item(current), stale_sections=stale)
@@ -782,6 +888,7 @@ async def regenerate(
         access = await load_access(db, user_id=principal.user_id, project_id=project_id)
         require(access, ProjectPermission.START_RUN)
         dossier = await _get(db, project_id, version)
+        await _not_waiting(db, dossier)
         wanted = body.sections
         if wanted is None:
             wanted = [k for k, state in dossier.sections.items() if state.get("stale")]
@@ -823,3 +930,288 @@ async def diff_dossiers(
         removed=[DossierDiffEntryOut(**e) for e in changes["removed"]],
         changed=[DossierDiffEntryOut(**e) for e in changes["changed"]],
     )
+
+
+# --- approval and execution (18 §4.9) ----------------------------------------------------------
+
+
+async def _approval_out(
+    db: DbDep, dossier: store.Dossier, items: list[store.Item]
+) -> DossierApprovalOut:
+    waiting = await store.approval_status(db, dossier)
+    sha = None
+    if dossier.approval_id is not None:
+        found = await db.scalar(
+            text("SELECT payload_sha256 FROM approvals WHERE id = :a"), {"a": dossier.approval_id}
+        )
+        sha = bytes(found).hex() if found is not None else None
+    blockers = dossier_approval.blockers(dossier, items)
+    if waiting == "pending":
+        blockers = ["It already waits for its approval."]
+    chosen = dossier_approval.strategy_of(dossier)
+    strategy = strategies.by_id().get(chosen or "")
+    return DossierApprovalOut(
+        version=dossier.version,
+        status=dossier.status,
+        approval_id=dossier.approval_id,
+        approval_status=waiting,
+        payload_sha256=sha,
+        can_submit=not blockers,
+        blockers=blockers,
+        strategy=chosen,
+        strategy_name=strategy.name if strategy else None,
+        steps=[DossierStepOut(**step) for step in dossier_approval.steps(items)],
+        known_differences=[
+            KnownDifferenceOut(**d) for d in dossier_approval.known_differences(items)
+        ],
+    )
+
+
+@router.get("/projects/{project_id}/dossiers/{version}/approval", response_model=DossierApprovalOut)
+async def dossier_approval_state(
+    project_id: UUID, version: int, db: DbDep, principal: PrincipalDep
+) -> DossierApprovalOut:
+    """Whether this version can be submitted, what stands in the way, and what the approval
+    covers: the strategy, the steps that follow the migration and the known differences."""
+    async with tenant_transaction(db, user_id=principal.user_id):
+        access = await load_access(db, user_id=principal.user_id, project_id=project_id)
+        require(access, ProjectPermission.VIEW)
+        dossier = await _get(db, project_id, version)
+        return await _approval_out(db, dossier, await store.items(db, dossier.id))
+
+
+@router.post("/projects/{project_id}/dossiers/{version}/submit", response_model=DossierApprovalOut)
+async def submit_dossier(
+    project_id: UUID, version: int, db: DbDep, principal: PrincipalDep, meta: MetaDep
+) -> DossierApprovalOut:
+    """Ask for this version's approval (FR-TRN-12). A maintainer decides it in the inbox; until
+    then the version cannot be changed. No migration starts from a dossier before it."""
+    async with tenant_transaction(db, user_id=principal.user_id):
+        access = await load_access(db, user_id=principal.user_id, project_id=project_id)
+        require(access, ProjectPermission.START_RUN)
+        dossier = await _get(db, project_id, version, lock=True)
+        await _not_waiting(db, dossier)
+        items = await store.items(db, dossier.id)
+        blockers = dossier_approval.blockers(dossier, items)
+        if blockers:
+            raise conflict(
+                "This version cannot be submitted yet. " + " ".join(blockers),
+                ProblemCode.INVALID_STATE_TRANSITION,
+            )
+        details = dossier_approval.details(dossier, items, project=access.project.name)
+        approval_id = await approvals.request_transformation(
+            db,
+            organization_id=access.project.organization_id,
+            project_id=project_id,
+            title=f"Transformation dossier v{version}: {details['strategy']['name']}",
+            details=details,
+        )
+        await store.set_approval(db, dossier.id, approval_id)
+        await audit.record(
+            db,
+            action="transformation.submit",
+            meta=meta,
+            actor_id=principal.user_id,
+            organization_id=access.project.organization_id,
+            project_id=project_id,
+            target_type="approval",
+            target_id=approval_id,
+            details={"version": version, "strategy": details["strategy"]["id"]},
+        )
+        dossier = await _get(db, project_id, version)
+        return await _approval_out(db, dossier, items)
+
+
+@router.post(
+    "/projects/{project_id}/dossiers/{version}/withdraw", response_model=DossierApprovalOut
+)
+async def withdraw_dossier(
+    project_id: UUID, version: int, db: DbDep, principal: PrincipalDep, meta: MetaDep
+) -> DossierApprovalOut:
+    """Take a submitted version back to change it; the pending approval is cancelled."""
+    async with tenant_transaction(db, user_id=principal.user_id):
+        access = await load_access(db, user_id=principal.user_id, project_id=project_id)
+        require(access, ProjectPermission.START_RUN)
+        dossier = await _get(db, project_id, version, lock=True)
+        if dossier.approval_id is None or not await approvals.withdraw(db, dossier.approval_id):
+            raise conflict(
+                f"Version {version} does not wait for an approval",
+                ProblemCode.INVALID_STATE_TRANSITION,
+            )
+        await audit.record(
+            db,
+            action="transformation.withdraw",
+            meta=meta,
+            actor_id=principal.user_id,
+            organization_id=access.project.organization_id,
+            project_id=project_id,
+            target_type="approval",
+            target_id=dossier.approval_id,
+            details={"version": version},
+        )
+        return await _approval_out(db, dossier, await store.items(db, dossier.id))
+
+
+ACTIVE_RUN = ("queued", "running", "paused", "waiting_approval", "budget_exhausted")
+
+
+async def _dossier_runs(
+    db: DbDep, dossier: store.Dossier
+) -> tuple[ExecutionRunRefOut | None, dict[int, ExecutionRunRefOut]]:
+    """The migration started from this dossier and the run of each step: the latest of each,
+    preferring one that completed or is under way over one that failed."""
+    rows = (
+        await db.execute(
+            text(
+                "SELECT id, run_no, status, kind, params FROM execution_runs "
+                "WHERE project_id = :p AND kind IN ('migrate','feature') AND ("
+                "params -> 'migration' -> 'dossier' ->> 'id' = :d "
+                "OR params -> 'dossier' ->> 'id' = :d) ORDER BY run_no"
+            ),
+            {"p": dossier.project_id, "d": str(dossier.id)},
+        )
+    ).all()
+    migration: ExecutionRunRefOut | None = None
+    steps: dict[int, ExecutionRunRefOut] = {}
+
+    def better(old: ExecutionRunRefOut | None, new: ExecutionRunRefOut) -> bool:
+        return old is None or old.status in {"failed", "cancelled"} or new.status == "completed"
+
+    for row in rows:
+        ref = ExecutionRunRefOut(run_id=row.id, run_no=row.run_no, status=row.status)
+        if row.kind == "migrate":
+            if better(migration, ref):
+                migration = ref
+            continue
+        step = ((row.params or {}).get("dossier") or {}).get("step")
+        if isinstance(step, int) and better(steps.get(step), ref):
+            steps[step] = ref
+    return migration, steps
+
+
+async def _execution(db: DbDep, dossier: store.Dossier) -> DossierExecutionOut:
+    items = await store.items(db, dossier.id)
+    migration, runs = await _dossier_runs(db, dossier)
+    approved = dossier.status == "approved"
+    reason: str | None = None
+    if not approved:
+        reason = "The dossier is not approved."
+    elif migration is not None and migration.status == "completed":
+        reason = f"Run #{migration.run_no} migrated the application."
+    elif migration is not None and migration.status in ACTIVE_RUN:
+        reason = f"Run #{migration.run_no} is migrating it."
+    can_migrate = approved and reason is None
+    steps: list[ExecutionStepOut] = []
+    earlier_done = migration is not None and migration.status == "completed"
+    for step in dossier_approval.steps(items):
+        run = runs.get(step["step"])
+        why: str | None = None
+        if not approved:
+            why = "The dossier is not approved."
+        elif run is not None and run.status == "completed":
+            why = f"Built by run #{run.run_no}."
+        elif run is not None and run.status in ACTIVE_RUN:
+            why = f"Run #{run.run_no} is building it."
+        elif not earlier_done:
+            why = (
+                "The migration comes first." if step["step"] == 1
+                else "The step before it comes first."
+            )  # fmt: skip
+        steps.append(ExecutionStepOut(**step, run=run, can_start=why is None, reason=why))
+        earlier_done = earlier_done and run is not None and run.status == "completed"
+    asked = dossier_approval.migration(dossier, items)
+    return DossierExecutionOut(
+        version=dossier.version,
+        approved=approved,
+        strategy=dossier_approval.strategy_of(dossier),
+        migration={k: v for k, v in asked.items() if k != "dossier"},
+        migration_run=migration,
+        can_migrate=can_migrate,
+        reason=reason,
+        steps=steps,
+    )
+
+
+@router.get(
+    "/projects/{project_id}/dossiers/{version}/execution", response_model=DossierExecutionOut
+)
+async def dossier_execution(
+    project_id: UUID, version: int, db: DbDep, principal: PrincipalDep
+) -> DossierExecutionOut:
+    """What the approved dossier builds, in order: the migration (parity with what exists), then
+    one feature run per phase of approved requirements (FR-TRN-14)."""
+    async with tenant_transaction(db, user_id=principal.user_id):
+        access = await load_access(db, user_id=principal.user_id, project_id=project_id)
+        require(access, ProjectPermission.VIEW)
+        return await _execution(db, await _get(db, project_id, version))
+
+
+@router.post(
+    "/projects/{project_id}/dossiers/{version}/steps/{step}/start",
+    response_model=RunOut,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def start_step(
+    project_id: UUID,
+    version: int,
+    step: int,
+    db: DbDep,
+    principal: PrincipalDep,
+    meta: MetaDep,
+    idempotency_key: IdempotencyKey = None,
+) -> RunOut:
+    """Start a step of the approved dossier: a ``feature`` run that builds the step's approved
+    requirements on the migrated application. The run first records what the migrated code
+    passes and is held to it at its final check, like any feature with a baseline."""
+    async with tenant_transaction(db, user_id=principal.user_id):
+        access = await load_access(db, user_id=principal.user_id, project_id=project_id)
+        require(access, ProjectPermission.START_RUN)
+        dossier = await _get(db, project_id, version, lock=True)
+        plan = await _execution(db, dossier)
+        found = next((s for s in plan.steps if s.step == step), None)
+        if found is None:
+            raise not_found()
+        if not found.can_start:
+            raise conflict(
+                found.reason or "This step cannot start", ProblemCode.INVALID_STATE_TRANSITION
+            )
+        checkpoint = await db.scalar(
+            text("SELECT current_version_id FROM projects WHERE id = :p"), {"p": project_id}
+        )
+        await budgets.require_room(
+            db, organization_id=access.project.organization_id, project_id=project_id,
+            approval_path=True,
+        )  # fmt: skip
+        items = await store.items(db, dossier.id)
+        params: dict[str, Any] = {
+            "prompt": dossier_approval.feature_brief(dossier, found.model_dump(), items),
+            "constraints": [
+                "Everything the migrated application does today keeps working: change only "
+                "what these requirements ask for."
+            ],
+            "regression": {"suites": ["unit", "api", "integration"], "baseline": True},
+            "base_version_id": str(checkpoint),
+            "dossier": {"id": str(dossier.id), "version": dossier.version, "step": step,
+                        "requirements": found.requirements},
+        }  # fmt: skip
+        run = await service.create_run(
+            db,
+            organization_id=access.project.organization_id,
+            project_id=project_id,
+            kind="feature",
+            params=params,
+            requested_by=principal.user_id,
+            idempotency_key=idempotency_key,
+        )
+        await audit.record(
+            db,
+            action="transformation.step_start",
+            meta=meta,
+            actor_id=principal.user_id,
+            organization_id=access.project.organization_id,
+            project_id=project_id,
+            target_type="execution_run",
+            target_id=run.id,
+            details={"version": version, "step": step, "run_no": run.run_no},
+        )
+        return await run_out(db, run)

@@ -49,6 +49,7 @@ ApprovalKind = Literal[
     "external_side_effect",
     "network_egress",
     "dependency_major_upgrade",
+    "transformation",
 ]
 ApprovalStatus = Literal["pending", "approved", "rejected", "expired", "cancelled"]
 QuestionStatus = Literal["open", "answered", "expired", "cancelled"]

@@ -29,6 +29,7 @@ from aifp.orchestrator.models import ExecutionTask
 from aifp.orchestrator.service import PLAN_JOB
 from aifp.orchestrator.tick import tick
 from aifp.sources.service import IMPORT_JOB, source_import
+from aifp.transform import delivery as transformation_delivery
 from aifp.transform.research import Found, ResearchError
 from aifp.workspace.service import WorkspaceService
 from tests.integration.conftest import OBJECT_ROOT, ApiUser, Users, owner_sql
@@ -1390,3 +1391,220 @@ async def test_the_prototype_shows_what_is_and_what_stands_of_what_is_proposed(
     assert "You stay signed in between posts." not in redrawn.text
     outsider_free = await user.get(f"{base}/dossiers/9/prototype")
     assert outsider_free.status_code == 404
+
+
+# --- T6: approval, then the migration and what follows it --------------------------------------
+
+
+async def test_nothing_is_migrated_or_built_before_the_dossier_is_approved(
+    studio: Studio,
+) -> None:
+    user, base = studio.user, studio.base
+    studio.provider.answers.update(
+        research_findings=FINDINGS_ANSWER,
+        compliance_review=COMPLIANCE_ANSWER,
+        process_redesign=PROCESS_ANSWER,
+        requirements=REQUIREMENTS_ANSWER,
+        prototype_spec=PROTOTYPE_ANSWER,
+    )
+    started = await user.post(
+        f"{base}/transform", json={"depth": "standard", "context": {"compliance": ["GDPR"]}}
+    )
+    run_id = UUID(started.json()["id"])
+    await studio.plan(run_id)
+    assert await studio.finish(run_id) == "completed"
+
+    # A study under review starts nothing, and cannot be submitted while things are undecided.
+    state = (await user.get(f"{base}/dossiers/1/approval")).json()
+    assert state["can_submit"] is False
+    assert state["approval_status"] is None
+    blockers = " | ".join(state["blockers"])
+    assert "No strategy is chosen" in blockers
+    assert "not decided on" in blockers
+    refused = await user.post(f"{base}/migrate", json={})
+    assert refused.status_code == 409, refused.text
+    assert "is not approved yet" in refused.json()["detail"]
+    early = await user.post(f"{base}/dossiers/1/submit")
+    assert early.status_code == 409, early.text
+
+    # The strategy the requirements were written for is chosen: nothing has to be rewritten.
+    chosen = await studio.patch(1, "ST-direct", status="approved")
+    assert chosen["stale_sections"] == []
+    dossier = await studio.dossier(1)
+    waiting = [
+        i for i in dossier["items"]
+        if i["kind"] in {"requirement", "screen_change"} and i["status"] == "proposed"
+        and i["item_class"] != "existing"
+    ]  # fmt: skip
+    assert waiting
+    built = [i["key"] for i in waiting if i["kind"] == "requirement"]
+    for item in waiting:
+        await studio.patch(1, item["key"], status="approved")
+
+    # A known difference: an approved item names the endpoint that may answer differently.
+    unknown = await user.patch(
+        f"{base}/dossiers/1/items/{built[0]}", json={"accepts_difference": ["DELETE /nowhere"]}
+    )
+    assert unknown.status_code == 422, unknown.text
+    accepted = await studio.patch(1, built[0], accepts_difference=["post /api/posts"])
+    assert accepted["item"]["data"]["accepts_difference"] == ["EP-post-store"]
+    assert accepted["stale_sections"] == []
+    assert accepted["item"]["status"] == "approved"
+
+    state = (await user.get(f"{base}/dossiers/1/approval")).json()
+    assert (state["can_submit"], state["blockers"]) == (True, [])
+    assert (state["strategy"], state["strategy_name"]) == ("direct", "Direct migration")
+    assert [d["endpoints"] for d in state["known_differences"]] == [["EP-post-store"]]
+    assert sorted(k for s in state["steps"] for k in s["requirements"]) == sorted(built)
+    assert [s["step"] for s in state["steps"]] == list(range(1, len(state["steps"]) + 1))
+
+    # Submitted: it waits in the inbox and cannot be changed until it is decided or withdrawn.
+    submitted = await user.post(f"{base}/dossiers/1/submit")
+    assert submitted.status_code == 200, submitted.text
+    assert submitted.json()["approval_status"] == "pending"
+    locked = await user.patch(f"{base}/dossiers/1/items/{built[0]}", json={"status": "rejected"})
+    assert locked.status_code == 409, locked.text
+    assert (await studio.dossier(1))["editable"] is False
+    twice = await user.post(f"{base}/dossiers/1/submit")
+    assert twice.status_code == 409, twice.text
+    still = await user.post(f"{base}/migrate", json={"dossier_version": 1})
+    assert still.status_code == 422, still.text
+    withdrawn = await user.post(f"{base}/dossiers/1/withdraw")
+    assert withdrawn.status_code == 200, withdrawn.text
+    assert withdrawn.json()["approval_status"] == "cancelled"
+    assert (await studio.dossier(1))["editable"] is True
+
+    submitted = await user.post(f"{base}/dossiers/1/submit")
+    approval_id = submitted.json()["approval_id"]
+    pending = (await user.get(f"{base}/approvals", params={"status": "pending"})).json()["items"]
+    card = next(a for a in pending if a["id"] == approval_id)
+    assert (card["kind"], card["run_id"], card["required_role"]) == (
+        "transformation", None, "maintainer")  # fmt: skip
+    assert card["title"] == "Transformation dossier v1: Direct migration"
+    details = card["details"]
+    assert details["strategy"]["id"] == "direct"
+    assert details["migration"] == {
+        "strategy": "complete", "preservation": "strict", "ui_mode": "same"}  # fmt: skip
+    assert details["known_differences"][0]["item"] == built[0]
+    assert len(details["prd_sha256"]) == 64
+    # What was shown is what is approved: another payload is refused.
+    stale = await user.post(
+        f"{base}/approvals/{approval_id}/approve", json={"payload_sha256": "0" * 64}
+    )
+    assert stale.status_code == 409, stale.text
+    approved = await user.post(
+        f"{base}/approvals/{approval_id}/approve",
+        json={"payload_sha256": card["payload_sha256"]},
+    )
+    assert approved.status_code == 200, approved.text
+    dossier = await studio.dossier(1)
+    assert (dossier["status"], dossier["editable"], dossier["approval_status"]) == (
+        "approved", False, "approved")  # fmt: skip
+    assert dossier["approved_at"] is not None
+
+    # The migration follows the approved dossier, and only it.
+    plan = (await user.get(f"{base}/dossiers/1/execution")).json()
+    assert (plan["approved"], plan["can_migrate"], plan["migration_run"]) == (True, True, None)
+    assert all(not s["can_start"] for s in plan["steps"])
+    assert plan["steps"][0]["reason"] == "The migration comes first."
+    without = await user.post(f"{base}/migrate", json={})
+    assert without.status_code == 422, without.text
+    redesign = await user.post(
+        f"{base}/migrate",
+        json={"dossier_version": 1, "ui": {"mode": "modernize", "layout": "sidebar"}},
+    )
+    assert redesign.status_code == 422, redesign.text  # the approved strategy keeps the UI
+    migrating = await user.post(
+        f"{base}/migrate", json={"dossier_version": 1, "preservation": "contract"}
+    )
+    assert migrating.status_code == 202, migrating.text
+    migrate_run = UUID(migrating.json()["id"])
+    rows = await owner_sql(
+        studio.owner_url, "SELECT params FROM execution_runs WHERE id = :r", {"r": migrate_run}
+    )
+    asked = rows[0].params["migration"]
+    assert asked["preservation"] == "strict"
+    assert (asked["dossier"]["version"], asked["dossier"]["strategy"]) == (1, "direct")
+    assert asked["dossier"]["known_differences"] == [
+        {"item": built[0], "title": accepted["item"]["title"], "endpoints": ["EP-post-store"]}
+    ]
+    plan = (await user.get(f"{base}/dossiers/1/execution")).json()
+    assert plan["migration_run"]["run_id"] == str(migrate_run)
+    assert plan["can_migrate"] is False
+    early_step = await user.post(f"{base}/dossiers/1/steps/1/start")
+    assert early_step.status_code == 409, early_step.text
+
+    # Once the application is migrated, each step is a feature run held to the migrated code.
+    await owner_sql(
+        studio.owner_url,
+        "UPDATE execution_runs SET status = 'completed', completed_at = now() WHERE id = :r",
+        {"r": migrate_run},
+    )
+    plan = (await user.get(f"{base}/dossiers/1/execution")).json()
+    assert [s["can_start"] for s in plan["steps"]] == [True] + [False] * (len(plan["steps"]) - 1)
+    step = await user.post(f"{base}/dossiers/1/steps/1/start")
+    assert step.status_code == 202, step.text
+    assert step.json()["kind"] == "feature"
+    rows = await owner_sql(
+        studio.owner_url,
+        "SELECT params FROM execution_runs WHERE id = :r",
+        {"r": UUID(step.json()["id"])},
+    )
+    params = rows[0].params
+    assert params["dossier"]["step"] == 1
+    assert params["dossier"]["requirements"] == plan["steps"][0]["requirements"]
+    assert params["regression"]["baseline"] is True
+    for key in plan["steps"][0]["requirements"]:
+        assert key in params["prompt"]
+    again = await user.post(f"{base}/dossiers/1/steps/1/start")
+    assert again.status_code == 409, again.text
+    assert (await user.post(f"{base}/dossiers/1/steps/99/start")).status_code == 404
+
+    # What was approved travels with the code: the export's delivery folder gets it.
+    async with (
+        studio.sessions() as session,
+        tenant_transaction(session, user_id=None, org_id=user.org_id),
+    ):
+        documents = dict(
+            await transformation_delivery.documents(
+                session, LocalObjectStore(OBJECT_ROOT), user.org_id, studio.project
+            )
+        )
+    assert sorted(documents) == [
+        "transformation/APPROVAL.md",
+        "transformation/DOSSIER.md",
+        "transformation/PRD.md",
+        "transformation/ROADMAP.md",
+        "transformation/prototype-as-it-is.html",
+        "transformation/prototype-proposed.html",
+    ]
+    assert "- Strategy: Direct migration" in documents["transformation/APPROVAL.md"]
+    assert "EP-post-store" in documents["transformation/APPROVAL.md"]
+    assert "<script" not in documents["transformation/prototype-proposed.html"].lower()
+
+
+async def test_a_rejected_dossier_goes_back_to_review(studio: Studio) -> None:
+    user, base = studio.user, studio.base
+    started = await user.post(f"{base}/transform", json={"depth": "quick"})
+    run_id = UUID(started.json()["id"])
+    await studio.plan(run_id)
+    assert await studio.finish(run_id) == "completed"
+    await studio.patch(1, "ST-direct", status="approved")
+    for item in (await studio.dossier(1))["items"]:
+        if item["kind"] == "requirement" and item["item_class"] != "existing":
+            await studio.patch(1, item["key"], status="approved")
+    state = (await user.get(f"{base}/dossiers/1/approval")).json()
+    assert (state["strategy"], state["blockers"]) == ("direct", [])
+    submitted = (await user.post(f"{base}/dossiers/1/submit")).json()
+    rejected = await user.post(
+        f"{base}/approvals/{submitted['approval_id']}/reject", json={"note": "Too early"}
+    )
+    assert rejected.status_code == 200, rejected.text
+    dossier = await studio.dossier(1)
+    assert (dossier["status"], dossier["editable"], dossier["approval_status"]) == (
+        "in_review", True, "rejected")  # fmt: skip
+    refused = await user.post(f"{base}/migrate", json={})
+    assert refused.status_code == 409, refused.text
+    again = await user.post(f"{base}/dossiers/1/submit")
+    assert again.status_code == 200, again.text
+    assert again.json()["approval_id"] != submitted["approval_id"]

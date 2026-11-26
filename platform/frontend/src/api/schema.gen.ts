@@ -1916,6 +1916,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/dossiers/{version}/approval": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Dossier Approval State
+         * @description Whether this version can be submitted, what stands in the way, and what the approval
+         *     covers: the strategy, the steps that follow the migration and the known differences.
+         */
+        get: operations["dossier_approval_state_api_v1_projects__project_id__dossiers__version__approval_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/dossiers/{version}/document": {
         parameters: {
             query?: never;
@@ -1928,6 +1949,27 @@ export interface paths {
          * @description The dossier as one Markdown document: every item with its decision and its evidence.
          */
         get: operations["dossier_document_api_v1_projects__project_id__dossiers__version__document_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/dossiers/{version}/execution": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Dossier Execution
+         * @description What the approved dossier builds, in order: the migration (parity with what exists), then
+         *     one feature run per phase of approved requirements (FR-TRN-14).
+         */
+        get: operations["dossier_execution_api_v1_projects__project_id__dossiers__version__execution_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2074,6 +2116,69 @@ export interface paths {
          *     written from them are written again; the rest is carried over with its decisions.
          */
         post: operations["regenerate_api_v1_projects__project_id__dossiers__version__regenerate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/dossiers/{version}/steps/{step}/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start Step
+         * @description Start a step of the approved dossier: a ``feature`` run that builds the step's approved
+         *     requirements on the migrated application. The run first records what the migrated code
+         *     passes and is held to it at its final check, like any feature with a baseline.
+         */
+        post: operations["start_step_api_v1_projects__project_id__dossiers__version__steps__step__start_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/dossiers/{version}/submit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Submit Dossier
+         * @description Ask for this version's approval (FR-TRN-12). A maintainer decides it in the inbox; until
+         *     then the version cannot be changed. No migration starts from a dossier before it.
+         */
+        post: operations["submit_dossier_api_v1_projects__project_id__dossiers__version__submit_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/dossiers/{version}/withdraw": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Withdraw Dossier
+         * @description Take a submitted version back to change it; the pending approval is cancelled.
+         */
+        post: operations["withdraw_dossier_api_v1_projects__project_id__dossiers__version__withdraw_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4450,7 +4555,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "plan" | "budget_overrun" | "destructive_db_change" | "deployment" | "external_side_effect" | "network_egress" | "dependency_major_upgrade";
+            kind: "plan" | "budget_overrun" | "destructive_db_change" | "deployment" | "external_side_effect" | "network_egress" | "dependency_major_upgrade" | "transformation";
             /** Payload Sha256 */
             payload_sha256: string;
             /**
@@ -5856,8 +5961,37 @@ export interface components {
             /** Supersedes Id */
             supersedes_id?: string | null;
         };
+        /** DossierApprovalOut */
+        DossierApprovalOut: {
+            /** Approval Id */
+            approval_id: string | null;
+            /** Approval Status */
+            approval_status: string | null;
+            /** Blockers */
+            blockers: string[];
+            /** Can Submit */
+            can_submit: boolean;
+            /** Known Differences */
+            known_differences: components["schemas"]["KnownDifferenceOut"][];
+            /** Payload Sha256 */
+            payload_sha256: string | null;
+            /** Status */
+            status: string;
+            /** Steps */
+            steps: components["schemas"]["DossierStepOut"][];
+            /** Strategy */
+            strategy: string | null;
+            /** Strategy Name */
+            strategy_name: string | null;
+            /** Version */
+            version: number;
+        };
         /** DossierDetailOut */
         DossierDetailOut: {
+            /** Approval Id */
+            approval_id: string | null;
+            /** Approval Status */
+            approval_status: string | null;
             /** Approved At */
             approved_at: string | null;
             /** Commit Sha */
@@ -5954,6 +6088,26 @@ export interface components {
             /** Via */
             via?: string | null;
         };
+        /** DossierExecutionOut */
+        DossierExecutionOut: {
+            /** Approved */
+            approved: boolean;
+            /** Can Migrate */
+            can_migrate: boolean;
+            /** Migration */
+            migration: {
+                [key: string]: unknown;
+            };
+            migration_run: components["schemas"]["ExecutionRunRefOut"] | null;
+            /** Reason */
+            reason: string | null;
+            /** Steps */
+            steps: components["schemas"]["ExecutionStepOut"][];
+            /** Strategy */
+            strategy: string | null;
+            /** Version */
+            version: number;
+        };
         /** DossierItemHistoryOut */
         DossierItemHistoryOut: {
             /** Items */
@@ -6009,6 +6163,11 @@ export interface components {
         /** DossierItemPatchIn */
         DossierItemPatchIn: {
             /**
+             * Accepts Difference
+             * @description Endpoints (an id, or METHOD /path) that may answer differently after the migration because of this item; approved with it as known differences
+             */
+            accepts_difference?: string[] | null;
+            /**
              * Answer
              * @description a question's answer
              */
@@ -6040,6 +6199,10 @@ export interface components {
         };
         /** DossierOut */
         DossierOut: {
+            /** Approval Id */
+            approval_id: string | null;
+            /** Approval Status */
+            approval_status: string | null;
             /** Approved At */
             approved_at: string | null;
             /** Commit Sha */
@@ -6108,6 +6271,17 @@ export interface components {
             summary: string;
             /** Title */
             title: string;
+        };
+        /** DossierStepOut */
+        DossierStepOut: {
+            /** Must */
+            must: number;
+            /** Name */
+            name: string;
+            /** Requirements */
+            requirements: string[];
+            /** Step */
+            step: number;
         };
         /**
          * EffectiveRules
@@ -6309,6 +6483,34 @@ export interface components {
              * @default false
              */
             skip_plan_approval: boolean;
+        };
+        /** ExecutionRunRefOut */
+        ExecutionRunRefOut: {
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+            /** Run No */
+            run_no: number;
+            /** Status */
+            status: string;
+        };
+        /** ExecutionStepOut */
+        ExecutionStepOut: {
+            /** Can Start */
+            can_start: boolean;
+            /** Must */
+            must: number;
+            /** Name */
+            name: string;
+            /** Reason */
+            reason: string | null;
+            /** Requirements */
+            requirements: string[];
+            run: components["schemas"]["ExecutionRunRefOut"] | null;
+            /** Step */
+            step: number;
         };
         /** ExecutionUsage */
         ExecutionUsage: {
@@ -7224,6 +7426,15 @@ export interface components {
             /** Version No */
             version_no?: number | null;
         };
+        /** KnownDifferenceOut */
+        KnownDifferenceOut: {
+            /** Endpoints */
+            endpoints: string[];
+            /** Item */
+            item: string;
+            /** Title */
+            title: string;
+        };
         /** LinkOut */
         LinkOut: {
             /** Confidence */
@@ -7402,6 +7613,11 @@ export interface components {
              * @enum {string}
              */
             data_migration: "none" | "schema_only" | "schema_and_sample";
+            /**
+             * Dossier Version
+             * @description The approved transformation dossier this migration follows: its strategy sets the preservation, and its known differences reach the equivalence gate. Required when the project has a dossier (18 §4.9)
+             */
+            dossier_version?: number | null;
             /**
              * Preservation
              * @default strict
@@ -15011,7 +15227,7 @@ export interface operations {
         parameters: {
             query?: {
                 status?: ("pending" | "approved" | "rejected" | "expired" | "cancelled") | null;
-                kind?: ("plan" | "budget_overrun" | "destructive_db_change" | "deployment" | "external_side_effect" | "network_egress" | "dependency_major_upgrade") | null;
+                kind?: ("plan" | "budget_overrun" | "destructive_db_change" | "deployment" | "external_side_effect" | "network_egress" | "dependency_major_upgrade" | "transformation") | null;
                 run_id?: string | null;
                 limit?: number;
             };
@@ -16174,6 +16390,38 @@ export interface operations {
             };
         };
     };
+    dossier_approval_state_api_v1_projects__project_id__dossiers__version__approval_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DossierApprovalOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     dossier_document_api_v1_projects__project_id__dossiers__version__document_get: {
         parameters: {
             query?: never;
@@ -16193,6 +16441,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    dossier_execution_api_v1_projects__project_id__dossiers__version__execution_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DossierExecutionOut"];
                 };
             };
             /** @description Validation Error */
@@ -16435,6 +16715,105 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TransformRunOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    start_step_api_v1_projects__project_id__dossiers__version__steps__step__start_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
+            path: {
+                project_id: string;
+                version: number;
+                step: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    submit_dossier_api_v1_projects__project_id__dossiers__version__submit_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DossierApprovalOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    withdraw_dossier_api_v1_projects__project_id__dossiers__version__withdraw_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DossierApprovalOut"];
                 };
             };
             /** @description Validation Error */

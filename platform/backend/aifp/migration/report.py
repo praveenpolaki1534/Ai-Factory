@@ -441,7 +441,10 @@ def build(inputs: ReportInputs) -> tuple[dict[str, Any], str]:
             or "not_run",
             "seed": inputs.seed,
         },
-        "known_differences": [],
+        # Approved with the transformation dossier and seen at the last replay (18 §4.9).
+        "known_differences": list(
+            (job.get("equivalence_summary") or {}).get("known_differences") or []
+        ),
         "limitations": limitations,
         "security_review": {g: inputs.gates.get(g) for g in ("security", "code_review")},
         "tests": inputs.tests,
@@ -563,7 +566,14 @@ def _markdown(body: dict[str, Any], source_name: str) -> str:
         f"- Seed data: {snapshot.describe(database.get('seed'))}",
         f"- Seed data in the target: {_verification(database.get('verification'))}",
         "", "## 7. Known differences", "",
-        "None approved.",
+        *(
+            [
+                f"- {d.get('statement') or d.get('case_id')}: {d.get('difference')} "
+                f"(approved with {d.get('item')}: {d.get('title')})"
+                for d in body["known_differences"]
+            ]
+            or ["None approved."]
+        ),
         "", "## 8. Limitations", "",
     ]  # fmt: skip
     if body["limitations"]:

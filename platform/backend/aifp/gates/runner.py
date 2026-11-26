@@ -1738,6 +1738,21 @@ class GateRunner:
         ]
         return outcome
 
+    async def _known_differences(self, organization_id: UUID, run_id: UUID) -> list[dict[str, Any]]:
+        """The known differences approved with the dossier the migration started from."""
+        async with (
+            self.sessions() as session,
+            tenant_transaction(session, user_id=None, org_id=organization_id),
+        ):
+            found = await session.scalar(
+                text(
+                    "SELECT params -> 'migration' -> 'dossier' -> 'known_differences' "
+                    "FROM execution_runs WHERE id = :r"
+                ),
+                {"r": run_id},
+            )
+        return [d for d in found or [] if isinstance(d, dict)]
+
     async def _golden(self, organization_id: UUID, run_id: UUID) -> list[dict[str, Any]] | None:
         """The run's golden cases: its newest ``golden_cases`` artifact, None when it has none."""
         async with (
@@ -1956,6 +1971,9 @@ class GateRunner:
             )
         equivalence.with_effects(replay)
         verdicts = golden.evaluate(cases, replay)
+        # Differences a person approved with the transformation dossier are reported, not failed.
+        known = await self._known_differences(organization_id, run_id)
+        verdicts, waived = equivalence.waive(verdicts, known)
         outcome = GateOutcome(
             gate,
             "pass",
@@ -1965,6 +1983,8 @@ class GateRunner:
             metrics=equivalence.metrics(verdicts),
             blockers=equivalence.blockers(verdicts, ref.workdir),
         )
+        if known:
+            outcome.metrics["known_differences"] = waived
         if seed is not None and loaded is not None:
             outcome.metrics["data"] = dataload.metrics(loaded, seed[1].get("snapshot_id"))
             outcome.blockers.extend(dataload.blockers(loaded))

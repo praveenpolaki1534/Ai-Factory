@@ -313,6 +313,38 @@ def blockers(verdicts: list[Verdict], workdir: Path) -> list[dict[str, Any]]:
     return out
 
 
+def waive(
+    verdicts: list[Verdict], known: list[dict[str, Any]]
+) -> tuple[list[Verdict], list[dict[str, Any]]]:
+    """Take out the differing cases a person approved as known differences (18 §4.9): a case
+    whose endpoint an approved dossier item names. They leave the counts and are reported with
+    the item that accepts them. A case that answers the same stays counted as equal."""
+    by_endpoint: dict[str, dict[str, Any]] = {}
+    for difference in known:
+        for endpoint in difference.get("endpoints") or []:
+            by_endpoint.setdefault(str(endpoint), difference)
+    if not by_endpoint:
+        return verdicts, []
+    kept: list[Verdict] = []
+    waived: list[dict[str, Any]] = []
+    for verdict in verdicts:
+        accepted = by_endpoint.get(str(verdict.case.get("endpoint_id")))
+        if verdict.equal is False and accepted is not None:
+            waived.append(
+                {
+                    "case_id": verdict.case["case_id"],
+                    "endpoint_id": verdict.case["endpoint_id"],
+                    "statement": verdict.case.get("statement"),
+                    "item": accepted.get("item"),
+                    "title": accepted.get("title"),
+                    "difference": verdict.differences[0] if verdict.differences else None,
+                }
+            )
+        else:
+            kept.append(verdict)
+    return kept, waived[:MAX_LISTED]
+
+
 def metrics(verdicts: list[Verdict]) -> dict[str, Any]:
     """Counts (15 §5.9 metrics) and each case's verdict."""
     static = [v for v in verdicts if v.case.get("origin") == ORIGIN]

@@ -22,6 +22,8 @@ export type DossierDiff = Schemas["DossierDiffOut"];
 export type PrdSummary = Schemas["PrdSummaryOut"];
 export type Prototype = Schemas["PrototypeOut"];
 export type PrototypeLook = Schemas["PrototypeLookOut"];
+export type DossierApproval = Schemas["DossierApprovalOut"];
+export type DossierExecution = Schemas["DossierExecutionOut"];
 
 export type Depth = "quick" | "standard" | "deep";
 export type Decision = "proposed" | "approved" | "rejected" | "deferred";
@@ -156,6 +158,85 @@ export function useRegenerate(projectId: string, version: number) {
         idempotencyKey: newIdempotencyKey(),
         body: sections ? { sections } : {},
       }),
+    onSettled: () => client.invalidateQueries({ queryKey: ["project", projectId] }),
+  });
+}
+
+/** Whether a version can be submitted, what stands in the way, and what its approval covers.
+ * Keyed under the dossier, so a decision on an item refreshes it. */
+export function useDossierApproval(projectId: string, version: number) {
+  return useQuery({
+    queryKey: [...dossierKeys.detail(projectId, version), "approval"],
+    queryFn: ({ signal }) =>
+      call(
+        api.GET("/api/v1/projects/{project_id}/dossiers/{version}/approval", {
+          params: { path: { project_id: projectId, version } },
+          signal,
+        }),
+      ),
+    enabled: projectId !== "",
+  });
+}
+
+export function useSubmitDossier(projectId: string, version: number) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: () =>
+      request<DossierApproval>(
+        "POST",
+        projectPath(projectId, `/dossiers/${String(version)}/submit`),
+        {},
+      ),
+    onSettled: () => client.invalidateQueries({ queryKey: ["project", projectId] }),
+  });
+}
+
+export function useWithdrawDossier(projectId: string, version: number) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: () =>
+      request<DossierApproval>(
+        "POST",
+        projectPath(projectId, `/dossiers/${String(version)}/withdraw`),
+        {},
+      ),
+    onSettled: () => client.invalidateQueries({ queryKey: ["project", projectId] }),
+  });
+}
+
+/** How long a started run is polled for on the approved dossier's steps. */
+export const EXECUTION_POLL_MS = 8000;
+const ACTIVE_RUN = new Set(["queued", "running", "paused", "waiting_approval"]);
+
+/** The migration and the steps that follow it, with what can start now. */
+export function useDossierExecution(projectId: string, version: number) {
+  return useQuery({
+    queryKey: [...dossierKeys.detail(projectId, version), "execution"],
+    queryFn: ({ signal }) =>
+      call(
+        api.GET("/api/v1/projects/{project_id}/dossiers/{version}/execution", {
+          params: { path: { project_id: projectId, version } },
+          signal,
+        }),
+      ),
+    enabled: projectId !== "",
+    refetchInterval: (q) => {
+      const plan = q.state.data;
+      const runs = plan ? [plan.migration_run, ...plan.steps.map((s) => s.run)] : [];
+      return runs.some((r) => r && ACTIVE_RUN.has(r.status)) ? EXECUTION_POLL_MS : false;
+    },
+  });
+}
+
+export function useStartStep(projectId: string, version: number) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (step: number) =>
+      request<Run>(
+        "POST",
+        projectPath(projectId, `/dossiers/${String(version)}/steps/${String(step)}/start`),
+        { idempotencyKey: newIdempotencyKey() },
+      ),
     onSettled: () => client.invalidateQueries({ queryKey: ["project", projectId] }),
   });
 }

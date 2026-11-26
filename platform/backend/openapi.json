@@ -1071,7 +1071,8 @@
               "deployment",
               "external_side_effect",
               "network_egress",
-              "dependency_major_upgrade"
+              "dependency_major_upgrade",
+              "transformation"
             ],
             "title": "Kind",
             "type": "string"
@@ -5227,8 +5228,139 @@
         "title": "DocumentPatch",
         "type": "object"
       },
+      "DossierApprovalOut": {
+        "properties": {
+          "approval_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approval Id"
+          },
+          "approval_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approval Status"
+          },
+          "blockers": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Blockers",
+            "type": "array"
+          },
+          "can_submit": {
+            "title": "Can Submit",
+            "type": "boolean"
+          },
+          "known_differences": {
+            "items": {
+              "$ref": "#/components/schemas/KnownDifferenceOut"
+            },
+            "title": "Known Differences",
+            "type": "array"
+          },
+          "payload_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payload Sha256"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/DossierStepOut"
+            },
+            "title": "Steps",
+            "type": "array"
+          },
+          "strategy": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Strategy"
+          },
+          "strategy_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Strategy Name"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "status",
+          "approval_id",
+          "approval_status",
+          "payload_sha256",
+          "can_submit",
+          "blockers",
+          "strategy",
+          "strategy_name",
+          "steps",
+          "known_differences"
+        ],
+        "title": "DossierApprovalOut",
+        "type": "object"
+      },
       "DossierDetailOut": {
         "properties": {
+          "approval_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approval Id"
+          },
+          "approval_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approval Status"
+          },
           "approved_at": {
             "anyOf": [
               {
@@ -5336,6 +5468,8 @@
           "sections",
           "counts",
           "editable",
+          "approval_id",
+          "approval_status",
           "created_at",
           "approved_at",
           "items"
@@ -5510,6 +5644,78 @@
         "title": "DossierEvidenceOut",
         "type": "object"
       },
+      "DossierExecutionOut": {
+        "properties": {
+          "approved": {
+            "title": "Approved",
+            "type": "boolean"
+          },
+          "can_migrate": {
+            "title": "Can Migrate",
+            "type": "boolean"
+          },
+          "migration": {
+            "additionalProperties": true,
+            "title": "Migration",
+            "type": "object"
+          },
+          "migration_run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExecutionRunRefOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/ExecutionStepOut"
+            },
+            "title": "Steps",
+            "type": "array"
+          },
+          "strategy": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Strategy"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "approved",
+          "strategy",
+          "migration",
+          "migration_run",
+          "can_migrate",
+          "reason",
+          "steps"
+        ],
+        "title": "DossierExecutionOut",
+        "type": "object"
+      },
       "DossierItemHistoryOut": {
         "properties": {
           "items": {
@@ -5658,6 +5864,22 @@
       "DossierItemPatchIn": {
         "additionalProperties": false,
         "properties": {
+          "accepts_difference": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 20,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Endpoints (an id, or METHOD /path) that may answer differently after the migration because of this item; approved with it as known differences",
+            "title": "Accepts Difference"
+          },
           "answer": {
             "anyOf": [
               {
@@ -5785,6 +6007,29 @@
       },
       "DossierOut": {
         "properties": {
+          "approval_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approval Id"
+          },
+          "approval_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approval Status"
+          },
           "approved_at": {
             "anyOf": [
               {
@@ -5885,6 +6130,8 @@
           "sections",
           "counts",
           "editable",
+          "approval_id",
+          "approval_status",
           "created_at",
           "approved_at"
         ],
@@ -5989,6 +6236,37 @@
           "carried_from"
         ],
         "title": "DossierSectionOut",
+        "type": "object"
+      },
+      "DossierStepOut": {
+        "properties": {
+          "must": {
+            "title": "Must",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "requirements": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Requirements",
+            "type": "array"
+          },
+          "step": {
+            "title": "Step",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "step",
+          "name",
+          "requirements",
+          "must"
+        ],
+        "title": "DossierStepOut",
         "type": "object"
       },
       "EffectiveRules": {
@@ -6710,6 +6988,89 @@
           }
         },
         "title": "ExecuteOptions",
+        "type": "object"
+      },
+      "ExecutionRunRefOut": {
+        "properties": {
+          "run_id": {
+            "format": "uuid",
+            "title": "Run Id",
+            "type": "string"
+          },
+          "run_no": {
+            "title": "Run No",
+            "type": "integer"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "run_no",
+          "status"
+        ],
+        "title": "ExecutionRunRefOut",
+        "type": "object"
+      },
+      "ExecutionStepOut": {
+        "properties": {
+          "can_start": {
+            "title": "Can Start",
+            "type": "boolean"
+          },
+          "must": {
+            "title": "Must",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "requirements": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Requirements",
+            "type": "array"
+          },
+          "run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExecutionRunRefOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "step": {
+            "title": "Step",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "step",
+          "name",
+          "requirements",
+          "must",
+          "run",
+          "can_start",
+          "reason"
+        ],
+        "title": "ExecutionStepOut",
         "type": "object"
       },
       "ExecutionUsage": {
@@ -9397,6 +9758,32 @@
         "title": "KnowledgeOut",
         "type": "object"
       },
+      "KnownDifferenceOut": {
+        "properties": {
+          "endpoints": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Endpoints",
+            "type": "array"
+          },
+          "item": {
+            "title": "Item",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "item",
+          "title",
+          "endpoints"
+        ],
+        "title": "KnownDifferenceOut",
+        "type": "object"
+      },
       "LinkOut": {
         "properties": {
           "confidence": {
@@ -9881,6 +10268,19 @@
             ],
             "title": "Data Migration",
             "type": "string"
+          },
+          "dossier_version": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The approved transformation dossier this migration follows: its strategy sets the preservation, and its known differences reach the equivalence gate. Required when the project has a dossier (18 §4.9)",
+            "title": "Dossier Version"
           },
           "preservation": {
             "default": "strict",
@@ -28474,7 +28874,8 @@
                     "deployment",
                     "external_side_effect",
                     "network_egress",
-                    "dependency_major_upgrade"
+                    "dependency_major_upgrade",
+                    "transformation"
                   ],
                   "type": "string"
                 },
@@ -30463,6 +30864,59 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/dossiers/{version}/approval": {
+      "get": {
+        "description": "Whether this version can be submitted, what stands in the way, and what the approval\ncovers: the strategy, the steps that follow the migration and the known differences.",
+        "operationId": "dossier_approval_state_api_v1_projects__project_id__dossiers__version__approval_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "title": "Version",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DossierApprovalOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Dossier Approval State",
+        "tags": [
+          "transformation"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/dossiers/{version}/document": {
       "get": {
         "description": "The dossier as one Markdown document: every item with its decision and its evidence.",
@@ -30509,6 +30963,59 @@
           }
         },
         "summary": "Dossier Document",
+        "tags": [
+          "transformation"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/dossiers/{version}/execution": {
+      "get": {
+        "description": "What the approved dossier builds, in order: the migration (parity with what exists), then\none feature run per phase of approved requirements (FR-TRN-14).",
+        "operationId": "dossier_execution_api_v1_projects__project_id__dossiers__version__execution_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "title": "Version",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DossierExecutionOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Dossier Execution",
         "tags": [
           "transformation"
         ]
@@ -31006,6 +31513,191 @@
           }
         },
         "summary": "Regenerate",
+        "tags": [
+          "transformation"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/dossiers/{version}/steps/{step}/start": {
+      "post": {
+        "description": "Start a step of the approved dossier: a ``feature`` run that builds the step's approved\nrequirements on the migrated application. The run first records what the migrated code\npasses and is held to it at its final check, like any feature with a baseline.",
+        "operationId": "start_step_api_v1_projects__project_id__dossiers__version__steps__step__start_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "title": "Version",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "step",
+            "required": true,
+            "schema": {
+              "title": "Step",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Start Step",
+        "tags": [
+          "transformation"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/dossiers/{version}/submit": {
+      "post": {
+        "description": "Ask for this version's approval (FR-TRN-12). A maintainer decides it in the inbox; until\nthen the version cannot be changed. No migration starts from a dossier before it.",
+        "operationId": "submit_dossier_api_v1_projects__project_id__dossiers__version__submit_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "title": "Version",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DossierApprovalOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Submit Dossier",
+        "tags": [
+          "transformation"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/dossiers/{version}/withdraw": {
+      "post": {
+        "description": "Take a submitted version back to change it; the pending approval is cancelled.",
+        "operationId": "withdraw_dossier_api_v1_projects__project_id__dossiers__version__withdraw_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "title": "Version",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DossierApprovalOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Withdraw Dossier",
         "tags": [
           "transformation"
         ]

@@ -50,6 +50,8 @@ from aifp.migration import report as migration_report
 from aifp.migration import ui as ui_choice
 from aifp.orchestrator import budgets, service
 from aifp.projects.service import load_access, require
+from aifp.transform import approval as dossier_approval
+from aifp.transform import store as dossiers
 
 router = APIRouter(tags=["migrations"])
 
@@ -102,6 +104,13 @@ class MigrateIn(RequestModel):
     data_migration: Literal["none", "schema_only", "schema_and_sample"] = "none"
     test_requirements: dict[str, Any] = Field(default_factory=dict)
     ui: UiChoiceIn | None = None
+    dossier_version: int | None = Field(
+        default=None,
+        ge=1,
+        description="The approved transformation dossier this migration follows: its strategy "
+        "sets the preservation, and its known differences reach the equivalence gate. Required "
+        "when the project has a dossier (18 §4.9)",
+    )
 
 
 class MigrateRunOut(RunOut):
@@ -227,6 +236,37 @@ def _check(body: MigrateIn) -> None:
                           "unsupported")  # fmt: skip
 
 
+async def _dossier(db: DbDep, project_id: UUID, body: MigrateIn) -> dict[str, Any] | None:
+    """What the approved dossier asks of this migration, or None for a project that has none.
+    A project with a dossier migrates only from its approved version (FR-TRN-12): a study that
+    is still being reviewed, or one nobody approved, starts nothing."""
+    newest = await dossiers.latest(db, project_id)
+    approved = await dossiers.approved(db, project_id)
+    if body.dossier_version is None:
+        if approved is not None:
+            raise field_error(
+                "dossier_version",
+                f"This project has an approved transformation dossier: start the migration "
+                f"from it (dossier_version {approved.version})",
+                "required",
+            )
+        if newest is not None and newest.status in {"draft", "in_review"}:
+            raise conflict(
+                f"The transformation dossier (v{newest.version}) is not approved yet: submit it "
+                "and have it approved before the migration starts",
+                ProblemCode.INVALID_STATE_TRANSITION,
+            )
+        return None
+    if approved is None or approved.version != body.dossier_version:
+        raise field_error(
+            "dossier_version",
+            "That is not the project's approved transformation dossier"
+            + (f" (v{approved.version} is)" if approved is not None else ""),
+            "invalid_value",
+        )
+    return dossier_approval.migration(approved, await dossiers.items(db, approved.id))
+
+
 @router.post(
     "/projects/{project_id}/migrate",
     response_model=MigrateRunOut,
@@ -262,6 +302,21 @@ async def start_migration(
             project_id=project_id,
             approval_path=True,
         )
+        followed = await _dossier(db, project_id, body)
+        if followed is not None:
+            # The approved strategy decides how much is preserved. A strategy that redesigns
+            # the UI needs the layout the person chose; without one the UI stays as it is.
+            if followed["ui_mode"] == "modernize" and ui["mode"] != "modernize":
+                raise field_error(
+                    "ui", "The approved strategy modernizes the UI: choose a layout "
+                    "(ui.mode modernize)", "invalid_value",
+                )  # fmt: skip
+            if followed["ui_mode"] == "same" and ui["mode"] == "modernize":
+                raise field_error(
+                    "ui", "The approved strategy keeps the UI as it is", "invalid_value"
+                )
+            if followed["ui_mode"] == "same":
+                preservation = "strict"  # what a strategy that keeps the UI preserves
         params = {
             "migration": {
                 "strategy": body.strategy,
@@ -271,6 +326,8 @@ async def start_migration(
                 "scope": "all",
             }
         }
+        if followed is not None:
+            params["migration"]["dossier"] = followed["dossier"]
         run = await service.create_run(
             db,
             organization_id=access.project.organization_id,
