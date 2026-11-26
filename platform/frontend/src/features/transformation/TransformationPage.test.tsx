@@ -143,6 +143,10 @@ describe("transformation dossier", () => {
     const requests = stubApi({
       ...catalogRoute(OPS),
       [`GET ${BASE}/dossiers`]: { status: 200, body: { items: [] } },
+      "GET /api/v1/transformation/sections": {
+        status: 200,
+        body: { items: [], research: { enabled: false, provider: null, cache_days: 14 } },
+      },
       [`POST ${BASE}/transform`]: { status: 202, body: { id: "run-1", kind: "transform" } },
     });
     renderPage();
@@ -150,7 +154,12 @@ describe("transformation dossier", () => {
     expect(await screen.findByText("No study yet")).toBeInTheDocument();
     const form = screen.getByRole("form", { name: "Start a study" });
     expect(within(form).getByRole("radio", { name: /Standard/ })).toBeChecked();
+    // A study that includes research says before it starts that none will be done.
+    expect(await within(form).findByRole("note")).toHaveTextContent(
+      "Web research is off on this platform.",
+    );
     fireEvent.click(within(form).getByRole("radio", { name: /Quick/ }));
+    expect(within(form).queryByRole("note")).not.toBeInTheDocument(); // quick has no research
     fireEvent.change(within(form).getByLabelText("Business objectives"), {
       target: { value: "Cut hosting cost" },
     });

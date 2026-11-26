@@ -66,7 +66,7 @@ from aifp.orchestrator import plan as plans
 from aifp.orchestrator.models import ExecutionRun
 from aifp.orchestrator.states import TERMINAL_RUN
 from aifp.transform import facts as fact_pack
-from aifp.transform import model, render, store
+from aifp.transform import model, render, research, store
 from aifp.transform.model import Allowed, Draft
 from aifp.transform.store import Dossier, Item
 from aifp.workspace.service import WorkspaceError, WorkspaceService
@@ -180,6 +180,8 @@ class SectionJob:
     current: list[Item]  # this section's items so far (keys to keep, a person's edits)
     taken: set[str]  # every key the dossier ever used
     cancelled: Callable[[], Awaitable[bool]]
+    # The search provider, when research is on (aifp.transform.research); None otherwise.
+    research: research.SearchProvider | None = None
     cost_usd: Decimal = Decimal(0)
     model_id: str | None = None
     route: dict[str, Any] | None = None
@@ -364,6 +366,9 @@ def _unfenced(raw: str) -> str:
         text_ = text_.rsplit("```", 1)[0]
     return text_.strip()
 
+
+# How a section's attempt finds the search provider: the worker's settings. A test replaces it.
+research_provider: Callable[[], research.SearchProvider | None] = research.from_settings
 
 Writer = Callable[[SectionJob], Awaitable[list[Draft]]]
 WRITERS: dict[str, Writer] = {}
@@ -1064,7 +1069,7 @@ async def attempt(
     job = SectionJob(
         sessions=sessions, gateway=gateway, workspace=workspace, ctx=ctx, store=execution,
         dossier=dossier, section=section, facts=facts, upstream=upstream, current=current,
-        taken=taken, cancelled=cancelled,
+        taken=taken, cancelled=cancelled, research=research_provider(),
     )  # fmt: skip
     wanted_hash = input_hash(job)
     copied = _carried(job, wanted_hash)
@@ -1136,3 +1141,7 @@ async def _complete(
     )  # fmt: skip
     result.cost_usd, result.route = job.cost_usd, job.route
     return result
+
+
+# The other sections' writers register themselves (they import this module's helpers).
+from aifp.agents import transform_research  # noqa: E402, F401

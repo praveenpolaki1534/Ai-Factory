@@ -42,6 +42,7 @@ import {
   useDossiers,
   usePatchItem,
   useRegenerate,
+  useSections,
   useStartTransform,
 } from "@/features/transformation/queries";
 import { formatDateTime } from "@/lib/format";
@@ -153,6 +154,7 @@ export function TransformationPage() {
 
 function StartForm({ projectId, onStarted }: { projectId: string; onStarted?: () => void }) {
   const start = useStartTransform(projectId);
+  const research = useSections().query.data?.research;
   const [depth, setDepth] = useState<Depth>("standard");
   const [context, setContext] = useState<BusinessContext>({ compliance: [] });
   const group = useId();
@@ -205,6 +207,14 @@ function StartForm({ projectId, onStarted }: { projectId: string; onStarted?: ()
             ))}
           </div>
         </fieldset>
+
+        {research && depth !== "quick" ? (
+          <p role="note" className="text-sm text-muted-foreground">
+            {research.enabled
+              ? `Web research is on (${research.provider ?? "a search provider"}). Only general search questions leave the platform, never the application's name or code, and every finding shows its sources.`
+              : "Web research is off on this platform. The study still reasons from the code, and marks every statement about competitors, standards or prices as an assumption."}
+          </p>
+        ) : null}
 
         <fieldset className="space-y-3">
           <legend className="text-sm font-semibold">About the business (all optional)</legend>

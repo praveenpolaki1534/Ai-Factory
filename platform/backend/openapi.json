@@ -17040,6 +17040,38 @@
         "title": "RequirementPatch",
         "type": "object"
       },
+      "ResearchStatusOut": {
+        "properties": {
+          "cache_days": {
+            "description": "how long a search's results are reused",
+            "title": "Cache Days",
+            "type": "integer"
+          },
+          "enabled": {
+            "description": "whether a search provider is configured",
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          }
+        },
+        "required": [
+          "enabled",
+          "provider",
+          "cache_days"
+        ],
+        "title": "ResearchStatusOut",
+        "type": "object"
+      },
       "ResetIn": {
         "additionalProperties": false,
         "properties": {
@@ -22265,10 +22297,14 @@
             },
             "title": "Items",
             "type": "array"
+          },
+          "research": {
+            "$ref": "#/components/schemas/ResearchStatusOut"
           }
         },
         "required": [
-          "items"
+          "items",
+          "research"
         ],
         "title": "TransformationSectionListOut",
         "type": "object"

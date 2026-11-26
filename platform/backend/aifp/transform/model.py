@@ -317,6 +317,17 @@ def basis(evidence: Sequence[Mapping[str, Any]] | None) -> str:
     return "assumption"
 
 
+def capped_basis(evidence: Sequence[Mapping[str, Any]] | None, data: Mapping[str, Any]) -> str:
+    """An item's basis as it is shown: its strongest evidence class, but never stronger than
+    ``data["basis_cap"]``. A claim about the world outside the code (what a regime requires, what
+    a competitor offers) may cite the code it was judged against and still be an assumption."""
+    found = basis(evidence)
+    cap = data.get("basis_cap")
+    if cap in EVIDENCE_CLASSES and EVIDENCE_CLASSES.index(cap) > EVIDENCE_CLASSES.index(found):
+        return str(cap)
+    return found
+
+
 def is_verified(evidence: Sequence[Mapping[str, Any]] | None) -> bool:
     return basis(evidence) in VERIFIED
 

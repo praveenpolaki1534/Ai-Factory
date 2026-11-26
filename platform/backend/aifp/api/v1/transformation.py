@@ -1,7 +1,7 @@
 """The transformation dossier of an imported application (18 §6.2).
 
-- ``GET /transformation/sections``: the sections a dossier can have, by depth, and which of
-  them this platform writes today.
+- ``GET /transformation/sections``: the sections a dossier can have, by depth, which of them
+  this platform writes today, and whether web research is on (a search provider is configured).
 - ``POST /projects/{id}/transform`` (``project:start_run``): start a ``transform`` run. It
   studies the project's current code and writes the project's next dossier version; it writes
   no code. The body gives the depth and the business context (all optional).
@@ -39,7 +39,7 @@ from aifp.iam import audit
 from aifp.iam.policy import ProjectPermission
 from aifp.orchestrator import budgets, service
 from aifp.projects.service import load_access, require
-from aifp.transform import model, render, store
+from aifp.transform import model, render, research, store
 
 router = APIRouter(tags=["transformation"])
 
@@ -58,8 +58,15 @@ class TransformationSectionOut(BaseModel):
     available: bool = Field(description="whether this platform writes the section today")
 
 
+class ResearchStatusOut(BaseModel):
+    enabled: bool = Field(description="whether a search provider is configured")
+    provider: str | None
+    cache_days: int = Field(description="how long a search's results are reused")
+
+
 class TransformationSectionListOut(BaseModel):
     items: list[TransformationSectionOut]
+    research: ResearchStatusOut
 
 
 class BusinessContext(RequestModel):
@@ -291,6 +298,7 @@ def _dossier(dossier: store.Dossier, counts: dict[str, Any],
 async def sections(principal: PrincipalDep) -> TransformationSectionListOut:
     """The sections of a dossier, in the order they are written."""
     return TransformationSectionListOut(
+        research=ResearchStatusOut(**research.status()),
         items=[
             TransformationSectionOut(
                 key=s.key, title=s.title, summary=s.summary, role=s.role, reads=list(s.reads),

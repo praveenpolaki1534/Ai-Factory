@@ -300,6 +300,12 @@ class Settings(BaseSettings):
     # How often a bound project's items are pulled without being asked (E8); 0 turns it off.
     integration_pull_interval_min: int = Field(default=30, ge=0, le=1440)
 
+    # --- web research for transformation dossiers (18 §2 decision 8) ---
+    # Off unless a provider and its key are set. Only the worker calls it, with the query text
+    # alone; a dossier written without it marks every market claim an assumption.
+    research_provider: Literal["none", "brave", "tavily"] = "none"
+    research_api_key: SecretStr | None = None
+
     # --- sealed credentials (09 SC-14/SC-17, 12 §8-9) ---
     # RSA-3072+ KEK. The api reads only the public key (seal); only the worker reads private keys
     # (unseal). PEM text, or a path via the *_FILE variant (Docker secrets).

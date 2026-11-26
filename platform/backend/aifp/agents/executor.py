@@ -1127,7 +1127,9 @@ class TaskExecutor:
                 result.error_message = f"report {status}: {blockers}"[:1000]
                 await self._failed(org, ctx, result)
                 return None
-            elif is_review(role, result.report):
+            elif is_review(role, result.report) and not transform.is_section_task(ctx):
+                # A dossier section a reviewer role writes (security and compliance) is a
+                # document, not a review of the run's code: it has no findings to gate on.
                 return await self._review(org, ctx, result, worktree)
             else:
                 return await self._complete(org, ctx, result, worktree)

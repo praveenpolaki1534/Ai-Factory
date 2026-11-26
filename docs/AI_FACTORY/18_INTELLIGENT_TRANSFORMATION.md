@@ -1,6 +1,6 @@
 # 18 · Intelligent Transformation (Migrate, extended)
 
-> **Status:** T0 and T1 built on `platform/transformation`; T2–T8 planned · **Owner:** platform · **Last updated:** 2026-11-26
+> **Status:** T0–T2 built on `platform/transformation`; T3–T8 planned · **Owner:** platform · **Last updated:** 2026-11-26
 > **Applies to:** `platform/` · Requirements prefix `FR-TRN-nn` · Extends [15](15_MIGRATION_ENGINE.md) (Mode C) and reuses [17](17_EXTEND_EXISTING_APPLICATION.md) (Mode D)
 
 The brief asks for more than a stack migration. Before any code is written, the platform should understand the business, research better approaches, find commercial opportunities, compare strategies, write a PRD and show a clickable prototype. The person approves each recommendation on its own. Only then does the platform migrate, and it migrates only what was approved.
@@ -419,7 +419,7 @@ T0 is safe to start at once. T1 and T2 can run in parallel worktrees after T0. T
 
 ## 10. Open questions for the owner
 
-1. **Search provider for `web.research`.** The options are a search API with a key the organization stores (Brave, Tavily or similar), or the Claude API's server-side web search, which works only on the API backend, not on `claude_session`. Research is off until one is chosen.
+1. **Search provider.** Decided in T2: the operator sets `AIFP_RESEARCH_PROVIDER` (`brave` or `tavily`) and its key. Research is off until then, and a dossier says so. Still open: whether each organization should bring its own key (sealed like a model provider's).
 2. **Team-cost rates.** The strategy comparison needs an hourly rate and a team shape. The proposal is an org setting with no default: cost is shown as effort only until it is set.
 3. **Migration numbering.** `platform/enterprise` (brand kit 0048, sprint sync 0049) is not merged. Merging it first lets T1's migration follow it cleanly.
 4. **Incremental (T7):** is it part of this track or scheduled separately?
@@ -512,6 +512,52 @@ T0 is safe to start at once. T1 and T2 can run in parallel worktrees after T0. T
 
 - Writing the dossier into git: a commit on the run branch would need a checkpoint to reach `main`, and the imported source must stay as it was.
 - Filling the AppModel's `business_rules`: the dossier holds them with their decisions, and T6 hands the approved ones to the migration as requirements.
+
+## 13. T2 status (2026-11-26, branch `platform/transformation`)
+
+**Built.** The research and the security-and-compliance sections, and the search service behind research.
+
+**The search service** (`aifp/transform/research.py`).
+
+- **Off unless configured.** `AIFP_RESEARCH_PROVIDER` (`brave` or `tavily`) and `AIFP_RESEARCH_API_KEY`. `GET /transformation/sections` reports whether it is on, and the start form says so before a study begins.
+- **What leaves the platform** is the search text only. A query is dropped, and the drop noted, when it:
+  - names the client: the project's name or the application's own name, when the name is one that identifies someone. A made-up or compound name does; an everyday word (`Blog`) or an acronym (`CRM`) does not;
+  - contains a host name, an e-mail address or an identifier-shaped token.
+- **What comes back is untrusted.** Titles and passages are reduced to plain text and scanned for instructions aimed at AI tools. A critical finding drops the result.
+- **Kept per organization** in `research_sources` for 14 days. The same question asked again makes no call.
+- **Outbound rules** apply to every call: https, a DNS name, no private address, pinned to the checked addresses, no redirects.
+- **A provider error** carries its status only, never the key or the response body.
+
+**Research section** (role `research`).
+
+1. One structured answer proposes general questions (6 for standard, 12 for deep).
+2. The platform filters, searches and numbers the sources.
+3. A second answer writes the findings, citing sources by number.
+
+The checks on what it writes:
+
+- A web entry's address, title, passage and date are the stored ones.
+- A finding about competitors, standards, prices or segments with no source left is shown as an assumption even when it builds on code items (`basis_cap`). A finding that follows from the code alone keeps the code's basis.
+- Without a provider, only step 3 runs, over the code's facts, and the section opens with "No web research was done".
+
+**Security and compliance section** (role `security`).
+
+- The personal data and credentials each entity holds are listed from field names, with no model.
+- One answer then gives the risks to leave behind, the controls each named regime asks for (met, partly, missing or unknown), and what the target must do.
+- A control for a regime the client did not name is dropped. With no regime named, only `baseline` controls stand.
+- What a regime asks is general knowledge, so a control is never shown as verified, and its text says to confirm with the client's compliance owner.
+
+**Also.**
+
+- `basis_cap` in an item's data caps the basis it is shown with. A claim about the world outside the code can list the code it was judged against and still be an assumption.
+- A dossier section written by a reviewer role no longer goes through the executor's code-review path.
+
+**Tests.** `tests/unit/test_transform_research.py` (11), two more in `tests/integration/test_transformation.py` (research with a provider: filtered queries, a dropped trap result, a failed search, cited and uncited findings, cache reuse, compliance; and research without a provider).
+
+**Decided against.**
+
+- **The `web.research` agent tool** (it stays in `PLANNED_TOOLS`): the search is a step of the worker, so no model browses on its own and nothing a page says can make it call a tool.
+- **Fetching the result pages:** the provider's passage is what is quoted. A page fetch would add the outbound risk of arbitrary hosts for little gain at this depth.
 
 ---
 **Related:** [15 Migration Engine](15_MIGRATION_ENGINE.md) · [17 Extend](17_EXTEND_EXISTING_APPLICATION.md) · [04 Agents](04_AGENT_ARCHITECTURE.md) · [07 Token Optimization](07_TOKEN_OPTIMIZATION.md) · [09 Security](09_SECURITY_ARCHITECTURE.md) · [13 API](13_API_SPECIFICATION.md)

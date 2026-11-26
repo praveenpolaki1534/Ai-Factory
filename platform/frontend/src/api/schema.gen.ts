@@ -9536,6 +9536,21 @@ export interface components {
             /** Title */
             title?: string | null;
         };
+        /** ResearchStatusOut */
+        ResearchStatusOut: {
+            /**
+             * Cache Days
+             * @description how long a search's results are reused
+             */
+            cache_days: number;
+            /**
+             * Enabled
+             * @description whether a search provider is configured
+             */
+            enabled: boolean;
+            /** Provider */
+            provider: string | null;
+        };
         /** ResetIn */
         ResetIn: {
             /** New Password */
@@ -11342,6 +11357,7 @@ export interface components {
         TransformationSectionListOut: {
             /** Items */
             items: components["schemas"]["TransformationSectionOut"][];
+            research: components["schemas"]["ResearchStatusOut"];
         };
         /** TransformationSectionOut */
         TransformationSectionOut: {

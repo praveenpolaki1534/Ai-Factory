@@ -107,7 +107,7 @@ class Item:
 
     @property
     def basis(self) -> str:
-        return model.basis(self.evidence)
+        return model.capped_basis(self.evidence, self.data)
 
     def content_hash(self) -> str:
         return model.content_hash(self.kind, self.title, self.body_md, self.data, self.item_class)

@@ -509,6 +509,7 @@ Settings are loaded with `pydantic-settings` (backend, sandbox-runner) and a zod
 | `AIFP_TRELLO_API_KEY` | empty | api | Trello's authorization page returns a token for this key to the browser (17 §6, E7) |
 | `AIFP_ALLOW_PRIVATE_INTEGRATION_URLS` | `false` | api, worker | Project-management tools on private addresses, such as a self-hosted Jira Data Center or Azure DevOps Server (17 §6, E11); plain http allowed there; audited per connection |
 | `AIFP_INTEGRATION_PULL_INTERVAL_MIN` | `30` | api, worker | How often a bound project's items are pulled without being asked (17 §6, E8); `0` turns it off |
+| `AIFP_RESEARCH_PROVIDER` / `AIFP_RESEARCH_API_KEY` | `none` / empty | api (whether it is on), worker (the key) | Web research for transformation dossiers (18 §2 decision 8): `brave` or `tavily` with its key. Only the search text is sent, never a client's name or code. Without it, a dossier marks every market claim an assumption |
 | `AIFP_RATE_LIMIT_LOGIN_PER_MIN` / `AIFP_RATE_LIMIT_API_PER_MIN` / `AIFP_MAX_CONCURRENT_RUNS_PER_ORG` | `10` / `600` / `3` | api, worker | SC-21 |
 | `AIFP_KILL_SWITCH_RUNS` | `false` | worker | 09 §9 containment |
 | `AIFP_METRICS_ENABLED` | `true` | all | `/metrics` on the internal port |
