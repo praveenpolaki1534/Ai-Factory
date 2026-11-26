@@ -31,6 +31,8 @@ MAX_LISTED = 400
 MAX_DIFFERENCES = 40
 MAX_ENDPOINTS = 20
 MAX_BRIEF_CHARS = 9000
+# The most requirements one follow-up feature run is given.
+MAX_STEP = 10
 ENDPOINT = re.compile(r"^[A-Za-z0-9_.:{}/ \-]{1,200}$")
 # The kinds a person must decide on before submitting: what will be built and what is shown.
 DECIDED_KINDS = frozenset({"requirement", "screen_change"})
@@ -154,14 +156,21 @@ def steps(items: Sequence[Item]) -> list[dict[str, Any]]:
         if not keys:
             continue
         mandatory = all(prd.effective_class(by_key[k]) == "mandatory" for k in keys)
-        out.append(
-            {
-                "step": len(out) + 1,
-                "name": "What the migration must also meet" if mandatory else phase["name"],
-                "requirements": keys,
-                "must": sum(1 for k in keys if by_key[k].data.get("priority") == "must"),
-            }
-        )
+        name = "What the migration must also meet" if mandatory else phase["name"]
+        # What must be built first; a step is one feature run, so it stays a size one run can
+        # plan, build and check (a live study gave a single step of 45 requirements).
+        keys.sort(key=lambda k: prd.PRIORITIES.index(by_key[k].data.get("priority"))
+                  if by_key[k].data.get("priority") in prd.PRIORITIES else 1)  # fmt: skip
+        parts = [keys[n : n + MAX_STEP] for n in range(0, len(keys), MAX_STEP)]
+        for number, part in enumerate(parts, start=1):
+            out.append(
+                {
+                    "step": len(out) + 1,
+                    "name": name if len(parts) == 1 else f"{name} ({number} of {len(parts)})",
+                    "requirements": part,
+                    "must": sum(1 for k in part if by_key[k].data.get("priority") == "must"),
+                }
+            )
     return out
 
 

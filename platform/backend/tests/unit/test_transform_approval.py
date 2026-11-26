@@ -163,3 +163,18 @@ def test_an_approved_difference_is_reported_and_leaves_the_counts() -> None:
     assert (measured["cases_total"], measured["equal"], measured["different"]) == (2, 1, 1)
     # Without approved differences nothing changes.
     assert equivalence.waive(verdicts, []) == (verdicts, [])
+
+
+def test_a_large_phase_is_split_into_steps_one_run_can_build() -> None:
+    many = [
+        item(f"RQ-{n:03d}", item_class="mandatory",
+             data={"priority": "must" if n > 20 else "should"})
+        for n in range(1, 24)
+    ]  # fmt: skip
+    steps = approval.steps(many)
+    assert [len(s["requirements"]) for s in steps] == [10, 10, 3]
+    assert [s["step"] for s in steps] == [1, 2, 3]
+    assert steps[0]["name"] == "What the migration must also meet (1 of 3)"
+    # What must be built comes first.
+    assert steps[0]["requirements"][:3] == ["RQ-021", "RQ-022", "RQ-023"]
+    assert sorted(k for s in steps for k in s["requirements"]) == [i.key for i in many]
