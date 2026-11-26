@@ -50,6 +50,8 @@ def test_every_requirement_has_a_task_and_the_plan_validates(fixture: str) -> No
         key = plan.module_key(module)
         assert "golden_cases.jsonl" in by_key[f"migrate-{key}"].spec
         assert "golden_cases.jsonl" in by_key[f"tests-{key}"].spec
+    # The final checks read the target's routes from its OpenAPI document: it stays published.
+    assert "/openapi.json" in by_key["target-scaffold"].spec
     # Nothing writes into the source application.
     assert not any(p.startswith("source/") for t in validated.tasks for p in t.owned_paths)
 

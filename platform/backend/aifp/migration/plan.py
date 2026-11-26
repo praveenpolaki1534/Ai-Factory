@@ -340,6 +340,13 @@ FRONTEND_APP = (
     "/. Use the design system's components only (frontend/src/components/README.md)."
 )
 
+# A live migration (18 T8) turned the OpenAPI document off "because the source has none". The
+# final api_contract and equivalence gates read it, so the run failed with nothing else wrong.
+KEEP_OPENAPI = (
+    "Keep FastAPI's OpenAPI document published at /openapi.json even though the source has "
+    "none: the final checks read the target's routes from it. The /docs and /redoc pages may "
+    "be turned off.\n"
+)
 # What a cut-over checkpoint of an incremental migration runs (15 §10).
 CUTOVER_GATES = ("compile", "unit_tests", "backend_start", "equivalence")
 # Added to the scaffold of an incremental migration: a module must answer as soon as it is
@@ -410,6 +417,7 @@ def build(
             f"{DOCS}/modules/ will use. alembic.ini and alembic/env.py read DATABASE_URL. "
             "tests/conftest.py gives a test client and a clean database per test. .env.example "
             "lists every setting without real secrets.\n"
+            + KEEP_OPENAPI
             + (INCREMENTAL_SCAFFOLD if gradual else "")
             + SHARED_RULES,
             owned=["app/main.py", "app/__init__.py", "app/core/**", "requirements.txt",
