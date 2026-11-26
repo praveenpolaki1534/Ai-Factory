@@ -6,7 +6,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { canTry, type Operation, useEndpoint } from "@/api/capabilities";
-import { api, call, type Schemas } from "@/api/http";
+import { api, ApiProblem, call, csrfHeaders, parseResponse, type Schemas } from "@/api/http";
 import type { Run } from "@/api/contract";
 import { absolute, newIdempotencyKey, projectPath, request, seg } from "@/api/request";
 
@@ -19,6 +19,9 @@ export type SectionInfo = Schemas["TransformationSectionOut"];
 export type BusinessContext = Schemas["BusinessContext"];
 export type ItemPatch = Schemas["DossierItemPatchIn"];
 export type DossierDiff = Schemas["DossierDiffOut"];
+export type PrdSummary = Schemas["PrdSummaryOut"];
+export type Prototype = Schemas["PrototypeOut"];
+export type PrototypeLook = Schemas["PrototypeLookOut"];
 
 export type Depth = "quick" | "standard" | "deep";
 export type Decision = "proposed" | "approved" | "rejected" | "deferred";
@@ -31,6 +34,9 @@ export const TRANSFORMATION_OPS = {
   patch: "PATCH /api/v1/projects/{project_id}/dossiers/{version}/items/{key}",
   regenerate: "POST /api/v1/projects/{project_id}/dossiers/{version}/regenerate",
   diff: "GET /api/v1/projects/{project_id}/dossiers/{before}/diff/{after}",
+  prd: "GET /api/v1/projects/{project_id}/dossiers/{version}/prd",
+  prdSummary: "GET /api/v1/projects/{project_id}/dossiers/{version}/prd/summary",
+  prototype: "GET /api/v1/projects/{project_id}/dossiers/{version}/prototype",
 } as const satisfies Record<string, Operation>;
 
 /** A section is written in seconds to a few minutes: poll while the dossier is a draft. */
@@ -167,6 +173,80 @@ export function useDossierDiff(projectId: string, before: number | null, after: 
     enabled: projectId !== "" && before !== null && after !== null,
     staleTime: 30_000,
   });
+}
+
+/** Where the product requirements document downloads as Markdown. */
+export function prdUrl(projectId: string, version: number): string {
+  return absolute(projectPath(projectId, `/dossiers/${String(version)}/prd`));
+}
+
+/** The PRD's Markdown (served as `text/markdown`; errors are problem+json). */
+async function fetchPrd(projectId: string, version: number, signal?: AbortSignal) {
+  const response = await fetch(prdUrl(projectId, version), {
+    method: "GET",
+    credentials: "same-origin",
+    headers: { Accept: "text/markdown, application/problem+json", ...csrfHeaders("GET") },
+    ...(signal ? { signal } : {}),
+  });
+  if (!response.ok) {
+    await parseResponse(response); // throws the problem
+    throw new ApiProblem(response.status, null, `HTTP ${String(response.status)}`);
+  }
+  return response.text();
+}
+
+/** The PRD is assembled from the items as they are now, so a decision refreshes it (its key is
+ * under the dossier's). */
+export function usePrd(projectId: string, version: number, enabled: boolean) {
+  const document = useQuery({
+    queryKey: [...dossierKeys.detail(projectId, version), "prd"],
+    queryFn: ({ signal }) => fetchPrd(projectId, version, signal),
+    enabled: enabled && projectId !== "",
+  });
+  const summary = useQuery({
+    queryKey: [...dossierKeys.detail(projectId, version), "prd-summary"],
+    queryFn: ({ signal }) =>
+      call(
+        api.GET("/api/v1/projects/{project_id}/dossiers/{version}/prd/summary", {
+          params: { path: { project_id: projectId, version } },
+          signal,
+        }),
+      ),
+    enabled: enabled && projectId !== "",
+  });
+  return { document, summary };
+}
+
+/** What the prototype shows: screens as they are and as proposed, and the screen changes.
+ * Its key is under the dossier's, so a decision on a change refreshes it. */
+export function usePrototype(projectId: string, version: number) {
+  return useQuery({
+    queryKey: [...dossierKeys.detail(projectId, version), "prototype"],
+    queryFn: ({ signal }) =>
+      call(
+        api.GET("/api/v1/projects/{project_id}/dossiers/{version}/prototype", {
+          params: { path: { project_id: projectId, version } },
+          signal,
+        }),
+      ),
+    enabled: projectId !== "",
+  });
+}
+
+/** Where one side of the prototype is drawn as an HTML document (no script, sandboxed). */
+export function prototypePageUrl(
+  projectId: string,
+  version: number,
+  options: { variant: "current" | "proposed"; style: string; layout: string },
+): string {
+  const query = new URLSearchParams({
+    variant: options.variant,
+    style: options.style,
+    layout: options.layout,
+  });
+  return absolute(
+    `${projectPath(projectId, `/dossiers/${String(version)}/prototype/page`)}?${query.toString()}`,
+  );
 }
 
 /** Where the dossier downloads as one Markdown document. */

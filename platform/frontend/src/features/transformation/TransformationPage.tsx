@@ -18,6 +18,7 @@ import { EmptyState, ProblemAlert, Skeleton, StatusBadge, type Tone } from "@/co
 import { Button } from "@/components/ui/button";
 import { Card, Field, Input, Select, Textarea } from "@/components/ui/field";
 import { Markdown } from "@/features/architecture/Markdown";
+import { PrototypeView } from "@/features/transformation/PrototypeView";
 import {
   assumedFigures,
   BASIS_LABEL,
@@ -34,6 +35,7 @@ import {
   type Evidence,
   isWriting,
   type ItemPatch,
+  prdUrl,
   reviewProgress,
   STATUS_LABEL,
   TRANSFORMATION_OPS,
@@ -41,6 +43,7 @@ import {
   useDossierDiff,
   useDossiers,
   usePatchItem,
+  usePrd,
   useRegenerate,
   useSections,
   useStartTransform,
@@ -71,6 +74,15 @@ const BASIS_CLASS: Record<string, string> = {
   web: "border-sky-500/40 text-sky-700 dark:text-sky-300",
   client: "border-violet-500/40 text-violet-700 dark:text-violet-300",
   assumption: "border-amber-500/40 text-amber-700 dark:text-amber-400",
+};
+
+/** The strategies a dossier compares (docs 18 §4.4), by the id an item carries. */
+const STRATEGY_NAME: Record<string, string> = {
+  direct: "Direct migration",
+  modernization: "Intelligent modernization",
+  business_transformation: "Business transformation",
+  platform: "Platform transformation",
+  incremental: "Incremental migration",
 };
 
 type Filter = "all" | Decision | "assumption" | "stale";
@@ -159,13 +171,14 @@ function StartForm({ projectId, onStarted }: { projectId: string; onStarted?: ()
   const [context, setContext] = useState<BusinessContext>({ compliance: [] });
   const group = useId();
 
-  const set = (name: keyof BusinessContext, value: string) => {
+  const set = (name: Exclude<keyof BusinessContext, "day_rate_usd">, value: string) => {
     setContext((current) => ({ ...current, [name]: value }));
   };
   const submit = () => {
     start.mutate({ depth, context }, onStarted ? { onSuccess: onStarted } : {});
   };
-  const text = (name: Exclude<keyof BusinessContext, "compliance">): string => context[name] ?? "";
+  const text = (name: Exclude<keyof BusinessContext, "compliance" | "day_rate_usd">): string =>
+    context[name] ?? "";
 
   return (
     <Card>
@@ -275,6 +288,27 @@ function StartForm({ projectId, onStarted }: { projectId: string; onStarted?: ()
                   value={text("team")}
                   onChange={(e) => {
                     set("team", e.target.value);
+                  }}
+                />
+              )}
+            </Field>
+            <Field
+              label="What a person-day costs you (USD)"
+              hint="Without it, people's time is shown in days, not money."
+            >
+              {(props) => (
+                <Input
+                  {...props}
+                  type="number"
+                  min={1}
+                  inputMode="decimal"
+                  value={context.day_rate_usd ?? ""}
+                  onChange={(e) => {
+                    const rate = Number(e.target.value);
+                    setContext((current) => ({
+                      ...current,
+                      day_rate_usd: e.target.value !== "" && rate > 0 ? rate : null,
+                    }));
                   }}
                 />
               )}
@@ -422,6 +456,8 @@ function DossierView({
   onSection: (key: string) => void;
 }) {
   const [filter, setFilter] = useState<Filter>("all");
+  const [view, setView] = useState<"items" | "prd" | "prototype">("items");
+  const has = (key: string) => dossier.sections.some((s) => s.key === key);
   const regenerate = useRegenerate(projectId, dossier.version);
   const writing = isWriting(dossier);
   const keys = dossier.sections.map((s) => s.key);
@@ -453,6 +489,16 @@ function DossierView({
             <Download aria-hidden="true" className="size-4" /> Download as Markdown
           </a>
         </div>
+        {dossier.selected_strategy ? (
+          <p className="text-sm">
+            <span className="font-medium">Chosen strategy: </span>
+            {STRATEGY_NAME[dossier.selected_strategy] ?? dossier.selected_strategy}
+          </p>
+        ) : dossier.sections.some((s) => s.key === "strategy" && s.status === "ready") ? (
+          <p className="text-sm text-muted-foreground">
+            No strategy is chosen yet. Approve one in Implementation strategies to choose it.
+          </p>
+        ) : null}
         {writing ? (
           <p className="flex items-center gap-2 text-sm" role="status" aria-live="polite">
             <Loader2 aria-hidden="true" className="size-4 animate-spin text-accent" />
@@ -509,102 +555,224 @@ function DossierView({
         ) : null}
       </Card>
 
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[16rem_minmax(0,1fr)]">
-        <nav aria-label="Sections of the study">
-          <ul className="flex gap-1 overflow-x-auto pb-1 lg:flex-col lg:overflow-visible lg:pb-0">
-            {dossier.sections.map((s) => (
-              <li key={s.key} className="shrink-0">
-                <SectionTab
-                  section={s}
-                  active={s.key === selected}
-                  onSelect={() => {
-                    onSection(s.key);
-                  }}
-                />
-              </li>
-            ))}
-          </ul>
-        </nav>
-
-        <section aria-label={current?.title ?? "Section"} className="min-w-0 space-y-4">
-          {current ? (
-            <div>
-              <h2 className="text-lg font-semibold">{current.title}</h2>
-              <p className="text-sm text-muted-foreground">{current.summary}</p>
-              {current.notes.length > 0 ? (
-                <details className="mt-2 text-sm text-muted-foreground">
-                  <summary className="cursor-pointer">
-                    {current.notes.length} thing{current.notes.length === 1 ? "" : "s"} the platform
-                    removed or could not do
-                  </summary>
-                  <ul className="mt-1 list-disc space-y-1 pl-5">
-                    {current.notes.map((note) => (
-                      <li key={note}>{note}</li>
-                    ))}
-                  </ul>
-                </details>
-              ) : null}
-            </div>
-          ) : null}
-          <div className="flex flex-wrap gap-1" role="group" aria-label="Show">
-            {FILTERS.map((option) => {
-              const count = inSection.filter((i) => matches(i, option.value)).length;
-              return (
-                <button
-                  key={option.value}
-                  type="button"
-                  aria-pressed={filter === option.value}
-                  onClick={() => {
-                    setFilter(option.value);
-                  }}
-                  className={cn(
-                    "rounded-full border px-3 py-1 text-sm",
-                    filter === option.value
-                      ? "border-accent bg-accent-soft font-medium text-accent"
-                      : "border-border text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  {option.label} <span className="tabular-nums">{count}</span>
-                </button>
-              );
-            })}
-          </div>
-          {current && current.status !== "ready" && inSection.length === 0 ? (
-            <Card>
-              <p className="flex items-center gap-2 text-sm" role="status">
-                {current.status === "writing" ? (
-                  <Loader2 aria-hidden="true" className="size-4 animate-spin text-accent" />
-                ) : (
-                  <Clock aria-hidden="true" className="size-4 text-muted-foreground" />
+      {has("requirements") || has("prototype") ? (
+        <div className="flex gap-1" role="group" aria-label="View">
+          {(
+            [
+              ["items", "Review the items", true],
+              ["prd", "Requirements document", has("requirements")],
+              ["prototype", "Prototype", has("prototype")],
+            ] as const
+          )
+            .filter(([, , offered]) => offered)
+            .map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={view === value}
+                onClick={() => {
+                  setView(value);
+                }}
+                className={cn(
+                  "rounded-md border px-3 py-1.5 text-sm",
+                  view === value
+                    ? "border-accent bg-accent-soft font-medium text-accent"
+                    : "border-border text-muted-foreground hover:text-foreground",
                 )}
-                {current.status === "writing"
-                  ? "This section is being written."
-                  : "This section waits for the sections it is written from."}
-              </p>
-            </Card>
-          ) : shown.length === 0 ? (
-            <EmptyState title="Nothing to show">
-              {inSection.length === 0
-                ? "This section has no items."
-                : "No item of this section matches the filter."}
-            </EmptyState>
-          ) : (
-            <ul className="space-y-3">
-              {shown.map((item) => (
-                <li key={item.key}>
-                  <ItemCard
-                    projectId={projectId}
-                    version={dossier.version}
-                    item={item}
-                    editable={dossier.editable}
+              >
+                {label}
+              </button>
+            ))}
+        </div>
+      ) : null}
+
+      {view === "prd" ? (
+        <PrdView projectId={projectId} version={dossier.version} />
+      ) : view === "prototype" ? (
+        <PrototypeView
+          projectId={projectId}
+          version={dossier.version}
+          onOpenItem={() => {
+            onSection("prototype");
+            setView("items");
+          }}
+        />
+      ) : (
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-[16rem_minmax(0,1fr)]">
+          <nav aria-label="Sections of the study">
+            <ul className="flex gap-1 overflow-x-auto pb-1 lg:flex-col lg:overflow-visible lg:pb-0">
+              {dossier.sections.map((s) => (
+                <li key={s.key} className="shrink-0">
+                  <SectionTab
+                    section={s}
+                    active={s.key === selected}
+                    onSelect={() => {
+                      onSection(s.key);
+                    }}
                   />
                 </li>
               ))}
             </ul>
-          )}
-        </section>
-      </div>
+          </nav>
+
+          <section aria-label={current?.title ?? "Section"} className="min-w-0 space-y-4">
+            {current ? (
+              <div>
+                <h2 className="text-lg font-semibold">{current.title}</h2>
+                <p className="text-sm text-muted-foreground">{current.summary}</p>
+                {current.notes.length > 0 ? (
+                  <details className="mt-2 text-sm text-muted-foreground">
+                    <summary className="cursor-pointer">
+                      {current.notes.length} thing{current.notes.length === 1 ? "" : "s"} the
+                      platform removed or could not do
+                    </summary>
+                    <ul className="mt-1 list-disc space-y-1 pl-5">
+                      {current.notes.map((note) => (
+                        <li key={note}>{note}</li>
+                      ))}
+                    </ul>
+                  </details>
+                ) : null}
+              </div>
+            ) : null}
+            <div className="flex flex-wrap gap-1" role="group" aria-label="Show">
+              {FILTERS.map((option) => {
+                const count = inSection.filter((i) => matches(i, option.value)).length;
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    aria-pressed={filter === option.value}
+                    onClick={() => {
+                      setFilter(option.value);
+                    }}
+                    className={cn(
+                      "rounded-full border px-3 py-1 text-sm",
+                      filter === option.value
+                        ? "border-accent bg-accent-soft font-medium text-accent"
+                        : "border-border text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    {option.label} <span className="tabular-nums">{count}</span>
+                  </button>
+                );
+              })}
+            </div>
+            {current && current.status !== "ready" && inSection.length === 0 ? (
+              <Card>
+                <p className="flex items-center gap-2 text-sm" role="status">
+                  {current.status === "writing" ? (
+                    <Loader2 aria-hidden="true" className="size-4 animate-spin text-accent" />
+                  ) : (
+                    <Clock aria-hidden="true" className="size-4 text-muted-foreground" />
+                  )}
+                  {current.status === "writing"
+                    ? "This section is being written."
+                    : "This section waits for the sections it is written from."}
+                </p>
+              </Card>
+            ) : shown.length === 0 ? (
+              <EmptyState title="Nothing to show">
+                {inSection.length === 0
+                  ? "This section has no items."
+                  : "No item of this section matches the filter."}
+              </EmptyState>
+            ) : (
+              <ul className="space-y-3">
+                {shown.map((item) => (
+                  <li key={item.key}>
+                    <ItemCard
+                      projectId={projectId}
+                      version={dossier.version}
+                      item={item}
+                      editable={dossier.editable}
+                    />
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        </div>
+      )}
     </>
+  );
+}
+
+function PrdView({ projectId, version }: { projectId: string; version: number }) {
+  const { document, summary } = usePrd(projectId, version, true);
+  const figures = summary.data;
+  return (
+    <section aria-label="Requirements document" className="space-y-4">
+      {figures ? (
+        <Card className="space-y-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-lg font-semibold">Product requirements</h2>
+            <a
+              className="ml-auto inline-flex items-center gap-1 text-sm font-medium text-accent hover:underline"
+              href={prdUrl(projectId, version)}
+            >
+              <Download aria-hidden="true" className="size-4" /> Download as Markdown
+            </a>
+          </div>
+          <p className="text-sm text-muted-foreground">
+            Assembled from the items as you have decided on them. A rejected item is not in it; a
+            deferred one is under the optional future.
+          </p>
+          <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            {(
+              [
+                ["To preserve", figures.by_class.existing ?? 0],
+                ["Needed for the migration", figures.by_class.mandatory ?? 0],
+                ["Improvements", figures.by_class.improvement ?? 0],
+                ["Optional future", figures.by_class.future ?? 0],
+              ] as const
+            ).map(([label, value]) => (
+              <div key={label} className="rounded-lg border border-border px-3 py-2">
+                <dt className="text-xs text-muted-foreground">{label}</dt>
+                <dd className="text-lg font-semibold tabular-nums">{value}</dd>
+              </div>
+            ))}
+          </dl>
+          <p className="text-sm">
+            {figures.requirements} requirements, {figures.undecided} still to decide,{" "}
+            {figures.verified} resting on the code. Strategy:{" "}
+            {figures.strategy
+              ? `${STRATEGY_NAME[figures.strategy] ?? figures.strategy} (${figures.strategy_basis})`
+              : "none chosen yet"}
+            .
+          </p>
+          {figures.phases.length > 0 ? (
+            <ol className="space-y-1 text-sm">
+              {figures.phases.map((phase) => (
+                <li key={phase.phase}>
+                  <span className="font-medium">
+                    Phase {phase.phase}: {phase.name}
+                  </span>{" "}
+                  <span className="text-muted-foreground">
+                    {phase.requirements.length} requirements, {phase.must} must
+                  </span>
+                </li>
+              ))}
+            </ol>
+          ) : null}
+        </Card>
+      ) : summary.isError ? (
+        <ProblemAlert error={summary.error} />
+      ) : (
+        <Skeleton className="h-32 w-full" />
+      )}
+      <Card className="min-w-0">
+        {document.isPending ? (
+          <Skeleton className="h-64 w-full" />
+        ) : document.isError ? (
+          <ProblemAlert error={document.error} onRetry={() => void document.refetch()} />
+        ) : (
+          <article aria-label="Product requirements document">
+            <Markdown source={document.data} idPrefix="prd-" className="max-w-[80ch]" />
+          </article>
+        )}
+      </Card>
+    </section>
   );
 }
 
@@ -984,7 +1152,8 @@ function ItemCard({
                 decide("approved");
               }}
             >
-              <Check aria-hidden="true" className="size-4" /> Approve
+              <Check aria-hidden="true" className="size-4" />{" "}
+              {item.kind === "strategy" ? "Choose this strategy" : "Approve"}
             </Button>
             <Button
               size="sm"

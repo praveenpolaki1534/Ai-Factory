@@ -1,6 +1,6 @@
 # 18 · Intelligent Transformation (Migrate, extended)
 
-> **Status:** T0–T2 built on `platform/transformation`; T3–T8 planned · **Owner:** platform · **Last updated:** 2026-11-26
+> **Status:** T0–T5 built on `platform/transformation`; T6–T8 planned · **Owner:** platform · **Last updated:** 2026-11-26
 > **Applies to:** `platform/` · Requirements prefix `FR-TRN-nn` · Extends [15](15_MIGRATION_ENGINE.md) (Mode C) and reuses [17](17_EXTEND_EXISTING_APPLICATION.md) (Mode D)
 
 The brief asks for more than a stack migration. Before any code is written, the platform should understand the business, research better approaches, find commercial opportunities, compare strategies, write a PRD and show a clickable prototype. The person approves each recommendation on its own. Only then does the platform migrate, and it migrates only what was approved.
@@ -420,7 +420,7 @@ T0 is safe to start at once. T1 and T2 can run in parallel worktrees after T0. T
 ## 10. Open questions for the owner
 
 1. **Search provider.** Decided in T2: the operator sets `AIFP_RESEARCH_PROVIDER` (`brave` or `tavily`) and its key. Research is off until then, and a dossier says so. Still open: whether each organization should bring its own key (sealed like a model provider's).
-2. **Team-cost rates.** The strategy comparison needs an hourly rate and a team shape. The proposal is an org setting with no default: cost is shown as effort only until it is set.
+2. **Team-cost rates.** Decided in T3: the person starting a study may state what a person-day costs them (`day_rate_usd` in the business context). Without it, people's time is shown in days only.
 3. **Migration numbering.** `platform/enterprise` (brand kit 0048, sprint sync 0049) is not merged. Merging it first lets T1's migration follow it cleanly.
 4. **Incremental (T7):** is it part of this track or scheduled separately?
 5. **More target kits:** a separate track, or should one (for example NestJS or Next.js) join this plan?
@@ -558,6 +558,151 @@ The checks on what it writes:
 
 - **The `web.research` agent tool** (it stays in `PLANNED_TOOLS`): the search is a step of the worker, so no model browses on its own and nothing a page says can make it call a tool.
 - **Fetching the result pages:** the provider's passage is what is quoted. A page fetch would add the outbound risk of arbitrary hosts for little gain at this depth.
+
+## 14. T3 status (2026-11-26, branch `platform/transformation`)
+
+**Built.** Six sections: architecture options, process simplification, services and monetization, cost, the strategies and the roadmap. In each, the platform states what it can compute, the writer adds judgement, and the judgement is held to rules.
+
+**What the platform computes** (`aifp/transform/strategies.py`, no model).
+
+- **The five strategies:** each with how the platform executes it, the migration it would start, the kinds of approved items it builds afterwards, and whether it is executable today. Direct, modernization and business transformation: yes. Platform: partly (services are built as modules with their own API inside one deployable). Incremental: no, until T7.
+- **The extraction rule** (§4.5, the two conditions the code can show). A module is a candidate only when:
+  - it owns data, and
+  - that data is tied to at most one entity of another module (a relation in both directions is one tie).
+
+  On the clinic fixture, Doctor and Patient are candidates and Appointment is not. On the blog fixture, nothing is.
+- **What a strategy would plan:** the migration's tasks for the application's size, plus feature-run tasks for each recommendation it carries out, sized S to XL. The run estimator prices them from the organization's finished tasks, or from default figures.
+- **Rules of thumb,** each labelled an assumption: person-days for a manual rewrite and for reviewing what the platform builds, and a monthly hosting range by size tier. Money appears only with the day rate the client stated.
+
+**What each writer is held to** (`aifp/agents/transform_strategy.py`).
+
+- **Architecture** (`architect`):
+  - The built target and each module's verdict are items of their own.
+  - A module the writer would make a service is kept only when its verdict is `candidate`; the others are noted.
+  - A preferred stack the platform cannot build is said to be recommendable, not executable here.
+- **Process** (`innovation`):
+  - A redesign names an analysed workflow, or it is dropped.
+  - Today's steps and manual steps come from that workflow's item. Tomorrow's are counted from the proposed steps.
+  - A redesign that removes nothing is marked `no_gain`.
+- **Opportunities** (`innovation`):
+  - An offer that needs a separable service is set to keep internal unless its module passed extraction.
+  - `pursue` without a cited source or the client's statement becomes `explore`.
+  - A price is flagged as assumed, and the item is never shown as more than an assumption without a source.
+- **Cost** (`cost_analyst`, light tier):
+  - The writer explains the platform's figures.
+  - A driver that states an amount is removed, and a saving that states one is flagged.
+- **Strategies** (`strategist`):
+  - All five are always listed.
+  - Scores are clamped to 1–5, and a score that rests on no item is listed as unsupported.
+  - A recommended strategy the platform cannot execute says so, and names what can be started instead.
+  - Approving a strategy selects it for the dossier (one at a time).
+- **Roadmap** (`strategist`):
+  - A first-year entry that builds on no item is marked unanchored.
+  - Later horizons are scenarios: confidence capped by horizon (0.7, 0.5, 0.3), trigger signals required, a date flagged, never shown as more than an assumption.
+
+**Also.** The cost section reads the research and compliance recommendations, so a saving can attach to one.
+
+**Web UI.** The start form takes the day rate. The study header names the chosen strategy. A strategy item's approve action reads "Choose this strategy".
+
+**Tests.** `tests/unit/test_transform_strategy.py` (8), one more in `tests/integration/test_transformation.py` (a standard study through all six sections, each rule above asserted, and the strategy selection), one more page test.
+
+**Decided against.**
+
+- **A separate comparison table endpoint:** each strategy item carries its scores in `data.scores`, which the prototype and PRD phases read.
+- **Asking the model for figures:** every amount a person sees is either the estimator's, a labelled rule of thumb, or their own day rate.
+
+## 15. T4 status (2026-11-26, branch `platform/transformation`)
+
+**Built.** The requirements section and the PRD document.
+
+**The PRD is assembled, not written as prose** (`aifp/transform/prd.py`). Every statement of substance in it is a dossier item, so the document always says what was decided:
+
+- a rejected item is left out everywhere;
+- a deferred item is listed under the optional future, whatever its class was;
+- each requirement shows its class, priority, decision, what it rests on and the item it came from.
+
+It has the brief's sections, from the executive summary to the long-term roadmap. Section 11 groups the requirements under four headings: existing (to be preserved), mandatory for the migration, recommended improvements, and optional future. `GET …/dossiers/{version}/prd` serves it as Markdown and `…/prd/summary` gives its figures. Both are computed when asked, so a decision shows at once.
+
+**The requirements section** (`aifp/agents/transform_prd.py`, role `requirements_analyst`).
+
+- **Existing behaviour, with no model.**
+  - One requirement per module with its use cases, and one per rule the application enforces. Each is a `must`.
+  - Acceptance is the migration's own proof: the equivalence gate, or an allow-and-refuse test.
+  - A module or rule a person rejected is not carried.
+- **What changes, in one structured answer** over the items a requirement is written for (`prd.requirement_sources`). Those items are:
+  - recommendations, risks, unmet controls, decisions, stated needs and first-year roadmap entries a person has not rejected;
+  - of the architecture options, only the chosen (or recommended) strategy's.
+
+  The rules on that answer:
+  - A requirement names its source item, or it is dropped.
+  - Its **class is the source item's**, never the writer's.
+  - A mandatory one is phase 1, whatever phase was suggested.
+  - One without acceptance criteria is marked.
+- **Phases.** Phase 1 is the migration (everything existing and mandatory). Improvements follow in the phases they were given. The optional future is not phased.
+
+**Also.**
+
+- An item that rests only on other items is now shown no stronger than the weakest of them. A requirement written for an unresearched market claim is an assumption, though the claim cites code.
+- Choosing another strategy marks the requirements (and the prototype) stale.
+- The requirements section also reads the research findings.
+
+**Web UI.** A dossier with requirements has a second view, **Requirements document**: the four class counts, what is still to decide, the strategy and whether it was chosen or only recommended, the phases, the document, and its download.
+
+**Tests.** `tests/unit/test_transform_prd.py` (4), one more in `tests/integration/test_transformation.py` (existing behaviour from the facts, classes from the source items, the document's sections, and a rejection, a deferral and a strategy choice changing it), one more page test.
+
+**Decided against.**
+
+- **Storing the PRD as an artifact per version:** the items are the versioned record, and a stored copy could drift from them. The export (T6) renders it at delivery.
+- **Writing `project_requirements` rows now:** they are written when the dossier is approved (T6), so only approved requirements reach the migration.
+
+## 16. T5 status (2026-11-26, branch `platform/transformation`)
+
+**Built.** The prototype: the application as it is and as proposed, with every visible change an item a person decides on.
+
+**The screens as they are** (`aifp/transform/prototype.py`, no model).
+
+- From the AppModel:
+  - a list, a form and a detail screen per module that owns data, from its endpoints and their input rules (a form's fields are the endpoint's validation schema);
+  - the pages the templates render.
+- A module of endpoints over no data of its own (sign-in, health checks) gets no made-up list.
+- A record created under a parent (`POST /posts/{post}/comments`) still gets its form.
+- Secrets are never a column.
+- Sample values are made up from field names. No row of the client's data is used.
+- A stack without a detailed model gets its declared routes, marked approximate.
+
+**A change is an item** (`aifp/agents/transform_prototype.py`, role `uiux`).
+
+- One structured answer says which screens the requirements and process redesigns change, as operations: add or remove a field, a column, an action or a screen, or a note where the system now does something for the person.
+- Each becomes a `screen_change` item.
+- A change that serves no listed item is dropped. So is an operation on a screen the application does not have.
+- A change's class is its source item's.
+
+**The proposed prototype follows the review.** It applies the changes a person has not rejected or deferred. Reject a new screen and it is gone, along with what was done on it.
+
+**Drawn with the application's own CSS, with no script.**
+
+- `GET …/prototype/page` returns one self-contained HTML document: the kit's design system, a theme's tokens and a UI style's layer.
+- Screens are shown one at a time by following links (`:target`).
+- It is served with `default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox`, and the page shows it in a sandboxed frame.
+- "As it is" is drawn in the plain default look on purpose: it is the application's structure, not its appearance.
+- "Proposed" uses the project's theme and UI style, or the ones asked for (any of the ten styles, sidebar or top navigation, light or dark).
+- `GET …/prototype` lists both sets of screens, the changes and whether each stands.
+
+**Web UI.** A third view, **Prototype**:
+
+- Proposed, As it is, or Side by side;
+- the style and layout pickers;
+- the counts;
+- the screen changes with their decisions, each opening among the items.
+
+**Fixed while building.** The proposal was first drawn on shallow copies of the screens, so it changed the screens it started from. It now works on deep copies, and a test holds it to that.
+
+**Tests.** `tests/unit/test_transform_prototype.py` (6: derivation on the fixtures, operation checks, decisions, escaping and no script, every style draws), one more in `tests/integration/test_transformation.py` (items, both endpoints, the policy header, a rejection and a deferral redrawing it), one more page test.
+
+**Decided against.**
+
+- **A separate renderer kit served by the preview gateway** (§2 decision 7's first sketch): a document the API draws needs no sandbox, no install and no build, and it also opens from the delivered ZIP.
+- **Showing the source's screenshots in the frame:** they are on the Source Analysis page. "As it is" here is the structure the proposal is compared against.
 
 ---
 **Related:** [15 Migration Engine](15_MIGRATION_ENGINE.md) · [17 Extend](17_EXTEND_EXISTING_APPLICATION.md) · [04 Agents](04_AGENT_ARCHITECTURE.md) · [07 Token Optimization](07_TOKEN_OPTIMIZATION.md) · [09 Security](09_SECURITY_ARCHITECTURE.md) · [13 API](13_API_SPECIFICATION.md)

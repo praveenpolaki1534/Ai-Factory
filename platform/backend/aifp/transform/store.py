@@ -617,6 +617,33 @@ async def add(
     return created
 
 
+async def select_strategy(session: AsyncSession, dossier: Dossier, decided: Item) -> str | None:
+    """Keep the dossier's selected strategy in step with a decision on a strategy item:
+    approving one selects it and returns the other approved strategies to ``proposed`` (one is
+    chosen); any other decision on the selected one clears the selection. Returns the selected
+    strategy's id, or None."""
+    chosen = str(decided.data.get("strategy") or "")
+    if decided.status == "approved" and chosen:
+        await session.execute(
+            text(
+                "UPDATE dossier_items SET status = 'proposed', decided_by = NULL, "
+                "decided_at = NULL WHERE dossier_id = :d AND is_current AND kind = 'strategy' "
+                "AND status = 'approved' AND item_key <> :k"
+            ),
+            {"d": dossier.id, "k": decided.key},
+        )
+        selected: str | None = chosen
+    elif dossier.selected_strategy == chosen:
+        selected = None
+    else:
+        return dossier.selected_strategy
+    await session.execute(
+        text("UPDATE transformation_dossiers SET selected_strategy = :s WHERE id = :d"),
+        {"s": selected, "d": dossier.id},
+    )
+    return selected
+
+
 async def keys(session: AsyncSession, dossier_id: UUID) -> set[str]:
     """Every key the dossier ever used (current or retired): a new item never reuses one."""
     rows = await session.execute(

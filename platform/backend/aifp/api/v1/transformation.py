@@ -8,6 +8,11 @@
 - ``GET /projects/{id}/dossiers``: every version, newest first, with its items counted.
 - ``GET /projects/{id}/dossiers/{version}``: a version with its sections and current items.
 - ``GET …/dossiers/{version}/document``: the dossier as Markdown.
+- ``GET …/dossiers/{version}/prototype``: the prototype's screens as they are and as
+  proposed, with the changes behind them; ``…/prototype/page`` draws one of the two as a
+  self-contained HTML document in a theme and a UI style (no script, sandboxed).
+- ``GET …/dossiers/{version}/prd``: the product requirements document, assembled from the
+  version's items as they are now; ``…/prd/summary`` gives its figures and phases.
 - ``GET …/dossiers/{version}/items/{key}/history``: every revision of an item.
 - ``PATCH …/dossiers/{version}/items/{key}`` (``project:approve_plan``): decide on an item
   (approve, reject, defer, or back to proposed), edit its text or class, or answer a question.
@@ -25,7 +30,7 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Response, status
+from fastapi import APIRouter, Query, Request, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
@@ -33,13 +38,19 @@ from aifp.agents import transform
 from aifp.api.deps import DbDep, MetaDep, PrincipalDep
 from aifp.api.v1.runs import IdempotencyKey, RunOut, run_out
 from aifp.api.v1.schemas import RequestModel
+from aifp.brand import custom as custom_colors
+from aifp.brand import service as brand_service
+from aifp.brand import styles as brand_styles
+from aifp.brand import themes as brand_themes
 from aifp.core.db import tenant_transaction
 from aifp.core.errors import ProblemCode, conflict, field_error, not_found
+from aifp.core.objectstore import ObjectStore
 from aifp.iam import audit
 from aifp.iam.policy import ProjectPermission
 from aifp.orchestrator import budgets, service
 from aifp.projects.service import load_access, require
-from aifp.transform import model, render, research, store
+from aifp.transform import facts as fact_pack
+from aifp.transform import model, prd, prototype, render, research, store
 
 router = APIRouter(tags=["transformation"])
 
@@ -81,6 +92,10 @@ class BusinessContext(RequestModel):
     compliance: list[str] = Field(default_factory=list, max_length=12)
     constraints: str | None = Field(default=None, max_length=2000, description="must not change")
     preferred_stack: str | None = Field(default=None, max_length=300)
+    day_rate_usd: float | None = Field(
+        default=None, gt=0, le=100_000,
+        description="what a person-day costs the client; without it, effort is shown in days",
+    )  # fmt: skip
 
     def stated(self) -> dict[str, Any]:
         """Only what the client filled in: an empty field is a missing one."""
@@ -194,6 +209,62 @@ class DossierItemPatchOut(BaseModel):
 
 class DossierItemHistoryOut(BaseModel):
     items: list[DossierItemOut]
+
+
+class PrdPhaseOut(BaseModel):
+    phase: int
+    name: str
+    requirements: list[str]
+    must: int
+
+
+class PrdSummaryOut(BaseModel):
+    requirements: int
+    by_class: dict[str, int] = Field(description="existing, mandatory, improvement, future")
+    by_priority: dict[str, int]
+    undecided: int
+    verified: int = Field(description="requirements that rest on the code or the running app")
+    strategy: str | None
+    strategy_basis: str
+    phases: list[PrdPhaseOut]
+
+
+class PrototypeScreenOut(BaseModel):
+    id: str
+    title: str
+    pattern: str
+    module: str | None
+    variant: str = Field(description="existing, changed or new")
+    changes: list[str] = Field(description="keys of the screen changes that touched it")
+
+
+class PrototypeChangeOut(BaseModel):
+    key: str
+    title: str
+    status: str
+    item_class: str
+    screen: str | None
+    source: str | None
+    shown: bool = Field(description="whether the proposed prototype includes it")
+
+
+class PrototypeLookOut(BaseModel):
+    key: str
+    name: str
+    summary: str
+    approximate: bool = False
+
+
+class PrototypeOut(BaseModel):
+    available: bool = Field(description="whether this version has a prototype section")
+    summary: dict[str, Any]
+    current: list[PrototypeScreenOut]
+    proposed: list[PrototypeScreenOut]
+    changes: list[PrototypeChangeOut]
+    styles: list[PrototypeLookOut]
+    layouts: list[str]
+    style: str = Field(description="the project's UI style, the proposed prototype's default")
+    theme: str
 
 
 class DossierDiffEntryOut(BaseModel):
@@ -440,6 +511,169 @@ async def dossier_document(
     )
 
 
+async def _prototype(
+    db: DbDep, request: Request, org_id: UUID, dossier: store.Dossier
+) -> tuple[dict[str, Any], dict[str, Any], list[store.Item]]:
+    """The dossier's prototype: the application as it is (from the commit's facts), as proposed
+    (the screen changes that stand, applied), and every screen change of the version."""
+    objects: ObjectStore | None = getattr(request.app.state, "object_store", None)
+    facts = (
+        await fact_pack.stored(objects, org_id, dossier.project_id, dossier.commit_sha)
+        if objects is not None
+        else None
+    )
+    if facts is None:
+        raise conflict(
+            "The facts read from this version's code are not available any more: start a new "
+            "study to rebuild them",
+            ProblemCode.INVALID_STATE_TRANSITION,
+        )
+    changes = [
+        i for i in await store.items(db, dossier.id, section="prototype")
+        if i.kind == "screen_change"
+    ]  # fmt: skip
+    base = prototype.current(facts)
+    return base, prototype.proposed(base, changes), changes
+
+
+def _screens(spec: dict[str, Any]) -> list[PrototypeScreenOut]:
+    return [
+        PrototypeScreenOut(
+            id=s["id"], title=s["title"], pattern=s["pattern"], module=s.get("module"),
+            variant=str(s.get("variant") or "existing"),
+            changes=[c["item"] for c in s.get("changes") or []],
+        )
+        for s in spec["screens"]
+    ]  # fmt: skip
+
+
+@router.get("/projects/{project_id}/dossiers/{version}/prototype", response_model=PrototypeOut)
+async def dossier_prototype(
+    project_id: UUID, version: int, request: Request, db: DbDep, principal: PrincipalDep
+) -> PrototypeOut:
+    """What the prototype shows: each screen as it is and as proposed, and the screen changes
+    with whether a person's decision keeps them in the proposed one."""
+    async with tenant_transaction(db, user_id=principal.user_id):
+        access = await load_access(db, user_id=principal.user_id, project_id=project_id)
+        require(access, ProjectPermission.VIEW)
+        dossier = await _get(db, project_id, version)
+        base, shown, changes = await _prototype(
+            db, request, access.project.organization_id, dossier
+        )
+        brand = await brand_service.get(db, project_id)
+    standing = {c.key for c in prototype.counted(changes)}
+    return PrototypeOut(
+        available="prototype" in dossier.sections,
+        summary=prototype.summary(base, shown),
+        current=_screens(base),
+        proposed=_screens(shown),
+        changes=[
+            PrototypeChangeOut(
+                key=c.key, title=c.title, status=c.status, item_class=c.item_class,
+                screen=c.data.get("screen"), source=c.data.get("source"),
+                shown=c.key in standing,
+            )
+            for c in changes
+        ],
+        styles=[
+            PrototypeLookOut(key=s.key, name=s.name, summary=s.summary, approximate=s.approximate)
+            for s in brand_styles.STYLES
+        ],
+        layouts=list(prototype.LAYOUTS),
+        style=brand.style_key or brand_styles.DEFAULT_STYLE,
+        theme=brand.theme_key or brand_themes.DEFAULT_THEME,
+    )  # fmt: skip
+
+
+# A prototype page runs nothing and loads nothing: styles only, and it is its own origin.
+PROTOTYPE_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox"
+
+
+@router.get("/projects/{project_id}/dossiers/{version}/prototype/page")
+async def dossier_prototype_page(
+    project_id: UUID,
+    version: int,
+    request: Request,
+    db: DbDep,
+    principal: PrincipalDep,
+    variant: Literal["current", "proposed"] = "proposed",
+    style: str | None = Query(default=None, max_length=40),
+    theme: str | None = Query(default=None, max_length=40),
+    mode: Literal["light", "dark"] = "light",
+    layout: Literal["sidebar", "topnav"] = "sidebar",
+) -> Response:
+    """The prototype as one HTML document. ``current`` is the application's structure as read
+    from its code, in the plain default look; ``proposed`` applies the screen changes that
+    stand, in the project's theme and UI style (or the ones asked for). It has no script and is
+    served sandboxed: screens are reached by following links."""
+    if style is not None and style not in brand_styles.BY_KEY:
+        raise field_error("style", "That UI style is not in the catalog", "invalid_value")
+    known_themes = {t.key for t in brand_themes.THEMES}
+    if theme is not None and theme not in known_themes:
+        raise field_error("theme", "That theme is not in the catalog", "invalid_value")
+    async with tenant_transaction(db, user_id=principal.user_id):
+        access = await load_access(db, user_id=principal.user_id, project_id=project_id)
+        require(access, ProjectPermission.VIEW)
+        dossier = await _get(db, project_id, version)
+        base, shown, _ = await _prototype(db, request, access.project.organization_id, dossier)
+        brand = await brand_service.get(db, project_id)
+        name = brand.app_name or access.project.name
+    if variant == "current":
+        body = prototype.page(
+            base, title=name, layout="sidebar",
+            banner="The application as it is: its structure read from the code, not its look.",
+        )  # fmt: skip
+    else:
+        chosen = brand_themes.get(theme or brand.theme_key)
+        if theme is None and brand.colors is not None:
+            chosen = custom_colors.customize(chosen, brand.colors)
+        body = prototype.page(
+            shown, title=name, theme=chosen, style=style or brand.style_key, mode=mode,
+            layout=layout, banner="Proposed: a prototype with made-up sample data.",
+        )  # fmt: skip
+    return Response(
+        content=body,
+        media_type="text/html; charset=utf-8",
+        headers={
+            "Content-Security-Policy": PROTOTYPE_CSP,
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, no-store",
+        },
+    )
+
+
+@router.get("/projects/{project_id}/dossiers/{version}/prd")
+async def dossier_prd(
+    project_id: UUID, version: int, db: DbDep, principal: PrincipalDep
+) -> Response:
+    """The product requirements document of this version as Markdown, assembled from its items
+    as they are now: a rejected item is not in it, a deferred one is optional future."""
+    async with tenant_transaction(db, user_id=principal.user_id):
+        access = await load_access(db, user_id=principal.user_id, project_id=project_id)
+        require(access, ProjectPermission.VIEW)
+        dossier = await _get(db, project_id, version)
+        items = await store.items(db, dossier.id)
+        name = access.project.name
+    return Response(
+        content=prd.render(dossier, items, project=name),
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="prd-v{version}.md"'},
+    )
+
+
+@router.get("/projects/{project_id}/dossiers/{version}/prd/summary", response_model=PrdSummaryOut)
+async def dossier_prd_summary(
+    project_id: UUID, version: int, db: DbDep, principal: PrincipalDep
+) -> PrdSummaryOut:
+    """The PRD's figures: requirements by class and priority, and the development phases."""
+    async with tenant_transaction(db, user_id=principal.user_id):
+        access = await load_access(db, user_id=principal.user_id, project_id=project_id)
+        require(access, ProjectPermission.VIEW)
+        dossier = await _get(db, project_id, version)
+        items = await store.items(db, dossier.id)
+    return PrdSummaryOut(**prd.summary(dossier, items))
+
+
 @router.get(
     "/projects/{project_id}/dossiers/{version}/items/{key}/history",
     response_model=DossierItemHistoryOut,
@@ -504,6 +738,14 @@ async def patch_item(
             if decided is not None:
                 current = decided[0]
                 stale = list(dict.fromkeys([*stale, *decided[1]]))
+            if current.kind == "strategy":
+                # One strategy is chosen: approving it selects it for the dossier. What is
+                # written for a strategy (the requirements, the prototype) no longer follows
+                # when the choice changes.
+                selected = await store.select_strategy(db, dossier, current)
+                if selected != dossier.selected_strategy:
+                    marked = await store.mark_stale(db, dossier, ["requirements", "prototype"])
+                    stale = list(dict.fromkeys([*stale, *marked]))
         await audit.record(
             db,
             action="transformation.item_update",

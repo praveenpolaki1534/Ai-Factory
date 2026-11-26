@@ -19,7 +19,8 @@ over the repository:
 
 What comes back is checked before it is stored (:func:`finish_drafts`): a citation must point
 into what the writer was shown, an item with no evidence of its own inherits the evidence of the
-items it says it builds on, and what is left without any is an assumption, shown as one.
+items it says it builds on (and is then shown no stronger than the weakest of them), and what is
+left without any is an assumption, shown as one.
 
 A later version starts from the earlier one's items, with their decisions. A section whose
 inputs are the ones the earlier version's was written from is kept as it is, at no model cost
@@ -443,6 +444,17 @@ def finish_drafts(
                         inherited.append({**entry, "via": entry.get("via") or key})
             if inherited:
                 kept = [*inherited, *kept]
+                # What rests only on other items is as weak as the weakest of them: a
+                # requirement written for an unresearched market claim is an assumption too,
+                # whatever code that claim was judged against.
+                order = model.EVIDENCE_CLASSES
+                weakest = max((by_key[k].basis for k in draft.depends_on), key=order.index)
+                current = draft.data.get("basis_cap")
+                weaker_than_cap = current not in order or order.index(weakest) > order.index(
+                    current
+                )
+                if weaker_than_cap and order.index(weakest) > order.index(model.basis(kept)):
+                    draft.data = {**draft.data, "basis_cap": weakest}
         draft.evidence = model.ensure_basis(kept)
         if draft.confidence is not None:
             draft.confidence = round(min(1.0, max(0.0, float(draft.confidence))), 2)
@@ -1144,4 +1156,9 @@ async def _complete(
 
 
 # The other sections' writers register themselves (they import this module's helpers).
-from aifp.agents import transform_research  # noqa: E402, F401
+from aifp.agents import (  # noqa: E402
+    transform_prd,  # noqa: F401
+    transform_prototype,  # noqa: F401
+    transform_research,  # noqa: F401
+    transform_strategy,  # noqa: F401
+)

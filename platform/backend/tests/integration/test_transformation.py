@@ -136,6 +136,48 @@ BA_ANSWER: dict[str, Any] = {
     ],
 }  # fmt: skip
 
+# What the sections after business analysis answer unless a test scripts something else: enough
+# for a study to run to its end, resting only on items every fixture run has.
+SCORES: dict[str, Any] = {
+    name: {"score": 3, "why": "Middling for this client.", "based_on": ["RE-MOD-Post"]}
+    for name in ("development_cost", "duration", "complexity", "business_value", "scalability",
+                 "maintainability", "operational_risk", "growth_potential")
+}  # fmt: skip
+DEFAULT_ANSWERS: dict[str, dict[str, Any]] = {
+    "architecture_options": {
+        "options": [
+            {"strategy": "direct", "architecture": "A modular monolith on the built target.",
+             "boundaries": ["posts", "comments", "auth"], "services": [],
+             "data_migration": "Schema converted, seed data carried.", "extension_points": [],
+             "risks": [], "based_on": ["RE-DATA-model"], "evidence": []},
+        ],
+        "decisions": [
+            {"title": "Existing password hashes keep working", "decision": "Verify bcrypt as is.",
+             "why": "Nobody is locked out.", "alternatives": ["Force a reset"],
+             "based_on": ["RE-ACCESS-summary"], "evidence": []},
+        ],
+    },
+    "process_redesign": {"redesigns": []},
+    "opportunities": {"opportunities": []},
+    "cost_model": {
+        "drivers": [{"strategy": "direct", "points": ["Only the migration is built."]}],
+        "savings": [{"item": "RE-BR-001", "kind": "time",
+                     "explanation": "Nobody has to check the digest by hand."}],
+    },
+    "strategy": {
+        "strategies": [{"id": "direct", "scores": SCORES, "strengths": ["Lowest risk"],
+                        "weaknesses": ["Keeps today's workflows"]}],
+        "recommendation": {"strategy": "direct", "reasons": ["The application is small."],
+                           "assumptions": ["No budget was stated."], "meanwhile": "",
+                           "based_on": ["RE-APP-overview"], "evidence": []},
+    },
+    "roadmap": {"entries": []},
+    "research_findings": {"findings": []},
+    "compliance_review": {"risks": [], "controls": [], "target": []},
+    "requirements": {"requirements": [], "non_functional": []},
+    "prototype_spec": {"changes": []},
+}  # fmt: skip
+
 
 @dataclass
 class BySchema(FixedUsage):
@@ -213,6 +255,18 @@ class Studio:
         await self.tick(run_id)
         return outcome
 
+    async def finish(self, run_id: UUID) -> str:
+        """Run every section the run still has to write, in the order they are dispatched;
+        returns the run's status."""
+        for _ in range(40):
+            running = sorted(k for k, v in (await self.tasks(run_id)).items() if v == "running")
+            if not running:
+                break
+            for key in running:
+                outcome = await self.execute(run_id, key)
+                assert outcome is Outcome.REPORTED, (key, outcome)
+        return await self.tick(run_id)
+
     async def tasks(self, run_id: UUID) -> dict[str, str]:
         rows = await owner_sql(
             self.owner_url,
@@ -252,7 +306,13 @@ async def studio(
     created = await user.post("/api/v1/projects", json={"name": "Blog", "mode": "migrate"})
     assert created.status_code == 201, created.text
     project = UUID(created.json()["id"])
-    provider = BySchema(answers={"reverse_engineering": RE_ANSWER, "business_analysis": BA_ANSWER})
+    provider = BySchema(
+        answers={
+            **DEFAULT_ANSWERS,
+            "reverse_engineering": RE_ANSWER,
+            "business_analysis": BA_ANSWER,
+        }
+    )
     llm = gateway(app_sessions, dict.fromkeys(MODELS, provider))
     objects = LocalObjectStore(OBJECT_ROOT)
     runtime = AgentRuntime(
@@ -337,6 +397,8 @@ async def test_a_dossier_is_written_reviewed_and_written_again(studio: Studio) -
     remaining = {k: v for k, v in (await studio.tasks(run_id)).items()
                  if k in {"tx-reverse-engineering", "tx-business-analysis"}}  # fmt: skip
     assert set(remaining.values()) == {"completed"}
+    # What is written from them comes next: architecture, then cost, then the strategies.
+    assert (await studio.tasks(run_id))["tx-architecture"] == "running"
 
     dossier = await studio.dossier(1)
     items = {i["key"]: i for i in dossier["items"]}
@@ -375,7 +437,7 @@ async def test_a_dossier_is_written_reviewed_and_written_again(studio: Studio) -
     assert dossier["counts"]["by_basis"]["assumption"] >= 4
 
     # The run completed, wrote no code, tagged no version and left the import as it was.
-    assert await studio.tick(run_id) == "completed"
+    assert await studio.finish(run_id) == "completed"
     assert (await studio.dossier(1))["status"] == "in_review"
     [version_after] = await owner_sql(
         studio.owner_url,
@@ -391,10 +453,15 @@ async def test_a_dossier_is_written_reviewed_and_written_again(studio: Studio) -
         "ON t.id = u.task_id WHERE u.run_id = :r ORDER BY u.created_at",
         {"r": run_id},
     )
-    # Each section's call is on its task and its role, at the tier its work needs.
+    # Each section's call is on its task and its role, at the tier its work needs: reasoning
+    # where judgement is the work, the light tier where figures are explained.
     assert [(u.task_type, u.role, u.tier) for u in usage] == [
         ("reverse_engineer", "migration", "t3_reasoning"),
         ("business_analysis", "requirements_analyst", "t2_balanced"),
+        ("architecture_options", "architect", "t3_reasoning"),
+        ("cost_model", "cost_analyst", "t1_light"),
+        ("strategy", "strategist", "t3_reasoning"),
+        ("write_prd", "requirements_analyst", "t2_balanced"),
     ]
 
     # --- review: one item at a time ------------------------------------------------------------
@@ -403,7 +470,8 @@ async def test_a_dossier_is_written_reviewed_and_written_again(studio: Studio) -
     assert approved["item"]["note"] == "Confirmed with ops"
     # Rejecting a finding makes what was written from it stale.
     rejected = await studio.patch(1, "RE-MOD-Comment", status="rejected")
-    assert rejected["stale_sections"] == ["business_analysis"]
+    assert rejected["stale_sections"] == [
+        "business_analysis", "architecture", "cost", "strategy", "requirements"]  # fmt: skip
     # An edit is a new revision in the person's wording; the earlier one stays as history.
     edited = await studio.patch(
         1, "BA-REQ-002", title="Subscribers are e-mailed when a post changes", status="approved"
@@ -490,12 +558,14 @@ async def test_a_dossier_is_written_reviewed_and_written_again(studio: Studio) -
     assert again_items["BA-Q-001"]["data"]["answer"] == "An editor"  # the answer is kept
     assert "BA-Q-002" not in again_items
     assert not [i for i in newer["items"] if i["stale"]]
-    assert await studio.tick(second_run) == "completed"
+    assert await studio.finish(second_run) == "completed"
     assert (await studio.dossier(2))["status"] == "in_review"
 
     changes = (await user.get(f"{base}/dossiers/1/diff/2")).json()
     assert [e["key"] for e in changes["added"]] == ["BA-REQ-004"]
-    assert {e["key"] for e in changes["removed"]} == {"BA-PAIN-001", "BA-REQ-003", "BA-Q-002"}
+    # ... and the module a person rejected is no longer something the PRD asks to keep.
+    assert {e["key"] for e in changes["removed"]} == {
+        "BA-PAIN-001", "BA-REQ-003", "BA-Q-002", "RQ-EX-Comment"}  # fmt: skip
     assert (changes["before_version"], changes["after_version"]) == (1, 2)
 
     versions = (await user.get(f"{base}/dossiers")).json()["items"]
@@ -514,8 +584,8 @@ async def test_a_section_with_unchanged_inputs_costs_no_model_call(studio: Studi
     await studio.plan(run_id)
     await studio.execute(run_id, "tx-reverse-engineering")
     await studio.execute(run_id, "tx-business-analysis")
-    assert await studio.tick(run_id) == "completed"
-    assert studio.provider.calls == 2
+    assert await studio.finish(run_id) == "completed"
+    calls = studio.provider.calls
 
     # Asked to write business analysis again while nothing it reads has changed.
     again = await user.post(
@@ -525,7 +595,9 @@ async def test_a_section_with_unchanged_inputs_costs_no_model_call(studio: Studi
     second = UUID(again.json()["id"])
     await studio.plan(second)
     assert await studio.execute(second, "tx-business-analysis") is Outcome.REPORTED
-    assert studio.provider.calls == 2  # carried over with its decisions
+    # Carried over with its decisions, and so is everything written from it.
+    assert await studio.finish(second) == "completed"
+    assert studio.provider.calls == calls
     newer = await studio.dossier(2)
     section = next(s for s in newer["sections"] if s["key"] == "business_analysis")
     assert (section["status"], section["carried_from"]) == ("ready", 1)
@@ -540,7 +612,8 @@ async def test_a_section_with_unchanged_inputs_costs_no_model_call(studio: Studi
     await studio.plan(third)
     await studio.execute(third, "tx-reverse-engineering")
     await studio.execute(third, "tx-business-analysis")
-    assert studio.provider.calls == 4
+    assert studio.provider.asked().count("reverse_engineering") == 2
+    assert studio.provider.asked().count("business_analysis") == 2
     assert "context:timeline: Six months" in text_of(studio.provider.requests[-1])
     assert (await studio.dossier(3))["context"] == {"timeline": "Six months"}
 
@@ -740,7 +813,7 @@ async def test_research_cites_only_what_was_found_and_compliance_never_claims_th
         sections["compliance"]["notes"]
     )
     assert items["SC-REQ-001"]["item_class"] == "mandatory"
-    assert await studio.tick(run_id) == "completed"
+    assert await studio.finish(run_id) == "completed"
 
     # A second study asks the same question: answered from what the organization already read.
     await studio.patch(1, "RE-MOD-Comment", status="rejected")  # research is stale now
@@ -787,3 +860,533 @@ async def test_without_a_search_provider_the_section_says_nothing_was_researched
     # No regime was named: only baseline controls stand, so GDPR's is dropped too.
     after = {i["key"]: i for i in (await studio.dossier(1))["items"]}
     assert not [k for k in after if k.startswith("SC-CTL")]
+
+
+# --- T3: architecture, process, opportunities, cost, strategies and the roadmap -----------------
+
+ARCHITECTURE_ANSWER: dict[str, Any] = {
+    "options": [
+        {"strategy": "direct", "architecture": "A modular monolith on FastAPI.",
+         "boundaries": ["posts", "comments", "auth"], "services": [],
+         "data_migration": "MySQL schema converted to PostgreSQL.", "extension_points": [],
+         "risks": ["Session cookies do not survive the cut-over"],
+         "based_on": ["RE-DATA-model"], "evidence": []},
+        {"strategy": "platform", "architecture": "Posts served as its own service.",
+         "boundaries": ["posts"], "services": ["Post", "Billing"],  # neither passed extraction
+         "data_migration": "As above.", "extension_points": ["A public posts API"],
+         "risks": [], "based_on": ["RE-MOD-Post"], "evidence": []},
+        {"strategy": "sideways", "architecture": "Not a strategy.", "boundaries": [],
+         "services": [], "data_migration": "", "extension_points": [], "risks": [],
+         "based_on": [], "evidence": []},
+    ],
+    "decisions": [
+        {"title": "Existing password hashes keep working", "decision": "Verify bcrypt as is.",
+         "why": "Nobody is locked out at cut-over.", "alternatives": ["Force a reset"],
+         "based_on": ["RE-ACCESS-summary"], "evidence": []},
+    ],
+}  # fmt: skip
+
+PROCESS_ANSWER: dict[str, Any] = {
+    "redesigns": [
+        {"workflow": "BA-WF-001", "title": "Publish without a separate sign-in step",
+         "proposed_steps": [
+             {"actor": "Author", "action": "writes the post", "manual": True,
+              "system": "POST /api/posts"},
+             {"actor": "System", "action": "queues the digest and confirms it", "manual": False,
+              "system": "SendPostDigest"},
+         ],
+         "removed": ["A separate sign-in before every post"],
+         "automated": ["Confirming the digest"], "decision_support": "",
+         "benefits": ["One step less for every post"], "risks": ["Longer sessions"],
+         "complexity": "S", "based_on": ["BA-PAIN-001"], "evidence": []},
+        {"workflow": "BA-WF-099", "title": "A workflow nobody analysed", "proposed_steps": [],
+         "removed": [], "automated": [], "decision_support": "", "benefits": [], "risks": [],
+         "complexity": "S", "based_on": [], "evidence": []},
+    ]
+}  # fmt: skip
+
+OPPORTUNITY_ANSWER: dict[str, Any] = {
+    "opportunities": [
+        {"capability": "Posts as a headless content API", "module": "Post",
+         "offer": "api_product", "target_customers": "Agencies",
+         "pricing_model": "$49 a month per site", "demand": "Agencies ask for it.",
+         "effort": "L", "operating_cost": "One more service to run.",
+         "advantage": "Already built.", "risks": ["Support load"], "verdict": "pursue",
+         "why": "It is the core of the product.", "based_on": ["RE-MOD-Post"], "evidence": []},
+        {"capability": "A paid digest for readers", "module": "",
+         "offer": "subscription", "target_customers": "Readers",
+         "pricing_model": "A monthly fee", "demand": "Not shown.",
+         "effort": "M", "operating_cost": "E-mail volume.", "advantage": "The job exists.",
+         "risks": [], "verdict": "pursue", "why": "Low effort.",
+         "based_on": ["RE-JOBS-background"], "evidence": []},
+    ]
+}  # fmt: skip
+
+COST_ANSWER: dict[str, Any] = {
+    "drivers": [
+        {"strategy": "direct", "points": ["Only the migration is built.",
+                                          "It will cost about $5,000."]},  # an amount: removed
+        {"strategy": "business_transformation",
+         "points": ["Adds the publishing redesign as a feature run."]},
+    ],
+    "savings": [
+        {"item": "PR-001", "kind": "time",
+         "explanation": "Authors no longer sign in before each post."},
+        {"item": "RD-003", "kind": "money",
+         "explanation": "Saves roughly $2,000 a year in support."},  # an invented amount
+        {"item": "ZZ-404", "kind": "time", "explanation": "No such item."},
+    ],
+}  # fmt: skip
+
+
+def scores(based_on: list[str], value: int = 4) -> dict[str, Any]:
+    return {
+        name: {"score": value, "why": "For this client.", "based_on": based_on}
+        for name in ("development_cost", "duration", "complexity", "business_value",
+                     "scalability", "maintainability", "operational_risk", "growth_potential")
+    }  # fmt: skip
+
+
+STRATEGY_ANSWER: dict[str, Any] = {
+    "strategies": [
+        {"id": "direct", "scores": scores(["RE-MOD-Post", "CO-BUILD-direct"]),
+         "strengths": ["Lowest risk"], "weaknesses": ["Keeps today's workflows"]},
+        {"id": "incremental",
+         "scores": {**scores(["RE-MOD-Post"]),
+                    "scalability": {"score": 9, "why": "It just scales.", "based_on": []},
+                    "growth_potential": {"score": 2, "why": "Unknown.",
+                                         "based_on": ["XX-000"]}},
+         "strengths": [], "weaknesses": []},
+    ],
+    "recommendation": {"strategy": "incremental", "reasons": ["The business cannot pause."],
+                       "assumptions": ["No budget was stated."],
+                       "meanwhile": "Record golden cases now.",
+                       "based_on": ["ST-incremental"],
+                       "evidence": [{"class": "client", "ref": "context:objectives"}]},
+}  # fmt: skip
+
+ROADMAP_ANSWER: dict[str, Any] = {
+    "entries": [
+        {"horizon": "3-5", "title": "Offer posts to other sites by 2029",
+         "detail": "Open the content API in Q3.", "builds_on": ["OP-001"], "confidence": 0.9,
+         "trigger_signals": [], "assumptions": ["Agencies still want it"], "evidence": []},
+        {"horizon": "0-1", "title": "Migrate and stabilise", "detail": "The direct migration.",
+         "builds_on": ["ST-direct"], "confidence": 0.95, "trigger_signals": [],
+         "assumptions": [], "evidence": []},
+        {"horizon": "0-1", "title": "Something nobody asked for", "detail": "A chatbot.",
+         "builds_on": [], "confidence": 0.9, "trigger_signals": [], "assumptions": [],
+         "evidence": []},
+        {"horizon": "1-3", "title": "Moderate comments automatically",
+         "detail": "Hold comments a classifier flags.", "builds_on": ["RD-001"],
+         "confidence": 0.6, "trigger_signals": ["Spam passes 50 comments a week"],
+         "assumptions": [], "evidence": []},
+    ]
+}  # fmt: skip
+
+
+async def test_strategies_are_held_to_what_the_platform_can_compute_and_execute(
+    studio: Studio,
+) -> None:
+    user, base = studio.user, studio.base
+    studio.provider.answers.update(
+        research_findings=FINDINGS_ANSWER,
+        architecture_options=ARCHITECTURE_ANSWER,
+        process_redesign=PROCESS_ANSWER,
+        opportunities=OPPORTUNITY_ANSWER,
+        cost_model=COST_ANSWER,
+        strategy=STRATEGY_ANSWER,
+        roadmap=ROADMAP_ANSWER,
+    )
+    started = await user.post(
+        f"{base}/transform",
+        json={"depth": "standard",
+              "context": {"objectives": "Stay online during the change", "day_rate_usd": 800}},
+    )  # fmt: skip
+    assert started.status_code == 202, started.text
+    run_id = UUID(started.json()["id"])
+    await studio.plan(run_id)
+    assert await studio.finish(run_id) == "completed"
+    dossier = await studio.dossier(1)
+    items = {i["key"]: i for i in dossier["items"]}
+    notes = {s["key"]: " | ".join(s["notes"]) for s in dossier["sections"]}
+    order = [s["key"] for s in dossier["sections"]]
+    assert order.index("architecture") < order.index("cost") < order.index("strategy")
+    assert order.index("strategy") < order.index("roadmap")
+
+    # Architecture: the built target and the verdicts are facts; a service needs a candidate.
+    assert items["AR-TARGET"]["origin"] == "deterministic"
+    assert "FastAPI + React + PostgreSQL" in items["AR-TARGET"]["body_md"]
+    verdict = items["AR-EXT-Post"]
+    assert verdict["title"] == "Post: stays a module"
+    assert verdict["data"]["verdict"] == "keep_module"
+    assert verdict["data"]["ties"] == ["Post - Comment", "Post - User"]
+    platform = items["AR-OPT-platform"]
+    assert platform["data"] == {"strategy": "platform", "services": []}
+    assert "'Post' was not made a service" in notes["architecture"]
+    assert "'Billing' was not made a service" in notes["architecture"]
+    assert "AR-OPT-sideways" not in items
+    assert items["AR-DEC-001"]["title"] == "Decision: Existing password hashes keep working"
+
+    # Process: today's figures are the analysed workflow's, tomorrow's are counted.
+    redesign = items["PR-001"]
+    assert redesign["data"]["workflow"] == "BA-WF-001"
+    assert redesign["data"]["before"] == {"steps": 3, "manual": 2}
+    assert redesign["data"]["after"] == {"steps": 2, "manual": 1}
+    assert redesign["data"]["no_gain"] is False
+    assert "| Steps | 3 | 2 |" in redesign["body_md"]
+    assert redesign["depends_on"][0] == "BA-WF-001"
+    assert "PR-002" not in items
+    assert "a redesign of 'BA-WF-099' was dropped" in notes["process"]
+
+    # Opportunities: no service without a module that can be separated; no "pursue" on faith.
+    api = items["OP-001"]
+    assert api["data"]["verdict"] == "keep_internal"
+    assert "Post did not pass the extraction check" in api["body_md"]
+    assert api["data"]["assumed_figures"] == ["pricing"]
+    assert api["basis"] == "assumption"  # demand is a claim about the market
+    digest = items["OP-002"]
+    assert digest["data"]["verdict"] == "explore"
+    assert "No cited source or statement from the client shows demand" in digest["body_md"]
+    assert "OP-001: verdict set to keep internal" in notes["opportunities"]
+
+    # Cost: the platform's figures; the writer's own amounts never pass as figures.
+    build = items["CO-BUILD-direct"]
+    assert build["origin"] == "deterministic"
+    assert float(build["data"]["p25_usd"]) < float(build["data"]["p75_usd"])
+    assert build["data"]["estimate_basis"] in {"defaults", "history"}
+    assert "Only the migration is built." in build["body_md"]
+    assert "$5,000" not in build["body_md"]
+    larger = items["CO-BUILD-businesstransformation"]
+    assert larger["data"]["tasks"] > build["data"]["tasks"]  # it also builds the redesign
+    effort = items["CO-EFFORT"]
+    assert effort["data"]["day_rate_usd"] == 800
+    assert "| Rewriting by hand |" in effort["body_md"]
+    assert "$" in effort["body_md"]  # money, because the client stated the rate
+    assert effort["basis"] == "assumption"  # a rule of thumb all the same
+    assert items["CO-RUN"]["data"]["tier"] == "S"
+    saving = items["CO-SAVE-001"]
+    assert (saving["data"]["item"], saving["depends_on"]) == ("PR-001", ["PR-001"])
+    invented = items["CO-SAVE-002"]
+    assert invented["data"]["assumed_figures"] == ["amounts in the text"]
+    assert "CO-SAVE-003" not in items
+    assert (
+        "CO-SAVE-002: the explanation states an amount the platform did not give" in (notes["cost"])
+    )
+
+    # Strategies: all five, each with whether the platform can execute it.
+    for strategy_id in ("direct", "modernization", "businesstransformation", "platform",
+                        "incremental"):  # fmt: skip
+        assert f"ST-{strategy_id}" in items
+    direct = items["ST-direct"]
+    assert direct["data"]["executable"] == "yes"
+    assert direct["data"]["unsupported_scores"] == []
+    assert direct["data"]["total"] == 32
+    assert "CO-BUILD-direct" in direct["depends_on"]
+    incremental = items["ST-incremental"]
+    assert incremental["data"]["executable"] == "no"
+    assert incremental["data"]["scores"]["scalability"]["score"] == 5  # clamped to the scale
+    assert incremental["data"]["unsupported_scores"] == ["scalability", "growth_potential"]
+    assert "Scores that rest on no item of this dossier" in incremental["body_md"]
+    assert items["ST-modernization"]["origin"] == "deterministic"  # the writer left it out
+    recommended = items["ST-RECOMMENDED"]
+    assert dossier["items"][order_of(dossier, "ST-RECOMMENDED")]["key"] == "ST-RECOMMENDED"
+    assert recommended["data"]["strategy"] == "incremental"
+    assert recommended["data"]["start_instead"] == "direct"
+    assert "This platform cannot execute it today." in recommended["body_md"]
+    assert "the recommended strategy (incremental) is not executable here" in notes["strategy"]
+    assert recommended["basis"] == "assumption"
+
+    # The roadmap: the first year is anchored; later horizons are scenarios.
+    entries = {i["title"]: i for i in dossier["items"] if i["section"] == "roadmap"}
+    first = entries["Year 0 to 1: Migrate and stabilise"]
+    assert (first["item_class"], first["depends_on"]) == ("improvement", ["ST-direct"])
+    loose = entries["Year 0 to 1: Something nobody asked for"]
+    assert loose["data"]["unanchored"] is True
+    later = entries["Years 3 to 5: Offer posts to other sites by 2029"]
+    assert later["item_class"] == "future"
+    assert later["confidence"] == 0.5  # capped for its horizon
+    assert later["data"]["no_trigger"] is True
+    assert later["data"]["dated"] is True
+    assert later["basis"] == "assumption"
+    signalled = entries["Years 1 to 3: Moderate comments automatically"]
+    assert "Look at it again when" in signalled["body_md"]
+    assert "A scenario, not a prediction." in signalled["body_md"]
+    # Horizons are listed in order, whatever order the writer gave.
+    listed = [i["data"]["horizon"] for i in dossier["items"] if i["section"] == "roadmap"]
+    assert listed == sorted(listed, key=["0-1", "1-3", "3-5", "5-10"].index)
+
+    # Approving a strategy selects it; one is selected at a time.
+    assert dossier["selected_strategy"] is None
+    await studio.patch(1, "ST-direct", status="approved")
+    assert (await studio.dossier(1))["selected_strategy"] == "direct"
+    await studio.patch(1, "ST-modernization", status="approved")
+    chosen = await studio.dossier(1)
+    assert chosen["selected_strategy"] == "modernization"
+    statuses = {i["key"]: i["status"] for i in chosen["items"] if i["kind"] == "strategy"}
+    assert (statuses["ST-direct"], statuses["ST-modernization"]) == ("proposed", "approved")
+    await studio.patch(1, "ST-modernization", status="rejected")
+    assert (await studio.dossier(1))["selected_strategy"] is None
+
+
+def order_of(dossier: dict[str, Any], key: str) -> int:
+    """Where an item is in the dossier's list; a strategy section opens with its recommendation."""
+    keys = [i["key"] for i in dossier["items"]]
+    first_of_section = next(n for n, i in enumerate(dossier["items"]) if i["section"] == "strategy")
+    assert keys[first_of_section] == key
+    return first_of_section
+
+
+# --- T4: the requirements and the PRD assembled from the items ----------------------------------
+
+REQUIREMENTS_ANSWER: dict[str, Any] = {
+    "requirements": [
+        {"source": "PR-001", "statement": "An author publishes a post without signing in again",
+         "kind": "functional", "priority": "should",
+         "acceptance": ["Given a signed-in author, when they create a post, then no sign-in "
+                        "page is shown"],
+         "phase": 3},
+        {"source": "SC-REQ-001", "statement": "A user and their posts can be erased on request",
+         "kind": "functional", "priority": "could",  # the class is the item's, not this
+         "acceptance": ["After erasure, the user's e-mail is in no table"], "phase": 5},
+        {"source": "RD-001", "statement": "Comments wait for approval before they show",
+         "kind": "functional", "priority": "should", "acceptance": [], "phase": 2},
+        {"source": "RE-MOD-Post", "statement": "Restates existing behaviour",
+         "kind": "functional", "priority": "must", "acceptance": ["x"], "phase": 1},
+        {"source": "ZZ-404", "statement": "Names no item", "kind": "functional",
+         "priority": "must", "acceptance": ["x"], "phase": 1},
+    ],
+    "non_functional": [
+        {"statement": "Pages answer within two seconds", "measure": "p95 under 2 s",
+         "priority": "should", "acceptance": ["A load test shows it"], "based_on": [],
+         "evidence": [{"class": "assumption", "ref": "no target was stated by the client"}]},
+    ],
+}  # fmt: skip
+
+
+async def test_the_prd_is_assembled_from_the_items_as_a_person_decided_on_them(
+    studio: Studio,
+) -> None:
+    user, base = studio.user, studio.base
+    studio.provider.answers.update(
+        research_findings=FINDINGS_ANSWER,
+        compliance_review=COMPLIANCE_ANSWER,
+        process_redesign=PROCESS_ANSWER,
+        requirements=REQUIREMENTS_ANSWER,
+    )
+    started = await user.post(
+        f"{base}/transform", json={"depth": "standard", "context": {"compliance": ["GDPR"]}}
+    )
+    run_id = UUID(started.json()["id"])
+    await studio.plan(run_id)
+    assert await studio.finish(run_id) == "completed"
+    dossier = await studio.dossier(1)
+    items = {i["key"]: i for i in dossier["items"]}
+    notes = " | ".join(next(s for s in dossier["sections"] if s["key"] == "requirements")["notes"])
+
+    # Existing behaviour is listed from the facts, with the migration's own proof as acceptance.
+    keep = items["RQ-EX-Post"]
+    assert (keep["origin"], keep["item_class"], keep["basis"]) == ("deterministic", "existing",
+                                                                   "code")  # fmt: skip
+    assert keep["data"]["priority"] == "must"
+    assert keep["data"]["source"] == "RE-MOD-Post"
+    assert keep["data"]["phase"] == 1
+    assert "the same statuses and fields" in keep["data"]["acceptance"][0]
+    rule = items["RQ-RULE-POL-postupdate"]
+    assert rule["title"] == "Keep the rule: Who may update a Post"
+    assert rule["data"]["acceptance"] == ["A test shows who is allowed and who is refused."]
+    assert items["RQ-RULE-BR-001"]["data"]["source"] == "RE-BR-001"
+
+    # What changes: worded by the writer, classed by the item it comes from.
+    written = {i["data"].get("source"): i for i in dossier["items"]
+               if i["section"] == "requirements" and i["origin"] == "model"}  # fmt: skip
+    redesign = written["PR-001"]
+    assert (redesign["item_class"], redesign["data"]["phase"]) == ("improvement", 3)
+    assert redesign["depends_on"] == ["PR-001"]
+    erasure = written["SC-REQ-001"]
+    assert erasure["item_class"] == "mandatory"
+    assert erasure["data"]["phase"] == 1  # needed for the migration, whatever was suggested
+    moderation = written["RD-001"]
+    assert moderation["data"]["no_acceptance"] is True
+    # It rests only on its source item, an unresearched market claim: no stronger than that,
+    # though the claim was judged against code.
+    assert moderation["basis"] == "assumption"
+    assert any(e["kind"] == "code" and e["via"] for e in moderation["evidence"])
+    assert "RE-MOD-Post" not in written  # existing behaviour is not restated
+    assert "a requirement for 'RE-MOD-Post' was dropped" in notes
+    assert "a requirement for 'ZZ-404' was dropped" in notes
+    speed = next(i for i in dossier["items"] if i["title"] == "Pages answer within two seconds")
+    assert (speed["basis"], speed["data"]["measure"]) == ("assumption", "p95 under 2 s")
+    assert "requirements are written for the strategy: direct" in notes
+
+    # The PRD's figures and the document.
+    summary = (await user.get(f"{base}/dossiers/1/prd/summary")).json()
+    assert summary["strategy"] == "direct"
+    assert summary["strategy_basis"] == "recommended, not yet chosen"
+    assert summary["by_class"]["existing"] >= 4
+    assert summary["by_class"]["mandatory"] >= 1
+    assert summary["undecided"] == summary["requirements"]
+    assert summary["phases"][0]["name"].startswith("Migration: preserve what exists")
+    assert erasure["key"] in summary["phases"][0]["requirements"]
+    assert redesign["key"] not in summary["phases"][0]["requirements"]
+    document = await user.get(f"{base}/dossiers/1/prd")
+    assert document.status_code == 200
+    assert document.headers["content-type"].startswith("text/markdown")
+    text = document.text
+    for heading in ("## 1. Executive summary and product vision", "## 4. Business logic",
+                    "## 7. Recommended architecture", "## 11. Requirements",
+                    "### Existing functionality (to be preserved)",
+                    "### Mandatory for the migration", "### Recommended improvements",
+                    "### Optional future innovations", "## 13. Acceptance criteria",
+                    "## 14. Development phases", "## 16. Long-term product roadmap"):  # fmt: skip
+        assert heading in text, heading
+    assert f"#### {redesign['key']} · An author publishes a post without signing in again" in text
+    assert "| PR-001 Publish without a separate sign-in step | 3 | 2 | 2 | 1 | proposed |" in text
+    assert "**Strategy (recommended, not yet chosen):** Direct migration" in text
+
+    # Decisions change the document: a rejection removes, a deferral moves to the future.
+    await studio.patch(1, redesign["key"], status="rejected")
+    await studio.patch(1, moderation["key"], status="deferred")
+    await studio.patch(1, "ST-modernization", status="approved")
+    after = (await user.get(f"{base}/dossiers/1/prd")).text
+    assert "An author publishes a post without signing in again" not in after
+    future = after.split("### Optional future innovations", 1)[1].split("## 12.", 1)[0]
+    assert "Comments wait for approval before they show" in future
+    assert "**Strategy (chosen by the client):** Intelligent modernization" in after
+    changed = (await user.get(f"{base}/dossiers/1/prd/summary")).json()
+    assert changed["requirements"] == summary["requirements"] - 1
+    assert changed["by_class"]["future"] == summary["by_class"]["future"] + 1
+    assert changed["strategy_basis"] == "chosen by the client"
+    # Choosing another strategy makes what was written for the first one stale.
+    stale = {s["key"]: s["stale"] for s in (await studio.dossier(1))["sections"]}
+    assert stale["requirements"] is True
+
+
+# --- T5: the prototype, as it is and as proposed ------------------------------------------------
+
+PROTOTYPE_ANSWER: dict[str, Any] = {
+    "changes": [
+        {"item": "PR-001", "summary": "Authors stay signed in between posts", "op": "note",
+         "screen": "post-form", "text": "You stay signed in between posts."},
+        {"item": "RQ-003", "summary": "A queue of comments awaiting approval",
+         "op": "add_screen", "screen": "",
+         "new_screen": {"title": "Comments awaiting approval", "pattern": "list",
+                        "columns": [{"name": "body", "label": "Comment"},
+                                    {"name": "created_at", "label": "Received"}],
+                        "actions": ["Approve"], "fields": [], "stats": [], "text": ""}},
+        {"item": "RQ-003", "summary": "Reject a comment from the queue", "op": "add_action",
+         "screen": "new-comments-awaiting-approval", "label": "Reject"},
+        {"item": "PR-001", "summary": "A field on a screen that does not exist",
+         "op": "add_field", "screen": "ghost-screen",
+         "field": {"name": "x", "label": "X", "type": "text", "required": False}},
+        {"item": "RE-MOD-Post", "summary": "A change for existing behaviour", "op": "note",
+         "screen": "post-list", "text": "Nothing asked for this."},
+        {"item": "ZZ-404", "summary": "A change for no item", "op": "note",
+         "screen": "post-list", "text": "x"},
+    ]
+}  # fmt: skip
+
+
+async def test_the_prototype_shows_what_is_and_what_stands_of_what_is_proposed(
+    studio: Studio,
+) -> None:
+    user, base = studio.user, studio.base
+    studio.provider.answers.update(
+        research_findings=FINDINGS_ANSWER,
+        compliance_review=COMPLIANCE_ANSWER,
+        process_redesign=PROCESS_ANSWER,
+        requirements=REQUIREMENTS_ANSWER,
+        prototype_spec=PROTOTYPE_ANSWER,
+    )
+    started = await user.post(
+        f"{base}/transform", json={"depth": "standard", "context": {"compliance": ["GDPR"]}}
+    )
+    run_id = UUID(started.json()["id"])
+    await studio.plan(run_id)
+    assert await studio.finish(run_id) == "completed"
+    dossier = await studio.dossier(1)
+    assert [s["key"] for s in dossier["sections"]][-1] == "prototype"
+    items = {i["key"]: i for i in dossier["items"]}
+    notes = " | ".join(dossier["sections"][-1]["notes"])
+
+    # The screens as they are: a fact, with no model.
+    overview = items["UI-PROTOTYPE"]
+    assert (overview["origin"], overview["title"]) == (
+        "deterministic", "The application's 5 screens as they are")  # fmt: skip
+    # Each proposed change is an item that names what it serves.
+    note = items["UI-001"]
+    assert (note["kind"], note["title"]) == (
+        "screen_change",
+        "Authors stay signed in between posts",
+    )
+    assert note["data"]["operation"] == {
+        "op": "note",
+        "screen": "post-form",
+        "text": "You stay signed in between posts.",
+    }
+    assert (note["data"]["source"], note["depends_on"], note["item_class"]) == (
+        "PR-001", ["PR-001"], "improvement")  # fmt: skip
+    assert "On **New post**: You stay signed in between posts." in note["body_md"]
+    queue = items["UI-002"]
+    assert queue["data"]["screen"] == "new-comments-awaiting-approval"
+    assert queue["data"]["source"] == "RQ-003"
+    assert items["UI-003"]["data"]["operation"]["label"] == "Reject"  # on the screen UI-002 adds
+    assert "UI-004" not in items
+    assert "'add_field' on 'ghost-screen' is not an operation on a screen" in notes
+    assert "a screen change for 'RE-MOD-Post' was dropped: it serves no listed item" in notes
+    assert "a screen change for 'ZZ-404' was dropped" in notes
+
+    shown = (await user.get(f"{base}/dossiers/1/prototype")).json()
+    assert shown["available"] is True
+    assert shown["summary"] == {"screens_today": 5, "screens_proposed": 6, "new": 1,
+                                "changed": 1, "removed": 0, "approximate": False}  # fmt: skip
+    assert [s["id"] for s in shown["current"]] == [
+        "post-list", "post-form", "post-detail", "comment-form", "page-ui-auth-login"]  # fmt: skip
+    assert all(s["variant"] == "existing" for s in shown["current"])
+    proposed = {s["id"]: s for s in shown["proposed"]}
+    assert (proposed["post-form"]["variant"], proposed["post-form"]["changes"]) == (
+        "changed", ["UI-001"])  # fmt: skip
+    assert proposed["new-comments-awaiting-approval"]["changes"] == ["UI-002", "UI-003"]
+    assert [(c["key"], c["shown"]) for c in shown["changes"]] == [
+        ("UI-001", True), ("UI-002", True), ("UI-003", True)]  # fmt: skip
+    assert shown["style"] == "minimalism"
+    assert {"glassmorphism", "brutalism"} <= {s["key"] for s in shown["styles"]}
+    assert shown["layouts"] == ["sidebar", "topnav"]
+
+    # Drawn as one document that runs nothing.
+    page = await user.get(f"{base}/dossiers/1/prototype/page")
+    assert page.status_code == 200
+    assert page.headers["content-type"].startswith("text/html")
+    assert page.headers["content-security-policy"] == (
+        "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox"
+    )
+    assert "<script" not in page.text.lower()
+    assert "Comments awaiting approval" in page.text
+    assert "You stay signed in between posts." in page.text
+    assert "Proposed: a prototype with made-up sample data." in page.text
+    styled = await user.get(
+        f"{base}/dossiers/1/prototype/page",
+        params={"style": "brutalism", "layout": "topnav", "mode": "dark"},
+    )
+    assert 'data-theme="dark" data-style="brutalism"' in styled.text
+    assert 'class="proto-topnav"' in styled.text
+    as_is = await user.get(f"{base}/dossiers/1/prototype/page", params={"variant": "current"})
+    assert "Comments awaiting approval" not in as_is.text
+    assert "its structure read from the code, not its look" in as_is.text
+    assert 'data-style="minimalism"' in as_is.text
+    unknown = await user.get(f"{base}/dossiers/1/prototype/page", params={"style": "vaporwave"})
+    assert unknown.status_code == 422, unknown.text
+
+    # A decision changes the prototype: reject the new screen and it, and what was done on it,
+    # are gone; defer the note and the form is as it was.
+    await studio.patch(1, "UI-002", status="rejected")
+    await studio.patch(1, "UI-001", status="deferred")
+    after = (await user.get(f"{base}/dossiers/1/prototype")).json()
+    assert after["summary"]["screens_proposed"] == 5
+    assert (after["summary"]["new"], after["summary"]["changed"]) == (0, 0)
+    assert [(c["key"], c["shown"]) for c in after["changes"]] == [
+        ("UI-001", False), ("UI-002", False), ("UI-003", True)]  # fmt: skip
+    redrawn = await user.get(f"{base}/dossiers/1/prototype/page")
+    assert "Comments awaiting approval" not in redrawn.text
+    assert "You stay signed in between posts." not in redrawn.text
+    outsider_free = await user.get(f"{base}/dossiers/9/prototype")
+    assert outsider_free.status_code == 404

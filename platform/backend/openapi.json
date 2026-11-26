@@ -2279,6 +2279,20 @@
             "description": "must not change",
             "title": "Constraints"
           },
+          "day_rate_usd": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 100000.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "what a person-day costs the client; without it, effort is shown in days",
+            "title": "Day Rate Usd"
+          },
           "objectives": {
             "anyOf": [
               {
@@ -13831,6 +13845,103 @@
         "title": "PluginSignInStartOut",
         "type": "object"
       },
+      "PrdPhaseOut": {
+        "properties": {
+          "must": {
+            "title": "Must",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "phase": {
+            "title": "Phase",
+            "type": "integer"
+          },
+          "requirements": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Requirements",
+            "type": "array"
+          }
+        },
+        "required": [
+          "phase",
+          "name",
+          "requirements",
+          "must"
+        ],
+        "title": "PrdPhaseOut",
+        "type": "object"
+      },
+      "PrdSummaryOut": {
+        "properties": {
+          "by_class": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "existing, mandatory, improvement, future",
+            "title": "By Class",
+            "type": "object"
+          },
+          "by_priority": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "By Priority",
+            "type": "object"
+          },
+          "phases": {
+            "items": {
+              "$ref": "#/components/schemas/PrdPhaseOut"
+            },
+            "title": "Phases",
+            "type": "array"
+          },
+          "requirements": {
+            "title": "Requirements",
+            "type": "integer"
+          },
+          "strategy": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Strategy"
+          },
+          "strategy_basis": {
+            "title": "Strategy Basis",
+            "type": "string"
+          },
+          "undecided": {
+            "title": "Undecided",
+            "type": "integer"
+          },
+          "verified": {
+            "description": "requirements that rest on the code or the running app",
+            "title": "Verified",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "requirements",
+          "by_class",
+          "by_priority",
+          "undecided",
+          "verified",
+          "strategy",
+          "strategy_basis",
+          "phases"
+        ],
+        "title": "PrdSummaryOut",
+        "type": "object"
+      },
       "PreviewIn": {
         "additionalProperties": false,
         "properties": {
@@ -15201,6 +15312,213 @@
           "documents"
         ],
         "title": "ProjectStats",
+        "type": "object"
+      },
+      "PrototypeChangeOut": {
+        "properties": {
+          "item_class": {
+            "title": "Item Class",
+            "type": "string"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "screen": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Screen"
+          },
+          "shown": {
+            "description": "whether the proposed prototype includes it",
+            "title": "Shown",
+            "type": "boolean"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "title",
+          "status",
+          "item_class",
+          "screen",
+          "source",
+          "shown"
+        ],
+        "title": "PrototypeChangeOut",
+        "type": "object"
+      },
+      "PrototypeLookOut": {
+        "properties": {
+          "approximate": {
+            "default": false,
+            "title": "Approximate",
+            "type": "boolean"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "name",
+          "summary"
+        ],
+        "title": "PrototypeLookOut",
+        "type": "object"
+      },
+      "PrototypeOut": {
+        "properties": {
+          "available": {
+            "description": "whether this version has a prototype section",
+            "title": "Available",
+            "type": "boolean"
+          },
+          "changes": {
+            "items": {
+              "$ref": "#/components/schemas/PrototypeChangeOut"
+            },
+            "title": "Changes",
+            "type": "array"
+          },
+          "current": {
+            "items": {
+              "$ref": "#/components/schemas/PrototypeScreenOut"
+            },
+            "title": "Current",
+            "type": "array"
+          },
+          "layouts": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Layouts",
+            "type": "array"
+          },
+          "proposed": {
+            "items": {
+              "$ref": "#/components/schemas/PrototypeScreenOut"
+            },
+            "title": "Proposed",
+            "type": "array"
+          },
+          "style": {
+            "description": "the project's UI style, the proposed prototype's default",
+            "title": "Style",
+            "type": "string"
+          },
+          "styles": {
+            "items": {
+              "$ref": "#/components/schemas/PrototypeLookOut"
+            },
+            "title": "Styles",
+            "type": "array"
+          },
+          "summary": {
+            "additionalProperties": true,
+            "title": "Summary",
+            "type": "object"
+          },
+          "theme": {
+            "title": "Theme",
+            "type": "string"
+          }
+        },
+        "required": [
+          "available",
+          "summary",
+          "current",
+          "proposed",
+          "changes",
+          "styles",
+          "layouts",
+          "style",
+          "theme"
+        ],
+        "title": "PrototypeOut",
+        "type": "object"
+      },
+      "PrototypeScreenOut": {
+        "properties": {
+          "changes": {
+            "description": "keys of the screen changes that touched it",
+            "items": {
+              "type": "string"
+            },
+            "title": "Changes",
+            "type": "array"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "module": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Module"
+          },
+          "pattern": {
+            "title": "Pattern",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "variant": {
+            "description": "existing, changed or new",
+            "title": "Variant",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "pattern",
+          "module",
+          "variant",
+          "changes"
+        ],
+        "title": "PrototypeScreenOut",
         "type": "object"
       },
       "ProviderConfigIn": {
@@ -30324,6 +30642,290 @@
           }
         },
         "summary": "Item History",
+        "tags": [
+          "transformation"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/dossiers/{version}/prd": {
+      "get": {
+        "description": "The product requirements document of this version as Markdown, assembled from its items\nas they are now: a rejected item is not in it, a deferred one is optional future.",
+        "operationId": "dossier_prd_api_v1_projects__project_id__dossiers__version__prd_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "title": "Version",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Dossier Prd",
+        "tags": [
+          "transformation"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/dossiers/{version}/prd/summary": {
+      "get": {
+        "description": "The PRD's figures: requirements by class and priority, and the development phases.",
+        "operationId": "dossier_prd_summary_api_v1_projects__project_id__dossiers__version__prd_summary_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "title": "Version",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrdSummaryOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Dossier Prd Summary",
+        "tags": [
+          "transformation"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/dossiers/{version}/prototype": {
+      "get": {
+        "description": "What the prototype shows: each screen as it is and as proposed, and the screen changes\nwith whether a person's decision keeps them in the proposed one.",
+        "operationId": "dossier_prototype_api_v1_projects__project_id__dossiers__version__prototype_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "title": "Version",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Dossier Prototype",
+        "tags": [
+          "transformation"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/dossiers/{version}/prototype/page": {
+      "get": {
+        "description": "The prototype as one HTML document. ``current`` is the application's structure as read\nfrom its code, in the plain default look; ``proposed`` applies the screen changes that\nstand, in the project's theme and UI style (or the ones asked for). It has no script and is\nserved sandboxed: screens are reached by following links.",
+        "operationId": "dossier_prototype_page_api_v1_projects__project_id__dossiers__version__prototype_page_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "title": "Version",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "variant",
+            "required": false,
+            "schema": {
+              "default": "proposed",
+              "enum": [
+                "current",
+                "proposed"
+              ],
+              "title": "Variant",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "style",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 40,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Style"
+            }
+          },
+          {
+            "in": "query",
+            "name": "theme",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 40,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Theme"
+            }
+          },
+          {
+            "in": "query",
+            "name": "mode",
+            "required": false,
+            "schema": {
+              "default": "light",
+              "enum": [
+                "light",
+                "dark"
+              ],
+              "title": "Mode",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "layout",
+            "required": false,
+            "schema": {
+              "default": "sidebar",
+              "enum": [
+                "sidebar",
+                "topnav"
+              ],
+              "title": "Layout",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Dossier Prototype Page",
         "tags": [
           "transformation"
         ]

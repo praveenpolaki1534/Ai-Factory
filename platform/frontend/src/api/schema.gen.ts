@@ -1974,6 +1974,91 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/dossiers/{version}/prd": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Dossier Prd
+         * @description The product requirements document of this version as Markdown, assembled from its items
+         *     as they are now: a rejected item is not in it, a deferred one is optional future.
+         */
+        get: operations["dossier_prd_api_v1_projects__project_id__dossiers__version__prd_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/dossiers/{version}/prd/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Dossier Prd Summary
+         * @description The PRD's figures: requirements by class and priority, and the development phases.
+         */
+        get: operations["dossier_prd_summary_api_v1_projects__project_id__dossiers__version__prd_summary_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/dossiers/{version}/prototype": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Dossier Prototype
+         * @description What the prototype shows: each screen as it is and as proposed, and the screen changes
+         *     with whether a person's decision keeps them in the proposed one.
+         */
+        get: operations["dossier_prototype_api_v1_projects__project_id__dossiers__version__prototype_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/dossiers/{version}/prototype/page": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Dossier Prototype Page
+         * @description The prototype as one HTML document. ``current`` is the application's structure as read
+         *     from its code, in the plain default look; ``proposed`` applies the screen changes that
+         *     stand, in the project's theme and UI style (or the ones asked for). It has no script and is
+         *     served sandboxed: screens are reached by following links.
+         */
+        get: operations["dossier_prototype_page_api_v1_projects__project_id__dossiers__version__prototype_page_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/dossiers/{version}/regenerate": {
         parameters: {
             query?: never;
@@ -4794,6 +4879,11 @@ export interface components {
              * @description must not change
              */
             constraints?: string | null;
+            /**
+             * Day Rate Usd
+             * @description what a person-day costs the client; without it, effort is shown in days
+             */
+            day_rate_usd?: number | null;
             /** Objectives */
             objectives?: string | null;
             /** Preferred Stack */
@@ -8516,6 +8606,46 @@ export interface components {
             /** Redirect Uri */
             redirect_uri: string;
         };
+        /** PrdPhaseOut */
+        PrdPhaseOut: {
+            /** Must */
+            must: number;
+            /** Name */
+            name: string;
+            /** Phase */
+            phase: number;
+            /** Requirements */
+            requirements: string[];
+        };
+        /** PrdSummaryOut */
+        PrdSummaryOut: {
+            /**
+             * By Class
+             * @description existing, mandatory, improvement, future
+             */
+            by_class: {
+                [key: string]: number;
+            };
+            /** By Priority */
+            by_priority: {
+                [key: string]: number;
+            };
+            /** Phases */
+            phases: components["schemas"]["PrdPhaseOut"][];
+            /** Requirements */
+            requirements: number;
+            /** Strategy */
+            strategy: string | null;
+            /** Strategy Basis */
+            strategy_basis: string;
+            /** Undecided */
+            undecided: number;
+            /**
+             * Verified
+             * @description requirements that rest on the code or the running app
+             */
+            verified: number;
+        };
         /** PreviewIn */
         PreviewIn: {
             colors?: components["schemas"]["ColorsIn"] | null;
@@ -8887,6 +9017,90 @@ export interface components {
         ProjectStats: {
             /** Documents */
             documents: number;
+        };
+        /** PrototypeChangeOut */
+        PrototypeChangeOut: {
+            /** Item Class */
+            item_class: string;
+            /** Key */
+            key: string;
+            /** Screen */
+            screen: string | null;
+            /**
+             * Shown
+             * @description whether the proposed prototype includes it
+             */
+            shown: boolean;
+            /** Source */
+            source: string | null;
+            /** Status */
+            status: string;
+            /** Title */
+            title: string;
+        };
+        /** PrototypeLookOut */
+        PrototypeLookOut: {
+            /**
+             * Approximate
+             * @default false
+             */
+            approximate: boolean;
+            /** Key */
+            key: string;
+            /** Name */
+            name: string;
+            /** Summary */
+            summary: string;
+        };
+        /** PrototypeOut */
+        PrototypeOut: {
+            /**
+             * Available
+             * @description whether this version has a prototype section
+             */
+            available: boolean;
+            /** Changes */
+            changes: components["schemas"]["PrototypeChangeOut"][];
+            /** Current */
+            current: components["schemas"]["PrototypeScreenOut"][];
+            /** Layouts */
+            layouts: string[];
+            /** Proposed */
+            proposed: components["schemas"]["PrototypeScreenOut"][];
+            /**
+             * Style
+             * @description the project's UI style, the proposed prototype's default
+             */
+            style: string;
+            /** Styles */
+            styles: components["schemas"]["PrototypeLookOut"][];
+            /** Summary */
+            summary: {
+                [key: string]: unknown;
+            };
+            /** Theme */
+            theme: string;
+        };
+        /** PrototypeScreenOut */
+        PrototypeScreenOut: {
+            /**
+             * Changes
+             * @description keys of the screen changes that touched it
+             */
+            changes: string[];
+            /** Id */
+            id: string;
+            /** Module */
+            module: string | null;
+            /** Pattern */
+            pattern: string;
+            /** Title */
+            title: string;
+            /**
+             * Variant
+             * @description existing, changed or new
+             */
+            variant: string;
         };
         /**
          * ProviderConfigIn
@@ -16049,6 +16263,140 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DossierItemHistoryOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    dossier_prd_api_v1_projects__project_id__dossiers__version__prd_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    dossier_prd_summary_api_v1_projects__project_id__dossiers__version__prd_summary_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrdSummaryOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    dossier_prototype_api_v1_projects__project_id__dossiers__version__prototype_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrototypeOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    dossier_prototype_page_api_v1_projects__project_id__dossiers__version__prototype_page_get: {
+        parameters: {
+            query?: {
+                variant?: "current" | "proposed";
+                style?: string | null;
+                theme?: string | null;
+                mode?: "light" | "dark";
+                layout?: "sidebar" | "topnav";
+            };
+            header?: never;
+            path: {
+                project_id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */

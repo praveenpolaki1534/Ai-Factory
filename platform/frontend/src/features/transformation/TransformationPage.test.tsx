@@ -164,6 +164,9 @@ describe("transformation dossier", () => {
       target: { value: "Cut hosting cost" },
     });
     fireEvent.click(within(form).getByRole("checkbox", { name: "GDPR" }));
+    fireEvent.change(within(form).getByLabelText("What a person-day costs you (USD)"), {
+      target: { value: "800" },
+    });
     fireEvent.click(within(form).getByRole("button", { name: "Start the study" }));
 
     await waitFor(() => {
@@ -172,7 +175,7 @@ describe("transformation dossier", () => {
     const sent = requests.find((r) => r.method === "POST");
     expect(JSON.parse(sent?.body ?? "{}")).toEqual({
       depth: "quick",
-      context: { compliance: ["GDPR"], objectives: "Cut hosting cost" },
+      context: { compliance: ["GDPR"], objectives: "Cut hosting cost", day_rate_usd: 800 },
     });
     expect(sent?.headers.get("Idempotency-Key")).toBeTruthy();
   });
@@ -292,6 +295,202 @@ describe("transformation dossier", () => {
       expect(requests.some((r) => r.path.endsWith("/regenerate"))).toBe(true);
     });
     expect(requests.find((r) => r.path.endsWith("/regenerate"))?.body).toBe("{}");
+  });
+
+  it("names the chosen strategy and lets a person choose one", async () => {
+    const strategy = item("ST-direct", {
+      section: "strategy",
+      kind: "strategy",
+      item_class: "mandatory",
+      title: "Strategy: Direct migration",
+      basis: "assumption",
+      data: { strategy: "direct", executable: "yes" },
+    });
+    const chosen = dossier({
+      selected_strategy: "business_transformation",
+      sections: [section("strategy", "Implementation strategies", { items: 1 })],
+    });
+    const requests = stubApi({
+      ...catalogRoute(OPS),
+      [`GET ${BASE}/dossiers`]: { status: 200, body: { items: [chosen] } },
+      [`GET ${BASE}/dossiers/1`]: { status: 200, body: { ...chosen, items: [strategy] } },
+      [`PATCH ${BASE}/dossiers/1/items/ST-direct`]: {
+        status: 200,
+        body: { item: { ...strategy, status: "approved" }, stale_sections: [] },
+      },
+    });
+    renderPage();
+
+    const card = within(await cardOf("Strategy: Direct migration"));
+    expect(screen.getByText("Business transformation")).toBeInTheDocument();
+    expect(card.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
+    fireEvent.click(card.getByRole("button", { name: "Choose this strategy" }));
+    await waitFor(() => {
+      expect(requests.some((r) => r.method === "PATCH")).toBe(true);
+    });
+    expect(JSON.parse(requests.find((r) => r.method === "PATCH")?.body ?? "{}")).toEqual({
+      status: "approved",
+    });
+  });
+
+  it("shows the requirements document assembled from the decisions", async () => {
+    const withPrd = dossier({
+      sections: [
+        section("reverse_engineering", "Reverse engineering", { items: 1 }),
+        section("requirements", "Product requirements", { items: 3 }),
+      ],
+    });
+    stubApi({
+      ...catalogRoute(OPS),
+      [`GET ${BASE}/dossiers`]: { status: 200, body: { items: [withPrd] } },
+      [`GET ${BASE}/dossiers/1`]: { status: 200, body: { ...withPrd, items: [ITEMS[0]] } },
+      [`GET ${BASE}/dossiers/1/prd`]: {
+        status: 200,
+        text: "# Product requirements: Blog\n\n## 11. Requirements\n\n#### RQ-001 · Publish in one step\n",
+        contentType: "text/markdown; charset=utf-8",
+      },
+      [`GET ${BASE}/dossiers/1/prd/summary`]: {
+        status: 200,
+        body: {
+          requirements: 12,
+          by_class: { existing: 7, mandatory: 2, improvement: 2, future: 1 },
+          by_priority: { must: 9, should: 2, could: 1 },
+          undecided: 4,
+          verified: 8,
+          strategy: "direct",
+          strategy_basis: "recommended, not yet chosen",
+          phases: [
+            {
+              phase: 1,
+              name: "Migration: preserve what exists",
+              requirements: ["RQ-EX-Post"],
+              must: 1,
+            },
+          ],
+        },
+      },
+    });
+    renderPage();
+
+    await cardOf(RULE);
+    fireEvent.click(screen.getByRole("button", { name: "Requirements document" }));
+    const view = within(await screen.findByRole("region", { name: "Requirements document" }));
+    expect(
+      await view.findByRole("heading", { name: "Product requirements: Blog" }),
+    ).toBeInTheDocument();
+    expect(view.getByText("To preserve").nextElementSibling).toHaveTextContent("7");
+    expect(view.getByText("Needed for the migration").nextElementSibling).toHaveTextContent("2");
+    expect(
+      view.getByText(/12 requirements, 4 still to decide, 8 resting on the code/),
+    ).toHaveTextContent("Strategy: Direct migration (recommended, not yet chosen).");
+    expect(view.getByText(/Phase 1: Migration: preserve what exists/)).toBeInTheDocument();
+    expect(view.getByRole("link", { name: /Download as Markdown/ })).toHaveAttribute(
+      "href",
+      expect.stringContaining("/dossiers/1/prd"),
+    );
+    // Back to the items.
+    fireEvent.click(screen.getByRole("button", { name: "Review the items" }));
+    expect(await screen.findByRole("heading", { name: RULE })).toBeInTheDocument();
+  });
+
+  it("shows the prototype as it is and as proposed, in a chosen style", async () => {
+    const withPrototype = dossier({
+      sections: [
+        section("reverse_engineering", "Reverse engineering", { items: 1 }),
+        section("prototype", "Prototype", { items: 2 }),
+      ],
+    });
+    stubApi({
+      ...catalogRoute(OPS),
+      [`GET ${BASE}/dossiers`]: { status: 200, body: { items: [withPrototype] } },
+      [`GET ${BASE}/dossiers/1`]: { status: 200, body: { ...withPrototype, items: [ITEMS[0]] } },
+      [`GET ${BASE}/dossiers/1/prototype`]: {
+        status: 200,
+        body: {
+          available: true,
+          summary: {
+            screens_today: 5,
+            screens_proposed: 6,
+            new: 1,
+            changed: 1,
+            removed: 0,
+            approximate: false,
+          },
+          current: [],
+          proposed: [],
+          changes: [
+            {
+              key: "UI-001",
+              title: "A queue of comments awaiting approval",
+              status: "proposed",
+              item_class: "improvement",
+              screen: "new-comments",
+              source: "RQ-003",
+              shown: true,
+            },
+            {
+              key: "UI-002",
+              title: "Authors stay signed in",
+              status: "rejected",
+              item_class: "improvement",
+              screen: "post-form",
+              source: "PR-001",
+              shown: false,
+            },
+          ],
+          styles: [
+            {
+              key: "minimalism",
+              name: "Minimalism",
+              summary: "Flat and quiet.",
+              approximate: false,
+            },
+            { key: "liquid-glass", name: "Liquid glass", summary: "Frosted.", approximate: true },
+          ],
+          layouts: ["sidebar", "topnav"],
+          style: "minimalism",
+          theme: "indigo",
+        },
+      },
+    });
+    const router = renderPage();
+
+    await cardOf(RULE);
+    fireEvent.click(screen.getByRole("button", { name: "Prototype" }));
+    const view = within(await screen.findByRole("region", { name: "Prototype" }));
+    expect(view.getByText("Screens proposed").nextElementSibling).toHaveTextContent("6");
+    // The proposal alone at first, drawn by the backend in a frame that runs nothing.
+    const proposed = view.getByTitle("The application as proposed");
+    expect(proposed).toHaveAttribute("sandbox", "");
+    expect(proposed.getAttribute("src")).toContain(
+      "/dossiers/1/prototype/page?variant=proposed&style=minimalism&layout=sidebar",
+    );
+    expect(view.queryByTitle("The application as it is")).not.toBeInTheDocument();
+    // Side by side, in another style and layout.
+    fireEvent.click(view.getByRole("radio", { name: "Side by side" }));
+    expect(view.getByTitle("The application as it is").getAttribute("src")).toContain(
+      "variant=current",
+    );
+    fireEvent.change(view.getByLabelText("UI style of the proposal"), {
+      target: { value: "liquid-glass" },
+    });
+    fireEvent.change(view.getByLabelText("Layout"), { target: { value: "topnav" } });
+    expect(view.getByTitle("The application as proposed").getAttribute("src")).toContain(
+      "style=liquid-glass&layout=topnav",
+    );
+    expect(view.getByText(/A browser can only approximate this style/)).toBeInTheDocument();
+    // Each change says whether it stands, and opens among the items to be decided on.
+    expect(view.getByText("not in the proposal")).toBeInTheDocument();
+    fireEvent.click(view.getByRole("button", { name: /UI-001 A queue of comments/ }));
+    await waitFor(() => {
+      expect(router.state.location.search).toContain("section=prototype");
+    });
+    // Back among the items, on the prototype's section: the frames are gone.
+    expect(screen.queryByTitle("The application as proposed")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Review the items" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
   });
 
   it("is read-only once approved and shows a study while it is written", async () => {

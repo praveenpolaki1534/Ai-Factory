@@ -103,7 +103,7 @@ SECTIONS: tuple[Section, ...] = (
     ),
     Section(
         "cost", "Cost", "CO", "cost_model", "cost_analyst",
-        ("architecture", "process", "opportunities"), DEPTHS,
+        ("research", "compliance", "architecture", "process", "opportunities"), DEPTHS,
         "What each strategy costs to build and to run, and what each recommendation saves.",
     ),
     Section(
@@ -120,7 +120,8 @@ SECTIONS: tuple[Section, ...] = (
     ),
     Section(
         "requirements", "Product requirements", "RQ", "write_prd", "requirements_analyst",
-        ("reverse_engineering", "business_analysis", "compliance", "architecture", "process",
+        ("reverse_engineering", "business_analysis",
+            "research", "compliance", "architecture", "process",
          "opportunities", "strategy", "roadmap"),
         DEPTHS,
         "The product requirements document: existing behaviour, what the migration needs, the "
