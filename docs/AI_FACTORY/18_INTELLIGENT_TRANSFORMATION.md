@@ -1,0 +1,429 @@
+# 18 · Intelligent Transformation (Migrate, extended)
+
+> **Status:** Proposed plan, nothing built · **Owner:** platform · **Last updated:** 2026-11-26
+> **Applies to:** `platform/` · Requirements prefix `FR-TRN-nn` · Extends [15](15_MIGRATION_ENGINE.md) (Mode C) and reuses [17](17_EXTEND_EXISTING_APPLICATION.md) (Mode D)
+
+The brief asks for more than a stack migration. Before any code is written, the platform should understand the business, research better approaches, find commercial opportunities, compare strategies, write a PRD and show a clickable prototype. The person approves each recommendation on its own. Only then does the platform migrate, and it migrates only what was approved.
+
+This document records what the platform already does, what is missing, the decisions that keep cost and risk down, and the phases T0–T8. No code exists for it yet.
+
+---
+
+## 1. What already exists, and what is missing
+
+The facts below were read from `platform/main` at `bde632dc`.
+
+### 1.1 Today's migration, end to end
+
+1. **Creation** (`frontend/src/features/projects/creation/CreateProjectPage.tsx`):
+   - The person enters the source (Git URL, branch and token, or a ZIP) and picks From and To stacks.
+   - The platform imports the source and runs a source analysis.
+   - The person lands on the Source Analysis page.
+2. **Starting the migration** (`features/analysis/AnalysisPage.tsx`, `UiChoice.tsx`): the person keeps the same UI or picks one of four layout templates, then presses *Start migration*.
+   - The request always sends FastAPI + React, whatever the person chose at creation (`analysis/queries.ts:434`).
+   - The API accepts nothing else (`api/v1/migrations.py:_check`). It refuses another target, `incremental`, `schema_and_sample` and a partial scope with `422 unsupported`.
+3. **Planning, with no model call** (`agents/migration.py:plan_migration`):
+   - Extracts the AppModel (Laravel, ASP.NET Core, Express, Flask, Spring Boot).
+   - Maps each element through the catalogues (`migration/compat.py`, five pair catalogues).
+   - Runs the source in a sandbox: lists routes, records golden cases, snapshots seed data and photographs screens.
+   - Writes one confirmed requirement per element.
+   - Builds a fixed task graph (`migration/plan.py`).
+   - The plan approval is mandatory.
+4. **Build:** LLM agents take the tasks (migration role, t3). The final gates are `equivalence`, `visual_parity`, `requirements_coverage` and `api_contract`.
+5. **Report:** `migration/report.py` produces Markdown and JSON.
+
+### 1.2 Brief areas against the platform
+
+| Brief area | Already in the platform | Missing |
+|---|---|---|
+| **1 Reverse engineering** | AppModel: modules, use cases, entities, endpoints, schemas, auth, roles, policies, jobs, screens, with provenance and confidence (`analysis/appmodel.py`). Eight deterministic reports: feature, API, DB, dependency, architecture, security, tech debt, code quality (`analysis/reports.py`). The nine-document knowledge base: discovery, workflows, roles, component catalog, frontend-to-API map, module graph (`knowledge/*`). | AppModel `business_rules`, `events` and `integrations` are always empty (`appmodel.py:85-88`); the LLM enrichment of 15 §5.2 was never built. **A migrate run neither builds nor reads the knowledge base** (`planner.py:1157` returns before it). `plan_migration` does not store the eight reports; only `analyze` does. No purpose or objectives, no user journeys, no revenue signals, no redundancy findings, no "verified vs assumed" view. |
+| **2 R&D** | The `research` role exists (t2) and is granted `web.research` (`playbooks/agents.yaml:51`). | **`web.research` is not implemented** (`tools/specs.py:684`, `PLANNED_TOOLS`). Agents have no internet: the sandbox refuses `://` and the Claude-session backend strips WebFetch. No evidence model and no research cache. |
+| **3 Ten-year vision** | Phases and releases for builds (`requirements/phases.py`, at most 9 releases). | Nothing strategic: no horizons, scenarios or trigger signals. |
+| **4 Process simplification** | `knowledge/logic.py` reads workflows (state sets, action endpoints) and role checks. | No before/after workflow comparison and no automation candidates. |
+| **5 Services and monetization** | Module graph with edges and hubs (`knowledge/modules.py`); third-party services, payments among them, from `knowledge/discovery.py`. | No extraction rule, no coupling score per module, no opportunity cards (customers, pricing, demand, effort, run cost). |
+| **6 Multiple strategies** | `strategy` (`complete` only), `preservation` (strict / contract / rewrite_ui), UI layouts, 13 modernize operations. | Nothing proposes or compares alternatives. **Incremental (strangler) is designed (15 §10) but not built.** |
+| **7 PRD** | Scope proposals (prd / standard / extra tiers), requirements with acceptance criteria, contradiction questions, spec score, sprints. | No PRD for a migration. Requirements are not classed as existing, mandatory, improvement or future. |
+| **8 Prototype** | Live preview of built apps (`preview/`), source screenshots, layout miniatures (`UiChoice`), brand style catalog with live miniatures (`features/brand/StylePreview.tsx`, 10 styles). | No prototype before the build and no side-by-side compare. The migration UI choice does not use the brand styles. |
+| **9 Review and approval** | Approvals with hashed payloads, approve or reject, a note, 7-day expiry (`orchestrator/approvals.py`). Scope items are selected per item and approved together. Requirements can be edited one at a time. | **No decision per recommendation** (approve, reject, edit or defer each one), no versioned document with diffs, and no "nothing is built until the dossier is approved" rule. |
+| **10 Agents and office** | 16 roles with versioned playbooks; the office renders any role the backend reports and gives unknown roles a spare desk (`features/office/layout.ts:506`). Prompt caching with three breakpoints, six context layers with budgets, a budget chain (org → project → run → task). | No product strategy, business innovation or cost role. A new role touches about ten places, including four DB CHECK constraints (§6.4). |
+| **11 Execution** | Equivalence, data load and checksum, DB effects, visual parity, requirements coverage, regression against a baseline for feature runs, change report, versions and restore, ZIP export, push to a branch. | Execution does not know about approved improvements. There is no follow-up from "migrated" to "improved". |
+
+**Target stacks:** one kit exists (`platform/kits/fastapi-react`). This plan does not add targets (§2, decision 10).
+
+---
+
+## 2. Decisions
+
+1. **Transformation is a run that writes documents, not code.**
+   - A new run kind, `transform`, produces a versioned **transformation dossier**: reverse-engineering report, business analysis, research, strategies, opportunities, roadmap, PRD and prototype.
+   - It never writes target code.
+   - The code migration stays today's `migrate` run, fed by the approved dossier.
+   - This keeps the office, budgets, events, resumability and task leases for free, and leaves `migrate` intact.
+2. **Parity first, improvements after.**
+   - The `migrate` run preserves behaviour, and the `equivalence` gate proves it.
+   - Each approved improvement then becomes a follow-up **feature run on the migrated project**, held to the migrated version as its baseline (17 §5.2).
+   - Mixing redesign into the migration would make "behaviour preserved" impossible to prove.
+   - The one exception is approved **known differences** (15 §5.9, never built). The dossier approval carries them, which fills that gap too.
+3. **Deterministic first, then a model over summaries.** Code facts come from the existing extractors and the knowledge base at no model cost. Agents read the knowledge documents, AppModel slices and reports, not source files. Source excerpts are fetched only by `source_refs`.
+4. **Every claim carries its evidence class:**
+   - `code`: a file and line;
+   - `runtime`: a golden case or screenshot;
+   - `web`: a URL with retrieval date and quote;
+   - `client`: an answer the person gave;
+   - `assumption`.
+
+   A number, such as a price, demand figure or saving, without `web` or `client` evidence is shown as an assumption, never as fact. "Verified business logic" means `code` or `runtime` evidence.
+5. **Recommendations are rows, not prose.** Each finding or recommendation is a dossier item with:
+   - a stable key and a revision;
+   - a status: proposed, approved, rejected, deferred or edited;
+   - its evidence.
+
+   Documents (PRD, roadmap) are rendered from the items. Per-item decisions, edits, versions and diffs are then simple, and editing one item regenerates only the sections that depend on it.
+6. **Reuse roles; add three.** Nine of the brief's twelve agents are existing roles under the brief's names (§5). Only Product Strategy, Business Innovation and Cost Optimization are new roles.
+7. **The prototype is data rendered by a fixed renderer.**
+   - The prototype is a JSON spec (screens, navigation, components, fields, actions, sample data, change markers), derived without a model from the AppModel screens plus the approved changes.
+   - A prebuilt renderer draws it in the chosen brand style.
+   - Only new or redesigned screens cost model calls.
+   - No `npm install` or app build per prototype, and specs diff cleanly between versions.
+8. **Research is opt-in and honest offline.**
+   - `web.research` needs an organization-configured search provider and the egress opt-in.
+   - Without them, R&D runs on the platform's own catalogues, and every market or competitor claim is marked "not researched".
+   - Fetched pages are untrusted text (09): scanned, quoted, never followed as instructions.
+9. **Modular monolith by default.**
+   - Service extraction is recommended only when a module passes the extraction rule (§4.5): low coupling from the module graph, its own data, a distinct scaling or release need, and, for a commercial service, demand evidence.
+   - Otherwise the recommendation is "keep as a module with a clean boundary".
+10. **No new target stacks in this plan.**
+    - The dossier can recommend a stack the platform cannot build. It says so and marks that strategy **not executable here**.
+    - Adding kits (Django, NestJS, Next.js) is a separate track.
+    - The creation page stops implying otherwise (T0).
+11. **Long-term horizons are scenarios.** Years 3–10 carry confidence, trigger signals ("revisit when X") and assumptions, never dates or commitments.
+
+---
+
+## 3. Flow
+
+```
+import ─▶ analysis (exists) ─▶ TRANSFORM RUN ─────────────────────────────────────────────────┐
+                                │ T1 reverse engineering ─▶ business analysis                │
+                                │        │                         │                         │
+                                │        ▼                         ▼                         │
+                                │   T2 research ──▶ T3 strategy · innovation · cost          │
+                                │                                  │                         │
+                                │                                  ▼                         │
+                                │                    T4 PRD ──▶ T5 prototype                 │
+                                └──────────────────────────────────┬─────────────────────────┘
+                                                                   ▼
+                     REVIEW WORKSPACE: approve / reject / edit / defer each item; versions + diffs
+                                                                   │ approval `transformation` (T6)
+                                                                   ▼
+                     MIGRATE RUN (exists): parity, equivalence, known differences from the dossier
+                                                                   │
+                                                                   ▼
+                     FEATURE RUNS per approved improvement group, baselined on the migrated version
+                                                                   │
+                                                                   ▼
+                     delivery: code, preview, reports, dossier, PRD, roadmap, runbook, rollback
+```
+
+The transform run is a task DAG like any other, so the office shows each agent at work. Its tasks are listed in §4.
+
+---
+
+## 4. The transformation dossier
+
+### 4.1 Inputs
+
+- **The source.** Import and analysis exist.
+- **The business context** (all optional, each named in the dossier when missing):
+  - objectives;
+  - target users and markets;
+  - budget range;
+  - timeline;
+  - team size;
+  - compliance regimes (GDPR, HIPAA, PCI DSS, SOC 2);
+  - must-not-change constraints;
+  - a preferred target stack.
+- **Depth:**
+  - **Quick:** reverse engineering, business analysis, two strategies, PRD.
+  - **Standard:** adds research, all five strategies, opportunities, roadmap and the prototype.
+  - **Deep:** adds more research queries, per-module opportunity analysis and compliance mapping.
+
+  Depth sets which tasks the plan contains and the budget cap.
+
+### 4.2 Tasks and agents
+
+| Task (`task_type`) | Role | Tier | Reads | Writes (dossier sections) |
+|---|---|---|---|---|
+| `reverse_engineer` | deterministic + `migration` | none; t3 only for business rules | AppModel, eight reports, knowledge base, `source_refs` excerpts | Purpose and objectives (inferred, marked), modules, business rules, roles and permissions matrix, journeys, data model, APIs and integrations, events and jobs, UI patterns, tech debt and risks, redundancy and over-complex flows, revenue signals. Fills AppModel `business_rules`, `events`, `integrations` with confidence, deterministic facts winning (15 §5.2). |
+| `business_analysis` | `requirements_analyst` | t2 | RE sections | Workflows as current-state flows, pain points (steps, hand-offs, manual operations), current requirements, verified / assumed / missing split, questions for the person (existing question machinery, at most 10) |
+| `research` | `research` (+ `web.research`) | t2 | RE + BA summary, client context | Competitors and standards, alternative approaches, automation and AI opportunities, infrastructure and operating cost options, performance, security and scale practices, new segments. Each claim with evidence. |
+| `compliance_review` | `security` | t2 (t3 for critical paths) | security report, data model, roles, client regimes | Security risks, compliance gaps per regime, mandatory controls for the target |
+| `architecture_options` | `architect` | t3 | all above | Target architecture per strategy, module boundaries, the extraction rule's verdict per module, data migration approach |
+| `process_redesign` | `innovation` (new) | t2 | BA workflows, research | Current against proposed workflow per process (steps, roles, automation, decision support), benefits and risks |
+| `opportunities` | `innovation` (new) | t2 | modules, extraction verdicts, research | Service and monetization cards (§4.5) |
+| `cost_model` | `cost_analyst` (new) | t1 over deterministic numbers | plan sizes, estimate history, pricing table | Platform AI cost (p25–p75), team effort at the org's rates, infrastructure run cost per strategy, savings per recommendation |
+| `strategy` | `strategist` (new) | t3 | everything | Five strategies compared (§4.4), the recommendation with reasons, the ten-year roadmap (§4.6) |
+| `prd` | `requirements_analyst` + deterministic render | t2 | approved and proposed items | PRD (§4.7) |
+| `prototype_spec` | deterministic + `uiux` for changed screens | t2 | AppModel screens, layouts, brand style, approved UI items | Prototype spec (§4.8) |
+
+Dependencies follow the table's order. `research` and `compliance_review` run in parallel, and `process_redesign`, `opportunities` and `cost_model` run in parallel after `architecture_options`.
+
+### 4.3 Dossier items
+
+Every recommendation, finding and requirement is an item with these fields:
+
+- `key`: `RE-`, `BA-`, `RD-`, `PR-`, `OP-`, `ST-`, `RM-`, `RQ-`, `UI-`;
+- `section`;
+- `class`: `existing`, `mandatory` (needed to migrate), `improvement` or `future`;
+- `title` and body;
+- `evidence[]` (decision 4);
+- `confidence`;
+- for recommendations, structured fields:
+  - why;
+  - expected impact;
+  - complexity (S/M/L/XL);
+  - cost range with its basis;
+  - risks;
+  - horizon;
+  - dependencies on other items;
+- `status`, with who decided it and when, and a note.
+
+An edit makes a new revision of the item, and the old one is kept. Items whose dependencies changed are marked *stale* and are regenerated on request. Only their tasks re-run, each with an input hash, so unchanged inputs cost nothing.
+
+### 4.4 Strategies
+
+The strategy section compares the five brief strategies and maps each to what the platform executes:
+
+| Strategy | Executed as | Executable today |
+|---|---|---|
+| Direct migration | `migrate`: complete, preservation strict, same UI | Yes |
+| Intelligent modernization | `migrate` with a modernized layout and brand style, then feature runs for approved architecture, performance, security and test items | Yes once T6 is built |
+| Business transformation | the above plus feature runs for approved process redesigns, with known differences approved in the dossier | Yes once T6 is built |
+| Platform transformation | the above plus service-ready module boundaries and a public API for each module that passes extraction; separate deployables are a later track | Partly (T6 builds the boundaries and the API) |
+| Incremental migration | `migrate` with `strategy = incremental`, using the routing layer of 15 §10 | No until T7 |
+
+Each strategy has scores, and each score states its basis:
+
+- development cost;
+- duration;
+- complexity;
+- business value;
+- scalability;
+- maintainability;
+- operational risk;
+- growth potential.
+
+Cost and duration come from `cost_model` (deterministic estimates and the organization's rates). The qualitative scores come from the strategist, with reasons tied to items. The recommendation names the client inputs it used, and the assumptions it made where inputs were missing.
+
+### 4.5 Services and monetization
+
+**The extraction rule.** A module is a candidate service only when all four hold:
+
+1. coupling below a threshold in the module graph: in-degree, out-degree and shared tables;
+2. its own entities, or a clean split of them;
+3. a distinct scaling, release or ownership need, from evidence or the person's input;
+4. for a commercial offer, demand evidence (`web` or `client`).
+
+A module that fails stays a module, and the card says why.
+
+**Each opportunity card has:**
+
+- capability (payments, documents, notifications, an industry engine…);
+- offer form: microservice, API product, SaaS, white label, subscription, usage-based API, integration;
+- target customers;
+- pricing models;
+- demand evidence;
+- development effort;
+- operating cost;
+- competitive advantage;
+- risks;
+- a verdict: pursue, explore or keep internal.
+
+### 4.6 Roadmap
+
+The roadmap has four horizons from the brief: 0–1 years, 1–3, 3–5 and 5–10. Each roadmap item links to the items it builds on. Years 0–1 are concrete, made of approved items mapped to runs. Later horizons are scenarios, with confidence, trigger signals and assumptions (decision 11). The architecture section names the extension points the near-term design keeps open, and it never builds them early.
+
+### 4.7 PRD
+
+The PRD is rendered from the items and covers the brief's sections, from executive summary to innovation roadmap. Its requirements are grouped by class: **existing** (the preservation contract), **mandatory migration**, **approved improvements** and **optional future**.
+
+Requirements become `project_requirements` rows with the class and the item key:
+
+- Existing AppModel requirements stay as they are today.
+- Acceptance criteria and traceability use the existing machinery and the `requirements_coverage` gate.
+- Sprints use `orchestrator/sprints.py` and releases use `requirements/phases.py`.
+- Testing, deployment and rollback sections come from the strategy and the gates the plan will run.
+
+The PRD is versioned with the dossier, and the review workspace shows the diff between versions.
+
+### 4.8 Prototype
+
+**The spec** is built without a model from:
+
+- AppModel screens, layouts and forms;
+- the chosen layout (`migration/ui.py`);
+- the brand style and theme (`brand/styles.py`);
+- the seed snapshot's shapes, never real rows. Sample values are generated.
+
+Screens a recommendation changes or adds get a `uiux` pass that edits the spec, not code. Each change carries a marker linking to its item.
+
+**The renderer** is a prebuilt React bundle (`platform/kits/prototype-renderer`) that uses the kit's components and the style layer. Preview serves it with the spec, so no install and no build happen per prototype.
+
+**In the review workspace:**
+
+- **Compare** shows the source screen (the analysis screenshot, where the source ran) beside the proposed screen.
+- **Current / Proposed** switches the whole prototype between the two.
+- Each change marker opens its item to approve or reject.
+
+---
+
+## 5. Agents in the office
+
+| Brief agent | Platform role | New? | Notes |
+|---|---|---|---|
+| Reverse Engineering | deterministic analysis + `migration` | no | t3 only for business-rule enrichment |
+| Business Analyst | `requirements_analyst` | no | playbook section for current-state workflows |
+| R&D | `research` | no | needs `web.research` (T2) |
+| Product Strategy | `strategist` | **yes** | t3, analyst kind, writes `docs/transformation/**` |
+| Business Innovation | `innovation` | **yes** | t2, analyst |
+| Solution Architect | `architect` | no | adds the strategy options section |
+| UI/UX Designer | `uiux` | no | edits the prototype spec |
+| Security and Compliance | `security` | no | compliance regimes section |
+| Migration Planning | `migration/plan.py` + `orchestrator` | no | deterministic plan, unchanged |
+| Cost Optimization | `cost_analyst` | **yes** | t1, judge; reads numbers, never invents them |
+| Development | `backend_dev`, `frontend_dev`, `integrator`, `database` | no | |
+| Quality Assurance | `testing`, `code_review` | no | |
+
+In a transform run, the office labels the existing desks with the brief's names (a persona map per run kind in `features/execution/roles.ts`) and seats the three new roles in a Strategy room. The deliverables panel lists the dossier sections as they land, with their item counts and evidence mix.
+
+**Token discipline:**
+
+- **A shared dossier context.** One context pack is built once per run (RE summary, BA summary, client context) and sits in the cached prefix (bp2) for every strategy-side task.
+- **Summaries, not code.** Tasks read summaries; code is read only by `source_refs`.
+- **A shared research cache.** Results are cached per organization (query, URL, retrieved date, quote), and each task reuses them before searching again.
+- **Input hashes** skip regeneration when nothing changed.
+- **A depth-set budget.** Each depth has its budget, stated in the estimate before the run starts and enforced by the existing chain. The targets are set in T8 from measured runs, not guessed here.
+
+---
+
+## 6. Model, API and UI
+
+### 6.1 Data (one migration, additive)
+
+New tables:
+
+- **`transformation_dossiers`**: project, run, `version`, `parent_version`, status (`draft`, `in_review`, `approved`, `superseded`), client context, depth, `selected_strategy`, the PRD and prototype artifact ids, `approval_id`, `inputs_hash`.
+- **`dossier_items`**: dossier, `key`, `revision`, section, class, title, `body_md`, `data` (jsonb), `evidence` (jsonb), confidence, status, `stale`, `decided_by`, `decided_at`, note. `UNIQUE (dossier_id, key, revision)`.
+- **`research_sources`**: org-scoped cache of query, URL, title, quote, `retrieved_at`, content hash and scan verdict. RLS by organization; never shared across organizations.
+
+CHECK constraints widened:
+
+- run kind `transform`;
+- approval kind `transformation`;
+- the three new roles;
+- task types `reverse_engineer`, `business_analysis`, `research`, `compliance_review`, `architecture_options`, `process_redesign`, `opportunities`, `cost_model`, `strategy`, `prd`, `prototype_spec`.
+
+### 6.2 API (13 §2.x additions)
+
+- `POST /projects/{id}/transform`: context, depth and budget. Starts a transform run.
+- `GET /projects/{id}/dossiers`, `GET …/dossiers/{version}`, `GET …/dossiers/{a}/diff/{b}`.
+- `PATCH …/dossier-items/{key}`: decide or edit, which makes a new revision.
+- `POST …/dossiers/{version}/regenerate`: stale sections only.
+- `POST …/dossiers/{version}/submit`: creates the `transformation` approval. The hashed payload is the selected strategy, approved items, PRD version and prototype version.
+- `GET …/dossiers/{version}/prototype`: the spec and a preview URL.
+- `POST /projects/{id}/migrate` accepts `dossier_version`. When the project has a transformation, the migration is refused until that dossier is approved.
+
+### 6.3 UI
+
+- **Creation:** Migrate gets an optional *Business context* step and a depth choice. The target stack picker shows only what the platform can build, and names the rest as "recommendable, not buildable".
+- **Transformation** page (new) with these sections:
+  - the review workspace: report, analysis, R&D, strategies, opportunities, cost, roadmap, PRD, prototype;
+  - per item: approve, reject, edit or defer, plus the evidence chips (code, runtime, web, client, assumption);
+  - a version picker and diff;
+  - "Submit for approval".
+- **Prototype** viewer: Current / Proposed, Compare with the source screens, the brand style picker, and change markers.
+- **Inbox:** the `transformation` approval card summarises counts by class and status, the strategy and the cost.
+
+### 6.4 Places a new role touches (from the audit)
+
+1. `playbooks/agents.yaml`
+2. `playbooks/roles/<role>.md`
+3. `playbooks/manifest.yaml`
+4. `playbooks/check_manifest.py:AGENT_ROLES`
+5. `orchestrator/plan.py:PLANNER_ROLES`, `TASK_ROLES`
+6. `llm/seed/routing.yaml`
+7. `api/v1/projects.py:TaskRole`
+8. the CHECK constraints first defined in migrations 0008, 0009 and 0015
+9. `features/execution/roles.ts`, `features/office/layout.ts`
+10. `tests/unit/test_agents.py`, `test_tool_manifest.py`, `office/layout.test.ts`
+
+---
+
+## 7. Requirements
+
+| ID | Requirement | Phase | Acceptance |
+|---|---|---|---|
+| FR-TRN-01 | Migrate offers only targets the platform builds; others are recommendable only | T0 | The creation page and the API agree; no hard-coded target in the start request |
+| FR-TRN-02 | A migrate project stores the eight reports and builds the knowledge base | T0 | Both are present after source analysis on the five extractor fixtures |
+| FR-TRN-03 | `transform` run producing a versioned dossier; never writes target code | T1 | Run diff touches only `docs/transformation/**` |
+| FR-TRN-04 | Reverse engineering fills business rules, events and integrations with evidence and confidence; deterministic facts win | T1 | laravel-mini: known rules found with `source_refs`; a contradicting LLM claim is dropped and logged |
+| FR-TRN-05 | Every item shows its evidence class; numbers without `web`/`client` evidence are assumptions | T1 | Unit test on the renderer; UI chips |
+| FR-TRN-06 | Per-item approve, reject, edit or defer; revisions; diffs between dossier versions | T1 | Edit → new revision, dependants stale, regenerate re-runs only them |
+| FR-TRN-07 | `web.research` with an org provider, egress opt-in, injection scan, citations, org cache | T2 | No provider → "not researched" labels; cached query reused at no cost |
+| FR-TRN-08 | Five strategies compared on eight criteria with stated basis; a recommendation with reasons | T3 | Each score references items or estimates |
+| FR-TRN-09 | Process before/after, extraction rule, opportunity cards, ten-year roadmap as scenarios | T3 | A module failing the rule is never proposed as a service |
+| FR-TRN-10 | PRD with the four classes, traceability to requirements, sprints, test/deploy/rollback | T4 | Requirements rows carry class and item key; coverage gate counts them |
+| FR-TRN-11 | Prototype from a spec in the chosen brand style; Current/Proposed; compare with source screens | T5 | No model call for unchanged screens; spec diff between versions |
+| FR-TRN-12 | No migration before the dossier approval; the approval hash covers strategy, items, PRD and prototype versions | T6 | `POST /migrate` refused before; stale hash refused |
+| FR-TRN-13 | Approved known differences reach the equivalence gate | T6 | An approved difference is excluded from the denominator and reported |
+| FR-TRN-14 | Approved improvements become baselined feature runs on the migrated version, in roadmap order | T6 | Each run's regression baseline is the migrated version |
+| FR-TRN-15 | Incremental strategy with a generated routing layer and side-by-side equivalence | T7 | Module cut-over checklist (15 §10) evidenced in the sandbox |
+| FR-TRN-16 | Delivery bundle adds dossier, PRD, roadmap and prototype spec to the export | T6 | Export ZIP contents test |
+| FR-TRN-17 | Everything without the transformation still works as today | all | Existing migrate tests unchanged and green |
+
+---
+
+## 8. Phases
+
+Each phase is one branch and is merged when its exit criteria pass, like E1–E15. No phase changes the behaviour of an existing migrate run unless that run opts in through a dossier.
+
+| Phase | Scope | Exit criteria |
+|---|---|---|
+| **T0** Groundwork | Remove the hard-coded target from the start request, and make the creation page honest about targets. Store the eight reports and build the knowledge base for migrate projects. Fill AppModel `integrations` and `events` from the discovery and extractor facts (no model). | FR-TRN-01, 02 |
+| **T1** Dossier and review workspace | The `transform` run kind and its migration. Dossier and item tables and API. Tasks `reverse_engineer` (business-rule enrichment, 15 §5.2) and `business_analysis`. The Transformation page with per-item decisions, revisions and diffs. The office persona map. | FR-TRN-03 to 06 |
+| **T2** Research | The `web.research` tool, worker side, for both agent backends: provider adapter, egress rules, injection scan, quotes and citations, org cache. The research task and the evidence policy in the playbooks. The `compliance_review` task. | FR-TRN-07 |
+| **T3** Strategy | The roles `strategist`, `innovation` and `cost_analyst`, in the same migration as T1's widening where possible. Tasks `architecture_options`, `process_redesign`, `opportunities`, `cost_model` and `strategy`. The extraction rule over the module graph. The pricing table and org rate settings. | FR-TRN-08, 09 |
+| **T4** PRD | PRD rendering, requirement classes and item keys, sprints and releases, versions and diff. | FR-TRN-10 |
+| **T5** Prototype | Prototype spec builder, the prebuilt renderer kit, preview serving, Current/Proposed and Compare, brand styles, `uiux` edits for changed screens. | FR-TRN-11 |
+| **T6** Approval and execution | The `transformation` approval. The migrate run driven by the dossier, with known differences. Follow-up feature runs per improvement group. The delivery bundle. | FR-TRN-12, 13, 14, 16 |
+| **T7** Incremental | The routing layer, shared-DB phase, side-by-side equivalence and cut-over runbook (15 §10). | FR-TRN-15 |
+| **T8** Verification | End to end on a real repository with the person's account: cost and time per depth measured, budget targets set, evals of evidence quality (a sample of claims checked by hand), office walkthrough. | All; a report like doc 17 §24 |
+
+T0 is safe to start at once. T1 and T2 can run in parallel worktrees after T0. T3 needs both, T4 and T5 need T3, and T6 needs T4 and T5. T7 is independent of T1–T6 and can be scheduled whenever incremental migration is wanted.
+
+---
+
+## 9. Risks
+
+| Risk | Impact | Mitigation |
+|---|---|---|
+| Invented market facts or prices | Bad business decisions | Evidence classes; numbers without `web`/`client` evidence are assumptions; T8 hand-checks a sample |
+| Prompt injection through fetched pages | Agent misdirected | Scan, quotes only, no tool calls taken from page text, the research role has no write tools |
+| Token cost on large applications | Budget exhausted | Deterministic first, summaries not code, a shared cached prefix, research cache, input hashes, depth budgets |
+| Over-engineering (services everywhere) | Cost and fragility for the client | Modular monolith default and the extraction rule |
+| Redesign hides behaviour changes | Client's business broken | Parity first; improvements are separate baselined runs; known differences need approval |
+| Recommending stacks the platform cannot build | Expectation gap | "Not executable here" label; creation page honest (T0) |
+| Long-term roadmap read as promises | Credibility | Scenarios with confidence and trigger signals |
+
+---
+
+## 10. Open questions for the owner
+
+1. **Search provider for `web.research`.** The options are a search API with a key the organization stores (Brave, Tavily or similar), or the Claude API's server-side web search, which works only on the API backend, not on `claude_session`. Research is off until one is chosen.
+2. **Team-cost rates.** The strategy comparison needs an hourly rate and a team shape. The proposal is an org setting with no default: cost is shown as effort only until it is set.
+3. **Migration numbering.** `platform/enterprise` (brand kit 0048, sprint sync 0049) is not merged. Merging it first lets T1's migration follow it cleanly.
+4. **Incremental (T7):** is it part of this track or scheduled separately?
+5. **More target kits:** a separate track, or should one (for example NestJS or Next.js) join this plan?
+
+---
+**Related:** [15 Migration Engine](15_MIGRATION_ENGINE.md) · [17 Extend](17_EXTEND_EXISTING_APPLICATION.md) · [04 Agents](04_AGENT_ARCHITECTURE.md) · [07 Token Optimization](07_TOKEN_OPTIMIZATION.md) · [09 Security](09_SECURITY_ARCHITECTURE.md) · [13 API](13_API_SPECIFICATION.md)

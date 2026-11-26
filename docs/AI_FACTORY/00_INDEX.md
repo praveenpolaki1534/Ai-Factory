@@ -31,6 +31,7 @@ The documents describe **what will be built and how**, grounded in an audit of w
 | 15 | [Migration Engine](15_MIGRATION_ENGINE.md) | AI & backend engineers | Application Model IR, stack mappings, equivalence testing, reports |
 | 16 | [Frontend Parallel Development Plan](16_FRONTEND_PARALLEL_DEVELOPMENT.md) | frontend engineers, backend engineers shipping endpoints | Building the UI alongside the backend per phase: contract-first rules, capability gating, lanes, per-phase UI plan, contract drift log |
 | 17 | [Extend Existing Application](17_EXTEND_EXISTING_APPLICATION.md) | product, AI & backend engineers, frontend engineers | Mode D: add features inside an imported application. Gap analysis, decisions, the baseline and extend rules, knowledge base, project-management integrations, phases E1–E5 |
+| 18 | [Intelligent Transformation](18_INTELLIGENT_TRANSFORMATION.md) | product, AI & backend engineers, frontend engineers | Migrate, extended: reverse engineering, R&D, strategies, opportunities, roadmap, PRD and prototype in a reviewed dossier before the migration. Gap analysis, decisions, phases T0–T8 (proposed) |
 
 ## 2. One-paragraph architecture
 
@@ -52,7 +53,7 @@ A React SPA talks to a **FastAPI `api`** (REST + SSE). Long work runs in **`work
 | `FR-MIG-nn` | Mode C — stack migration | `FR-UI-nn` | User interface |
 | `FR-AGT-nn` | Agents & orchestration | `FR-DEL-nn` | Delivery, export, reports |
 | `FR-PLG-nn` | Tools & plugins | `NFR-{PERF,SEC,REL,COST,SCAL,OBS,A11Y,MAINT}-nn` | Non-functional |
-| `FR-EXT-nn` | Mode D — extend an existing application ([17](17_EXTEND_EXISTING_APPLICATION.md)) | | |
+| `FR-EXT-nn` | Mode D — extend an existing application ([17](17_EXTEND_EXISTING_APPLICATION.md)) | `FR-TRN-nn` | Intelligent transformation ([18](18_INTELLIGENT_TRANSFORMATION.md)) |
 
 - **Acceptance scenarios** (master prompt §25): `AS-01` … `AS-10`.
 - **End-to-end test scenarios** (master prompt §21): `TS-A` … `TS-Q`.
