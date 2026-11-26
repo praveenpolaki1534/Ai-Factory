@@ -6,9 +6,11 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
+import pytest
+
 from aifp.gates import equivalence
 from aifp.migration.golden import Verdict
-from aifp.transform import approval
+from aifp.transform import approval, strategies
 from aifp.transform.store import Dossier, Item
 
 NOW = datetime(2026, 11, 26, tzinfo=UTC)
@@ -39,7 +41,9 @@ def item(key: str, kind: str = "requirement", **changes: Any) -> Item:
     return Item(**{**base, **changes})
 
 
-def test_a_version_is_submitted_only_when_everything_is_written_chosen_and_decided() -> None:
+def test_a_version_is_submitted_only_when_everything_is_written_chosen_and_decided(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     assert approval.blockers(dossier(), [item("RQ-001")]) == []
     # Existing behaviour needs no decision; a proposed improvement and screen change do.
     waiting = [
@@ -59,9 +63,14 @@ def test_a_version_is_submitted_only_when_everything_is_written_chosen_and_decid
         "No strategy is chosen: approve one of the strategies."
     ]
     # A strategy this platform cannot execute is said so, with what is missing.
+    assert approval.blockers(dossier(selected_strategy="incremental"), []) == []
+    monkeypatch.setattr(strategies, "INCREMENTAL_BUILT", False)
     refused = approval.blockers(dossier(selected_strategy="incremental"), [])
-    if refused:  # until the routing layer is built (T7)
-        assert refused[0].startswith("Incremental migration cannot be started")
+    assert refused[0].startswith("Incremental migration cannot be started")
+    monkeypatch.undo()
+    assert approval.migration(dossier(selected_strategy="incremental"), [])["strategy"] == (
+        "incremental"
+    )
     assert approval.blockers(dossier(status="draft"), [])[0] == "The study is still being written."
     assert approval.blockers(dossier(status="approved"), []) == ["This version is approved."]
     # A study that compared no strategies is a direct migration.

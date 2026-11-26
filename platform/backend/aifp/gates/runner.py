@@ -113,7 +113,7 @@ from aifp.gates import (
     security,
     webaudit,
 )
-from aifp.migration import dataload, effects, golden, recording, snapshot, visual
+from aifp.migration import dataload, effects, golden, incremental, recording, snapshot, visual
 from aifp.migration.ui import SCREENS_DIR  # where planning commits the source's pages
 from aifp.requirements import coverage
 from aifp.sandbox.client import ExecResult, SandboxUnavailableError, ServiceHandle
@@ -1040,7 +1040,7 @@ class GateRunner:
                 return web[gate]
             if gate == "equivalence":
                 return await self._equivalence(
-                    organization_id, run_id, adapter, ref, scope, outcomes
+                    organization_id, run_id, adapter, ref, scope, outcomes, checkpoint_name
                 )
             if gate == "regression_tests":
                 return await self._regression(
@@ -1738,6 +1738,24 @@ class GateRunner:
         ]
         return outcome
 
+    async def _cut_over_through(
+        self, organization_id: UUID, run_id: UUID, module: str
+    ) -> list[str]:
+        """``module`` and the modules cut over before it, from the order planned with the run."""
+        async with (
+            self.sessions() as session,
+            tenant_transaction(session, user_id=None, org_id=organization_id),
+        ):
+            found = await session.scalar(
+                text(
+                    "SELECT mapping_summary -> 'cutover' -> 'order' FROM migration_jobs "
+                    "WHERE run_id = :r"
+                ),
+                {"r": run_id},
+            )
+        order = [str(e.get("key")) for e in found or [] if isinstance(e, dict)]
+        return order[: order.index(module) + 1] if module in order else [module]
+
     async def _known_differences(self, organization_id: UUID, run_id: UUID) -> list[dict[str, Any]]:
         """The known differences approved with the dossier the migration started from."""
         async with (
@@ -1853,13 +1871,25 @@ class GateRunner:
         ref: SandboxRef | None,
         scope: str,
         done: list[GateOutcome],
+        checkpoint_name: str | None = None,
     ) -> GateOutcome:
         """The migration's golden cases replayed on the started target (15 §5.9,
-        :mod:`aifp.gates.equivalence`)."""
+        :mod:`aifp.gates.equivalence`). At a cut-over checkpoint of an incremental migration
+        (15 §10) only the cases of the modules cut over so far are replayed: the others are
+        not written yet."""
         gate = "equivalence"
         cases = await self._golden(organization_id, run_id)
         if not cases:
             return GateOutcome(gate, "not_run", reason="the run has no golden cases")
+        module = incremental.module_of_checkpoint(checkpoint_name)
+        if module is not None:
+            cases = equivalence.for_cutover(
+                cases, await self._cut_over_through(organization_id, run_id, module)
+            )
+            if not cases:
+                return GateOutcome(
+                    gate, "not_run", reason=f"the {module} module has no golden cases"
+                )
         if self.sandboxes is None or ref is None:
             return GateOutcome(gate, "not_run", reason="no sandbox backend is configured")
         if adapter is None:

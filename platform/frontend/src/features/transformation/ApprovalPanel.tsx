@@ -228,9 +228,11 @@ function MigrationStep({ projectId, plan }: { projectId: string; plan: DossierEx
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-medium">Migration</span>
         <span className="text-muted-foreground">
-          {modernize
-            ? "everything the application does, in a redesigned UI"
-            : "everything the application does and how it looks, on the new stack"}
+          {plan.migration.strategy === "incremental"
+            ? "module by module behind a routing layer, each checked before the next starts"
+            : modernize
+              ? "everything the application does, in a redesigned UI"
+              : "everything the application does and how it looks, on the new stack"}
         </span>
         {plan.migration_run ? (
           <StatusBadge

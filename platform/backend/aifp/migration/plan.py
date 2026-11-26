@@ -340,6 +340,16 @@ FRONTEND_APP = (
     "/. Use the design system's components only (frontend/src/components/README.md)."
 )
 
+# What a cut-over checkpoint of an incremental migration runs (15 §10).
+CUTOVER_GATES = ("compile", "unit_tests", "backend_start", "equivalence")
+# Added to the scaffold of an incremental migration: a module must answer as soon as it is
+# written, because its cut-over checkpoint replays its recorded answers before the others exist.
+INCREMENTAL_SCAFFOLD = (
+    "This is an incremental migration: app/main.py includes, when they exist, the router of "
+    "app/auth and of every app/modules/<name>/router.py, discovered when the application "
+    "starts (pkgutil), so a module answers as soon as it is written and no later task has to "
+    "mount it.\n"
+)
 SHARED_RULES = (
     "Migration rules (15 §5.7): the source application is under source/ and is read-only; its "
     "behaviour is the specification. Keep every path, method, status code and payload field "
@@ -357,10 +367,16 @@ def build(
     preservation: str = "strict",
     ui: dict[str, Any] | None = None,
     shots: dict[str, dict[str, str]] | None = None,
+    cutover: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """The migration's task graph (raw, for :func:`aifp.orchestrator.plan.validate`). ``ui`` is
-    the person's UI choice (:mod:`aifp.migration.ui`): the source's UI as it is by default."""
+    the person's UI choice (:mod:`aifp.migration.ui`): the source's UI as it is by default.
+    ``cutover`` (:func:`aifp.migration.incremental.cutover_order`) makes it an incremental
+    migration (15 §10): the modules are migrated one at a time in that order, each followed by
+    a cut-over checkpoint that replays its recorded answers, before the final checkpoint."""
     ui = ui_choice.choice(ui)
+    gradual = bool(cutover)
+    position = {str(e["key"]): n for n, e in enumerate(cutover or [])}
     final_gates = list(FINAL_GATES)
     if ui["mode"] == "same" and shots:
         # The migrated screens measured against the source's (P6 UI slice 4).
@@ -393,7 +409,9 @@ def build(
             "psycopg[binary], pydantic-settings, bcrypt, httpx, pytest, and what the modules in "
             f"{DOCS}/modules/ will use. alembic.ini and alembic/env.py read DATABASE_URL. "
             "tests/conftest.py gives a test client and a clean database per test. .env.example "
-            "lists every setting without real secrets.\n" + SHARED_RULES,
+            "lists every setting without real secrets.\n"
+            + (INCREMENTAL_SCAFFOLD if gradual else "")
+            + SHARED_RULES,
             owned=["app/main.py", "app/__init__.py", "app/core/**", "requirements.txt",
                    "pyproject.toml", "alembic.ini", "alembic/env.py", "alembic/script.py.mako",
                    "tests/__init__.py", "tests/conftest.py", ".env.example"],
@@ -426,12 +444,17 @@ def build(
         ),
     ]  # fmt: skip
     backend_done = ["auth"]
+    cut_over: list[dict[str, Any]] = []
+    previous: str | None = None  # the module moved before this one, in an incremental migration
+    if gradual:
+        modules.sort(key=lambda m: position.get(module_key(m), len(position)))
     for module in modules:
         key = module_key(module)
         ids = [i for i in module["element_ids"] if str(i).startswith("EP-")]
         if not ids:
             continue
         slice_ = f"{DOCS}/modules/{key}.json"
+        after_previous = [f"tests-{previous}"] if gradual and previous else []
         tasks.append(
             _task(
                 f"migrate-{key}", "migration", "migrate_module", f"Migrate {module['name']}",
@@ -444,7 +467,8 @@ def build(
                 f"the source; the final equivalence gate replays the cases of {DOCS}/"
                 f"golden_cases.jsonl whose module is \"{key}\" against this code.\n"
                 + SHARED_RULES,
-                owned=[f"app/modules/{key}/**"], depends_on=["auth", "data-model"],
+                owned=[f"app/modules/{key}/**"],
+                depends_on=["auth", "data-model", *after_previous],
                 gates=["compile"], requirements=req(ids),
                 complexity="l" if len(ids) > 4 else "m", priority=80,
             )
@@ -467,6 +491,11 @@ def build(
             )
         )  # fmt: skip
         backend_done.append(f"migrate-{key}")
+        if gradual and key in position:
+            cut_over.append(
+                {"name": f"cutover-{key}", "after": [f"tests-{key}"], "gates": list(CUTOVER_GATES)}
+            )
+            previous = key
     if job_ids:
         tasks.append(
             _task(
@@ -591,5 +620,5 @@ def build(
     return {
         "schema_version": 1,
         "tasks": tasks,
-        "checkpoints": [{"name": "final", "after": leaves, "gates": final_gates}],
+        "checkpoints": [*cut_over, {"name": "final", "after": leaves, "gates": final_gates}],
     }

@@ -22,7 +22,9 @@ def clinic() -> dict[str, Any]:
     return pack_of("spring-mini")
 
 
-def test_the_five_strategies_say_whether_the_platform_can_execute_them() -> None:
+def test_the_five_strategies_say_whether_the_platform_can_execute_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     catalog = strategies.by_id()
     assert list(catalog) == ["direct", "modernization", "business_transformation", "platform",
                              "incremental"]  # fmt: skip
@@ -35,10 +37,15 @@ def test_the_five_strategies_say_whether_the_platform_can_execute_them() -> None
     assert set(catalog["business_transformation"].builds) < set(catalog["platform"].builds)
     assert catalog["platform"].executable == "partly"
     assert "Separate deployables" in (catalog["platform"].limits or "")
-    # Incremental is designed, not built: the dossier never pretends otherwise.
-    assert strategies.INCREMENTAL_BUILT is False
-    assert catalog["incremental"].executable == "no"
-    assert "not built on this platform yet" in (catalog["incremental"].limits or "")
+    # Incremental is built in part (18 T7), and says which part is the customer's.
+    assert catalog["incremental"].executable == "partly"
+    assert catalog["incremental"].migrate["strategy"] == "incremental"
+    assert "one shared database" in (catalog["incremental"].limits or "")
+    # A platform without it never pretends otherwise.
+    monkeypatch.setattr(strategies, "INCREMENTAL_BUILT", False)
+    without = strategies.by_id()["incremental"]
+    assert without.executable == "no"
+    assert "not built on this platform yet" in (without.limits or "")
     assert len(strategies.CRITERIA) == 8
 
 

@@ -9,9 +9,15 @@
   default) rebuilds the source's pages as they are; ``{"mode": "modernize", "layout": <id>}``
   redesigns them in a layout of ``GET /migration/ui-layouts``, with ``preservation`` then
   ``rewrite_ui`` (the backend stays strict).
-  Not built yet, and answered ``422`` (type ``unsupported``) rather than half done: the
-  ``incremental`` strategy (a strangler routing layer, 15 §10), ``schema_and_sample`` data
-  migration, a partial ``scope`` and other target stacks.
+  ``strategy``: ``complete`` (the default) rebuilds the whole application and checks it at
+  the end; ``incremental`` (:mod:`aifp.migration.incremental`, 15 §10) moves it module by
+  module: the routing layer and the cut-over runbook are committed with the plan, and each
+  module has a cut-over checkpoint that replays its recorded answers before the next starts.
+  ``dossier_version``: the approved transformation dossier the migration follows (18 §4.9);
+  required once the project has a dossier, and its strategy then decides ``strategy`` and
+  what is preserved.
+  Not built yet, and answered ``422`` (type ``unsupported``) rather than half done:
+  ``schema_and_sample`` data migration, a partial ``scope`` and other target stacks.
 - ``GET /migration/ui-layouts`` (any signed-in user): the layouts a modernized UI can take.
 - ``GET /projects/{project_id}/migrations`` and ``…/migrations/{migration_job_id}``
   (``project:view``): the jobs with their stage, source stack, mapping summary and modules.
@@ -214,11 +220,6 @@ def _check(body: MigrateIn) -> None:
         raise field_error("target", "The migration target's frontend is React", "unsupported")
     if body.target_database not in {None, "postgresql"}:
         raise field_error("target_database", "The target database is PostgreSQL", "unsupported")
-    if body.strategy != "complete":
-        raise field_error(
-            "strategy", "Incremental migration (a routing layer in front of both apps) is not "
-            "available yet; use complete", "unsupported",
-        )  # fmt: skip
     modernize = body.ui is not None and body.ui.mode == "modernize"
     if modernize and (body.ui is None or body.ui.layout not in ui_choice.LAYOUTS):
         known = ", ".join(ui_choice.LAYOUTS)
@@ -317,9 +318,12 @@ async def start_migration(
                 )
             if followed["ui_mode"] == "same":
                 preservation = "strict"  # what a strategy that keeps the UI preserves
+        # The approved strategy also decides how the application moves: at once, or module
+        # by module behind a routing layer (15 §10).
+        strategy = str(followed["strategy"]) if followed is not None else body.strategy
         params = {
             "migration": {
-                "strategy": body.strategy,
+                "strategy": strategy,
                 "preservation": preservation,
                 "ui": ui,
                 "data_migration": body.data_migration,
@@ -354,7 +358,7 @@ async def start_migration(
                 "source": json.dumps({"declared": body.source or {}}),
                 "target": json.dumps(TARGET),
                 "sdb": body.source_database,
-                "strategy": body.strategy,
+                "strategy": strategy,
                 "preservation": preservation,
                 "data": body.data_migration,
                 "tests": json.dumps(body.test_requirements),
@@ -373,7 +377,7 @@ async def start_migration(
             project_id=project_id,
             target_type="migration_job",
             target_id=job_id,
-            details={"run_no": run.run_no, "strategy": body.strategy,
+            details={"run_no": run.run_no, "strategy": strategy,
                      "preservation": preservation, "ui": ui},
         )  # fmt: skip
         out = await run_out(db, run)

@@ -49,7 +49,7 @@ from aifp.core.objectstore import ObjectStore, project_key
 from aifp.gates.runner import SourceRun
 from aifp.jobs.queue import Job
 from aifp.jobs.worker import Handler, JobContext, PermanentJobError
-from aifp.migration import compat, dataload, golden, recording, snapshot
+from aifp.migration import compat, dataload, golden, incremental, recording, snapshot
 from aifp.migration import plan as migration_plan
 from aifp.migration import report as migration_report
 from aifp.migration import ui as ui_choice
@@ -72,7 +72,8 @@ async def _run(session: AsyncSession, run_id: UUID) -> ExecutionRun | None:
 async def _job_row(session: AsyncSession, run_id: UUID) -> Any:
     return (
         await session.execute(
-            text("SELECT id, preservation FROM migration_jobs WHERE run_id = :r"), {"r": run_id}
+            text("SELECT id, preservation, strategy FROM migration_jobs WHERE run_id = :r"),
+            {"r": run_id},
         )
     ).one_or_none()
 
@@ -257,6 +258,7 @@ async def plan_migration(ctx: JobContext, org: UUID, run_id: UUID) -> None:
             {"p": project_id},
         )
     preservation = str(row.preservation) if row is not None else "strict"
+    gradual = row is not None and str(row.strategy) == "incremental"
 
     async def fail(problems: list[str]) -> None:
         async with sessions() as session, tenant_transaction(session, user_id=None, org_id=org):
@@ -350,6 +352,12 @@ async def plan_migration(ctx: JobContext, org: UUID, run_id: UUID) -> None:
     )  # fmt: skip
     documents: dict[str, str | bytes] = dict(migration_plan.documents(model, matrix, stack))
     documents[f"{migration_plan.DOCS}/golden_cases.jsonl"] = golden.to_jsonl(cases)
+    cutover = incremental.cutover_order(model) if gradual else None
+    if cutover:
+        # The routing layer and the cut-over runbook, generated with the plan (15 §10).
+        documents.update(
+            incremental.routing_documents(model, migration_plan.STACK_NAMES.get(stack, stack))
+        )
     shots = _screen_documents(pictures, documents)
     try:
         await workspace.prepare_migration(
@@ -363,8 +371,9 @@ async def plan_migration(ctx: JobContext, org: UUID, run_id: UUID) -> None:
         await fail(["The run branch could not be prepared for the migration."])
         return
     raw = migration_plan.build(
-        model, matrix, keys, source_stack=stack, preservation=preservation, ui=ui, shots=shots
-    )
+        model, matrix, keys, source_stack=stack, preservation=preservation, ui=ui, shots=shots,
+        cutover=cutover,
+    )  # fmt: skip
     validated: ValidatedPlan | None
     try:
         validated, problems = validate(raw, reviews=True, write_scopes=role_scopes()), []
@@ -386,7 +395,13 @@ async def plan_migration(ctx: JobContext, org: UUID, run_id: UUID) -> None:
                 "r": run_id,
                 "source": json.dumps({"backend": model["source"]["stack"]}),
                 "artifact": artifact_id,
-                "mapping": json.dumps({"pair": matrix["pair"], **matrix["summary"]}),
+                "mapping": json.dumps(
+                    {
+                        "pair": matrix["pair"],
+                        **matrix["summary"],
+                        **({"cutover": incremental.summary(model)} if cutover else {}),
+                    }
+                ),
                 "modules": len(model.get("modules") or []),
                 "golden": json.dumps({"status": "planned", "golden": golden_summary}),
             },

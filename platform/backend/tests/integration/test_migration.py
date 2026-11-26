@@ -68,7 +68,6 @@ async def test_a_laravel_app_is_planned_for_fastapi_and_react(
 
     # What P6 does not build is refused, not half done.
     for body, field in (
-        ({"strategy": "incremental"}, "strategy"),
         ({"target": {"backend": {"framework": "django"}}}, "target"),
         ({"scope": {"modules": ["post"]}}, "scope"),
     ):
@@ -366,6 +365,88 @@ async def test_a_modern_layout_redesigns_the_ui_with_the_backend_strict(
     assert "Lay the pages out in the Dashboard layout" in specs["screens-post"]
     # The login page is redesigned but keeps its fields and actions.
     assert "keep their fields and actions: Log in" in specs["screens-auth"]
+
+
+async def test_an_incremental_migration_moves_one_module_at_a_time(
+    users: Users,
+    db_urls: tuple[str, str],
+    app_sessions: async_sessionmaker[AsyncSession],  # noqa: F811
+    workspace: WorkspaceService,  # noqa: F811
+) -> None:
+    """``strategy: incremental`` (15 §10): the routing layer and runbook are committed with the
+    plan, the modules are chained in cut-over order, and each has a checkpoint that replays its
+    recorded answers before the next one starts."""
+    users.app.state.workspace = workspace
+    ctx = JobContext(
+        app_sessions=app_sessions,
+        services={"workspace": workspace, "object_store": LocalObjectStore(OBJECT_ROOT)},
+    )
+    user, project = await org_with_project(users, "migrate@incremental.test")
+    base = f"/api/v1/projects/{project}"
+    data = zipped(FIXTURES / "laravel-mini", "laravel-mini-main")
+    accepted = await user.post(
+        f"{base}/repository/upload", files={"file": ("app.zip", data, "application/zip")}
+    )
+    payload = {"source_id": accepted.json()["id"], "project_id": str(project)}
+    await source_import(Job(1, user.org_id, "ingestion", IMPORT_JOB, payload, 1, 3, 0), ctx)
+    started = await user.post(f"{base}/migrate", json={"strategy": "incremental"})
+    assert started.status_code == 202, started.text
+    run_id, run_no = UUID(started.json()["id"]), started.json()["run_no"]
+    async with app_sessions() as s, tenant_transaction(s, user_id=None, org_id=user.org_id):
+        assert (await tick(s, run_id)).status == "running"
+    await run_plan(Job(1, user.org_id, "agents", "run_plan", {"run_id": str(run_id)}, 1, 5, 0), ctx)
+    async with app_sessions() as s, tenant_transaction(s, user_id=None, org_id=user.org_id):
+        assert (await tick(s, run_id)).status == "waiting_approval"
+
+    [job] = (await user.get(f"{base}/migrations")).json()["items"]
+    assert job["strategy"] == "incremental"
+    order = job["mapping_summary"]["cutover"]["order"]
+    assert [(e["order"], e["key"], e["checkpoint"]) for e in order] == [
+        (1, "comment", "cutover-comment"), (2, "post", "cutover-post"), (3, "auth", "cutover-auth")
+    ]  # fmt: skip
+    assert order[-1]["reason"].startswith("sign-in")
+
+    planned = (await user.get(f"{base}/runs/{run_id}/plan")).json()
+    checkpoints = {c["name"]: c for c in planned["checkpoints"]}
+    assert list(checkpoints) == ["cutover-comment", "cutover-post", "cutover-auth", "final"]
+    assert checkpoints["cutover-post"]["gates"] == [
+        "compile", "unit_tests", "backend_start", "equivalence"]  # fmt: skip
+    nodes = {t["key"]: t for t in planned["nodes"]}
+    depends = dict(
+        await owner_sql(
+            db_urls[1],
+            "SELECT t.task_key, array_agg(d.task_key) FROM execution_tasks t "
+            "JOIN task_dependencies e ON e.task_id = t.id "
+            "JOIN execution_tasks d ON d.id = e.depends_on_task_id "
+            "WHERE t.run_id = :r AND t.task_key IN ('migrate-post', 'migrate-auth') "
+            "GROUP BY t.task_key",
+            {"r": run_id},
+        )
+    )
+    assert "tests-comment" in depends["migrate-post"]
+    assert "tests-post" in depends["migrate-auth"]
+    assert "migrate-comment" in nodes
+
+    # The routing layer travels with the code: everything on the source until a module moves.
+    repo = workspace.repo_dir(user.org_id, project)
+    _, listing, _ = await workspace.git(
+        repo, "ls-tree", "--name-only", f"aif/run/{run_no}", "docs/migration/routing/"
+    )
+    assert sorted(listing.split()) == [
+        "docs/migration/routing/CUTOVER_RUNBOOK.md",
+        "docs/migration/routing/nginx.conf",
+        "docs/migration/routing/routes.json",
+    ]
+    _, table, _ = await workspace.git(
+        repo, "show", f"aif/run/{run_no}:docs/migration/routing/routes.json"
+    )
+    assert {m["upstream"] for m in json.loads(table)["modules"]} == {"source"}
+    [scaffold] = await owner_sql(
+        db_urls[1],
+        "SELECT spec::text FROM execution_tasks WHERE run_id = :r AND task_key = 'target-scaffold'",
+        {"r": run_id},
+    )
+    assert "This is an incremental migration" in scaffold[0]
 
 
 PNG = bytes([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) + b"the login page"

@@ -32,7 +32,7 @@ CRITERION_KEYS = tuple(key for key, _ in CRITERIA)
 # The stack this platform builds a migration to (aifp.api.v1.migrations.TARGET).
 BUILT_TARGET = "FastAPI + React + PostgreSQL"
 # Flipped when the routing layer of 15 §10 is built (18 T7).
-INCREMENTAL_BUILT = False
+INCREMENTAL_BUILT = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,8 +100,13 @@ def strategies() -> tuple[Strategy, ...]:
             "Replace the application module by module while the old one keeps running.",
             "A migration with a routing layer in front of both applications: each module is "
             "switched over after its equivalence passes, and switched back if needed.",
-            "yes" if incremental else "no",
-            None if incremental else (
+            "partly" if incremental else "no",
+            (
+                "The platform generates the routing layer, the cut-over order and runbook, and "
+                "checks each module's recorded answers before the next one starts. Running both "
+                "applications on one shared database and switching production routes are your "
+                "steps: its checks run the migrated application on its own database."
+            ) if incremental else (
                 "The routing layer and the per-module cut-over are designed (15 §10) and not "
                 "built on this platform yet. The dossier can recommend it; a complete "
                 "migration is what can be started today."

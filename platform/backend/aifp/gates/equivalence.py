@@ -313,6 +313,13 @@ def blockers(verdicts: list[Verdict], workdir: Path) -> list[dict[str, Any]]:
     return out
 
 
+def for_cutover(cases: list[dict[str, Any]], modules: list[str]) -> list[dict[str, Any]]:
+    """The cases a cut-over checkpoint of an incremental migration replays (15 §10): those of
+    the module being cut over and of every module cut over before it."""
+    wanted = set(modules)
+    return [c for c in cases if c.get("module") in wanted]
+
+
 def waive(
     verdicts: list[Verdict], known: list[dict[str, Any]]
 ) -> tuple[list[Verdict], list[dict[str, Any]]]:

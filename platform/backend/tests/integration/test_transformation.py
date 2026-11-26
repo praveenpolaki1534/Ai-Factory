@@ -30,6 +30,7 @@ from aifp.orchestrator.service import PLAN_JOB
 from aifp.orchestrator.tick import tick
 from aifp.sources.service import IMPORT_JOB, source_import
 from aifp.transform import delivery as transformation_delivery
+from aifp.transform import strategies
 from aifp.transform.research import Found, ResearchError
 from aifp.workspace.service import WorkspaceService
 from tests.integration.conftest import OBJECT_ROOT, ApiUser, Users, owner_sql
@@ -986,8 +987,10 @@ ROADMAP_ANSWER: dict[str, Any] = {
 
 
 async def test_strategies_are_held_to_what_the_platform_can_compute_and_execute(
-    studio: Studio,
+    studio: Studio, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # A platform without the incremental strategy: the writer recommends it all the same.
+    monkeypatch.setattr(strategies, "INCREMENTAL_BUILT", False)
     user, base = studio.user, studio.base
     studio.provider.answers.update(
         research_findings=FINDINGS_ANSWER,

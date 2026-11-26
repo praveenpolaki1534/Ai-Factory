@@ -1,6 +1,6 @@
 # 18 · Intelligent Transformation (Migrate, extended)
 
-> **Status:** T0–T6 built on `platform/transformation`; T7–T8 planned · **Owner:** platform · **Last updated:** 2026-11-26
+> **Status:** T0–T7 built on `platform/transformation`; T8 (a live run) not done · **Owner:** platform · **Last updated:** 2026-11-26
 > **Applies to:** `platform/` · Requirements prefix `FR-TRN-nn` · Extends [15](15_MIGRATION_ENGINE.md) (Mode C) and reuses [17](17_EXTEND_EXISTING_APPLICATION.md) (Mode D)
 
 The brief asks for more than a stack migration. Before any code is written, the platform should understand the business, research better approaches, find commercial opportunities, compare strategies, write a PRD and show a clickable prototype. The person approves each recommendation on its own. Only then does the platform migrate, and it migrates only what was approved.
@@ -197,10 +197,10 @@ The strategy section compares the five brief strategies and maps each to what th
 | Strategy | Executed as | Executable today |
 |---|---|---|
 | Direct migration | `migrate`: complete, preservation strict, same UI | Yes |
-| Intelligent modernization | `migrate` with a modernized layout and brand style, then feature runs for approved architecture, performance, security and test items | Yes once T6 is built |
-| Business transformation | the above plus feature runs for approved process redesigns, with known differences approved in the dossier | Yes once T6 is built |
-| Platform transformation | the above plus service-ready module boundaries and a public API for each module that passes extraction; separate deployables are a later track | Partly (T6 builds the boundaries and the API) |
-| Incremental migration | `migrate` with `strategy = incremental`, using the routing layer of 15 §10 | No until T7 |
+| Intelligent modernization | `migrate` with a modernized layout and brand style, then feature runs for approved architecture, performance, security and test items | Yes |
+| Business transformation | the above plus feature runs for approved process redesigns, with known differences approved in the dossier | Yes |
+| Platform transformation | the above plus service-ready module boundaries and a public API for each module that passes extraction; separate deployables are a later track | Partly: built as modules with their own API inside one deployable |
+| Incremental migration | `migrate` with `strategy = incremental`, using the routing layer of 15 §10 | Partly (§18): the shared-database phase and production cut-over are the customer's |
 
 Each strategy has scores, and each score states its basis:
 
@@ -769,6 +769,64 @@ It has the brief's sections, from the executive summary to the long-term roadmap
 - **Building improvements inside the migration run:** parity is proven first, on its own. An improvement mixed into it would make every difference ambiguous.
 
 **Not proven here.** No migration or feature run was executed end to end from an approved dossier with a real model: the tests stop at the runs being created with the right parameters. That is T8.
+
+## 18. T7 status (2026-11-26, branch `platform/transformation`)
+
+**Built in part.** An incremental migration (15 §10): the application moves module by module, each checked before the next starts. `POST …/migrate` accepts `strategy: incremental`, and the dossier's incremental strategy is now executable "partly".
+
+**The cut-over order** (`aifp/migration/incremental.py`, no model).
+
+- The modules that have endpoints, lowest risk first:
+  - a module that only reads goes before one that writes;
+  - then fewer ties to other modules' data, fewer writing endpoints, fewer routes;
+  - sign-in goes last, because every other module depends on it answering.
+- Each entry says why it sits where it does. The order is stored on the migration job and shown on the Source Analysis page.
+
+**The routing layer, generated with the plan.** Three files are committed under `docs/migration/routing/` before any task starts:
+
+- `routes.json`: every module with its routes and the upstream that serves it. All start on the source.
+- `nginx.conf`, generated from it: each route by method and path, everything else to the source. Switching a module is one field of `routes.json` and a reload. Only the migrated methods of a path move. Switching back is the same operation.
+- `CUTOVER_RUNBOOK.md`: the phases of 15 §10, how to switch a module, and each module's checklist.
+
+**The plan moves one module at a time** (`migration/plan.py`, `cutover=`).
+
+- The modules are chained in cut-over order: a module starts after the one before it is tested.
+- Each module has a checkpoint `cutover-<module>` after its tests, with the gates compile, unit tests, backend start and equivalence.
+- The scaffold is told to mount each module's router as it appears, so a module answers before the others exist.
+- A complete migration's plan is unchanged.
+
+**The equivalence gate at a cut-over checkpoint** replays the golden cases of that module and of every module cut over before it. An earlier module must still answer the same. The final checkpoint replays everything, as before.
+
+**Tests.** `tests/unit/test_migration_incremental.py` (9: the plan on all five source stacks), one more in `tests/integration/test_migration.py` (planned by the real planning job: the order on the job, the checkpoints, the chained tasks, the committed routing files).
+
+**Not built, and said so.**
+
+- **The shared-database phase.** The platform's checks run the migrated application on its own database. They do not prove that the source reads what the target wrote. The strategy's limits, the runbook and the page all say this.
+- **Both applications side by side in one sandbox network behind the generated routing layer.** The gate replays the source's recorded answers against the target, as it does for a complete migration. nginx itself is not started by the platform, so the generated configuration has not been loaded by a real nginx.
+- **Production cut-over.** It is the customer's step (15 §10, platform scope).
+
+**Not proven here.** No incremental migration was executed with a real model. Whether agents mount routers by discovery as the scaffold asks, so that a cut-over checkpoint passes mid-plan, is first seen in a live run (T8).
+
+**Another session's work.** The worktree `aif-wt/incremental` (branch `platform/incremental-migration`) holds three uncommitted files that import an `aifp.migration.incremental` module which no longer exists there. It was not touched. This slice uses the same module name, so the two cannot both be merged as they are: one has to be chosen.
+
+## 19. T8 status
+
+**Not done.** T8 is a real run on a real repository with a live model: cost and time per depth measured, a sample of claims checked by hand, the office walked through. It spends model budget and uses the running stack, so it waits for a go-ahead.
+
+**What it would settle.**
+
+- Whether each section writer's prompt produces useful items with a real model. Every test here scripts the model's answers.
+- The budget each depth needs. `llm/ceilings.py` holds placeholders until measured.
+- Whether a migration started from an approved dossier, and the feature runs after it, complete end to end.
+- Whether an incremental plan's cut-over checkpoints pass mid-plan.
+- How the prototype frame and the three new desks look in the running UI.
+
+**Done without a model.** Every part that calls no model was run on all five source-stack fixtures (Laravel, ASP.NET Core, Express, Flask, Spring Boot): the facts, the screens as they are, the prototype page, the size figures, the cut-over order, the routing files and a validated incremental plan. None failed. The fixtures are small applications, so this says nothing about a large one.
+
+**Known before it starts.**
+
+- `tests/scenarios/test_build_from_prompt.py` fails on `platform/main` too (no script for the `starter-kit` task). It is not part of this work.
+- `platform/enterprise` adds migrations 0048 and 0049 after the same parent as `0050_transformation`. Merging both gives two Alembic heads: one of them has to be re-parented.
 
 ---
 **Related:** [15 Migration Engine](15_MIGRATION_ENGINE.md) · [17 Extend](17_EXTEND_EXISTING_APPLICATION.md) · [04 Agents](04_AGENT_ARCHITECTURE.md) · [07 Token Optimization](07_TOKEN_OPTIMIZATION.md) · [09 Security](09_SECURITY_ARCHITECTURE.md) · [13 API](13_API_SPECIFICATION.md)
