@@ -909,6 +909,8 @@ async def regenerate(
             "base_version": dossier.version,
             # A changed context changes what every section is written from.
             "sections": wanted or list(dossier.sections),
+            # Sections named in the request are written again even from unchanged inputs.
+            "force": list(body.sections or []),
         }
         return await _start(db, principal, meta, project_id, params, idempotency_key)
 

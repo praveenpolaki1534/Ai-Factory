@@ -589,7 +589,8 @@ async def test_a_section_with_unchanged_inputs_costs_no_model_call(studio: Studi
     assert await studio.finish(run_id) == "completed"
     calls = studio.provider.calls
 
-    # Asked to write business analysis again while nothing it reads has changed.
+    # Asked to write business analysis again while nothing it reads has changed: a section a
+    # person names is written again (a live study showed the request doing nothing otherwise).
     again = await user.post(
         f"{base}/dossiers/1/regenerate", json={"sections": ["business_analysis"]}
     )
@@ -597,12 +598,14 @@ async def test_a_section_with_unchanged_inputs_costs_no_model_call(studio: Studi
     second = UUID(again.json()["id"])
     await studio.plan(second)
     assert await studio.execute(second, "tx-business-analysis") is Outcome.REPORTED
-    # Carried over with its decisions, and so is everything written from it.
+    assert studio.provider.calls == calls + 1
+    # It said the same again, so everything written from it is carried over with its decisions
+    # and costs no model call.
     assert await studio.finish(second) == "completed"
-    assert studio.provider.calls == calls
+    assert studio.provider.calls == calls + 1
     newer = await studio.dossier(2)
-    section = next(s for s in newer["sections"] if s["key"] == "business_analysis")
-    assert (section["status"], section["carried_from"]) == ("ready", 1)
+    carried = {s["key"]: s["carried_from"] for s in newer["sections"]}
+    assert carried["architecture"] == 1
     assert len(newer["items"]) == len((await studio.dossier(1))["items"])
 
     # A changed business context changes what every section is written from.
@@ -615,7 +618,7 @@ async def test_a_section_with_unchanged_inputs_costs_no_model_call(studio: Studi
     await studio.execute(third, "tx-reverse-engineering")
     await studio.execute(third, "tx-business-analysis")
     assert studio.provider.asked().count("reverse_engineering") == 2
-    assert studio.provider.asked().count("business_analysis") == 2
+    assert studio.provider.asked().count("business_analysis") == 3
     assert "context:timeline: Six months" in text_of(studio.provider.requests[-1])
     assert (await studio.dossier(3))["context"] == {"timeline": "Six months"}
 
@@ -756,8 +759,10 @@ async def test_research_cites_only_what_was_found_and_compliance_never_claims_th
     assert await studio.execute(run_id, "tx-research") is Outcome.REPORTED
 
     # Only the search text left the platform, and none of it names the client.
+    # A refused search is tried once more before it is given up.
     assert search.asked == [
         "blog platform comment moderation tools",
+        "email digest open rates for blogs",
         "email digest open rates for blogs",
     ]
     dossier = await studio.dossier(1)

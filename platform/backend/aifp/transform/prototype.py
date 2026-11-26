@@ -313,7 +313,14 @@ def clean_operation(raw: Mapping[str, Any], known: Sequence[str]) -> dict[str, A
     if op == "remove_screen":
         return {"op": op, "screen": target}
     if op in {"add_field", "add_column"}:
-        fields = _fields([raw.get("field") or {}])
+        given_field = raw.get("field")
+        if not (
+            isinstance(given_field, Mapping)
+            and (given_field.get("name") or given_field.get("label"))
+        ):
+            # Named beside the operation instead of inside ``field``: the same thing was meant.
+            given_field = {"name": raw.get("name"), "label": raw.get("label")}
+        fields = _fields([given_field])
         return {"op": op, "screen": target, "field": fields[0]} if fields else None
     if op in {"remove_field", "remove_column"}:
         name = str(raw.get("name") or "").strip()[:80]

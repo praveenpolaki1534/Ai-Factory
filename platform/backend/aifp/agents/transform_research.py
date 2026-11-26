@@ -237,6 +237,10 @@ async def research_section(job: SectionJob) -> list[Draft]:
         if draft.data.get("topic") in MARKET_TOPICS and "web" not in classes:
             cap = "client" if "client" in classes else "assumption"
             draft.data = {**draft.data, "basis_cap": cap, "unresearched": True}
+        elif "web" in classes:
+            # What it says about the world rests on a web page, whatever code it also cites:
+            # a published source is not a fact read from the application.
+            draft.data = {**draft.data, "basis_cap": "web"}
     return [notice(provider if limit > 0 else None, gathered), *checked]
 
 

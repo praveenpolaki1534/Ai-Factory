@@ -205,3 +205,17 @@ def test_a_change_is_described_in_a_sentence(blog: dict[str, Any]) -> None:
     assert "prototype" in transform.WRITERS
     assert transform.available("standard")[-1] == "prototype"
     assert "prototype" not in transform.available("quick")
+
+
+def test_a_column_named_beside_the_operation_is_still_a_column() -> None:
+    """A live model named the column with ``name``/``label`` instead of a ``field`` object."""
+    known = ["loans-list"]
+    beside = prototype.clean_operation(
+        {"op": "add_column", "screen": "loans-list", "field": {}, "name": "",
+         "label": "Recorded by"}, known)  # fmt: skip
+    assert beside == {
+        "op": "add_column",
+        "screen": "loans-list",
+        "field": {"name": "recorded_by", "label": "Recorded by", "type": "text", "required": False},
+    }
+    assert prototype.clean_operation({"op": "add_column", "screen": "loans-list"}, known) is None

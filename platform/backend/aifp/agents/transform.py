@@ -1006,8 +1006,13 @@ async def plan_transform(ctx: JobContext, org: UUID, run_id: UUID) -> None:
                 # The ones written again are compared with it item by item
                 # (:func:`aifp.transform.store.write_section`).
                 await store.copy_forward(session, base, dossier, list(dossier.sections))
+                # A section a person asked to have written again is written, whatever its
+                # inputs: only the sections that merely follow from it may be carried over.
+                asked = {str(s) for s in params.get("force") or []}
                 for section in sections:
-                    await store.set_section(session, dossier.id, section, status="pending")
+                    await store.set_section(
+                        session, dossier.id, section, status="pending", forced=section in asked
+                    )
         run.summary = {
             **(run.summary or {}),
             "transform": {"dossier_id": str(dossier.id), "version": dossier.version,
@@ -1043,6 +1048,8 @@ def _carried(job: SectionJob, wanted_hash: str) -> int | None:
     written there from the same inputs (they are in the dossier already, copied at planning);
     None when it must be written."""
     state = job.dossier.sections.get(job.section.key) or {}
+    if state.get("forced"):
+        return None
     if state.get("carried_from") is None or state.get("input_hash") != wanted_hash:
         return None
     return len(job.current)

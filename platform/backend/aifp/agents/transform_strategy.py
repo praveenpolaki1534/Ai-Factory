@@ -281,9 +281,12 @@ by hand, what carries it); the steps of today that disappear; the steps the syst
 any decision the system can prepare for a person (and what it shows them); the benefits, for
 whom; and the risks, including what could go wrong when a manual check becomes automatic.
 
-Only propose a change that removes work or mistakes. A workflow that is already as short as its
-purpose allows gets no redesign: leave it out. Reducing an approval is a risk decision: say who
-must agree."""
+A redesign is worth proposing when it does any of these: removes a step; lets the system do
+what a person does by hand today (a step marked manual, a command someone must remember to run,
+a change made directly in the database); removes a way to make a mistake; or resolves a pain
+point the analysis lists for that workflow (kind pain_point). A workflow with manual steps or
+pain points normally has one. Leave a workflow out only when it has neither and is already as
+short as its purpose allows. Reducing an approval is a risk decision: say who must agree."""
 
 STEP = {"actor": {"type": "string"}, "action": {"type": "string"},
         "manual": {"type": "boolean"}, "system": {"type": "string"}}  # fmt: skip
@@ -314,6 +317,11 @@ async def process(job: SectionJob) -> list[Draft]:
         name="process_redesign",
     )
     redesigns = []
+    if not answer.get("redesigns"):
+        job.notes.append(
+            f"the writer proposed no redesign for the {len(flows)} "
+            f"workflow{'s' if len(flows) != 1 else ''} analysed"
+        )
     for entry in answer.get("redesigns") or []:
         key = text_of(entry.get("workflow"), 40)
         if key not in flows:

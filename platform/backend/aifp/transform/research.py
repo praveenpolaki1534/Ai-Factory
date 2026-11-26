@@ -27,6 +27,7 @@ private or reserved address, pinned to the checked addresses, redirects not foll
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import html
 import re
@@ -62,6 +63,9 @@ TIMEOUT_S = 15.0
 # Queries a dossier may make, and results kept per query, by depth.
 QUERIES_BY_DEPTH = {"quick": 0, "standard": 6, "deep": 12}
 RESULTS_PER_QUERY = 5
+# Seconds between two searches of one section, and how much longer before the one retry.
+SEARCH_PAUSE_S = 2.0
+RETRY_PAUSE_FACTOR = 3
 
 _TAG = re.compile(r"<[^>]{0,200}>")
 _SPACE = re.compile(r"\s+")
@@ -410,16 +414,19 @@ async def gather(
     *,
     per_query: int = RESULTS_PER_QUERY,
     now: datetime | None = None,
+    pause_s: float | None = None,
 ) -> Gathered:
     """The sources for ``queries``, each page once: from the organization's cache when it was
     read within :data:`CACHE_DAYS`, else from the provider (and then kept). A query the provider
-    cannot answer is noted and skipped; it never stops the others."""
+    cannot answer after one more try is noted and skipped; it never stops the others. Searches
+    are ``pause_s`` apart."""
     now = now or datetime.now(UTC)
     since = now - timedelta(days=CACHE_DAYS)
     sources: list[Source] = []
     notes: list[str] = []
     seen: set[str] = set()
-    searched = reused = 0
+    searched = reused = failed = 0
+    pause_s = SEARCH_PAUSE_S if pause_s is None else pause_s
 
     def add(query: str, url: str, title: str, quote: str, at: datetime, name: str) -> None:
         if url in seen:
@@ -439,9 +446,16 @@ async def gather(
             for row in rows:
                 add(query, row.url, row.title, row.quote, row.retrieved_at, row.provider)
             continue
+        if searched or failed:
+            await asyncio.sleep(pause_s)  # a burst is what a public endpoint refuses
         try:
-            found = await provider.search(query, per_query)
+            try:
+                found = await provider.search(query, per_query)
+            except ResearchError:
+                await asyncio.sleep(pause_s * RETRY_PAUSE_FACTOR)
+                found = await provider.search(query, per_query)
         except ResearchError as exc:
+            failed += 1
             notes.append(f"a search could not be made: {exc.message}")
             log.warning("research.search_failed", provider=provider.name, error=exc.message)
             continue

@@ -53,3 +53,11 @@ def integration_urls() -> tuple[str, str]:
             pytest.fail(reason)
         pytest.skip(reason)
     return app_url, owner_url
+
+
+@pytest.fixture(autouse=True)
+def _no_search_pause(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Web research spaces its searches for a public endpoint's sake; a test double needs none."""
+    from aifp.transform import research
+
+    monkeypatch.setattr(research, "SEARCH_PAUSE_S", 0.0)
