@@ -23,7 +23,7 @@ def model() -> dict[str, Any]:
 
 
 def test_laravel_mini_has_its_login_screen_and_layout(model: dict[str, Any]) -> None:
-    assert model["schema_version"] == "1.4.0"
+    assert model["schema_version"] == "1.5.0"
     [screen] = model["screens"]
     assert (screen["id"], screen["name"], screen["endpoint_id"]) == (
         "UI-auth-login", "Log in", "EP-auth-show-login",

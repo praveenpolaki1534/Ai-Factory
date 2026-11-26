@@ -28,7 +28,11 @@ from aifp.analysis.source import singular, slug
 # 1.4.0 adds, on a session ``auth_schemes`` entry, ``sign_in`` (the endpoint and page a user signs
 # in through, with its identity and password fields) and ``seed_users`` (the users the seeders
 # create with literal credentials, ``{identity, password, source_ref}``) (P6 slice 10).
-SCHEMA_VERSION = "1.4.0"
+# 1.5.0 fills ``integrations`` (outside services from configuration keys and manifest packages)
+# and ``events`` (domain events by framework convention), read by :mod:`aifp.analysis.signals`
+# (18 T0). ``business_rules`` stays empty here: the transformation's reverse engineering adds
+# them with their evidence and confidence (18 §4.2).
+SCHEMA_VERSION = "1.5.0"
 
 
 def provenance(refs: list[str], extractor: str, confidence: float) -> dict[str, Any]:

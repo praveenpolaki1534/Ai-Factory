@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from aifp.analysis import aspnet, express, flaskapp, laravel, spring
+from aifp.analysis import aspnet, express, flaskapp, laravel, signals, spring
 
 # Stacks with a static extractor, in detection order.
 EXTRACTORS = {
@@ -24,8 +24,10 @@ def analyse(root: Path) -> dict[str, Any]:
     if not detected:
         return {"detected": [], "stack": None, "app_model": None}
     primary = detected[0]
+    model = EXTRACTORS[primary["stack"]].extract(root)
     return {
         "detected": detected,
         "stack": primary["stack"],
-        "app_model": EXTRACTORS[primary["stack"]].extract(root),
+        # 1.5.0: the outside services and domain events, read by framework convention (18 T0).
+        "app_model": signals.fill(root, model),
     }

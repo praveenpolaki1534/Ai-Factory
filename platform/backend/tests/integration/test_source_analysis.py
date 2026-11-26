@@ -29,7 +29,7 @@ from aifp.sandbox.client import LocalProcessSandbox
 from aifp.sandbox.service import SandboxService
 from aifp.sources.service import IMPORT_JOB, source_import
 from aifp.workspace.service import WorkspaceService
-from tests.integration.conftest import OBJECT_ROOT, ApiUser, Users
+from tests.integration.conftest import OBJECT_ROOT, ApiUser, Users, owner_sql
 from tests.integration.test_agent_runtime import workspace  # noqa: F401 - fixture
 from tests.integration.test_budget_gateway import (  # noqa: F401 - fixtures
     app_sessions,
@@ -163,6 +163,19 @@ async def test_an_imported_laravel_app_is_read_into_the_app_model(
         "DELETE /api/posts/{post}",
     }
     assert {e["name"] for e in app_model["entities"]} == {"User", "Post", "Comment"}
+    # 18 T0: the outside services the application uses, from its settings (AppModel 1.5.0),
+    # and the analysed commit's knowledge base queued once, so a transformation finds it ready.
+    assert [(i["id"], i["kind"]) for i in app_model["integrations"]] == [("INT-mail", "smtp")]
+    assert app_model["events"] == []
+    queued = await owner_sql(
+        db_urls[1], "SELECT payload FROM jobs WHERE job_type = 'knowledge_build'"
+    )
+    assert [q.payload["commit"] for q in queued] == [repository["commit"]]
+    targets = (await user.get("/api/v1/migration/targets")).json()["items"]
+    assert [(t["id"], t["backend"]["framework"], t["frontend"]["framework"]) for t in targets] == [
+        ("fastapi-react", "fastapi", "react")
+    ]
+    assert targets[0]["database"] == {"engine": "postgresql"}
     # The analysis reports of 15 §15, computed without a model (P5 slice 13, TS-D).
     assert set(repository["reports"]) == set(REPORT_TYPES)
     contents = {}

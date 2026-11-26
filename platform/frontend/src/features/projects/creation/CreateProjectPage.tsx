@@ -22,6 +22,8 @@ import { EmptyState, ProblemAlert } from "@/components/status";
 import { Button } from "@/components/ui/button";
 import { buttonVariants } from "@/components/ui/button-variants";
 import { Field, Input, Select, Textarea } from "@/components/ui/field";
+import { DEFAULT_TARGET, useMigrationTargets } from "@/features/analysis/queries";
+import { isBuildable } from "@/features/analysis/target";
 import { BranchField } from "@/features/projects/creation/BranchField";
 import { DropZone } from "@/features/projects/DocumentUploader";
 import {
@@ -300,6 +302,8 @@ function problemText(error: unknown): string {
 
 /** `/projects/new`: the project creation workspace (02 §8.2, FR-UI-02). */
 export function CreateProjectPage() {
+  // 18 T0: the stacks a migration can be built to, from the backend.
+  const buildTargets = useMigrationTargets().query.data?.items ?? [DEFAULT_TARGET];
   const { org } = useSession();
   const navigate = useNavigate();
   const create = useCreateProject();
@@ -964,8 +968,15 @@ export function CreateProjectPage() {
                           setTarget(preset.target);
                         }}
                         className="rounded-full border border-border px-3 py-1 text-sm hover:border-accent hover:text-accent"
+                        title={
+                          isBuildable(preset.target, buildTargets)
+                            ? undefined
+                            : "AI Factory can analyse this application and plan this migration, but it cannot build to this stack yet"
+                        }
                       >
-                        {preset.label}
+                        {isBuildable(preset.target, buildTargets)
+                          ? preset.label
+                          : `${preset.label} (plan only)`}
                       </button>
                     ))}
                   </div>
@@ -979,6 +990,17 @@ export function CreateProjectPage() {
                       <StackPicker value={target} onChange={setTarget} idPrefix="target" />
                     </div>
                   </div>
+                  {isBuildable(target, buildTargets) ? null : (
+                    <p
+                      role="note"
+                      className="rounded-md border border-warning-fill bg-warning-fill/10 px-3 py-2 text-sm"
+                    >
+                      AI Factory builds migrations to{" "}
+                      {buildTargets.map((t) => t.label).join(" or ")}. It can still analyse this
+                      application and recommend {describeStack(target)} with its reasons, but it
+                      cannot build to that stack yet.
+                    </p>
+                  )}
                 </Section>
               )}
               {mode === "extend" ? null : (

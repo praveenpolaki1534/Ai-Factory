@@ -58,6 +58,7 @@ TARGET = {
     "frontend": {"framework": "react", "language": "typescript"},
     "database": {"engine": "postgresql"},
 }
+TARGET_LABEL = "FastAPI + React + PostgreSQL"
 MAX_CONTENT_BYTES = 16 * 1024 * 1024
 
 
@@ -74,6 +75,18 @@ class UiLayoutOut(BaseModel):
 
 class UiLayoutListOut(BaseModel):
     items: list[UiLayoutOut]
+
+
+class MigrationTargetOut(BaseModel):
+    id: str
+    label: str
+    backend: dict[str, Any] | None
+    frontend: dict[str, Any] | None
+    database: dict[str, Any] | None
+
+
+class MigrationTargetListOut(BaseModel):
+    items: list[MigrationTargetOut]
 
 
 class MigrateIn(RequestModel):
@@ -314,6 +327,15 @@ async def start_migration(
 async def ui_layouts(principal: PrincipalDep) -> UiLayoutListOut:
     """The layouts a modernized UI can take (:mod:`aifp.migration.ui`)."""
     return UiLayoutListOut(items=[UiLayoutOut(**x) for x in ui_choice.catalog()])
+
+
+@router.get("/migration/targets", response_model=MigrationTargetListOut)
+async def migration_targets(principal: PrincipalDep) -> MigrationTargetListOut:
+    """The stacks a migration can be built to (18 T0): what :func:`_check` accepts. A stack
+    outside this list can be recommended by a transformation, never built here."""
+    return MigrationTargetListOut(
+        items=[MigrationTargetOut(id="fastapi-react", label=TARGET_LABEL, **TARGET)]
+    )
 
 
 _JOB_COLUMNS = (

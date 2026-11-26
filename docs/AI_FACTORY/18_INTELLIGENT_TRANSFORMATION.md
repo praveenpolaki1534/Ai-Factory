@@ -1,6 +1,6 @@
 # 18 · Intelligent Transformation (Migrate, extended)
 
-> **Status:** Proposed plan, nothing built · **Owner:** platform · **Last updated:** 2026-11-26
+> **Status:** T0 built on `platform/transformation`; T1–T8 planned · **Owner:** platform · **Last updated:** 2026-11-26
 > **Applies to:** `platform/` · Requirements prefix `FR-TRN-nn` · Extends [15](15_MIGRATION_ENGINE.md) (Mode C) and reuses [17](17_EXTEND_EXISTING_APPLICATION.md) (Mode D)
 
 The brief asks for more than a stack migration. Before any code is written, the platform should understand the business, research better approaches, find commercial opportunities, compare strategies, write a PRD and show a clickable prototype. The person approves each recommendation on its own. Only then does the platform migrate, and it migrates only what was approved.
@@ -36,7 +36,7 @@ The facts below were read from `platform/main` at `bde632dc`.
 
 | Brief area | Already in the platform | Missing |
 |---|---|---|
-| **1 Reverse engineering** | AppModel: modules, use cases, entities, endpoints, schemas, auth, roles, policies, jobs, screens, with provenance and confidence (`analysis/appmodel.py`). Eight deterministic reports: feature, API, DB, dependency, architecture, security, tech debt, code quality (`analysis/reports.py`). The nine-document knowledge base: discovery, workflows, roles, component catalog, frontend-to-API map, module graph (`knowledge/*`). | AppModel `business_rules`, `events` and `integrations` are always empty (`appmodel.py:85-88`); the LLM enrichment of 15 §5.2 was never built. **A migrate run neither builds nor reads the knowledge base** (`planner.py:1157` returns before it). `plan_migration` does not store the eight reports; only `analyze` does. No purpose or objectives, no user journeys, no revenue signals, no redundancy findings, no "verified vs assumed" view. |
+| **1 Reverse engineering** | AppModel: modules, use cases, entities, endpoints, schemas, auth, roles, policies, jobs, screens, with provenance and confidence (`analysis/appmodel.py`). Eight deterministic reports: feature, API, DB, dependency, architecture, security, tech debt, code quality (`analysis/reports.py`). The nine-document knowledge base: discovery, workflows, roles, component catalog, frontend-to-API map, module graph (`knowledge/*`). | AppModel `business_rules`, `events` and `integrations` are always empty (`appmodel.py:85-88`); the LLM enrichment of 15 §5.2 was never built. **A migrate run neither builds nor reads the knowledge base** (`planner.py:1157` returns before it). The eight reports are stored by the source analysis that precedes a migration (`agents/analysis.py`), not by `plan_migration`. No purpose or objectives, no user journeys, no revenue signals, no redundancy findings, no "verified vs assumed" view. |
 | **2 R&D** | The `research` role exists (t2) and is granted `web.research` (`playbooks/agents.yaml:51`). | **`web.research` is not implemented** (`tools/specs.py:684`, `PLANNED_TOOLS`). Agents have no internet: the sandbox refuses `://` and the Claude-session backend strips WebFetch. No evidence model and no research cache. |
 | **3 Ten-year vision** | Phases and releases for builds (`requirements/phases.py`, at most 9 releases). | Nothing strategic: no horizons, scenarios or trigger signals. |
 | **4 Process simplification** | `knowledge/logic.py` reads workflows (state sets, action endpoints) and role checks. | No before/after workflow comparison and no automation candidates. |
@@ -364,7 +364,7 @@ CHECK constraints widened:
 | ID | Requirement | Phase | Acceptance |
 |---|---|---|---|
 | FR-TRN-01 | Migrate offers only targets the platform builds; others are recommendable only | T0 | The creation page and the API agree; no hard-coded target in the start request |
-| FR-TRN-02 | A migrate project stores the eight reports and builds the knowledge base | T0 | Both are present after source analysis on the five extractor fixtures |
+| FR-TRN-02 | A source analysis queues the knowledge base of the commit it read, beside the eight reports it already stores | T0 | One `knowledge_build` job per analysed commit |
 | FR-TRN-03 | `transform` run producing a versioned dossier; never writes target code | T1 | Run diff touches only `docs/transformation/**` |
 | FR-TRN-04 | Reverse engineering fills business rules, events and integrations with evidence and confidence; deterministic facts win | T1 | laravel-mini: known rules found with `source_refs`; a contradicting LLM claim is dropped and logged |
 | FR-TRN-05 | Every item shows its evidence class; numbers without `web`/`client` evidence are assumptions | T1 | Unit test on the renderer; UI chips |
@@ -389,7 +389,7 @@ Each phase is one branch and is merged when its exit criteria pass, like E1–E1
 
 | Phase | Scope | Exit criteria |
 |---|---|---|
-| **T0** Groundwork | Remove the hard-coded target from the start request, and make the creation page honest about targets. Store the eight reports and build the knowledge base for migrate projects. Fill AppModel `integrations` and `events` from the discovery and extractor facts (no model). | FR-TRN-01, 02 |
+| **T0** Groundwork | Remove the hard-coded target from the start request, and make the creation page honest about targets. Build the knowledge base when a source is analysed. Fill AppModel `integrations` and `events` from the discovery and extractor facts (no model). | FR-TRN-01, 02 |
 | **T1** Dossier and review workspace | The `transform` run kind and its migration. Dossier and item tables and API. Tasks `reverse_engineer` (business-rule enrichment, 15 §5.2) and `business_analysis`. The Transformation page with per-item decisions, revisions and diffs. The office persona map. | FR-TRN-03 to 06 |
 | **T2** Research | The `web.research` tool, worker side, for both agent backends: provider adapter, egress rules, injection scan, quotes and citations, org cache. The research task and the evidence policy in the playbooks. The `compliance_review` task. | FR-TRN-07 |
 | **T3** Strategy | The roles `strategist`, `innovation` and `cost_analyst`, in the same migration as T1's widening where possible. Tasks `architecture_options`, `process_redesign`, `opportunities`, `cost_model` and `strategy`. The extraction rule over the module graph. The pricing table and org rate settings. | FR-TRN-08, 09 |
@@ -424,6 +424,28 @@ T0 is safe to start at once. T1 and T2 can run in parallel worktrees after T0. T
 3. **Migration numbering.** `platform/enterprise` (brand kit 0048, sprint sync 0049) is not merged. Merging it first lets T1's migration follow it cleanly.
 4. **Incremental (T7):** is it part of this track or scheduled separately?
 5. **More target kits:** a separate track, or should one (for example NestJS or Next.js) join this plan?
+
+## 11. T0 status (2026-11-26, branch `platform/transformation`)
+
+**Built.**
+
+- **AppModel 1.5.0** (`aifp/analysis/signals.py`, called from `analysis/extract.py`), with no model:
+  - `integrations`: one per outside service, from configuration keys with a known prefix (`MAIL_HOST`, `STRIPE_SECRET`) and SDK packages in the manifests (npm, Composer, pip, Maven, Gradle, NuGet). 28 services in 14 kinds. The application's own database is never an integration.
+  - `events`: Laravel event classes, listeners and dispatches; Spring `@EventListener` and `publishEvent`; MediatR handlers and `Publish`; Node emitters (stream and server events left out); blinker signals. An event with both a listener and a dispatch gets confidence 0.9, otherwise 0.7.
+  - `business_rules` stays empty here: T1's reverse engineering fills it.
+  - The compatibility matrix lists only the element kinds it classifies, so the new lists cannot fail a migration's planning.
+- **The knowledge base** is queued when a source analysis has read a commit (`agents/analysis.py`), once per commit, for any stack.
+- **`GET /migration/targets`** lists the stacks a migration can be built to (today one: FastAPI + React + PostgreSQL), the same constant `POST …/migrate` checks against.
+- **Web UI:**
+  - The start request sends the listed target instead of a literal in the page.
+  - The Source Analysis page names the target from the backend and from the job, and says so when the project was created with another one.
+  - The creation page marks presets the platform cannot build as "(plan only)" and explains under the To picker when the chosen stack is not buildable.
+
+**Also fixed.** The generated API types were behind `openapi.json` (findings, release report, scope questions). Regenerating them showed that a usage row's `model_config_id` can be null, which the usage card now handles.
+
+**Tests.** `tests/unit/test_signals.py` (4), `test_source_analysis.py` extended (integrations, the queued knowledge build, the targets endpoint), `target.test.ts` (3), the creation page test extended. Backend unit suite: 1,989 passed.
+
+**Decided against.** Storing the reports again in `plan_migration`: the source analysis already stores them for the same commit.
 
 ---
 **Related:** [15 Migration Engine](15_MIGRATION_ENGINE.md) · [17 Extend](17_EXTEND_EXISTING_APPLICATION.md) · [04 Agents](04_AGENT_ARCHITECTURE.md) · [07 Token Optimization](07_TOKEN_OPTIMIZATION.md) · [09 Security](09_SECURITY_ARCHITECTURE.md) · [13 API](13_API_SPECIFICATION.md)

@@ -32,6 +32,7 @@ import { Tabs } from "@/components/ui/tabs";
 import { tabId, tabPanelId } from "@/components/ui/tab-ids";
 import {
   ANALYSIS_OPS,
+  DEFAULT_TARGET,
   equivalenceOf,
   type GoldenCase,
   isActiveMigration,
@@ -39,6 +40,7 @@ import {
   useGoldenCases,
   useMigrationReport,
   useMigrations,
+  useMigrationTargets,
   useStartMigration,
   type AnalysisReportType,
   type AppModel,
@@ -53,6 +55,8 @@ import {
   useAnalyseSource,
   useSourceAnalysis,
 } from "@/features/analysis/queries";
+import { stackName, targetMismatch } from "@/features/analysis/target";
+import { useProject } from "@/features/projects/queries";
 import { formatDateTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
@@ -664,7 +668,7 @@ function MigrationStatus({ job, projectId }: { job: MigrationJob; projectId: str
       )}
     >
       <h3 className="flex flex-wrap items-center gap-2 font-semibold">
-        Migration to FastAPI + React
+        Migration to {stackName(job.target_stack)}
         <Chip tone="accent">Run #{job.run_no}</Chip>
         <Chip>{STAGES[job.stage] ?? job.stage}</Chip>
         <Chip>{job.run_status.replaceAll("_", " ")}</Chip>
@@ -866,6 +870,11 @@ export function AnalysisPage() {
   const start = useAnalyseSource(projectId);
   const migrations = useMigrations(projectId);
   const migrate = useStartMigration(projectId);
+  // 18 T0: what the platform builds comes from the backend, never from this page.
+  const targets = useMigrationTargets();
+  const target = targets.query.data?.items[0] ?? DEFAULT_TARGET;
+  const project = useProject(projectId);
+  const mismatch = targetMismatch(project.data?.target_stack, target);
   const [choosing, setChoosing] = useState(false);
   const mappable = analysis.detail.data?.compatibility?.summary.complete === true;
   const migrating = isActiveMigration(migrations.latest);
@@ -896,7 +905,7 @@ export function AnalysisPage() {
                 title={
                   migrating
                     ? "A migration is already planned or running"
-                    : "Plan the migration of the whole application to FastAPI + React"
+                    : `Plan the migration of the whole application to ${stackName(target)}`
                 }
               >
                 {migrate.mutation.isPending ? (
@@ -936,11 +945,14 @@ export function AnalysisPage() {
             pending={migrate.mutation.isPending}
             error={migrate.mutation.error}
             onStart={(choice) => {
-              migrate.mutation.mutate(choice, {
-                onSuccess: () => {
-                  setChoosing(false);
+              migrate.mutation.mutate(
+                { ui: choice, target },
+                {
+                  onSuccess: () => {
+                    setChoosing(false);
+                  },
                 },
-              });
+              );
             }}
             onCancel={() => {
               setChoosing(false);
@@ -948,6 +960,16 @@ export function AnalysisPage() {
           />
         ) : null}
 
+        {mismatch.length > 0 && !migrations.latest ? (
+          <Card className="space-y-1 border-l-4 border-l-warning" role="note">
+            <h3 className="font-semibold">This project was created with another target</h3>
+            <p className="text-sm text-muted-foreground">
+              You chose {mismatch.join(", ")} when you created the project. AI Factory builds
+              migrations to {target.label} only, so Start migration builds that. A stack it cannot
+              build can still be recommended, with the reasons, in a transformation.
+            </p>
+          </Card>
+        ) : null}
         {start.mutation.isError ? <ProblemAlert error={start.mutation.error} /> : null}
         {migrate.mutation.isError ? <ProblemAlert error={migrate.mutation.error} /> : null}
         {migrations.latest ? (

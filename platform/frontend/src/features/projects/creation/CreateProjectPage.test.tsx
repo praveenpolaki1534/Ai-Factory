@@ -220,10 +220,16 @@ describe("project creation workspace", () => {
     });
     renderNew();
     fireEvent.click(await screen.findByLabelText(/Migrate technology stack/));
-    fireEvent.click(screen.getByRole("button", { name: "Laravel to Django" }));
+    // 18 T0: a preset the platform cannot build says so, and so does the form once it is chosen.
+    expect(screen.getByRole("button", { name: "PHP to Python" })).toBeInTheDocument();
+    expect(screen.queryByRole("note")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Laravel to Django (plan only)" }));
     expect(
       screen.getByText("Laravel Blade, Laravel, MySQL to React, Django, PostgreSQL"),
     ).toBeInTheDocument();
+    expect(screen.getByRole("note")).toHaveTextContent(
+      "AI Factory builds migrations to FastAPI + React + PostgreSQL.",
+    );
     fireEvent.change(screen.getByLabelText("Project name"), { target: { value: "Legacy" } });
     fireEvent.change(screen.getByLabelText("Repository URL"), {
       target: { value: "http://user:pw@example.com/a.git" },

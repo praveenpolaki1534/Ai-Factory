@@ -47,6 +47,7 @@ from aifp.core.objectstore import ObjectStore, project_key
 from aifp.documents import service as documents
 from aifp.jobs.queue import Job
 from aifp.jobs.worker import Handler, JobContext, PermanentJobError
+from aifp.knowledge import service as knowledge
 from aifp.llm.gateway import LLMGateway
 from aifp.migration import compat
 from aifp.orchestrator import service as runs
@@ -444,6 +445,11 @@ async def analyze(
         if include_repository
         else None
     )
+    if source is not None and source.get("commit"):
+        # 18 T0: the knowledge base of the analysed commit, queued now so a transformation or a
+        # migration finds it ready (it reads any stack, also one without an AppModel).
+        async with sessions() as session, tenant_transaction(session, user_id=None, org_id=org):
+            await knowledge.request(session, org, project_id, str(source["commit"]))
     created = linked = 0
     analysed: list[str] = []
     failures: list[dict[str, str]] = []

@@ -9551,6 +9551,79 @@
         "title": "MigrationReportOut",
         "type": "object"
       },
+      "MigrationTargetListOut": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/MigrationTargetOut"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "MigrationTargetListOut",
+        "type": "object"
+      },
+      "MigrationTargetOut": {
+        "properties": {
+          "backend": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Backend"
+          },
+          "database": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Database"
+          },
+          "frontend": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Frontend"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "backend",
+          "frontend",
+          "database"
+        ],
+        "title": "MigrationTargetOut",
+        "type": "object"
+      },
       "ModelCallOut": {
         "properties": {
           "cache_read_input_tokens": {
@@ -22774,6 +22847,28 @@
         "summary": "Lookup",
         "tags": [
           "organizations"
+        ]
+      }
+    },
+    "/api/v1/migration/targets": {
+      "get": {
+        "description": "The stacks a migration can be built to (18 T0): what :func:`_check` accepts. A stack\noutside this list can be recommended by a transformation, never built here.",
+        "operationId": "migration_targets_api_v1_migration_targets_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MigrationTargetListOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Migration Targets",
+        "tags": [
+          "migrations"
         ]
       }
     },

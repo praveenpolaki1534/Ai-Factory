@@ -75,7 +75,7 @@ export function UsageCard({ projectId }: { projectId: string }) {
             <Breakdown
               title="By model"
               rows={c.by_model.map((m) => ({
-                key: m.model_config_id,
+                key: m.model_config_id ?? m.model,
                 label: m.model,
                 detail: m.tier.replace(/^t\d_/, ""),
                 cost: m.cost_usd,

@@ -457,6 +457,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/migration/targets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Migration Targets
+         * @description The stacks a migration can be built to (18 T0): what :func:`_check` accepts. A stack
+         *     outside this list can be recommended by a transformation, never built here.
+         */
+        get: operations["migration_targets_api_v1_migration_targets_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/migration/ui-layouts": {
         parameters: {
             query?: never;
@@ -2125,6 +2146,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/findings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Findings */
+        get: operations["list_findings_api_v1_projects__project_id__findings_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/gates": {
         parameters: {
             query?: never;
@@ -2728,6 +2766,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/release-report": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Release Report
+         * @description The report recorded when the current version's final checkpoint ran
+         *     (``project:view_code``). Unavailable, with the reason, for a project without a validated
+         *     version and for a version validated before reports were recorded.
+         */
+        get: operations["get_release_report_api_v1_projects__project_id__release_report_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/reports": {
         parameters: {
             query?: never;
@@ -3175,6 +3235,48 @@ export interface paths {
         put?: never;
         /** Propose Scope */
         post: operations["propose_scope_api_v1_projects__project_id__scope_propose_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/scope/questions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Scope Questions
+         * @description The clarifying questions the requirements raise, the open ones first. They never block:
+         *     approving the scope records the unanswered ones as assumptions.
+         */
+        get: operations["list_scope_questions_api_v1_projects__project_id__scope_questions_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/scope/questions/{question_id}/answer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Answer Scope Question
+         * @description A person's answer becomes a confirmed clarification on the requirement (a conflict's
+         *     answer keeps the chosen statement), and the requirements are unified again.
+         */
+        post: operations["answer_scope_question_api_v1_projects__project_id__scope_questions__question_id__answer_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -6060,6 +6162,44 @@ export interface components {
             /** Truncated */
             truncated: boolean;
         };
+        /** FindingOut */
+        FindingOut: {
+            /** Category */
+            category: string | null;
+            /** Commit Sha */
+            commit_sha: string | null;
+            /** Confidence */
+            confidence: string | null;
+            /** Extra */
+            extra: {
+                [key: string]: unknown;
+            };
+            /** File */
+            file: string | null;
+            /** Gate Result Id */
+            gate_result_id: string | null;
+            /** Id */
+            id: string;
+            /** Line */
+            line: number | null;
+            /**
+             * Severity
+             * @enum {string}
+             */
+            severity: "error" | "warning" | "info";
+            /** Source */
+            source: string;
+            /** Status */
+            status: ("open" | "fixed" | "listed") | null;
+            /** Suggested Fix */
+            suggested_fix: string | null;
+            /** Summary */
+            summary: string;
+            /** Task Id */
+            task_id: string | null;
+            /** Task Key */
+            task_key: string | null;
+        };
         /** FontOut */
         FontOut: {
             /** Family */
@@ -6922,6 +7062,30 @@ export interface components {
             /** Stored */
             stored: components["schemas"]["StoredReportOut"][];
         };
+        /** MigrationTargetListOut */
+        MigrationTargetListOut: {
+            /** Items */
+            items: components["schemas"]["MigrationTargetOut"][];
+        };
+        /** MigrationTargetOut */
+        MigrationTargetOut: {
+            /** Backend */
+            backend: {
+                [key: string]: unknown;
+            } | null;
+            /** Database */
+            database: {
+                [key: string]: unknown;
+            } | null;
+            /** Frontend */
+            frontend: {
+                [key: string]: unknown;
+            } | null;
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+        };
         /** ModelCallOut */
         ModelCallOut: {
             /** Cache Read Input Tokens */
@@ -6931,7 +7095,7 @@ export interface components {
             /** Call Kind */
             call_kind: string;
             /** Cost Usd */
-            cost_usd: string;
+            cost_usd: string | null;
             /**
              * Created At
              * Format: date-time
@@ -6975,11 +7139,8 @@ export interface components {
             cost_usd: string;
             /** Model */
             model: string;
-            /**
-             * Model Config Id
-             * Format: uuid
-             */
-            model_config_id: string;
+            /** Model Config Id */
+            model_config_id: string | null;
             /** Tier */
             tier: string;
             /** Tokens */
@@ -7405,6 +7566,13 @@ export interface components {
         Page_ExecOut_: {
             /** Items */
             items: components["schemas"]["ExecOut"][];
+            /** Next Cursor */
+            next_cursor?: string | null;
+        };
+        /** Page[FindingOut] */
+        Page_FindingOut_: {
+            /** Items */
+            items: components["schemas"]["FindingOut"][];
             /** Next Cursor */
             next_cursor?: string | null;
         };
@@ -8244,7 +8412,8 @@ export interface components {
          * @description Known ProjectSettings keys (05 §4.2); unknown keys are rejected.
          *
          *     Token limits (07 §7.2): ``max_tokens_per_task`` is the token limit of each new task's budget
-         *     (input plus output across its attempts, default 400,000); ``max_tokens_per_agent_role`` caps
+         *     (input plus output across its attempts; by default a ceiling scaled by the task's size and
+         *     type, 3,600,000 for a medium implementation task); ``max_tokens_per_agent_role`` caps
          *     the tokens of each listed role's tasks in one run (no limit by default). The map is replaced
          *     as a whole; ``{}`` removes every role limit.
          */
@@ -8640,6 +8809,32 @@ export interface components {
         ReleaseIn: {
             /** Note */
             note: string;
+        };
+        /**
+         * ReleaseReportOut
+         * @description The release report of the project's current version (``delivery/RELEASE_REPORT.md`` of
+         *     its export): the verdict the evidence supports and everything it was computed from.
+         */
+        ReleaseReportOut: {
+            /** Commit Sha */
+            commit_sha?: string | null;
+            /** Markdown */
+            markdown?: string | null;
+            /** Reason */
+            reason?: string | null;
+            /** Report */
+            report?: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "available" | "unavailable";
+            /** Verdict */
+            verdict?: string | null;
+            /** Version No */
+            version_no?: number | null;
         };
         /** ReleasesIn */
         ReleasesIn: {
@@ -9250,6 +9445,13 @@ export interface components {
             /** Severity */
             severity: string;
         };
+        /** ScopeAnswerIn */
+        ScopeAnswerIn: {
+            /** Option Id */
+            option_id?: string | null;
+            /** Text */
+            text?: string | null;
+        };
         /** ScopeItemOut */
         ScopeItemOut: {
             /** Acceptance */
@@ -9326,6 +9528,13 @@ export interface components {
             modules: {
                 [key: string]: unknown;
             }[];
+            /**
+             * Quality
+             * @description The approved specification's quality: status (pending, scored or checks_only), checks made without a model (no_acceptance, must_without_surface, unknown_roles), and once scored: scores (completeness, consistency, clarity, scope, feasibility; 0-10), overall and at most five gaps. Advice only: it blocks nothing
+             */
+            quality?: {
+                [key: string]: unknown;
+            } | null;
             /** Releases */
             releases: {
                 [key: string]: {
@@ -9342,6 +9551,70 @@ export interface components {
             summary: string | null;
             /** Version */
             version: number | null;
+        };
+        /** ScopeQuestionOption */
+        ScopeQuestionOption: {
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+        };
+        /** ScopeQuestionOut */
+        ScopeQuestionOut: {
+            /**
+             * Answer
+             * @description answered: {option_id, text, clarification}; assumed: {assumption}
+             */
+            answer: {
+                [key: string]: unknown;
+            } | null;
+            /** Answered At */
+            answered_at: string | null;
+            /** Answered By */
+            answered_by: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Default Option
+             * @description The suggested answer, when the requirement's note named alternatives
+             */
+            default_option: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "ambiguity" | "conflict";
+            /**
+             * Note
+             * @description The analyst's note the question was made from
+             */
+            note: string | null;
+            /** Options */
+            options: components["schemas"]["ScopeQuestionOption"][];
+            /** Question */
+            question: string;
+            /** Requirement Keys */
+            requirement_keys: string[];
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "open" | "answered" | "assumed" | "cancelled";
+        };
+        /** ScopeQuestionsOut */
+        ScopeQuestionsOut: {
+            /** Items */
+            items: components["schemas"]["ScopeQuestionOut"][];
+            /** Open */
+            open: number;
         };
         /** ScorecardOut */
         ScorecardOut: {
@@ -9733,6 +10006,13 @@ export interface components {
         SpecOut: {
             /** Ambiguities */
             ambiguities: {
+                [key: string]: unknown;
+            }[];
+            /**
+             * Assumptions
+             * @description Questions nobody answered before a scope was approved, and what the build assumes for each
+             */
+            assumptions?: {
                 [key: string]: unknown;
             }[];
             /** Conflicts */
@@ -10292,7 +10572,7 @@ export interface components {
          * @description The canonical ``task_type`` enum (03 §7.2): planner-emittable plus system-created.
          * @enum {string}
          */
-        TaskType: "extract_requirements" | "research_stack" | "design_architecture" | "design_database" | "design_ui" | "scaffold" | "implement_backend" | "implement_frontend" | "implement_db_migration" | "integrate" | "generate_tests" | "debug_failure" | "review_code" | "security_review" | "generate_devops" | "generate_docs" | "extract_app_model" | "migrate_module" | "impact_analysis" | "classify_input" | "extract_metadata" | "triage_files" | "summarize_document" | "summarize_module" | "unify_spec" | "generate_task_graph" | "analyze_repository" | "equivalence_triage" | "failure_triage" | "final_validation";
+        TaskType: "extract_requirements" | "research_stack" | "design_architecture" | "design_database" | "design_ui" | "scaffold" | "implement_backend" | "implement_frontend" | "implement_db_migration" | "integrate" | "generate_tests" | "debug_failure" | "review_code" | "security_review" | "generate_devops" | "generate_docs" | "extract_app_model" | "migrate_module" | "impact_analysis" | "classify_input" | "extract_metadata" | "triage_files" | "summarize_document" | "summarize_module" | "unify_spec" | "generate_task_graph" | "analyze_repository" | "equivalence_triage" | "failure_triage" | "final_validation" | "check_contradictions" | "score_specification" | "review_plan";
         /** TestResultOut */
         TestResultOut: {
             /** Duration Ms */
@@ -11572,6 +11852,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    migration_targets_api_v1_migration_targets_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MigrationTargetListOut"];
                 };
             };
         };
@@ -15568,6 +15868,44 @@ export interface operations {
             };
         };
     };
+    list_findings_api_v1_projects__project_id__findings_get: {
+        parameters: {
+            query?: {
+                run_id?: string | null;
+                severity?: ("error" | "warning" | "info") | null;
+                source?: string | null;
+                task_id?: string | null;
+                limit?: number;
+                cursor?: string | null;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_FindingOut_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_gates_api_v1_projects__project_id__gates_get: {
         parameters: {
             query?: {
@@ -16780,6 +17118,37 @@ export interface operations {
             };
         };
     };
+    get_release_report_api_v1_projects__project_id__release_report_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReleaseReportOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_reports_api_v1_projects__project_id__reports_get: {
         parameters: {
             query?: {
@@ -17719,6 +18088,75 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ScopeOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_scope_questions_api_v1_projects__project_id__scope_questions_get: {
+        parameters: {
+            query?: {
+                status?: ("open" | "answered" | "assumed" | "cancelled") | null;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScopeQuestionsOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    answer_scope_question_api_v1_projects__project_id__scope_questions__question_id__answer_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                question_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ScopeAnswerIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScopeQuestionOut"];
                 };
             };
             /** @description Validation Error */

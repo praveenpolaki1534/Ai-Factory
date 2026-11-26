@@ -20,6 +20,7 @@ export const ANALYSIS_OPS = {
   goldenCases: "GET /api/v1/projects/{project_id}/migrations/{migration_job_id}/golden-cases",
   report: "GET /api/v1/projects/{project_id}/migrations/{migration_job_id}/report",
   uiLayouts: "GET /api/v1/migration/ui-layouts",
+  targets: "GET /api/v1/migration/targets",
 } as const satisfies Record<string, Operation>;
 
 export type MigrationReport = Schemas["MigrationReportOut"];
@@ -431,20 +432,48 @@ export function useUiLayouts() {
   return { served, query };
 }
 
+export type MigrationTarget = Schemas["MigrationTargetOut"];
+
+/** The stacks a migration can be built to (18 T0). The page reads them from the backend, so
+ * what it offers and what `POST …/migrate` accepts cannot drift apart. */
+export function useMigrationTargets() {
+  const served = useServed(ANALYSIS_OPS.targets);
+  const query = useQuery({
+    queryKey: ["migration", "targets"],
+    queryFn: async ({ signal }) => call(api.GET("/api/v1/migration/targets", { signal })),
+    enabled: canRequest(served),
+    staleTime: Infinity,
+  });
+  return { served, query };
+}
+
+/** What a backend that does not list its targets yet builds (P6). */
+export const DEFAULT_TARGET: MigrationTarget = {
+  id: "fastapi-react",
+  label: "FastAPI + React + PostgreSQL",
+  backend: { framework: "fastapi", language: "python" },
+  frontend: { framework: "react", language: "typescript" },
+  database: { engine: "postgresql" },
+};
+
+export interface StartMigration {
+  ui: UiChoice;
+  /** One of `useMigrationTargets`: the stack the migration is built to. */
+  target: MigrationTarget;
+}
+
 export function useStartMigration(projectId: string) {
   const client = useQueryClient();
   const served = useServed(ANALYSIS_OPS.migrate);
   return {
     served,
     mutation: useMutation({
-      mutationFn: (ui: UiChoice) =>
+      mutationFn: ({ ui, target }: StartMigration) =>
         request<Run & { migration_job_id: string }>("POST", projectPath(projectId, "/migrate"), {
           idempotencyKey: newIdempotencyKey(),
           body: {
-            target: {
-              backend: { framework: "fastapi", language: "python" },
-              frontend: { framework: "react", language: "typescript" },
-            },
+            target: { backend: target.backend, frontend: target.frontend },
+            target_database: target.database?.engine ?? null,
             strategy: "complete",
             data_migration: "none",
             scope: "all",
