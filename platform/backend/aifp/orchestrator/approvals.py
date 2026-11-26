@@ -251,6 +251,10 @@ def build_cost_threshold(run: ExecutionRun, limit_usd: float | None = None) -> D
 
 
 async def plan_approval_required(session: AsyncSession, run: ExecutionRun) -> bool:
+    if run.kind == "transform":
+        # Its plan is the dossier's sections, which write documents: the person chose the
+        # depth and saw the estimate when starting it, and decides on every item afterwards.
+        return False
     explicit, mode = await _plan_rule(session, run.project_id)
     if explicit is not None:
         return explicit

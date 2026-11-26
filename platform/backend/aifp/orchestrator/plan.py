@@ -62,6 +62,9 @@ PLANNER_ROLES = (
     "devops",
     "documentation",
     "security",
+    "strategist",
+    "innovation",
+    "cost_analyst",
 )
 GATE_TYPES = (
     "requirements_coverage",
@@ -106,6 +109,30 @@ TASK_ROLES: dict[str, tuple[str, ...]] = {
     "extract_app_model": ("migration", "requirements_analyst"),
     "migrate_module": ("migration",),
     "impact_analysis": ("architect", "research", "requirements_analyst"),
+    # A transformation dossier's sections (18 §4.2); only the platform plans them.
+    "reverse_engineer": ("migration",),
+    "business_analysis": ("requirements_analyst",),
+    "market_research": ("research",),
+    "compliance_review": ("security",),
+    "architecture_options": ("architect",),
+    "process_redesign": ("innovation",),
+    "opportunities": ("innovation",),
+    "cost_model": ("cost_analyst",),
+    "strategy": ("strategist",),
+    "write_prd": ("requirements_analyst",),
+    "prototype_spec": ("uiux",),
+}
+# What only the platform plans (a ``transform`` run's dossier, aifp.agents.transform): the model
+# planner is never offered these task types or roles, so an ordinary build cannot contain them.
+PLATFORM_TASK_TYPES = frozenset(
+    {"reverse_engineer", "business_analysis", "market_research", "compliance_review",
+     "architecture_options", "process_redesign", "opportunities", "cost_model", "strategy",
+     "write_prd", "prototype_spec"}
+)  # fmt: skip
+PLATFORM_ROLES = frozenset({"strategist", "innovation", "cost_analyst"})
+MODEL_PLANNER_ROLES = tuple(r for r in PLANNER_ROLES if r not in PLATFORM_ROLES)
+MODEL_TASK_ROLES: dict[str, tuple[str, ...]] = {
+    t: roles for t, roles in TASK_ROLES.items() if t not in PLATFORM_TASK_TYPES
 }
 WEIGHTS = {"s": 1, "m": 2, "l": 4}
 MAX_TASKS = 200

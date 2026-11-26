@@ -25,10 +25,24 @@ ROLES = {
     "orchestrator", "requirements_analyst", "research", "architect", "database", "uiux",
     "frontend_dev", "backend_dev", "integrator", "migration", "testing", "debugging",
     "code_review", "devops", "documentation", "security",
+    # The transformation's roles (18 §5): they write dossier sections, never code.
+    "strategist", "innovation", "cost_analyst",
 }  # fmt: skip
+TRANSFORMATION_ROLES = {"strategist", "innovation", "cost_analyst"}
 
 
-def test_all_sixteen_roles_are_defined_with_their_tools() -> None:
+def test_the_transformation_roles_hold_no_write_or_execute_tools() -> None:
+    definitions = load_definitions()
+    for role in TRANSFORMATION_ROLES:
+        tools = definitions[role].tools
+        assert "task.report" in tools
+        acting = ("fs.write", "fs.apply", "fs.move", "fs.delete", "exec.", "http.", "db.")
+        assert not [t for t in tools if t.startswith(acting)]
+    assert definitions["strategist"].tier == "t3_reasoning"
+    assert definitions["cost_analyst"].tier == "t1_light"
+
+
+def test_all_roles_are_defined_with_their_tools() -> None:
     definitions = load_definitions()
     assert set(definitions) == ROLES
     backend = definitions["backend_dev"]

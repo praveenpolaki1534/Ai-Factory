@@ -22,7 +22,7 @@ export const STATIONS: readonly StationDef[] = [
     id: "plan",
     label: "Plan",
     blurb: "Sources, knowledge and what to build",
-    views: ["analysis", "knowledge", "work-items", "requirements", "scope"],
+    views: ["analysis", "transformation", "knowledge", "work-items", "requirements", "scope"],
     stages: ["requirements"],
   },
   {

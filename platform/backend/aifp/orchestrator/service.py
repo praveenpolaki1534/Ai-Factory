@@ -67,7 +67,7 @@ TASK_EXECUTE_JOB = "task_execute"
 PLAN_JOB = "run_plan"
 ANALYZE_JOB = "run_analyze"
 # Run kinds whose first step is the planner (04 §10.1).
-PLANNING_KINDS = frozenset({"build", "plan", "feature", "modernize", "migrate"})
+PLANNING_KINDS = frozenset({"build", "plan", "feature", "modernize", "migrate", "transform"})
 WAKEUP_CHANNEL = "run_wakeup"
 RETRY_BACKOFF_S = {2: 10.0, 3: 60.0}  # before counted attempt n
 INFRA_SINCE = "infra_since"  # last_error: when the task's infrastructure trouble began
@@ -75,8 +75,9 @@ INFRA_KEYS = frozenset({INFRA_SINCE, "infra_retries", "retry_in_s"})  # the stre
 _rng = random.Random()  # noqa: S311 - jitter, not security
 
 RunKind = Literal[
-    "analyze", "plan", "build", "feature", "modernize", "migrate", "test", "fix", "export"
-]
+    "analyze", "plan", "build", "feature", "modernize", "migrate", "test", "fix", "export",
+    "transform",
+]  # fmt: skip
 
 
 def _now() -> datetime:

@@ -49,6 +49,23 @@ _CAPS: dict[str, int] = {
     ),
     **dict.fromkeys(("check_contradictions", "review_plan"), 32_000),
     "score_specification": 48_000,
+    # A transformation dossier's sections read summaries, not code (18 §5): 64k is ample.
+    **dict.fromkeys(
+        (
+            "reverse_engineer",
+            "business_analysis",
+            "market_research",
+            "compliance_review",
+            "architecture_options",
+            "process_redesign",
+            "opportunities",
+            "cost_model",
+            "strategy",
+            "write_prd",
+            "prototype_spec",
+        ),
+        64_000,
+    ),
     **dict.fromkeys(
         ("summarize_document", "summarize_module", "generate_docs", "generate_devops"), 48_000
     ),

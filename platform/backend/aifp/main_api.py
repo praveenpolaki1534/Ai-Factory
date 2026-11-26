@@ -53,6 +53,7 @@ from aifp.api.v1 import (
     sprints,
     terminal,
     tokens,
+    transformation,
     usage,
     versions,
 )
@@ -243,6 +244,7 @@ def create_app(
     v1.include_router(changes.router)
     v1.include_router(scorecard.router)
     v1.include_router(knowledge.router)
+    v1.include_router(transformation.router)
     app.include_router(v1)
     return app
 

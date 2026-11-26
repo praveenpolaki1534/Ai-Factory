@@ -1,0 +1,333 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { createMemoryRouter, RouterProvider } from "react-router";
+import { describe, expect, it } from "vitest";
+
+import { TransformationPage } from "@/features/transformation/TransformationPage";
+import {
+  type DossierItem,
+  reviewProgress,
+  TRANSFORMATION_OPS,
+} from "@/features/transformation/queries";
+import { stubApi } from "@/test/api-stub";
+import { catalogRoute } from "@/test/catalog";
+
+const PROJECT = "01a1a7f7-1111-7000-8000-0000000000t1";
+const BASE = `/api/v1/projects/${PROJECT}`;
+const OPS = Object.values(TRANSFORMATION_OPS);
+
+function item(key: string, values: Partial<DossierItem> = {}): DossierItem {
+  return {
+    key,
+    revision: 1,
+    section: "reverse_engineering",
+    kind: "business_rule",
+    item_class: "existing",
+    title: key,
+    body_md: "",
+    data: {},
+    evidence: [{ kind: "code", ref: "app/Post.php:10-12" }],
+    basis: "code",
+    confidence: 0.9,
+    origin: "model",
+    status: "proposed",
+    stale: false,
+    depends_on: [],
+    note: null,
+    decided_at: null,
+    updated_at: "2026-11-26T10:00:00Z",
+    ...values,
+  };
+}
+
+function section(key: string, title: string, values: Record<string, unknown> = {}) {
+  return {
+    key,
+    title,
+    summary: `About ${title.toLowerCase()}.`,
+    role: "migration",
+    status: "ready",
+    stale: false,
+    items: 0,
+    cost_usd: "0.120000",
+    model: "claude-opus-5-5",
+    generated_at: "2026-11-26T10:00:00Z",
+    notes: [],
+    carried_from: null,
+    ...values,
+  };
+}
+
+function dossier(values: Record<string, unknown> = {}) {
+  return {
+    id: "01a1a7f7-2222-7000-8000-0000000000d1",
+    version: 1,
+    parent_version: null,
+    status: "in_review",
+    depth: "standard",
+    commit_sha: "c0ffee1234567890c0ffee1234567890c0ffee12",
+    run_id: "01a1a7f7-3333-7000-8000-0000000000r1",
+    context: {},
+    selected_strategy: null,
+    sections: [
+      section("reverse_engineering", "Reverse engineering", {
+        items: 2,
+        notes: ["rule 'Posts are limited' dropped: no line of code supports it"],
+      }),
+      section("business_analysis", "Business analysis", { items: 2 }),
+    ],
+    counts: { total: 4 },
+    editable: true,
+    created_at: "2026-11-26T09:00:00Z",
+    approved_at: null,
+    ...values,
+  };
+}
+
+const RULE = "A new post is queued for the digest";
+const NO_REVENUE = "No revenue model is visible in the code";
+const REQUIREMENT = "Only the author edits a post";
+
+const ITEMS: DossierItem[] = [
+  item("RE-BR-001", {
+    title: RULE,
+    body_md: "Creating a post dispatches the digest job.",
+  }),
+  item("RE-REV-signals", {
+    kind: "revenue",
+    title: NO_REVENUE,
+    basis: "assumption",
+    evidence: [{ kind: "assumption", ref: "nothing found in the code" }],
+    confidence: null,
+  }),
+  item("BA-REQ-001", {
+    section: "business_analysis",
+    kind: "requirement",
+    title: REQUIREMENT,
+    status: "approved",
+  }),
+  item("BA-Q-001", {
+    section: "business_analysis",
+    kind: "question",
+    title: "Who moderates comments?",
+    body_md: "The code has no moderation step.",
+    basis: "assumption",
+    evidence: [{ kind: "assumption", ref: "the code cannot answer this" }],
+    data: { options: ["The author", "An editor"], answer: null },
+  }),
+];
+
+/** The card (a `section`) of the item with this title. */
+async function cardOf(title: string): Promise<HTMLElement> {
+  const card = (await screen.findByRole("heading", { name: title })).closest("section");
+  if (card === null) throw new Error(`no card for ${title}`);
+  return card;
+}
+
+function renderPage(search = "") {
+  const router = createMemoryRouter(
+    [{ path: "/projects/:projectId/transformation", element: <TransformationPage /> }],
+    { initialEntries: [`/projects/${PROJECT}/transformation${search}`] },
+  );
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+  return router;
+}
+
+describe("transformation dossier", () => {
+  it("starts a study with the depth and what the client states", async () => {
+    const requests = stubApi({
+      ...catalogRoute(OPS),
+      [`GET ${BASE}/dossiers`]: { status: 200, body: { items: [] } },
+      [`POST ${BASE}/transform`]: { status: 202, body: { id: "run-1", kind: "transform" } },
+    });
+    renderPage();
+
+    expect(await screen.findByText("No study yet")).toBeInTheDocument();
+    const form = screen.getByRole("form", { name: "Start a study" });
+    expect(within(form).getByRole("radio", { name: /Standard/ })).toBeChecked();
+    fireEvent.click(within(form).getByRole("radio", { name: /Quick/ }));
+    fireEvent.change(within(form).getByLabelText("Business objectives"), {
+      target: { value: "Cut hosting cost" },
+    });
+    fireEvent.click(within(form).getByRole("checkbox", { name: "GDPR" }));
+    fireEvent.click(within(form).getByRole("button", { name: "Start the study" }));
+
+    await waitFor(() => {
+      expect(requests.some((r) => r.method === "POST")).toBe(true);
+    });
+    const sent = requests.find((r) => r.method === "POST");
+    expect(JSON.parse(sent?.body ?? "{}")).toEqual({
+      depth: "quick",
+      context: { compliance: ["GDPR"], objectives: "Cut hosting cost" },
+    });
+    expect(sent?.headers.get("Idempotency-Key")).toBeTruthy();
+  });
+
+  it("shows each item with what it rests on, and a person decides on it", async () => {
+    const requests = stubApi({
+      ...catalogRoute(OPS),
+      [`GET ${BASE}/dossiers`]: { status: 200, body: { items: [dossier()] } },
+      [`GET ${BASE}/dossiers/1`]: { status: 200, body: { ...dossier(), items: ITEMS } },
+      [`PATCH ${BASE}/dossiers/1/items/RE-BR-001`]: {
+        status: 200,
+        body: { item: { ...ITEMS[0], status: "approved" }, stale_sections: [] },
+      },
+    });
+    renderPage();
+
+    const card = within(await cardOf(RULE));
+    expect(card.getByText("Verified in the code")).toBeInTheDocument();
+    expect(card.getByText("Confidence 90%")).toBeInTheDocument();
+    expect(card.getByText("Proposed")).toBeInTheDocument();
+    expect(card.getByText("app/Post.php:10-12")).toBeInTheDocument();
+    // The whole dossier's progress: questions are answered, not decided.
+    expect(screen.getByText("1 of 3")).toBeInTheDocument();
+    // What the platform removed is one click away, never hidden.
+    expect(screen.getByText(/1 thing the platform removed or could not do/)).toBeInTheDocument();
+    // An item that rests on nothing says so.
+    expect(within(await cardOf(NO_REVENUE)).getByText("Assumption")).toBeInTheDocument();
+
+    fireEvent.click(card.getByRole("button", { name: "Approve" }));
+    await waitFor(() => {
+      expect(requests.some((r) => r.method === "PATCH")).toBe(true);
+    });
+    expect(JSON.parse(requests.find((r) => r.method === "PATCH")?.body ?? "{}")).toEqual({
+      status: "approved",
+    });
+
+    // The filter narrows the section's items.
+    fireEvent.click(screen.getByRole("button", { name: /Assumptions/ }));
+    expect(screen.queryByRole("heading", { name: RULE })).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: NO_REVENUE })).toBeInTheDocument();
+  });
+
+  it("takes a question's answer and an edit as the person's own wording", async () => {
+    const requests = stubApi({
+      ...catalogRoute(OPS),
+      [`GET ${BASE}/dossiers`]: { status: 200, body: { items: [dossier()] } },
+      [`GET ${BASE}/dossiers/1`]: { status: 200, body: { ...dossier(), items: ITEMS } },
+      [`PATCH ${BASE}/dossiers/1/items/BA-Q-001`]: {
+        status: 200,
+        body: { item: ITEMS[3], stale_sections: [] },
+      },
+      [`PATCH ${BASE}/dossiers/1/items/BA-REQ-001`]: {
+        status: 200,
+        body: { item: ITEMS[2], stale_sections: [] },
+      },
+    });
+    renderPage("?section=business_analysis");
+
+    const answer = await screen.findByRole("form", { name: "Answer BA-Q-001" });
+    fireEvent.click(within(answer).getByRole("button", { name: "An editor" }));
+    fireEvent.click(within(answer).getByRole("button", { name: "Save the answer" }));
+    await waitFor(() => {
+      expect(requests.some((r) => r.path.endsWith("/BA-Q-001"))).toBe(true);
+    });
+    expect(JSON.parse(requests.find((r) => r.path.endsWith("/BA-Q-001"))?.body ?? "{}")).toEqual({
+      answer: "An editor",
+    });
+    // A question has no approve or reject.
+    expect(within(answer).queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
+
+    const requirement = await cardOf(REQUIREMENT);
+    expect(within(requirement).getByRole("button", { name: "Approve" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    fireEvent.click(within(requirement).getByRole("button", { name: "Edit" }));
+    const edit = screen.getByRole("form", { name: "Edit BA-REQ-001" });
+    fireEvent.change(within(edit).getByLabelText("Title"), {
+      target: { value: "Only the author or an editor edits a post" },
+    });
+    fireEvent.change(within(edit).getByLabelText("What it is"), {
+      target: { value: "mandatory" },
+    });
+    fireEvent.click(within(edit).getByRole("button", { name: "Save as a new revision" }));
+    await waitFor(() => {
+      expect(requests.some((r) => r.path.endsWith("/BA-REQ-001"))).toBe(true);
+    });
+    expect(JSON.parse(requests.find((r) => r.path.endsWith("/BA-REQ-001"))?.body ?? "{}")).toEqual({
+      title: "Only the author or an editor edits a post",
+      body_md: "",
+      item_class: "mandatory",
+    });
+  });
+
+  it("offers to write stale sections again as the next version", async () => {
+    const stale = dossier({
+      sections: [
+        section("reverse_engineering", "Reverse engineering", { items: 1 }),
+        section("business_analysis", "Business analysis", { items: 1, stale: true }),
+      ],
+    });
+    const requests = stubApi({
+      ...catalogRoute(OPS),
+      [`GET ${BASE}/dossiers`]: { status: 200, body: { items: [stale] } },
+      [`GET ${BASE}/dossiers/1`]: {
+        status: 200,
+        body: { ...stale, items: [ITEMS[0], { ...ITEMS[2], stale: true }] },
+      },
+      [`POST ${BASE}/dossiers/1/regenerate`]: { status: 202, body: { id: "run-2" } },
+    });
+    renderPage();
+
+    const note = await screen.findByRole("note");
+    expect(note).toHaveTextContent("Business analysis was written before your latest changes");
+    fireEvent.click(within(note).getByRole("button", { name: /Write them again as version 2/ }));
+    await waitFor(() => {
+      expect(requests.some((r) => r.path.endsWith("/regenerate"))).toBe(true);
+    });
+    expect(requests.find((r) => r.path.endsWith("/regenerate"))?.body).toBe("{}");
+  });
+
+  it("is read-only once approved and shows a study while it is written", async () => {
+    const approved = dossier({ version: 1, status: "approved", editable: false });
+    const writing = dossier({
+      version: 2,
+      parent_version: 1,
+      status: "draft",
+      sections: [
+        section("reverse_engineering", "Reverse engineering", { items: 1 }),
+        section("business_analysis", "Business analysis", { status: "writing", items: 0 }),
+      ],
+    });
+    stubApi({
+      ...catalogRoute(OPS),
+      [`GET ${BASE}/dossiers`]: { status: 200, body: { items: [writing, approved] } },
+      [`GET ${BASE}/dossiers/2`]: { status: 200, body: { ...writing, items: [ITEMS[0]] } },
+      [`GET ${BASE}/dossiers/1`]: { status: 200, body: { ...approved, items: ITEMS } },
+    });
+    const router = renderPage("?section=business_analysis");
+
+    expect(await screen.findByText("This section is being written.")).toBeInTheDocument();
+    expect(screen.getByText(/1 of 2 sections are ready/)).toBeInTheDocument();
+    // No second study can be started while one is written.
+    expect(screen.getByRole("button", { name: "Start a new study" })).toBeDisabled();
+
+    fireEvent.change(screen.getByLabelText("Version"), { target: { value: "1" } });
+    await waitFor(() => {
+      expect(router.state.location.search).toContain("v=1");
+    });
+    const requirement = await cardOf(REQUIREMENT);
+    expect(within(requirement).queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
+    expect(within(requirement).getByText("Approved")).toBeInTheDocument();
+  });
+});
+
+describe("review progress", () => {
+  it("counts decisions on what a person decides, not on questions", () => {
+    expect(reviewProgress(ITEMS)).toEqual({
+      total: 3,
+      decided: 1,
+      approved: 1,
+      rejected: 0,
+      deferred: 0,
+      stale: 0,
+    });
+  });
+});

@@ -1,6 +1,6 @@
 # 18 · Intelligent Transformation (Migrate, extended)
 
-> **Status:** T0 built on `platform/transformation`; T1–T8 planned · **Owner:** platform · **Last updated:** 2026-11-26
+> **Status:** T0 and T1 built on `platform/transformation`; T2–T8 planned · **Owner:** platform · **Last updated:** 2026-11-26
 > **Applies to:** `platform/` · Requirements prefix `FR-TRN-nn` · Extends [15](15_MIGRATION_ENGINE.md) (Mode C) and reuses [17](17_EXTEND_EXISTING_APPLICATION.md) (Mode D)
 
 The brief asks for more than a stack migration. Before any code is written, the platform should understand the business, research better approaches, find commercial opportunities, compare strategies, write a PRD and show a clickable prototype. The person approves each recommendation on its own. Only then does the platform migrate, and it migrates only what was approved.
@@ -154,7 +154,7 @@ The transform run is a task DAG like any other, so the office shows each agent a
 
 | Task (`task_type`) | Role | Tier | Reads | Writes (dossier sections) |
 |---|---|---|---|---|
-| `reverse_engineer` | deterministic + `migration` | none; t3 only for business rules | AppModel, eight reports, knowledge base, `source_refs` excerpts | Purpose and objectives (inferred, marked), modules, business rules, roles and permissions matrix, journeys, data model, APIs and integrations, events and jobs, UI patterns, tech debt and risks, redundancy and over-complex flows, revenue signals. Fills AppModel `business_rules`, `events`, `integrations` with confidence, deterministic facts winning (15 §5.2). |
+| `reverse_engineer` | deterministic + `migration` | none; t3 only for business rules | AppModel, eight reports, knowledge base, `source_refs` excerpts | Purpose and objectives (inferred, marked), modules, business rules, roles and permissions matrix, journeys, data model, APIs and integrations, events and jobs, UI patterns, tech debt and risks, redundancy and over-complex flows, revenue signals. Business rules are dossier items with their evidence and confidence, deterministic facts winning (15 §5.2); the AppModel artifact stays as the analysis wrote it. |
 | `business_analysis` | `requirements_analyst` | t2 | RE sections | Workflows as current-state flows, pain points (steps, hand-offs, manual operations), current requirements, verified / assumed / missing split, questions for the person (existing question machinery, at most 10) |
 | `research` | `research` (+ `web.research`) | t2 | RE + BA summary, client context | Competitors and standards, alternative approaches, automation and AI opportunities, infrastructure and operating cost options, performance, security and scale practices, new segments. Each claim with evidence. |
 | `compliance_review` | `security` | t2 (t3 for critical paths) | security report, data model, roles, client regimes | Security risks, compliance gaps per regime, mandatory controls for the target |
@@ -446,6 +446,72 @@ T0 is safe to start at once. T1 and T2 can run in parallel worktrees after T0. T
 **Tests.** `tests/unit/test_signals.py` (4), `test_source_analysis.py` extended (integrations, the queued knowledge build, the targets endpoint), `target.test.ts` (3), the creation page test extended. Backend unit suite: 1,989 passed.
 
 **Decided against.** Storing the reports again in `plan_migration`: the source analysis already stores them for the same commit.
+
+## 12. T1 status (2026-11-26, branch `platform/transformation`)
+
+**Built.** A `transform` run that writes a versioned dossier of reviewable items, with its first two sections, the review workspace and the office names.
+
+**The run.**
+
+- Migration `0050_transformation` (after `0043_tree_hash_text_index`; 0048 and 0049 are `platform/enterprise`'s):
+  - tables `transformation_dossiers`, `dossier_items` and `research_sources`, each with row-level security;
+  - widened checks: run kind `transform`, approval kind `transformation`, the three roles, the eleven section task types.
+- `aifp/agents/transform.py` plans the run without a model: one task per section, in the order the sections read each other. The plan has no gates, so the run tags no version and never moves `main`. It needs no plan approval of its own.
+- A section's task runs in the task executor in place of the tool loop. It is one structured answer over the facts pack, so budgets, the call limit, the usage ledger, events and the office work as for any task.
+- Every section shares the same system prefix (rules, then the application brief), so the prompt cache serves later sections of the same tier.
+- Dossier task types and roles are kept out of the model planner's schema (`plan.MODEL_TASK_ROLES`), so an ordinary build can never contain them.
+- A stored routing policy now takes the shipped route for a task type added after it was seeded (`llm/policies.py`), instead of the generic fallback.
+
+**The facts pack** (`aifp/transform/facts.py`), built once per commit and kept in the object store: the AppModel, the eight reports, the nine knowledge documents and the commit's file list.
+
+**Sections.**
+
+- **Reverse engineering.**
+  - Facts first, with no model: what the application is made of, modules with their use cases, access rules, input rules, the data model, outside services, background work, screens, signs of a revenue model, security findings, technical debt, and what could not be read.
+  - Then one model answer over numbered source excerpts adds the purpose, business rules, journeys and needless complexity.
+- **Business analysis:** workflows as they are with their manual steps, pain points, requirements as verified, assumed or missing, and up to ten questions for the client.
+
+**What the platform enforces after a writer answers.**
+
+- A citation must point into what the writer was shown. A line number in a file it did not see stands only when the brief printed it. A web entry's address and title come from the stored source, never from the model.
+- A business rule with no surviving code line is dropped.
+- A rule that contradicts the AppModel on sign-in is dropped and logged as `extraction_conflict`.
+- An item with no evidence of its own inherits the evidence of the items it builds on (`via`). Otherwise it is stored as an assumption.
+- A figure with no `web` or `client` evidence is flagged (`assumed_figures`).
+- What was removed is kept in the section's notes and shown on the page.
+
+**Review** (`aifp/transform/store.py`, `api/v1/transformation.py`).
+
+- Each item is approved, rejected, deferred, edited or answered on its own.
+- An edit is a new revision in the person's wording. A writer never replaces it, and finds it by the titles it had before.
+- Rejecting or editing an item marks the sections written from its section stale. An item the person words after that is fresh.
+
+**Versions.**
+
+- `regenerate` starts a new version from an earlier one. Every item is carried forward with its decision, and the stale sections and everything written from them are written again.
+- A section whose inputs did not change is kept at no model cost (its input hash).
+- An unchanged item keeps its key and its decision. A changed one is proposed again, with a note.
+- `GET …/dossiers/{a}/diff/{b}` lists what was added, changed and withdrawn.
+
+**Web UI.**
+
+- The **Transformation** page (Plan station):
+  - the start form, with the depth and the business context;
+  - the version picker, with progress while a study is written;
+  - sections with their items, each showing its class, decision, basis and evidence;
+  - filters, what changed since the parent version, the stale-sections notice, and the Markdown download.
+- The Source Analysis page points to it.
+- In the office, the three new roles have desks, and a study's agents carry the brief's names (`roleName`).
+- The hall seats nine at a table.
+
+**Tests.** `tests/unit/test_transform.py` (22), `tests/integration/test_transformation.py` (3: write, review and write again; unchanged inputs cost no call; permissions), `TransformationPage.test.tsx` (6). Backend unit suite 2,014 passed; frontend suite green.
+
+**Found, not fixed.** `tests/scenarios/test_build_from_prompt.py` fails on `platform/main` too (`no script for task 'starter-kit'`): its script predates the starter kit.
+
+**Decided against.**
+
+- Writing the dossier into git: a commit on the run branch would need a checkpoint to reach `main`, and the imported source must stay as it was.
+- Filling the AppModel's `business_rules`: the dossier holds them with their decisions, and T6 hands the approved ones to the migration as requirements.
 
 ---
 **Related:** [15 Migration Engine](15_MIGRATION_ENGINE.md) · [17 Extend](17_EXTEND_EXISTING_APPLICATION.md) · [04 Agents](04_AGENT_ARCHITECTURE.md) · [07 Token Optimization](07_TOKEN_OPTIMIZATION.md) · [09 Security](09_SECURITY_ARCHITECTURE.md) · [13 API](13_API_SPECIFICATION.md)

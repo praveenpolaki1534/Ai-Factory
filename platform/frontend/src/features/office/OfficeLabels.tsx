@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useRef } from "react";
 import { useShallow } from "zustand/react/shallow";
 
-import { roleInfo } from "@/features/execution/roles";
+import { roleInfo, roleName } from "@/features/execution/roles";
 import { useAgent, useExecution } from "@/features/execution/store";
 import { DESKS, type Zone, ZONES, zoneCenter } from "@/features/office/layout";
 import { useOfficeUi } from "@/features/office/office-ui";
@@ -79,6 +79,9 @@ export function OfficeLabels({
     };
   }, [registry]);
 
+  // A study names its agents for the part they play in it (docs 18 §5).
+  const runKind = useExecution((s) => s.run?.kind ?? null);
+
   return (
     <div
       ref={layer}
@@ -108,7 +111,7 @@ export function OfficeLabels({
                 : "border-slate-300 bg-white/90 text-slate-600 dark:border-slate-600 dark:bg-slate-800/90 dark:text-slate-300",
             )}
           >
-            {roleInfo(desk.role ?? "").name}
+            {roleName(desk.role ?? "", runKind)}
             {desk.role && away.has(desk.role) ? " · away" : ""}
           </span>
         </Positioned>
@@ -196,6 +199,10 @@ const RobotLabel = memo(function RobotLabel({
   const selected = useOfficeUi((s) => s.selectedRole === role);
   const department = useOfficeUi((s) => s.department);
   const info = roleInfo(role);
+  const name = roleName(
+    role,
+    useExecution((s) => s.run?.kind ?? null),
+  );
   if (!view) return null;
   const look = STATE_LOOK[view.robot];
   const badge = STATUS_BADGE_LOOK[STATUS_BADGE[view.robot]];
@@ -241,9 +248,9 @@ const RobotLabel = memo(function RobotLabel({
           onClick={() => {
             onSelect(role);
           }}
-          aria-label={`${info.name}: ${view.label}${view.activity ? `. ${view.activity}` : ""}`}
+          aria-label={`${name}: ${view.label}${view.activity ? `. ${view.activity}` : ""}`}
           aria-pressed={selected}
-          title={`${info.name}: ${view.label}`}
+          title={`${name}: ${view.label}`}
           className={cn(
             "pointer-events-auto flex items-center gap-1 rounded-md border bg-white py-0.5 pr-0.5 pl-1 text-[11px] leading-4 whitespace-nowrap text-slate-800 shadow-sm outline-none focus-visible:ring-2 focus-visible:ring-accent dark:bg-slate-900 dark:text-slate-100",
             selected
@@ -269,7 +276,7 @@ const RobotLabel = memo(function RobotLabel({
               seatedInHall && "hidden group-hover/chip:inline group-focus-visible/chip:inline",
             )}
           >
-            {info.name}
+            {name}
           </span>
           {quiet || seatedInHall ? null : (
             <span

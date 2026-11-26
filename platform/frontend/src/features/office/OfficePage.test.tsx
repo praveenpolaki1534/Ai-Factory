@@ -241,7 +241,7 @@ describe("virtual office", () => {
     ).toBeInTheDocument();
     // The backend developer works its task; the orchestrator coordinates the running run.
     expect(screen.getByRole("toolbar", { name: "Office view" })).toHaveTextContent(
-      "2 of 16 agents working",
+      "2 of 19 agents working",
     );
 
     fireEvent.click(backend);

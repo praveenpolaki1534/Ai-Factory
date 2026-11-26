@@ -7,6 +7,7 @@ import {
   HALL_SEATS,
   HALL_TABLE_RADIUS,
   HALL_TABLES,
+  HALL_PER_TABLE,
   MEETING_SEATS,
   MEETING_TABLE,
   routeTo,
@@ -74,7 +75,7 @@ describe("office layout", () => {
   it("seats the hall in two full circles, one stool per place, every stool facing its table", () => {
     for (const table of HALL_TABLES) {
       const circle = HALL_SEATS.filter((s) => Math.hypot(s.x - table.x, s.z - table.z) < 3);
-      expect(circle).toHaveLength(8);
+      expect(circle).toHaveLength(HALL_PER_TABLE);
       for (const seat of circle) {
         const facing = Math.atan2(table.x - seat.x, table.z - seat.z);
         expect(Math.abs(Math.sin(seat.rot - facing))).toBeLessThan(1e-9);

@@ -51,6 +51,23 @@ TYPE: dict[str, float] = {
     # One structured call over requirements or a plan (aifp.agents.contradictions, planreview).
     **dict.fromkeys(("check_contradictions", "review_plan"), 0.33),
     "score_specification": 0.5,
+    # One structured answer per dossier section (aifp.agents.transform).
+    **dict.fromkeys(
+        (
+            "reverse_engineer",
+            "business_analysis",
+            "market_research",
+            "compliance_review",
+            "architecture_options",
+            "process_redesign",
+            "opportunities",
+            "cost_model",
+            "strategy",
+            "write_prd",
+            "prototype_spec",
+        ),
+        0.67,  # a 64k context over the 96k base
+    ),
     **dict.fromkeys(
         ("summarize_document", "summarize_module", "generate_docs", "generate_devops"), 0.5
     ),

@@ -16,7 +16,7 @@ rules:
   # §6.8: only these may be re-selected one tier down under policy downgrade_tier.
   downgradable_task_types:
     [implement_backend, implement_frontend, generate_tests, generate_docs, generate_devops]
-  never_downgrade: [security_review, design_architecture, extract_app_model]
+  never_downgrade: [security_review, design_architecture, extract_app_model, strategy]
   batch_eligible: [extract_metadata, summarize_document, summarize_module]
   # Any task_type missing from the table: t2_balanced / medium (+ routing.unmapped_task_type).
   fallback: { tier: t2_balanced, effort: medium, max_tokens: 16000 }
@@ -58,5 +58,19 @@ rules:
     # a classification (light tier); scoring an approved specification is read once, balanced.
     check_contradictions: { role: requirements_analyst, tier: t1_light, effort: [low, low, medium], max_tokens: 4000 }
     score_specification: { role: requirements_analyst, tier: t2_balanced, effort: [medium, medium, medium], max_tokens: 4000 }
+    # A transformation dossier's sections (18 §4.2). Each is one structured answer over the facts
+    # the platform read: the reasoning tier only where judgement is the work (business rules read
+    # from code, target architecture, the strategy), the light tier where numbers are explained.
+    reverse_engineer: { role: migration, tier: t3_reasoning, effort: [medium, high, high], max_tokens: 16000 }
+    business_analysis: { role: requirements_analyst, tier: t2_balanced, effort: [medium, medium, high], max_tokens: 16000 }
+    market_research: { role: research, tier: t2_balanced, effort: [medium, medium, high], max_tokens: 16000 }
+    compliance_review: { role: security, tier: t2_balanced, effort: [medium, high, high], max_tokens: 12000 }
+    architecture_options: { role: architect, tier: t3_reasoning, effort: [medium, high, high], max_tokens: 16000 }
+    process_redesign: { role: innovation, tier: t2_balanced, effort: [medium, medium, high], max_tokens: 16000 }
+    opportunities: { role: innovation, tier: t2_balanced, effort: [medium, medium, high], max_tokens: 16000 }
+    cost_model: { role: cost_analyst, tier: t1_light, effort: [low, low, medium], max_tokens: 8000 }
+    strategy: { role: strategist, tier: t3_reasoning, effort: [high, high, xhigh], max_tokens: 16000 }
+    write_prd: { role: requirements_analyst, tier: t2_balanced, effort: [medium, medium, high], max_tokens: 32000 }
+    prototype_spec: { role: uiux, tier: t2_balanced, effort: [medium, medium, high], max_tokens: 16000 }
     # The failure modes of a plan's riskiest features: one call per plan, no reasoning tier.
     review_plan: { role: orchestrator, tier: t2_balanced, effort: [medium, medium, medium], max_tokens: 8000 }

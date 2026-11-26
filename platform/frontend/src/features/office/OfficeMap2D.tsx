@@ -2,7 +2,7 @@ import { memo } from "react";
 import { useShallow } from "zustand/react/shallow";
 
 import { RobotAvatar } from "@/features/agents/RobotAvatar";
-import { roleInfo } from "@/features/execution/roles";
+import { roleInfo, roleName } from "@/features/execution/roles";
 import { useAgent, useExecution } from "@/features/execution/store";
 import { DESKS, FLOOR, spotFor, ZONES } from "@/features/office/layout";
 import { useOfficeUi } from "@/features/office/office-ui";
@@ -117,6 +117,10 @@ const MapRobot = memo(function MapRobot({
   const view = useAgent(role);
   const selected = useOfficeUi((s) => s.selectedRole === role);
   const department = useOfficeUi((s) => s.department);
+  const name = roleName(
+    role,
+    useExecution((s) => s.run?.kind ?? null),
+  );
   if (!view) return null;
   const info = roleInfo(role);
   const spot = spotFor(role, stationOf(view.placement));
@@ -127,7 +131,7 @@ const MapRobot = memo(function MapRobot({
     <g
       role="button"
       tabIndex={0}
-      aria-label={`${info.name}: ${view.label}`}
+      aria-label={`${name}: ${view.label}`}
       data-agent-button={role}
       aria-pressed={selected}
       onClick={() => {

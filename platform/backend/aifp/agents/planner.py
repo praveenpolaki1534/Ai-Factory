@@ -72,8 +72,8 @@ from aifp.orchestrator.checkpoints import DEFAULT_FINAL_GATES
 from aifp.orchestrator.models import ExecutionRun
 from aifp.orchestrator.plan import (
     GATE_TYPES,
-    PLANNER_ROLES,
-    TASK_ROLES,
+    MODEL_PLANNER_ROLES,
+    MODEL_TASK_ROLES,
     Checkpoint,
     KitPlan,
     PlanRejectedError,
@@ -126,8 +126,8 @@ PROVIDER_SCHEMA: dict[str, Any] = {
                 ],
                 "properties": {
                     "key": {"type": "string"},
-                    "role": {"type": "string", "enum": list(PLANNER_ROLES)},
-                    "task_type": {"type": "string", "enum": list(TASK_ROLES)},
+                    "role": {"type": "string", "enum": list(MODEL_PLANNER_ROLES)},
+                    "task_type": {"type": "string", "enum": list(MODEL_TASK_ROLES)},
                     "title": {"type": "string"},
                     "spec": {"type": "string"},
                     "requirements": _strings(),
@@ -415,7 +415,7 @@ def rules_text(
     sprints: int = 0,
     e2e: bool = False,
 ) -> str:
-    compat = "; ".join(f"{t}: {', '.join(r)}" for t, r in TASK_ROLES.items())
+    compat = "; ".join(f"{t}: {', '.join(r)}" for t, r in MODEL_TASK_ROLES.items())
     scopes = "; ".join(f"{role}: {', '.join(globs)}" for role, globs in role_scopes().items())
     return RULES.format(
         compat=compat,
@@ -1039,6 +1039,10 @@ def with_final_gates(plan: ValidatedPlan, run: ExecutionRun | None = None) -> Va
     """Mode policy: validate the final checkpoint unless the planner chose gates. A feature
     run's final checkpoint always runs the regression suites it was started with, whatever the
     planner listed (13 §2.17)."""
+    if run is not None and run.kind == "transform":
+        # A transformation dossier is documents, not code (18 §2 decision 1): there is nothing
+        # to compile, start or scan, and no checkpoint tags a version or moves ``main``.
+        return plan
     if run is not None and modernize.needs_baseline(run.kind, run.params):
         # What the untouched code passed, and the regression check (aifp.agents.modernize): a
         # modernize run, and a feature run that recorded a baseline (an extend project's).
@@ -1157,6 +1161,12 @@ async def run_plan(job: Job, ctx: JobContext) -> None:
         from aifp.agents import migration
 
         await migration.plan_migration(ctx, job.organization_id, run_id)
+        return
+    if kind == "transform":
+        # A transformation dossier's sections, planned from what the platform read (18 §4).
+        from aifp.agents import transform
+
+        await transform.plan_transform(ctx, job.organization_id, run_id)
         return
     if modernize.needs_baseline(kind, params) and not await modernize.ensure_baseline(
         ctx, job, run_id

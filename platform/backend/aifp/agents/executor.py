@@ -73,7 +73,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from aifp.adapters import kits
-from aifp.agents import dependency_check, sensitive_diff
+from aifp.agents import dependency_check, sensitive_diff, transform
 from aifp.agents.definitions import (
     AgentDef,
     definition_id,
@@ -530,6 +530,18 @@ class TaskExecutor:
         try:
             if ctx.task_type == "scaffold" and isinstance(ctx.spec.get("kit"), dict):
                 result = await self._kit_attempt(ctx, store)  # V14: no model runs
+            elif transform.is_section_task(ctx):
+                # A section of a transformation dossier (18 §4): one structured answer over
+                # what the platform read, in place of the tool loop. Nothing is written to git.
+                result = await transform.attempt(
+                    sessions=self.sessions,
+                    gateway=self.runtime.llm,
+                    workspace=self.workspace,
+                    objects=self.runtime.object_store,
+                    ctx=ctx,
+                    execution=store,
+                    cancelled=stop,
+                )
             else:
                 # A release build's requirements are approved: the platform writes them, for
                 # tasks planned before this rule and re-planned ones too.

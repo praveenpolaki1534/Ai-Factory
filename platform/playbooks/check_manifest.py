@@ -50,6 +50,9 @@ AGENT_ROLES = frozenset(
         "devops",
         "documentation",
         "security",
+        "strategist",
+        "innovation",
+        "cost_analyst",
     }
 )
 ALLOWED_ROOTS = ("skills/", "subagents/", "docs/")

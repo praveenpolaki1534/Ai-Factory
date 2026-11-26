@@ -1865,6 +1865,136 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/dossiers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Dossiers */
+        get: operations["list_dossiers_api_v1_projects__project_id__dossiers_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/dossiers/{before}/diff/{after}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Diff Dossiers */
+        get: operations["diff_dossiers_api_v1_projects__project_id__dossiers__before__diff__after__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/dossiers/{version}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Dossier */
+        get: operations["get_dossier_api_v1_projects__project_id__dossiers__version__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/dossiers/{version}/document": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Dossier Document
+         * @description The dossier as one Markdown document: every item with its decision and its evidence.
+         */
+        get: operations["dossier_document_api_v1_projects__project_id__dossiers__version__document_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/dossiers/{version}/items/{key}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Patch Item
+         * @description Decide on an item, edit it, or answer a question (18 §4.3). The edit comes first, so one
+         *     request can reword an item and approve the new wording.
+         */
+        patch: operations["patch_item_api_v1_projects__project_id__dossiers__version__items__key__patch"];
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/dossiers/{version}/items/{key}/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Item History */
+        get: operations["item_history_api_v1_projects__project_id__dossiers__version__items__key__history_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/dossiers/{version}/regenerate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Regenerate
+         * @description A new version from this one: the stale sections (or the named ones) and everything
+         *     written from them are written again; the rest is carried over with its decisions.
+         */
+        post: operations["regenerate_api_v1_projects__project_id__dossiers__version__regenerate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/events": {
         parameters: {
             query?: never;
@@ -3712,6 +3842,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/transform": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start Transform
+         * @description Study the project's current code and write its next dossier version (18 §3).
+         */
+        post: operations["start_transform_api_v1_projects__project_id__transform_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/usage": {
         parameters: {
             query?: never;
@@ -3792,6 +3942,26 @@ export interface paths {
         put?: never;
         /** Restore Version */
         post: operations["restore_version_api_v1_projects__project_id__versions__version_id__restore_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/transformation/sections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Sections
+         * @description The sections of a dossier, in the order they are written.
+         */
+        get: operations["sections_api_v1_transformation_sections_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -4608,6 +4778,35 @@ export interface components {
             updated_at: string;
             /** Warn Threshold Pct */
             warn_threshold_pct: number;
+        };
+        /**
+         * BusinessContext
+         * @description What the client says about the business. Every field is optional; a missing one is named
+         *     in the dossier wherever a recommendation depends on it.
+         */
+        BusinessContext: {
+            /** Budget */
+            budget?: string | null;
+            /** Compliance */
+            compliance?: string[];
+            /**
+             * Constraints
+             * @description must not change
+             */
+            constraints?: string | null;
+            /** Objectives */
+            objectives?: string | null;
+            /** Preferred Stack */
+            preferred_stack?: string | null;
+            /** Team */
+            team?: string | null;
+            /** Timeline */
+            timeline?: string | null;
+            /**
+             * Users
+             * @description who uses it, markets
+             */
+            users?: string | null;
         };
         /** CancelIn */
         CancelIn: {
@@ -5566,6 +5765,259 @@ export interface components {
             doc_kind?: ("prd" | "srs" | "brd" | "tech_spec" | "api_spec" | "db_schema" | "design" | "screenshot" | "diagram" | "reference" | "source_archive" | "other") | null;
             /** Supersedes Id */
             supersedes_id?: string | null;
+        };
+        /** DossierDetailOut */
+        DossierDetailOut: {
+            /** Approved At */
+            approved_at: string | null;
+            /** Commit Sha */
+            commit_sha: string;
+            /** Context */
+            context: {
+                [key: string]: unknown;
+            };
+            /** Counts */
+            counts: {
+                [key: string]: unknown;
+            };
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Depth */
+            depth: string;
+            /** Editable */
+            editable: boolean;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Items */
+            items: components["schemas"]["DossierItemOut"][];
+            /** Parent Version */
+            parent_version: number | null;
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+            /** Sections */
+            sections: components["schemas"]["DossierSectionOut"][];
+            /** Selected Strategy */
+            selected_strategy: string | null;
+            /** Status */
+            status: string;
+            /** Version */
+            version: number;
+        };
+        /** DossierDiffEntryOut */
+        DossierDiffEntryOut: {
+            /** Before */
+            before?: {
+                [key: string]: unknown;
+            };
+            /** Fields */
+            fields?: string[];
+            /** Key */
+            key: string;
+            /** Section */
+            section: string;
+            /** Status */
+            status: string;
+            /** Title */
+            title: string;
+        };
+        /** DossierDiffOut */
+        DossierDiffOut: {
+            /** Added */
+            added: components["schemas"]["DossierDiffEntryOut"][];
+            /** After Version */
+            after_version: number;
+            /** Before Version */
+            before_version: number;
+            /** Changed */
+            changed: components["schemas"]["DossierDiffEntryOut"][];
+            /** Removed */
+            removed: components["schemas"]["DossierDiffEntryOut"][];
+        };
+        /** DossierEvidenceOut */
+        DossierEvidenceOut: {
+            /**
+             * Kind
+             * @description code, runtime, web, client or assumption
+             */
+            kind: string;
+            /** Note */
+            note?: string | null;
+            /** Quote */
+            quote?: string | null;
+            /** Ref */
+            ref: string;
+            /** Retrieved At */
+            retrieved_at?: string | null;
+            /** Title */
+            title?: string | null;
+            /** Url */
+            url?: string | null;
+            /** Via */
+            via?: string | null;
+        };
+        /** DossierItemHistoryOut */
+        DossierItemHistoryOut: {
+            /** Items */
+            items: components["schemas"]["DossierItemOut"][];
+        };
+        /** DossierItemOut */
+        DossierItemOut: {
+            /**
+             * Basis
+             * @description the strongest evidence class the item has
+             */
+            basis: string;
+            /** Body Md */
+            body_md: string;
+            /** Confidence */
+            confidence: number | null;
+            /** Data */
+            data: {
+                [key: string]: unknown;
+            };
+            /** Decided At */
+            decided_at: string | null;
+            /** Depends On */
+            depends_on: string[];
+            /** Evidence */
+            evidence: components["schemas"]["DossierEvidenceOut"][];
+            /** Item Class */
+            item_class: string;
+            /** Key */
+            key: string;
+            /** Kind */
+            kind: string;
+            /** Note */
+            note: string | null;
+            /** Origin */
+            origin: string;
+            /** Revision */
+            revision: number;
+            /** Section */
+            section: string;
+            /** Stale */
+            stale: boolean;
+            /** Status */
+            status: string;
+            /** Title */
+            title: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /** DossierItemPatchIn */
+        DossierItemPatchIn: {
+            /**
+             * Answer
+             * @description a question's answer
+             */
+            answer?: string | null;
+            /** Body Md */
+            body_md?: string | null;
+            /** Item Class */
+            item_class?: ("existing" | "mandatory" | "improvement" | "future") | null;
+            /** Note */
+            note?: string | null;
+            /** Status */
+            status?: ("proposed" | "approved" | "rejected" | "deferred") | null;
+            /** Title */
+            title?: string | null;
+        };
+        /** DossierItemPatchOut */
+        DossierItemPatchOut: {
+            item: components["schemas"]["DossierItemOut"];
+            /**
+             * Stale Sections
+             * @description sections this change made stale
+             */
+            stale_sections: string[];
+        };
+        /** DossierListOut */
+        DossierListOut: {
+            /** Items */
+            items: components["schemas"]["DossierOut"][];
+        };
+        /** DossierOut */
+        DossierOut: {
+            /** Approved At */
+            approved_at: string | null;
+            /** Commit Sha */
+            commit_sha: string;
+            /** Context */
+            context: {
+                [key: string]: unknown;
+            };
+            /** Counts */
+            counts: {
+                [key: string]: unknown;
+            };
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Depth */
+            depth: string;
+            /** Editable */
+            editable: boolean;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Parent Version */
+            parent_version: number | null;
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+            /** Sections */
+            sections: components["schemas"]["DossierSectionOut"][];
+            /** Selected Strategy */
+            selected_strategy: string | null;
+            /** Status */
+            status: string;
+            /** Version */
+            version: number;
+        };
+        /** DossierSectionOut */
+        DossierSectionOut: {
+            /** Carried From */
+            carried_from: number | null;
+            /** Cost Usd */
+            cost_usd: string | null;
+            /** Generated At */
+            generated_at: string | null;
+            /** Items */
+            items: number;
+            /** Key */
+            key: string;
+            /** Model */
+            model: string | null;
+            /** Notes */
+            notes: string[];
+            /** Role */
+            role: string;
+            /** Stale */
+            stale: boolean;
+            /** Status */
+            status: string;
+            /** Summary */
+            summary: string;
+            /** Title */
+            title: string;
         };
         /**
          * EffectiveRules
@@ -8745,6 +9197,16 @@ export interface components {
             /** Ref */
             ref: string;
         };
+        /** RegenerateIn */
+        RegenerateIn: {
+            /** @description a changed business context; the version's own when left out */
+            context?: components["schemas"]["BusinessContext"] | null;
+            /**
+             * Sections
+             * @description sections to write again; the stale ones when left out
+             */
+            sections?: string[] | null;
+        };
         /** RegisterIn */
         RegisterIn: {
             /** Display Name */
@@ -10572,7 +11034,7 @@ export interface components {
          * @description The canonical ``task_type`` enum (03 §7.2): planner-emittable plus system-created.
          * @enum {string}
          */
-        TaskType: "extract_requirements" | "research_stack" | "design_architecture" | "design_database" | "design_ui" | "scaffold" | "implement_backend" | "implement_frontend" | "implement_db_migration" | "integrate" | "generate_tests" | "debug_failure" | "review_code" | "security_review" | "generate_devops" | "generate_docs" | "extract_app_model" | "migrate_module" | "impact_analysis" | "classify_input" | "extract_metadata" | "triage_files" | "summarize_document" | "summarize_module" | "unify_spec" | "generate_task_graph" | "analyze_repository" | "equivalence_triage" | "failure_triage" | "final_validation" | "check_contradictions" | "score_specification" | "review_plan";
+        TaskType: "extract_requirements" | "research_stack" | "design_architecture" | "design_database" | "design_ui" | "scaffold" | "implement_backend" | "implement_frontend" | "implement_db_migration" | "integrate" | "generate_tests" | "debug_failure" | "review_code" | "security_review" | "generate_devops" | "generate_docs" | "extract_app_model" | "migrate_module" | "impact_analysis" | "classify_input" | "extract_metadata" | "triage_files" | "summarize_document" | "summarize_module" | "unify_spec" | "generate_task_graph" | "analyze_repository" | "equivalence_triage" | "failure_triage" | "final_validation" | "reverse_engineer" | "business_analysis" | "market_research" | "compliance_review" | "architecture_options" | "process_redesign" | "opportunities" | "cost_model" | "strategy" | "write_prd" | "prototype_spec" | "check_contradictions" | "score_specification" | "review_plan";
         /** TestResultOut */
         TestResultOut: {
             /** Duration Ms */
@@ -10791,6 +11253,115 @@ export interface components {
             totals: {
                 [key: string]: number;
             };
+        };
+        /** TransformIn */
+        TransformIn: {
+            context?: components["schemas"]["BusinessContext"];
+            /**
+             * Depth
+             * @default standard
+             * @enum {string}
+             */
+            depth: "quick" | "standard" | "deep";
+        };
+        /** TransformRunOut */
+        TransformRunOut: {
+            budget: components["schemas"]["RunBudgetOut"];
+            /** Cancel Reason */
+            cancel_reason: string | null;
+            /** Cancel Requested At */
+            cancel_requested_at: string | null;
+            /** Completed At */
+            completed_at: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            estimate?: components["schemas"]["RunEstimateOut"] | null;
+            /** Failure Reason */
+            failure_reason: string | null;
+            forecast?: components["schemas"]["RunForecastOut"] | null;
+            /** Git Branch */
+            git_branch: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Kind */
+            kind: string;
+            /** Llm Calls */
+            llm_calls: number;
+            /** Parent Run Id */
+            parent_run_id: string | null;
+            /** Pause Mode */
+            pause_mode: string | null;
+            /** Pause Requested At */
+            pause_requested_at: string | null;
+            /** Paused Reason */
+            paused_reason: string | null;
+            /** Phase */
+            phase: string | null;
+            /** Plan Version */
+            plan_version: number;
+            /**
+             * Project Id
+             * Format: uuid
+             */
+            project_id: string;
+            /**
+             * Release
+             * @description The scope phase a phase build builds (1 is the MVP); else null
+             */
+            release?: number | null;
+            /** Requested By */
+            requested_by: string | null;
+            /** Run No */
+            run_no: number;
+            /** Started At */
+            started_at: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "queued" | "running" | "paused" | "waiting_approval" | "completed" | "failed" | "cancelled" | "budget_exhausted";
+            /** Summary */
+            summary: {
+                [key: string]: unknown;
+            };
+            /** Trigger */
+            trigger: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /** TransformationSectionListOut */
+        TransformationSectionListOut: {
+            /** Items */
+            items: components["schemas"]["TransformationSectionOut"][];
+        };
+        /** TransformationSectionOut */
+        TransformationSectionOut: {
+            /**
+             * Available
+             * @description whether this platform writes the section today
+             */
+            available: boolean;
+            /** Depths */
+            depths: string[];
+            /** Key */
+            key: string;
+            /** Reads */
+            reads: string[];
+            /** Role */
+            role: string;
+            /** Summary */
+            summary: string;
+            /** Title */
+            title: string;
         };
         /** TrendPointOut */
         TrendPointOut: {
@@ -15277,6 +15848,242 @@ export interface operations {
             };
         };
     };
+    list_dossiers_api_v1_projects__project_id__dossiers_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DossierListOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    diff_dossiers_api_v1_projects__project_id__dossiers__before__diff__after__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                before: number;
+                after: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DossierDiffOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_dossier_api_v1_projects__project_id__dossiers__version__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DossierDetailOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    dossier_document_api_v1_projects__project_id__dossiers__version__document_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    patch_item_api_v1_projects__project_id__dossiers__version__items__key__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                version: number;
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DossierItemPatchIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DossierItemPatchOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    item_history_api_v1_projects__project_id__dossiers__version__items__key__history_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                version: number;
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DossierItemHistoryOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    regenerate_api_v1_projects__project_id__dossiers__version__regenerate_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
+            path: {
+                project_id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RegenerateIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransformRunOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     project_events_api_v1_projects__project_id__events_get: {
         parameters: {
             query?: {
@@ -18996,6 +19803,43 @@ export interface operations {
             };
         };
     };
+    start_transform_api_v1_projects__project_id__transform_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TransformIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransformRunOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_project_usage_api_v1_projects__project_id__usage_get: {
         parameters: {
             query?: {
@@ -19198,6 +20042,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    sections_api_v1_transformation_sections_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransformationSectionListOut"];
                 };
             };
         };

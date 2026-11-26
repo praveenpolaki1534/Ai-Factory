@@ -138,7 +138,7 @@ async def world(
     await seed(system_url)
     await verify_all(db_urls[1])
     async with system_sessions() as session, session.begin():
-        assert len(await seed_agent_definitions(session)) == 16
+        assert len(await seed_agent_definitions(session)) == 19
     user = await users.register("agent@runtime.test", "Agents Co")
     project = await user.post("/api/v1/projects", json={"name": "Shop", "mode": "build"})
     project_id = UUID(project.json()["id"])

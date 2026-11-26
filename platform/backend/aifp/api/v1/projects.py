@@ -71,6 +71,9 @@ TaskRole = Literal[
     "devops",
     "documentation",
     "security",
+    "strategist",
+    "innovation",
+    "cost_analyst",
 ]
 TaskTokens = Annotated[int, Field(ge=10_000, le=100_000_000)]
 RoleTokens = Annotated[int, Field(ge=10_000, le=1_000_000_000)]

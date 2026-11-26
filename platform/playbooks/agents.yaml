@@ -300,3 +300,30 @@ agents:
     effort: high
     escalation: {tier: t3_reasoning, effort: xhigh}
     tools: ["@read", exec.run, exec.logs, http.request, task.report]
+  # The transformation's own roles (18 §5). They work in a `transform` run, which writes a
+  # dossier and no code: each section is one structured answer over the facts the platform read,
+  # so they hold read tools only.
+  strategist:
+    version: 1
+    name: Product Strategist
+    kind: analyst
+    tier: t3_reasoning
+    effort: high
+    escalation: {tier: t3_reasoning, effort: xhigh}
+    tools: ["@read", task.report, human.ask]
+  innovation:
+    version: 1
+    name: Business Innovation
+    kind: analyst
+    tier: t2_balanced
+    effort: medium
+    escalation: {tier: t3_reasoning, effort: medium}
+    tools: ["@read", task.report, human.ask]
+  cost_analyst:
+    version: 1
+    name: Cost Analyst
+    kind: judge
+    tier: t1_light
+    effort: low
+    escalation: {tier: t2_balanced, effort: medium}
+    tools: ["@read", task.report]

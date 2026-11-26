@@ -960,6 +960,24 @@ export function AnalysisPage() {
           />
         ) : null}
 
+        {mappable && !migrations.latest ? (
+          <Card className="flex flex-wrap items-center gap-3" role="note">
+            <div className="min-w-0 flex-1">
+              <h3 className="font-semibold">Study the application before migrating it</h3>
+              <p className="text-sm text-muted-foreground">
+                A transformation study reads this code and tells you what the application does, what
+                is worth changing and which way of migrating fits. You decide on every item before
+                anything is built.
+              </p>
+            </div>
+            <Link
+              className="text-sm font-medium text-accent hover:underline"
+              to={projectUrl(projectId, "transformation")}
+            >
+              Open Transformation
+            </Link>
+          </Card>
+        ) : null}
         {mismatch.length > 0 && !migrations.latest ? (
           <Card className="space-y-1 border-l-4 border-l-warning" role="note">
             <h3 className="font-semibold">This project was created with another target</h3>

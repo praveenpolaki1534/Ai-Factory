@@ -221,9 +221,67 @@ export const ROLES: readonly RoleInfo[] = [
     head: "dome",
     accessory: "antenna",
   },
+  // The transformation's roles (docs 18 §5): they study an application, they write no code.
+  {
+    role: "strategist",
+    name: "Product Strategist",
+    department: "planning",
+    kind: "analyst",
+    description:
+      "Compares the ways to transform an application, recommends one and lays out the roadmap.",
+    defaultTier: "t3_reasoning",
+    accent: "#7C3AED",
+    head: "dome",
+    accessory: "visor",
+  },
+  {
+    role: "innovation",
+    name: "Business Innovation",
+    department: "planning",
+    kind: "analyst",
+    description:
+      "Finds processes to simplify or automate, and capabilities that could become a service.",
+    defaultTier: "t2_balanced",
+    accent: "#DB2777",
+    head: "capsule",
+    accessory: "antenna",
+  },
+  {
+    role: "cost_analyst",
+    name: "Cost Analyst",
+    department: "review",
+    kind: "judge",
+    description: "Explains what each strategy costs to build and run, from the platform's figures.",
+    defaultTier: "t1_light",
+    accent: "#0F766E",
+    head: "box",
+    accessory: "goggles",
+  },
 ];
 
 const BY_ROLE = new Map(ROLES.map((r) => [r.role, r]));
+
+/**
+ * What each role is called while it studies an application (a `transform` run, docs 18 §5): the
+ * same agents, named for the part they play in the study.
+ */
+export const STUDY_NAMES: Readonly<Record<string, string>> = {
+  migration: "Reverse Engineering",
+  requirements_analyst: "Business Analyst",
+  research: "Research & Development",
+  architect: "Solution Architect",
+  uiux: "UI/UX Designer",
+  security: "Security & Compliance",
+  strategist: "Product Strategy",
+  innovation: "Business Innovation",
+  cost_analyst: "Cost Optimization",
+  orchestrator: "Migration Planning",
+};
+
+/** The role's name for the kind of run it works in. */
+export function roleName(role: string, runKind: string | null | undefined): string {
+  return (runKind === "transform" ? STUDY_NAMES[role] : undefined) ?? roleInfo(role).name;
+}
 
 /** Unknown roles (new backend roles) still get a robot, in the command department. */
 export function roleInfo(role: string): RoleInfo {

@@ -6,6 +6,7 @@ import type { RobotState } from "@/features/execution/model";
 import { roleInfo } from "@/features/execution/roles";
 import { useAgent } from "@/features/execution/store";
 import {
+  HALL_PER_TABLE,
   hallSeat,
   routeTo,
   type Spot,
@@ -302,7 +303,7 @@ export const Robot = memo(function Robot({
       // each table one seat at a time (a speech bubble and a gesture), the two tables out of step.
       // Agents whose work is done sit back with a cup and take a sip now and then.
       const turn = Math.floor(clock.getElapsedTime() / TURN_S + (seat?.table ?? 0) * 0.5);
-      const talking = animate && seat !== null && turn % 8 === seat.place;
+      const talking = animate && seat !== null && turn % HALL_PER_TABLE === seat.place;
       armLx = -0.55;
       armRx = -0.55;
       headYaw = wave(0.32, 0.5);

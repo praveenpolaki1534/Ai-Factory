@@ -361,8 +361,9 @@ export const DESKS: readonly Desk[] = [
     rot: FACE_BACK,
   },
   { id: "d-research", role: "research", department: "planning", x: -16, z: -12, rot: FACE_BACK },
-  { id: "d-plan-1", role: null, department: "planning", x: -21, z: -9, rot: FACE_BACK },
-  { id: "d-plan-2", role: null, department: "planning", x: -16, z: -9, rot: FACE_BACK },
+  // The transformation's strategy desks (docs 18 §5), beside the analysts they read from.
+  { id: "d-plan-1", role: "strategist", department: "planning", x: -21, z: -9, rot: FACE_BACK },
+  { id: "d-plan-2", role: "innovation", department: "planning", x: -16, z: -9, rot: FACE_BACK },
   // Architecture room (whiteboard on the back wall)
   { id: "d-arch", role: "architect", department: "architecture", x: -10.5, z: -11, rot: FACE_BACK },
   // Design studio
@@ -398,6 +399,7 @@ export const DESKS: readonly Desk[] = [
   // Review room
   { id: "d-review", role: "code_review", department: "review", x: 8.5, z: 10.5, rot: FACE_BACK },
   { id: "d-security", role: "security", department: "review", x: 12.5, z: 13.5, rot: FACE_BACK },
+  { id: "d-cost", role: "cost_analyst", department: "review", x: 12.5, z: 10.5, rot: FACE_BACK },
 ];
 
 function accessFor(department: Zone["id"]): string {
@@ -460,7 +462,8 @@ export const HALL_TABLES: readonly Vec2[] = [
 /** Radius of the round table top, and of the circle of stools around it. */
 export const HALL_TABLE_RADIUS = 0.95;
 const HALL_RADIUS = 2.2;
-const HALL_PER_TABLE = 8;
+/** Nine stools a table: eighteen places for the eighteen roles that wait in the hall. */
+export const HALL_PER_TABLE = 9;
 
 /** A stool in the circle round one of the hall's tables, facing the table. Roles alternate
  * between the tables so both circles fill evenly; a seat is reached from the lane on its side. */
@@ -481,7 +484,7 @@ function hallSpot(index: number): Spot {
   };
 }
 
-/** Which hall table a role sits at and its place round it (0-7), so a table's conversation can
+/** Which hall table a role sits at and its place round it (0-8), so a table's conversation can
  * pass from seat to seat; null for the orchestrator, which waits at its own desk. */
 export function hallSeat(role: string): { table: number; place: number } | null {
   if (role === "orchestrator") return null;

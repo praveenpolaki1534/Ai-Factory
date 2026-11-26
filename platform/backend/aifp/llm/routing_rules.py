@@ -54,6 +54,18 @@ class TaskType(StrEnum):
     EQUIVALENCE_TRIAGE = "equivalence_triage"
     FAILURE_TRIAGE = "failure_triage"
     FINAL_VALIDATION = "final_validation"
+    # The sections of a transformation dossier (18 §4.2): one structured answer each.
+    REVERSE_ENGINEER = "reverse_engineer"
+    BUSINESS_ANALYSIS = "business_analysis"
+    MARKET_RESEARCH = "market_research"
+    COMPLIANCE_REVIEW = "compliance_review"
+    ARCHITECTURE_OPTIONS = "architecture_options"
+    PROCESS_REDESIGN = "process_redesign"
+    OPPORTUNITIES = "opportunities"
+    COST_MODEL = "cost_model"
+    STRATEGY = "strategy"
+    WRITE_PRD = "write_prd"
+    PROTOTYPE_SPEC = "prototype_spec"
     # System-created, never a task of a plan (no row in execution_tasks): requirement
     # intelligence and the review of the plan.
     CHECK_CONTRADICTIONS = "check_contradictions"

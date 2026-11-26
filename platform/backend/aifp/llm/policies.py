@@ -73,9 +73,16 @@ async def _active(session: AsyncSession, org_id: UUID | None) -> RoutingPolicy |
 
 async def platform_rules(session: AsyncSession) -> tuple[PlatformRules, RoutingPolicy | None]:
     row = await _active(session, None)
+    shipped = shipped_platform_rules()
     if row is None:
-        return shipped_platform_rules(), None
-    return PlatformRules.model_validate(row.rules), row
+        return shipped, None
+    stored = PlatformRules.model_validate(row.rules)
+    # A task type added since the row was seeded takes its shipped route, not the generic
+    # fallback: the seed inserts a platform policy only when there is none.
+    missing = {t: route for t, route in shipped.table.items() if t not in stored.table}
+    if missing:
+        stored = stored.model_copy(update={"table": {**stored.table, **missing}})
+    return stored, row
 
 
 async def org_policy(session: AsyncSession, *, user_id: UUID, org_id: UUID) -> PolicyView:
