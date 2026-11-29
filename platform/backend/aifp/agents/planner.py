@@ -49,6 +49,7 @@ from aifp.context.memory import MemoryKind
 from aifp.core.db import tenant_transaction
 from aifp.core.ids import uuid7
 from aifp.core.logging import get_logger
+from aifp.documents import design_references
 from aifp.gates import webaudit
 from aifp.jobs.queue import Job
 from aifp.jobs.worker import Handler, JobContext, PermanentJobError
@@ -296,6 +297,12 @@ KIT_FRONTEND_FOUNDATION = """\
   It waits only for the design
   stages, so it runs beside the backend tasks; every frontend task depends on it and reads
   `docs/design/**`;"""
+KIT_DESIGN_REFERENCES = """\
+The project has design references (a Figma design or screenshots, named in its description):
+the application is built to look like them, not in a platform UI style. The `screen-design` task
+also owns `frontend/src/styles/theme.css`: it opens the references with `design.view` and sets
+the colours, fonts and corner radii there to the references' before any screen is built, and its
+specs describe each screen as its frame shows it. Its spec names the references."""
 FRONTEND_TESTS = """\
 - frontend tests with Vitest and Testing Library, role `testing`, task_type `generate_tests`,
   gate `unit_tests`: one test task per two or three screens, each owning the test files of its
@@ -641,6 +648,8 @@ def brief(
         "",
         rules_text(release=bool(release_features), kit=kit, sprints=count, e2e=e2e),
     ]
+    if kit is not None and design_references.links(project.get("description")):
+        lines += ["", KIT_DESIGN_REFERENCES]
     return "\n".join(lines)
 
 

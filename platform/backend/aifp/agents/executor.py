@@ -98,6 +98,7 @@ from aifp.context.memory import MemoryKind
 from aifp.core.db import tenant_transaction
 from aifp.core.ids import uuid7
 from aifp.core.logging import get_logger
+from aifp.documents import design_references
 from aifp.events import service as events
 from aifp.gates import contract, review, review_check
 from aifp.gates.runner import GateRunner
@@ -654,6 +655,8 @@ class TaskExecutor:
                 name=str(given.get("app_name") or ""),
                 tagline=str(given.get("tagline") or ""),
             )
+            # A project built from design references (Figma, screenshots) takes no UI style.
+            follows_references = bool(await design_references.get(session, ctx.project_id))
         values = kits.variables(
             look.app_name,
             look.tagline or "",
@@ -662,7 +665,15 @@ class TaskExecutor:
             default_mode=look.theme.default_mode,
             highlights=look.highlights,
         )
-        files = kits.select(brand_look.apply(kits.render(kit, values), look), part) or {}
+        files = (
+            kits.select(
+                brand_look.apply(
+                    kits.render(kit, values), look, follows_references=follows_references
+                ),
+                part,
+            )
+            or {}
+        )
         written = await asyncio.to_thread(kits.write, ctx.worktree.path, files)
         changed = await changed_files(self.workspace, ctx.worktree)
         theme = f"the {look.theme.name} theme" + (

@@ -5,6 +5,14 @@ it is: a screen design spec before the screens are built (`docs/design/**`), a d
 built screens (`frontend/src/features/**`), or a design system for a project without the kit
 (`frontend/src/components/**`, `frontend/src/styles/**`).
 
+## Design references
+When the context lists the project's design references (a Figma design, screenshots), they
+decide the look instead of the platform's theme and UI style: open each with `design.view`
+before you design, and copy its layout, navigation, components, colours, fonts, spacing and
+radii. Set the colours, fonts and radii in `frontend/src/styles/theme.css` when your task owns
+it; name each screen's frame (reference and node id) in its spec; in a review, compare every
+screen with its frame and fix what differs.
+
 ## Screen design spec
 From `docs/requirements.md`, the task's features and the architecture:
 1. Personas (role, goal, most frequent job, device) and their main journeys as steps.

@@ -105,7 +105,9 @@ agents:
     # v13: code.search_text (the full-text index of file contents) beside fs.search
     # v14: motion (standards/design.md): the kit's entrance and feedback kept, added motion only
     # to show a change, its level fitted to the product, reduced motion respected.
-    version: 14
+    # v15: design.view (the project's design references: Figma frames and screenshots, their
+    # layers, palette and pictures); references, when the project has any, decide the look.
+    version: 15
     name: UI/UX Designer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -113,7 +115,7 @@ agents:
     tier: t2_balanced
     effort: medium
     escalation: {tier: t3_reasoning, effort: medium}
-    tools: ["@read", "@write", exec.run, exec.logs, browser.check, "@control"]
+    tools: ["@read", "@write", exec.run, exec.logs, browser.check, design.view, "@control"]
   frontend_dev:
     # v2: the playbook names the project's API client and the React/Vite gates' expectations.
     # v3: an empty VITE_API_URL means the app's own origin; a hard-coded fallback address broke
@@ -138,7 +140,8 @@ agents:
     # v15: browser.check is no longer granted (the testing, debugging and uiux roles have it).
     # v16: code.search_text (the full-text index of file contents) beside fs.search
     # v17: motion (standards/design.md), the same as the designer's v14.
-    version: 17
+    # v18: design.view, the same as the designer's v15: screens match the design references.
+    version: 18
     name: Frontend Developer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -146,7 +149,7 @@ agents:
     tier: t2_balanced
     effort: medium
     escalation: {tier: t3_reasoning, effort: high}
-    tools: ["@read", "@write", "@exec", http.request, "@control"]
+    tools: ["@read", "@write", "@exec", http.request, design.view, "@control"]
   backend_dev:
     # v3: the starter kit's conventions (modules found by themselves, deps, test fixtures).
     # v4: production standards (standards/backend.md): authorization in queries, SafeHtml, rate

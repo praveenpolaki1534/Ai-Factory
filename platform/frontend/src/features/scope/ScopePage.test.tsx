@@ -835,6 +835,7 @@ const BRAND: Brand = {
   effective: BAKERY,
   highlights: ["Ordering", "Catalogue"],
   highlights_set: false,
+  references: [],
   font_pairings: [],
   updated_at: null,
 };
@@ -974,6 +975,52 @@ describe("the look step of a proposed scope", () => {
     });
     expect(requests.some((r) => r.path === `${BASE}/scope/${SCOPE_ID}/approve`)).toBe(false);
     expect(requests.some((r) => r.path === `${BASE}/execute`)).toBe(false);
+  });
+
+  it("asks for no look when the project has design references, and builds from them", async () => {
+    const figma = "https://www.figma.com/proto/o6e1u3ZRyhIux9g2jrt0aK/Flix?node-id=41-1977";
+    let approved = false;
+    const requests = stubApi(
+      lookRoutes({
+        [`GET ${BASE}/brand`]: {
+          status: 200,
+          body: { ...BRAND, references: [{ kind: "figma", label: "Figma: Flix", url: figma }] },
+        },
+        [`GET ${BASE}/scope`]: () => ({ status: 200, body: approved ? APPROVED : PROPOSED }),
+        [`POST ${BASE}/scope/${SCOPE_ID}/approve`]: () => {
+          approved = true;
+          return { status: 200, body: APPROVED };
+        },
+        [`POST ${BASE}/execute`]: {
+          status: 202,
+          body: { id: "run-1", run_no: 1, kind: "build", status: "queued" },
+        },
+      }),
+    );
+    renderPage("list");
+
+    const note = await screen.findByRole("region", { name: "Design references" });
+    expect(
+      within(note).getByText("The look comes from your design references"),
+    ).toBeInTheDocument();
+    expect(within(note).getByRole("link", { name: "Figma: Flix" })).toHaveAttribute("href", figma);
+    // One step: no look to choose, approval is on the features step.
+    expect(screen.queryByRole("navigation", { name: "Approval steps" })).not.toBeInTheDocument();
+    const summary = screen.getByRole("region", { name: "Selection summary" });
+    expect(
+      within(summary).queryByRole("button", { name: /Next: choose the look/ }),
+    ).not.toBeInTheDocument();
+    fireEvent.click(within(summary).getByRole("button", { name: "Approve and build" }));
+    const dialog = await screen.findByRole("dialog", { name: "Approve scope" });
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Approve and build Phase 1 (MVP)" }),
+    );
+
+    expect(await screen.findByText("Office page")).toBeInTheDocument();
+    // Nothing is saved over the references: no theme or UI style is chosen for the person.
+    expect(requests.some((r) => r.method === "PATCH" && r.path === `${BASE}/brand`)).toBe(false);
+    expect(requests.some((r) => r.path === `${BASE}/scope/${SCOPE_ID}/approve`)).toBe(true);
+    expect(requests.some((r) => r.path === `${BASE}/execute`)).toBe(true);
   });
 
   it("shows a viewer the look step without letting them change or approve it", async () => {

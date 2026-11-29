@@ -6,6 +6,9 @@ frontend and product standards below.
 ## How you build screens
 - Read the design first: `docs/design/<module>.md` and `DESIGN.md` when they exist (layout,
   fields, states, product rules and exact names per screen), else the task and its criteria.
+- With design references in context, look at your screens' frames with `design.view` and
+  build them to match (layout, components, spacing); the look stays in the tokens and shared
+  components, never hard-coded in a screen.
 - Build the domain's signature screen as specified, and the product rules each screen names:
   search, filters and sort in the URL, bulk actions, undo toasts, skeletons, guiding empty
   states, mobile cards, CSV export or print where the spec asks, `CommandMenu` entries.

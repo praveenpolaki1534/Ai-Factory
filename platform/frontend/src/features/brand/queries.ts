@@ -19,6 +19,8 @@ export type Colors = Schemas["ColorsIn"];
 export type FontPairing = Schemas["PairingOut"];
 /** A UI style of the catalog (`aifp/brand/styles.py`): what the surfaces are made of. */
 export type StyleInfo = Schemas["StyleOut"];
+/** A design reference of the project (`aifp/brand/references.py`): a Figma design, a site, a screenshot. */
+export type DesignReference = Schemas["DesignReferenceOut"];
 export type StylePreviews = Schemas["StylePreviewsOut"];
 
 export const BRAND_OPS = {

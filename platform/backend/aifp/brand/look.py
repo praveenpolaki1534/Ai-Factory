@@ -115,8 +115,21 @@ def sign_in(look: Look) -> str:
     )
 
 
-def apply(files: dict[str, bytes], look: Look) -> dict[str, bytes]:
-    """The kit's rendered files with the look's theme, style, fonts, sign-in design and logo."""
+REFERENCES_STYLE = (
+    "/* UI style layer: empty. This application's look comes from the person's design\n"
+    "   references (a Figma design or screenshots): the colours, fonts and radii are set in\n"
+    "   theme.css and the shapes in the shared components, never here. */\n"
+)
+
+
+def apply(
+    files: dict[str, bytes], look: Look, *, follows_references: bool = False
+) -> dict[str, bytes]:
+    """The kit's rendered files with the look's theme, style, fonts, sign-in design and logo.
+    With design references, the platform's UI style layer stays empty (the references decide
+    the surfaces) and the theme's fonts stand until the references' are set."""
+    if follows_references:
+        look = replace(look, style_chosen=False)
     out = dict(files)
     fonts = typography(look)
     theme = replace(look.theme, heading=fonts.heading, body=fonts.body)
@@ -124,7 +137,9 @@ def apply(files: dict[str, bytes], look: Look) -> dict[str, bytes]:
     out["frontend/src/styles/theme.css"] = themes.css(
         theme, mono=fonts.mono, accent=fonts.accent, mono_labels=fonts.mono_labels
     ).encode("utf-8")
-    out[styles.STYLE_FILE] = styles.css(look.style).encode("utf-8")
+    out[styles.STYLE_FILE] = (
+        REFERENCES_STYLE if follows_references else styles.css(look.style)
+    ).encode("utf-8")
     out["frontend/src/styles/fonts.ts"] = (
         themes.font_imports(theme, fonts.fonts(), f"the {look.style.name} style")
         if styled

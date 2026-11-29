@@ -38,6 +38,8 @@ import { canControlRuns, useStartRun } from "@/features/execution/queries";
 import { activeRun, useExecution } from "@/features/execution/store";
 import { useProject } from "@/features/projects/queries";
 import { PRIORITY_LABEL } from "@/features/requirements/labels";
+import { DesignReferencesNote } from "@/features/brand/DesignReferences";
+import { designReferences } from "@/features/brand/references";
 import { LookCard } from "@/features/brand/LookCard";
 import { type BrandChange, useBrand, useUpdateBrand } from "@/features/brand/queries";
 import { canEditProject } from "@/features/preview/queries";
@@ -641,10 +643,12 @@ function ProposedScope({
   }, []);
 
   // The look step: the UI style and theme, chosen before approval and saved with it. An API that
-  // does not serve the brand keeps approval in one step.
+  // does not serve the brand keeps approval in one step, and so does a project with design
+  // references (a Figma design, screenshots): they decide the look, so none is asked for.
   const brand = useBrand(projectId);
-  const lookOffered = brand.available !== "missing";
   const brandData = brand.query.data;
+  const references = designReferences(brandData);
+  const lookOffered = brand.available !== "missing" && references.length === 0;
   const [step, setStep] = useState<ScopeStep>("features");
   const [look, setLook] = useState<LookDraft | null>(null);
   const draft = look ?? (brandData ? lookOf(brandData) : null);
@@ -754,6 +758,7 @@ function ProposedScope({
           }
         />
         {lookOffered ? <ScopeSteps step={step} onStep={goTo} lookReason={noFeatures} /> : null}
+        <DesignReferencesNote references={references} />
       </div>
       <Overview
         scope={scope}

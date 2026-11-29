@@ -139,8 +139,10 @@ class TurnEnd:
 
 
 SessionEvent = Turn | LimitHit | TurnEnd
-# (canonical tool name, input) -> (result text, is_error)
-ToolHandler = Callable[[str, dict[str, Any]], Awaitable[tuple[str, bool]]]
+# A picture beside a tool's result: (media type, base64 data).
+Picture = tuple[str, str]
+# (canonical tool name, input) -> (result text, is_error, picture or None)
+ToolHandler = Callable[[str, dict[str, Any]], Awaitable[tuple[str, bool, Picture | None]]]
 
 
 class SessionError(Exception):
@@ -279,8 +281,11 @@ class ClaudeCodeBackend:
     def _options(self, spec: SessionSpec, call_tool: ToolHandler, cwd: str) -> ClaudeAgentOptions:
         def served(tool: ToolSpec) -> SdkMcpTool[Any]:
             async def handler(arguments: dict[str, Any]) -> dict[str, Any]:
-                text, is_error = await call_tool(tool.name, arguments)
-                return {"content": [{"type": "text", "text": text}], "is_error": is_error}
+                text, is_error, picture = await call_tool(tool.name, arguments)
+                content: list[dict[str, Any]] = [{"type": "text", "text": text}]
+                if picture is not None:  # design.view's or browser.check's picture
+                    content.append({"type": "image", "data": picture[1], "mimeType": picture[0]})
+                return {"content": content, "is_error": is_error}
 
             return SdkMcpTool(
                 name=provider_tool_name(tool.name),

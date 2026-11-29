@@ -10,6 +10,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/field";
 import { tabId, tabPanelId } from "@/components/ui/tab-ids";
 import { Tabs } from "@/components/ui/tabs";
+import { DesignReferencesNote } from "@/features/brand/DesignReferences";
+import { designReferences } from "@/features/brand/references";
 import { CustomizePanel } from "@/features/brand/CustomizePanel";
 import { LogoPanel } from "@/features/brand/LogoPanel";
 import {
@@ -93,6 +95,7 @@ function BrandView({ projectId }: { projectId: string }) {
     <div className="min-h-0 flex-1 overflow-y-auto">
       <div className="mx-auto max-w-7xl space-y-5 p-4 md:p-6">
         <Header appName={query.data?.app_name} />
+        <DesignReferencesNote references={designReferences(query.data)} />
         {body}
       </div>
     </div>

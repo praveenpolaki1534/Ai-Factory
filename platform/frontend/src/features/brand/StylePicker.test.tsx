@@ -89,6 +89,7 @@ const BRAND: Brand = {
   effective: INDIGO,
   highlights: [],
   highlights_set: false,
+  references: [],
   font_pairings: [],
   updated_at: null,
 };

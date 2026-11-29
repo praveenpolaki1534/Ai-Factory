@@ -308,6 +308,12 @@ class Settings(BaseSettings):
     research_provider: Literal["none", "brave", "tavily", "duckduckgo"] = "none"
     research_api_key: SecretStr | None = None
 
+    # --- design references (aifp.documents.figma) ---
+    # A Figma personal access token (scope file_content:read) lets the agents that build screens
+    # open the Figma designs a project names as its references (design.view). Only the worker
+    # reads it. Without it, a Figma link is still a reference the agents follow by name.
+    figma_token: SecretStr | None = None
+
     # --- sealed credentials (09 SC-14/SC-17, 12 §8-9) ---
     # RSA-3072+ KEK. The api reads only the public key (seal); only the worker reads private keys
     # (unseal). PEM text, or a path via the *_FILE variant (Docker secrets).

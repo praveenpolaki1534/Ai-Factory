@@ -20,6 +20,7 @@ from aifp.agents.session import (
     PROVIDER,
     LimitHit,
     LiveSession,
+    Picture,
     SessionError,
     SessionEvent,
     SessionSpec,
@@ -61,7 +62,7 @@ class ScriptedSessions:
     fail: str | None = None
     specs: list[SessionSpec] = field(default_factory=list)
     sent: list[str] = field(default_factory=list)
-    results: list[tuple[str, bool]] = field(default_factory=list)
+    results: list[tuple[str, bool, Picture | None]] = field(default_factory=list)
     stopped: asyncio.Event = field(default_factory=asyncio.Event)
 
     @property
@@ -156,7 +157,7 @@ async def test_a_session_builds_the_task_through_the_tool_gateway(world: World) 
     assert (spec.tier, spec.effort) == ("t2_balanced", "medium")
     assert not w.provider.requests  # no API call was made
     # The lease and the report check held: the model was told, and the session was stopped.
-    assert [error for _, error in script.results] == [False, True, True, False]
+    assert [error for _, error, _ in script.results] == [False, True, True, False]
     assert script.interrupted
 
     owner = w.owner_url

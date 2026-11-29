@@ -4887,6 +4887,11 @@ export interface components {
             ideas: components["schemas"]["IdeasOut"];
             logo: components["schemas"]["LogoOut"];
             /**
+             * References
+             * @description The project's design references. When there are any, the application is built to look like them: the theme and UI style here do not apply to its screens.
+             */
+            references: components["schemas"]["DesignReferenceOut"][];
+            /**
              * Style Chosen
              * @description False: minimalism, the starter kit's own look.
              */
@@ -5834,6 +5839,22 @@ export interface components {
              * @default false
              */
             allow_major: boolean;
+        };
+        /** DesignReferenceOut */
+        DesignReferenceOut: {
+            /**
+             * Kind
+             * @description A Figma design, a site the person likes, or an attached screenshot.
+             * @enum {string}
+             */
+            kind: "figma" | "link" | "image";
+            /** Label */
+            label: string;
+            /**
+             * Url
+             * @description The link; null for a screenshot.
+             */
+            url: string | null;
         };
         /** DiffFile */
         DiffFile: {

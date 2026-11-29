@@ -2001,6 +2001,14 @@
           "logo": {
             "$ref": "#/components/schemas/LogoOut"
           },
+          "references": {
+            "description": "The project's design references. When there are any, the application is built to look like them: the theme and UI style here do not apply to its screens.",
+            "items": {
+              "$ref": "#/components/schemas/DesignReferenceOut"
+            },
+            "title": "References",
+            "type": "array"
+          },
           "style_chosen": {
             "description": "False: minimalism, the starter kit's own look.",
             "title": "Style Chosen",
@@ -2091,6 +2099,7 @@
           "themes",
           "styles",
           "font_pairings",
+          "references",
           "updated_at"
         ],
         "title": "BrandOut",
@@ -4821,6 +4830,43 @@
           }
         },
         "title": "DependencyUpgradeIn",
+        "type": "object"
+      },
+      "DesignReferenceOut": {
+        "properties": {
+          "kind": {
+            "description": "A Figma design, a site the person likes, or an attached screenshot.",
+            "enum": [
+              "figma",
+              "link",
+              "image"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The link; null for a screenshot.",
+            "title": "Url"
+          }
+        },
+        "required": [
+          "kind",
+          "label",
+          "url"
+        ],
+        "title": "DesignReferenceOut",
         "type": "object"
       },
       "DiffFile": {

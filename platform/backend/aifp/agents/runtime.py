@@ -62,6 +62,7 @@ from aifp.context.memory import MemoryKind
 from aifp.core.db import tenant_transaction
 from aifp.core.logging import get_logger
 from aifp.core.objectstore import ObjectStore
+from aifp.documents import design_references
 from aifp.gates import tamper
 from aifp.gates.runner import GateRunner
 from aifp.llm.caching import canonical_json, role_ttl
@@ -87,6 +88,7 @@ from aifp.orchestrator import followups
 from aifp.requirements import features
 from aifp.sandbox.service import SandboxService
 from aifp.scorecard import assess, selfcheck
+from aifp.tools.design_tools import DesignAccess, figma_client
 from aifp.tools.exec_tools import ExecAccess
 from aifp.tools.gateway import LeaseHolder, ToolCall, ToolContext, ToolGateway, ToolResult
 from aifp.tools.plugin_tools import PluginCaller, PluginToolSpec
@@ -360,6 +362,22 @@ class AgentRuntime:
             base_text=lambda path: dependency_check.base_text(self.workspace, ctx.worktree, path),
         )
 
+    async def _design_access(
+        self, ctx: AttemptContext, allowed: frozenset[str]
+    ) -> DesignAccess | None:
+        """``design.view`` for a role that has it on a project with design references; None
+        otherwise (the tool is then not offered)."""
+        if "design.view" not in allowed:
+            return None
+        access = DesignAccess(
+            sessions=self.sessions,
+            org_id=ctx.organization_id,
+            project_id=ctx.project_id,
+            store=self.object_store,
+            figma=figma_client(),
+        )
+        return access if await access.references() else None
+
     async def _context_items(self, ctx: AttemptContext) -> list[ContextItem]:
         """L1 playbook; L2 project memory and this role's notes; L3 architecture and the decision
         index; L5 the task; L6 what earlier tasks did, open known issues, earlier failures in
@@ -395,6 +413,11 @@ class AgentRuntime:
             # The look a person chose on the Look and feel page, for the roles that build
             # screens. Without a chosen brand, the project's own styling stays the reference.
             look = None
+            # The person's design references (a Figma design, screenshots) decide the look when
+            # the project has any: the platform's UI style guide is then left out.
+            refs = design_references.References()
+            if ctx.definition.role in DESIGN_ROLES:
+                refs = await design_references.get(session, ctx.project_id)
             if (
                 ctx.definition.role in DESIGN_ROLES
                 and (await brand_service.get(session, ctx.project_id)).stored
@@ -431,16 +454,31 @@ class AgentRuntime:
                     required=True,
                 )
             )
+        if refs:
+            items.append(
+                ContextItem.of(
+                    "L5",
+                    "project:design_references",
+                    design_references.brief(
+                        refs,
+                        figma_readable=figma_client() is not None,
+                        viewer="design.view" in ctx.definition.tools,
+                    ),
+                    source_ref="projects.description",
+                    required=True,
+                )
+            )
         if look is not None:
             items.append(
                 ContextItem.of(
                     "L5",
                     "project:design",
-                    brand_service.design_brief(look),
+                    brand_service.design_brief(look, follows_references=bool(refs)),
                     source_ref="project_brands",
                     required=True,
                 )
             )
+        if look is not None and not refs:
             # The chosen UI style's guide: how its surfaces, type and motion look on every screen.
             items.append(
                 ContextItem.of(
@@ -565,6 +603,9 @@ class AgentRuntime:
         # platform's, sorted by name with them so the cached prefix stays stable.
         plugin_specs = await self._plugin_tools(ctx)
         allowed |= frozenset(plugin_specs)
+        design = await self._design_access(ctx, allowed)
+        if design is None:
+            allowed -= {"design.view"}
         specs = tuple(
             sorted(
                 (*llm_tools(allowed), *(spec.llm_spec() for spec in plugin_specs.values())),
@@ -606,6 +647,7 @@ class AgentRuntime:
             sandbox=sandbox,
             plugins=plugin_specs,
             plugin_caller=self.plugins,
+            design=design,
         )
         await store.message(
             "system",

@@ -486,8 +486,19 @@ def effective_theme(brand: Brand, about: Product) -> themes.Theme:
     return custom_colors.customize(theme, colors) if colors is not None else theme
 
 
-def design_brief(look: looks.Look) -> str:
-    """What the agents that build screens must know about the look (a few hundred tokens)."""
+def design_brief(look: looks.Look, *, follows_references: bool = False) -> str:
+    """What the agents that build screens must know about the look (a few hundred tokens).
+    With design references the references decide the look: only the name and logo are said."""
+    if follows_references:
+        return "\n".join(
+            [
+                "The application's name and logo (from the platform's Look and feel page); its "
+                "look comes from the design references:",
+                f"- Name: {look.app_name}." + (f" Tagline: {look.tagline}" if look.tagline else ""),
+                f"- Logo: frontend/public{look.logo_path} (APP_LOGO in "
+                "frontend/src/app/config.ts), unless the references show the product's own logo.",
+            ]
+        )
     theme, light, dark = look.theme, look.theme.light, look.theme.dark
     typography = looks.typography(look)
     fonts = (

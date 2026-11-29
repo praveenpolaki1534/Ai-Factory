@@ -3,8 +3,10 @@ import { useEffect, useId, useState } from "react";
 import { Link } from "react-router";
 
 import { projectUrl } from "@/app/shell/current-project";
+import { DesignReferencesNote } from "@/features/brand/DesignReferences";
 import type { Mode } from "@/features/brand/palette";
 import { type Brand, type StyleInfo, type ThemeInfo, useBrand } from "@/features/brand/queries";
+import { designReferences } from "@/features/brand/references";
 import { StylePicker } from "@/features/brand/StylePicker";
 import { loadFonts } from "@/features/brand/theme-fonts";
 import { AppMock, Swatches } from "@/features/brand/ThemePreview";
@@ -21,7 +23,7 @@ const LOGO: Record<string, string> = {
 /**
  * The look the application will be built with, before a build: its name, theme, UI style and
  * logo, with a link to change them and the UI style picker in place. Nothing when the API does
- * not serve the brand.
+ * not serve the brand; the design references instead when the project has any.
  */
 export function LookCard({ projectId }: { projectId: string }) {
   const headingId = useId();
@@ -35,6 +37,9 @@ export function LookCard({ projectId }: { projectId: string }) {
     if (theme) void loadFonts([theme.heading.family, theme.body.family]);
   }, [theme]);
   if (available === "missing" || !brand || !theme) return null;
+  // Design references decide the look: no theme or UI style is offered for this application.
+  const references = designReferences(brand);
+  if (references.length > 0) return <DesignReferencesNote references={references} />;
   // An API from before UI styles serves none: the card shows the rest as before.
   const catalog: readonly StyleInfo[] = Array.isArray(brand.styles) ? brand.styles : [];
   const style = catalog.find((s) => s.key === brand.style_key);

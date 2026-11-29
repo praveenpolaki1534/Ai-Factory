@@ -67,6 +67,7 @@ from aifp.tools import (
     e2e_tools,
     exec_tools,
 )
+from aifp.tools.design_tools import DesignAccess, DesignError, encoded
 from aifp.tools.exec_tools import ExecAccess
 from aifp.tools.plugin_tools import (
     PluginCallContext,
@@ -277,6 +278,8 @@ class ToolContext:
     # The organization's plugin tools this role has (FR-PLG-03), and the worker's caller.
     plugins: Mapping[str, PluginToolSpec] = field(default_factory=dict)
     plugin_caller: PluginCaller | None = None
+    # design.view: the project's design references (Figma, screenshots), when the role has it.
+    design: DesignAccess | None = None
 
 
 def _error(call: ToolCall, code: str, message: str, **details: Any) -> ToolResult:
@@ -447,12 +450,16 @@ class ToolGateway:
         try:
             if tool.name == "browser.check":
                 content, image = await self._browser_check(ctx, data)
+            elif tool.name == "design.view":
+                content, image = await self._design_view(ctx, data)
             else:
                 content = await self._execute(ctx, tool, data)
         except FileOpError as exc:
             return _error(call, exc.code, exc.message, **exc.details)
         except PathPolicyError as exc:
             return _error(call, "path_denied", str(exc))
+        except DesignError as exc:
+            return _error(call, exc.code, exc.message)
         if tool.name in REDACTED_READS:
             content = _hide_credentials(content)
         if tool.name in OUTPUT_TOOLS:
@@ -480,6 +487,23 @@ class ToolGateway:
             return content, None
         content["screenshot"]["shown"] = True
         return content, ToolImage("image/png", base64.b64encode(shot).decode("ascii"))
+
+    async def _design_view(
+        self, ctx: ToolContext, data: dict[str, Any]
+    ) -> tuple[dict[str, Any], ToolImage | None]:
+        """``design.view``: the references, or one of them with its picture for a model that
+        reads images (the attempt's picture allowance is the design access's)."""
+        if ctx.design is None:
+            raise DesignError("unavailable", "design references are not available to this task")
+        if data.get("reference") is None:
+            return await ctx.design.listing(), None
+        content, picture = await ctx.design.view(
+            int(data["reference"]), data.get("node_id"), vision=ctx.vision
+        )
+        if picture is None:
+            return content, None
+        media_type, encoded_data = encoded(picture)
+        return content, ToolImage(media_type, encoded_data)
 
     async def _plugin_call(
         self, ctx: ToolContext, call: ToolCall, spec: PluginToolSpec

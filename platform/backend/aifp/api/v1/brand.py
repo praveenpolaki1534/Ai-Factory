@@ -36,6 +36,7 @@ from aifp.brand import custom, designer, service, styles, themes
 from aifp.brand.look import SVG
 from aifp.core.db import tenant_transaction
 from aifp.core.errors import field_error
+from aifp.documents import design_references
 from aifp.iam.policy import ProjectPermission
 from aifp.projects.service import load_access, require
 
@@ -170,6 +171,14 @@ class StylePreviewsOut(ResponseModel):
     styles: list[StylePreviewOut]
 
 
+class DesignReferenceOut(ResponseModel):
+    kind: Literal["figma", "link", "image"] = Field(
+        description="A Figma design, a site the person likes, or an attached screenshot."
+    )
+    label: str
+    url: str | None = Field(description="The link; null for a screenshot.")
+
+
 class BrandOut(ResponseModel):
     app_name: str
     app_name_set: bool = Field(description="False: the project's name is used.")
@@ -190,6 +199,10 @@ class BrandOut(ResponseModel):
     themes: list[ThemeOut]
     styles: list[StyleOut]
     font_pairings: list[PairingOut]
+    references: list[DesignReferenceOut] = Field(
+        description="The project's design references. When there are any, the application is "
+        "built to look like them: the theme and UI style here do not apply to its screens."
+    )
     updated_at: datetime | None
 
 
@@ -268,6 +281,7 @@ def _style_previews() -> StylePreviewsOut:
 async def _out(db: DbDep, project_id: UUID, brand: service.Brand) -> BrandOut:
     about = await service.product(db, project_id)
     look = await service.look(db, project_id)
+    refs = await design_references.get(db, project_id)
     version = hashlib.sha256(look.logo).hexdigest()[:16]
     colors = brand.colors
     return BrandOut(
@@ -299,6 +313,7 @@ async def _out(db: DbDep, project_id: UUID, brand: service.Brand) -> BrandOut:
         themes=CATALOG,
         styles=STYLES,
         font_pairings=PAIRINGS,
+        references=[DesignReferenceOut(kind=r.kind, label=r.label, url=r.url) for r in refs.items],
         updated_at=brand.updated_at,
     )
 

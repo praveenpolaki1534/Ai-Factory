@@ -61,6 +61,7 @@ from aifp.agents.session import (
     PROVIDER,
     LimitHit,
     LiveSession,
+    Picture,
     SessionBackend,
     SessionError,
     SessionSpec,
@@ -175,6 +176,9 @@ class SessionAgentRuntime(AgentRuntime):
             allowed -= EXEC_TOOLS
         plugin_specs = await self._plugin_tools(ctx)
         allowed |= frozenset(plugin_specs)
+        design = await self._design_access(ctx, allowed)
+        if design is None:
+            allowed -= {"design.view"}
         specs = tuple(
             sorted(
                 (*llm_tools(allowed), *(spec.llm_spec() for spec in plugin_specs.values())),
@@ -206,6 +210,10 @@ class SessionAgentRuntime(AgentRuntime):
             sandbox=sandbox,
             plugins=plugin_specs,
             plugin_caller=self.plugins,
+            design=design,
+            # Every Claude model reads images: design.view's and browser.check's pictures are
+            # shown to the session (its MCP server passes image blocks through).
+            vision=True,
         )
         prompt = "\n\n".join(b.text or "" for b in built.first_user_message.content)
         await store.message(
@@ -262,22 +270,24 @@ class SessionAgentRuntime(AgentRuntime):
             return attempt.result
         lock = asyncio.Lock()  # the session may send a turn's tool calls at once
 
-        async def call_tool(name: str, tool_input: dict[str, Any]) -> tuple[str, bool]:
+        async def call_tool(
+            name: str, tool_input: dict[str, Any]
+        ) -> tuple[str, bool, Picture | None]:
             async with lock:
                 if attempt.ended.is_set():
-                    return ENDED, True
+                    return ENDED, True, None
                 attempt.calls += 1
                 call = ToolCall(f"session_{attempt.calls}", name, tool_input)
                 if (stop := attempt.guard.before_tools([call])) is not None:
                     attempt.end(Outcome.FAILED, stop.error_class, stop.message)
-                    return ENDED, True
+                    return ENDED, True, None
                 results = await self.tools.call_many(tool_ctx, [call])
                 attempt.result.tool_calls += 1
                 outcome = await self._control(ctx, [call], results, attempt.result, store)
                 answer = results[0]  # _control may have replaced an invalid report's result
                 if outcome == "self_check":
                     # Readiness findings on the task's own lines: fixed in this attempt, once.
-                    return answer.as_text(), True
+                    return answer.as_text(), True, None
                 if outcome == "invalid_report" or (
                     outcome is None and answer.name == "task.report" and answer.is_error
                 ):
@@ -286,14 +296,16 @@ class SessionAgentRuntime(AgentRuntime):
                         attempt.end(
                             Outcome.FAILED, "output_invalid", "the report was invalid twice"
                         )
-                        return ENDED, True
+                        return ENDED, True, None
                 elif outcome is not None:
                     attempt.end(outcome)
-                    return ENDED, False
+                    return ENDED, False, None
                 elif (stop := attempt.guard.after_tools([call], results)) is not None:
                     attempt.end(Outcome.FAILED, stop.error_class, stop.message)
-                    return ENDED, True
-                return answer.as_text(), answer.is_error
+                    return ENDED, True, None
+                image = answer.image
+                picture = (image.media_type, image.data) if image is not None else None
+                return answer.as_text(), answer.is_error, picture
 
         spec = SessionSpec(
             system="\n\n".join(

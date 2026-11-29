@@ -76,6 +76,7 @@ const BRAND: Brand = {
   effective: SCHOLAR,
   highlights: ["Courses & Enrollment", "Exams & Grading"],
   highlights_set: false,
+  references: [],
   font_pairings: [
     {
       key: "plex",
