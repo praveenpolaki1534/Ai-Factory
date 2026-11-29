@@ -63,6 +63,7 @@ from aifp.core.db import tenant_transaction
 from aifp.core.logging import get_logger
 from aifp.core.objectstore import ObjectStore
 from aifp.documents import design_references
+from aifp.documents.figma import Figma
 from aifp.gates import tamper
 from aifp.gates.runner import GateRunner
 from aifp.llm.caching import canonical_json, role_ttl
@@ -88,7 +89,7 @@ from aifp.orchestrator import followups
 from aifp.requirements import features
 from aifp.sandbox.service import SandboxService
 from aifp.scorecard import assess, selfcheck
-from aifp.tools.design_tools import DesignAccess, figma_client
+from aifp.tools.design_tools import DesignAccess
 from aifp.tools.exec_tools import ExecAccess
 from aifp.tools.gateway import LeaseHolder, ToolCall, ToolContext, ToolGateway, ToolResult
 from aifp.tools.plugin_tools import PluginCaller, PluginToolSpec
@@ -328,6 +329,7 @@ class AgentRuntime:
         sandboxes: SandboxService | None = None,
         object_store: ObjectStore | None = None,
         plugins: PluginCaller | None = None,
+        figma_token: Callable[[UUID], Awaitable[str | None]] | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.clock = clock  # the attempt wall clock's time source (tests move it)
@@ -338,6 +340,8 @@ class AgentRuntime:
         self.playbooks = playbooks or PlaybookLoader()
         self.sandboxes = sandboxes
         self.object_store = object_store
+        # The organization's Figma sign-in (a fresh access token, or None), for design.view.
+        self.figma_token = figma_token
         self.plugins = plugins  # the organization's plugin tools (FR-PLG-03), when the worker has
 
     def _exec_access(self, ctx: AttemptContext) -> ExecAccess | None:
@@ -374,9 +378,16 @@ class AgentRuntime:
             org_id=ctx.organization_id,
             project_id=ctx.project_id,
             store=self.object_store,
-            figma=figma_client(),
+            figma=await self._figma(ctx.organization_id),
         )
         return access if await access.references() else None
+
+    async def _figma(self, org_id: UUID) -> Figma | None:
+        """Figma with the organization's sign-in, or None when it has not signed in."""
+        if self.figma_token is None:
+            return None
+        token = await self.figma_token(org_id)
+        return Figma(token) if token else None
 
     async def _context_items(self, ctx: AttemptContext) -> list[ContextItem]:
         """L1 playbook; L2 project memory and this role's notes; L3 architecture and the decision
@@ -461,7 +472,8 @@ class AgentRuntime:
                     "project:design_references",
                     design_references.brief(
                         refs,
-                        figma_readable=figma_client() is not None,
+                        figma_readable=bool(refs.figma)
+                        and await self._figma(ctx.organization_id) is not None,
                         viewer="design.view" in ctx.definition.tools,
                     ),
                     source_ref="projects.description",

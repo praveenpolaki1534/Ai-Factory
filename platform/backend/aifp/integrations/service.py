@@ -140,6 +140,10 @@ async def create_connection(
     await require_org(session, user_id, org_id, OrgPermission.MANAGE_SETTINGS)
     if provider not in providers.PROVIDERS:
         raise field_error("provider", "Unknown provider", "invalid_value")
+    if provider in providers.NOT_BINDABLE:
+        raise field_error(
+            "provider", f"Sign in with {providers.LABELS[provider]} instead", "invalid_value"
+        )
     try:
         url = providers.normalize_base_url(provider, base_url, allow_http=allow_private)
     except ValueError as exc:
@@ -330,6 +334,13 @@ async def bind(
     require(access, ProjectPermission.MANAGE_SOURCES)
     project = access.project
     connection = await get_connection(session, connection_id)
+    if connection.provider in providers.NOT_BINDABLE:
+        raise field_error(
+            "connection_id",
+            f"{providers.LABELS[connection.provider]} is connected for design references, "
+            "not work items",
+            "invalid_value",
+        )
     if connection.status != "connected":
         raise conflict(
             "The connection is not connected yet (still being checked, or its check failed)",

@@ -9,9 +9,9 @@ components from the references (:func:`brief`), looking at them with ``design.vi
 (:mod:`aifp.tools.design_tools`).
 
 Figma links are parsed into a file key and a node (:func:`figma_ref`): the frame the link
-opens, read through the Figma REST API when the platform has a token (``AIFP_FIGMA_TOKEN``,
-:mod:`aifp.documents.figma`). Without one, the link is still a reference, and the brief says the
-design cannot be opened.
+opens, read through the Figma REST API with the organization's Figma sign-in (Settings,
+Integrations; :mod:`aifp.documents.figma`). Without one, the link is still a reference, and the
+brief says the design cannot be opened.
 """
 
 from __future__ import annotations
@@ -191,9 +191,10 @@ def brief(refs: References, *, figma_readable: bool, viewer: bool = True) -> str
             "shows the picture with its layers, colours and fonts. Look before you design or "
             "build a screen, and compare your screen with its frame before you report."
         )
-    if refs.figma and not figma_readable:
+    if refs.figma and not figma_readable and viewer:
         lines.append(
-            "The platform has no Figma access token, so the Figma designs cannot be opened: "
+            "The organization has not signed in with Figma, so the Figma designs cannot be "
+            "opened: "
             "work from the frame names in the links and any screenshots, and say in "
             "task.report.decisions which screens you could not compare with their design."
         )

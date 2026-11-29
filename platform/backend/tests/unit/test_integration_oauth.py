@@ -14,6 +14,7 @@ import httpx
 import pytest
 from pydantic import SecretStr
 
+from aifp.core.provider_http import ProviderError
 from aifp.core.settings import Settings
 from aifp.integrations import oauth, providers
 from aifp.integrations.providers import Credential
@@ -239,3 +240,72 @@ async def test_signed_in_tokens_are_bearer_tokens_on_the_api_base() -> None:
     assert providers.Linear.headers(Credential("linear", None, None, ACCESS)) == {
         "Authorization": ACCESS
     }
+
+
+async def test_signing_in_with_figma() -> None:
+    """Figma (design references, not work items): its consent page with PKCE, the client in a
+    Basic header (never in the form), a refresh endpoint of its own, bearer API calls."""
+    figma_settings = settings(
+        oauth_figma_client_id="figma-app", oauth_figma_client_secret=SecretStr(SECRET)
+    )
+    assert "figma" in oauth.configured(figma_settings)
+    assert oauth.client_secret(figma_settings, "figma") == SECRET
+    url = oauth.authorize_url(
+        "figma", client="figma-app", redirect="https://f.test/cb", state="o.s.x", verifier="v" * 50
+    )
+    assert url.startswith("https://www.figma.com/oauth?")
+    q = query(url)
+    assert (q["client_id"], q["response_type"], q["state"]) == ("figma-app", "code", "o.s.x")
+    assert q["scope"] == "file_content:read,current_user:read"
+    assert q["code_challenge_method"] == "S256"
+
+    endpoint = TokenEndpoint({
+        "api.figma.com/v1/oauth/token": {"user_id_string": "42", "access_token": ACCESS,
+                                         "token_type": "bearer", "expires_in": 7776000,
+                                         "refresh_token": REFRESH},
+        "api.figma.com/v1/oauth/refresh": {"access_token": ACCESS + "2", "token_type": "bearer",
+                                           "expires_in": 7776000},
+    })  # fmt: skip
+    tokens = await oauth.exchange(
+        "figma", client="figma-app", secret=SECRET, code="the-code", verifier="v" * 50,
+        redirect="https://f.test/cb", transport=endpoint.transport,
+    )  # fmt: skip
+    assert (tokens.access, tokens.refresh) == (ACCESS, REFRESH)
+    basic = "Basic " + base64.b64encode(f"figma-app:{SECRET}".encode()).decode()
+    assert endpoint.requests[-1].headers["Authorization"] == basic
+    assert endpoint.body() == {
+        "grant_type": "authorization_code",
+        "code": "the-code",
+        "redirect_uri": "https://f.test/cb",
+        "code_verifier": "v" * 50,
+    }
+    refreshed = await oauth.refresh(
+        "figma", client="figma-app", secret=SECRET, refresh_token=REFRESH,
+        transport=endpoint.transport,
+    )  # fmt: skip
+    assert endpoint.requests[-1].url.path == "/v1/oauth/refresh"
+    assert endpoint.requests[-1].headers["Authorization"] == basic
+    assert endpoint.body() == {"refresh_token": REFRESH}
+    # Figma does not rotate refresh tokens: the one it had is kept.
+    assert (refreshed.access, refreshed.refresh) == (ACCESS + "2", REFRESH)
+    assert all(SECRET not in str(r.url) and SECRET not in r.content.decode()
+               for r in endpoint.requests)  # fmt: skip
+
+
+async def test_a_figma_sign_in_is_checked_by_its_account_and_reaches_no_boards() -> None:
+    seen: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"id": "42", "handle": "Praveen", "email": "p@x.test"})
+
+    credential = Credential("figma", None, None, ACCESS, oauth=True)
+    client = providers.client_for(credential, transport=httpx.MockTransport(answer))
+    account = await client.account()
+    assert (account.id, account.name) == ("42", "Praveen")
+    assert seen[0].url == httpx.URL("https://api.figma.com/v1/me")
+    assert seen[0].headers["Authorization"] == f"Bearer {ACCESS}"
+    assert await client.resources() == []
+    assert "figma" in providers.NOT_BINDABLE
+    with pytest.raises(ProviderError, match="design references"):
+        await client.states("x")

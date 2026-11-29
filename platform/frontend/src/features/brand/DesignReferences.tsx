@@ -1,4 +1,5 @@
 import { Frame, Image, Link2 } from "lucide-react";
+import { Link } from "react-router";
 
 import type { DesignReference } from "@/features/brand/queries";
 import { cn } from "@/lib/utils";
@@ -54,6 +55,18 @@ export function DesignReferencesNote({
           );
         })}
       </ul>
+      {references.some((ref) => ref.kind === "figma") ? (
+        <p className="text-xs text-muted-foreground">
+          The agents open the Figma designs with your organization&apos;s Figma sign-in:{" "}
+          <Link
+            to="/settings/integrations"
+            className="text-accent underline-offset-2 hover:underline"
+          >
+            Sign in with Figma in Integrations
+          </Link>
+          .
+        </p>
+      ) : null}
     </section>
   );
 }

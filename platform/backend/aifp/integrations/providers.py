@@ -36,7 +36,9 @@ from aifp.integrations.text import (
     wiki_text,
 )
 
-PROVIDERS = ("jira", "jira_dc", "azure_devops", "linear", "trello", "github_projects")
+PROVIDERS = ("jira", "jira_dc", "azure_devops", "linear", "trello", "github_projects", "figma")
+# Connected only to be read by agents (design.view), never bound to a project's work items.
+NOT_BINDABLE = frozenset({"figma"})
 LABELS = {
     "jira": "Jira Cloud",
     "jira_dc": "Jira Data Center",
@@ -44,8 +46,10 @@ LABELS = {
     "linear": "Linear",
     "trello": "Trello",
     "github_projects": "GitHub Projects",
+    "figma": "Figma",
 }
 FIXED_URLS = {
+    "figma": "https://api.figma.com",
     "linear": "https://api.linear.app/graphql",
     "trello": "https://api.trello.com/1",
     "github_projects": "https://api.github.com/graphql",
@@ -1275,6 +1279,55 @@ class GitHubProjects:
         )
 
 
+# --- Figma (design references, not work items) ------------------------------------------------
+
+
+class Figma:
+    """A Figma sign-in: checked by its account; it reaches files, not boards, so it lists no
+    resources and is never bound (:data:`NOT_BINDABLE`)."""
+
+    provider = "figma"
+
+    def __init__(self, credential: Credential, http: Http) -> None:
+        self.http = http
+
+    @staticmethod
+    def headers(credential: Credential) -> dict[str, str]:
+        return _bearer(credential)
+
+    async def account(self) -> Account:
+        me = await self.http.call("GET", "/v1/me")
+        me = me if isinstance(me, dict) else {}
+        return Account(str(me.get("id") or ""), str(me.get("handle") or me.get("email") or ""))
+
+    async def resources(self) -> list[Resource]:
+        return []
+
+    def _not_bindable(self) -> ProviderError:
+        return ProviderError("Figma is connected for design references, not work items")
+
+    async def states(self, resource_id: str) -> list[State]:
+        raise self._not_bindable()
+
+    async def items(self, resource_id: str, limit: int = MAX_ITEMS) -> list[Item]:
+        raise self._not_bindable()
+
+    async def transition(self, resource_id: str, item: ItemRef, state: State) -> None:
+        raise self._not_bindable()
+
+    async def comment(self, resource_id: str, item: ItemRef, text: str, link: str) -> None:
+        raise self._not_bindable()
+
+    async def create(self, resource_id: str, story: Story, planned: State | None) -> Item:
+        raise self._not_bindable()
+
+    async def register_webhook(self, resource: Resource, url: str) -> str:
+        raise self._not_bindable()
+
+    async def unregister_webhook(self, resource: Resource, hook_id: str) -> None:
+        raise self._not_bindable()
+
+
 CLIENTS: dict[str, Any] = {
     "jira": Jira,
     "jira_dc": JiraDataCenter,
@@ -1282,6 +1335,7 @@ CLIENTS: dict[str, Any] = {
     "linear": Linear,
     "trello": Trello,
     "github_projects": GitHubProjects,
+    "figma": Figma,
 }
 
 

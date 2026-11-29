@@ -285,6 +285,12 @@ class Settings(BaseSettings):
     oauth_linear_client_secret: SecretStr | None = None
     oauth_github_client_id: str | None = None
     oauth_github_client_secret: SecretStr | None = None
+    # Figma (not a work-item tool): an organization signs in so the agents that build screens can
+    # open the Figma designs a project names as its references (design.view). A private Figma
+    # OAuth app (figma.com/developers/apps, scopes file_content:read and current_user:read)
+    # with the redirect URL above serves everyone in the Figma team that created it.
+    oauth_figma_client_id: str | None = None
+    oauth_figma_client_secret: SecretStr | None = None
     # The GitHub App (E14): installed by an organization, it reaches that organization's
     # projects as the app. Its Callback URL is
     # <app_base_url>/api/v1/integrations/github-app/callback, with 'Request user authorization
@@ -307,12 +313,6 @@ class Settings(BaseSettings):
     # free but not an API with a service promise (results may be refused or change shape).
     research_provider: Literal["none", "brave", "tavily", "duckduckgo"] = "none"
     research_api_key: SecretStr | None = None
-
-    # --- design references (aifp.documents.figma) ---
-    # A Figma personal access token (scope file_content:read) lets the agents that build screens
-    # open the Figma designs a project names as its references (design.view). Only the worker
-    # reads it. Without it, a Figma link is still a reference the agents follow by name.
-    figma_token: SecretStr | None = None
 
     # --- sealed credentials (09 SC-14/SC-17, 12 §8-9) ---
     # RSA-3072+ KEK. The api reads only the public key (seal); only the worker reads private keys
@@ -386,6 +386,8 @@ class Settings(BaseSettings):
         "oauth_linear_client_secret",
         "oauth_github_client_id",
         "oauth_github_client_secret",
+        "oauth_figma_client_id",
+        "oauth_figma_client_secret",
         "trello_api_key",
         "github_app_id",
         "github_app_slug",

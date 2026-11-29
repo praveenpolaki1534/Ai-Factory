@@ -220,6 +220,14 @@ async def register(
             },
         )
     except ProviderError as exc:
+        if exc.status == 403:
+            # Figma's MCP server, for one, registers only the clients it approved.
+            raise SignInError(
+                "The service lets only the apps it approved sign in to its MCP server, so this "
+                "platform cannot register (403). Use the service's own sign-in if the platform "
+                "offers one (Figma: Settings, Integrations)",
+                "registration",
+            ) from None
         raise SignInError(
             f"The service refused to register this platform as a client ({exc.message})",
             "registration",

@@ -4774,7 +4774,7 @@ export interface components {
             /** Last Webhook At */
             last_webhook_at?: string | null;
             /** Provider */
-            provider?: ("jira" | "jira_dc" | "azure_devops" | "linear" | "trello" | "github_projects") | null;
+            provider?: ("jira" | "jira_dc" | "azure_devops" | "linear" | "trello" | "github_projects" | "figma") | null;
             /** Resource Id */
             resource_id?: string | null;
             /** Resource Name */
@@ -5427,7 +5427,7 @@ export interface components {
              * Provider
              * @enum {string}
              */
-            provider: "jira" | "jira_dc" | "azure_devops" | "linear" | "trello" | "github_projects";
+            provider: "jira" | "jira_dc" | "azure_devops" | "linear" | "trello" | "github_projects" | "figma";
             /**
              * Token
              * Format: password
@@ -5480,7 +5480,7 @@ export interface components {
              * Provider
              * @enum {string}
              */
-            provider: "jira" | "jira_dc" | "azure_devops" | "linear" | "trello" | "github_projects";
+            provider: "jira" | "jira_dc" | "azure_devops" | "linear" | "trello" | "github_projects" | "figma";
             /** Resources */
             resources: components["schemas"]["ResourceOut"][];
             /**
@@ -7335,7 +7335,7 @@ export interface components {
              * Provider
              * @enum {string}
              */
-            provider: "jira" | "jira_dc" | "azure_devops" | "linear" | "trello" | "github_projects";
+            provider: "jira" | "jira_dc" | "azure_devops" | "linear" | "trello" | "github_projects" | "figma";
             /**
              * Status
              * @enum {string}
@@ -10684,7 +10684,7 @@ export interface components {
              * Provider
              * @enum {string}
              */
-            provider: "jira" | "azure_devops" | "linear" | "github_projects";
+            provider: "jira" | "azure_devops" | "linear" | "github_projects" | "figma";
         };
         /** SignInOptionListOut */
         SignInOptionListOut: {
@@ -10719,7 +10719,7 @@ export interface components {
              * Provider
              * @enum {string}
              */
-            provider: "jira" | "jira_dc" | "azure_devops" | "linear" | "trello" | "github_projects";
+            provider: "jira" | "jira_dc" | "azure_devops" | "linear" | "trello" | "github_projects" | "figma";
         };
         /**
          * SignInOut

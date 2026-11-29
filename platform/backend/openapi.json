@@ -1676,7 +1676,8 @@
                   "azure_devops",
                   "linear",
                   "trello",
-                  "github_projects"
+                  "github_projects",
+                  "figma"
                 ],
                 "type": "string"
               },
@@ -3675,7 +3676,8 @@
               "azure_devops",
               "linear",
               "trello",
-              "github_projects"
+              "github_projects",
+              "figma"
             ],
             "title": "Provider",
             "type": "string"
@@ -3809,7 +3811,8 @@
               "azure_devops",
               "linear",
               "trello",
-              "github_projects"
+              "github_projects",
+              "figma"
             ],
             "title": "Provider",
             "type": "string"
@@ -9494,7 +9497,8 @@
               "azure_devops",
               "linear",
               "trello",
-              "github_projects"
+              "github_projects",
+              "figma"
             ],
             "title": "Provider",
             "type": "string"
@@ -19867,7 +19871,8 @@
               "jira",
               "azure_devops",
               "linear",
-              "github_projects"
+              "github_projects",
+              "figma"
             ],
             "title": "Provider",
             "type": "string"
@@ -19957,7 +19962,8 @@
               "azure_devops",
               "linear",
               "trello",
-              "github_projects"
+              "github_projects",
+              "figma"
             ],
             "title": "Provider",
             "type": "string"

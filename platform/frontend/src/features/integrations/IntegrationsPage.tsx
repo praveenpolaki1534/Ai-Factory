@@ -15,6 +15,7 @@ import { Card, Field, Input, Select } from "@/components/ui/field";
 import {
   type Connection,
   CONNECTIONS_OP,
+  DESIGN_PROVIDERS,
   PROVIDERS,
   goTo,
   type ProviderId,
@@ -49,8 +50,9 @@ export function IntegrationsPage() {
         <p className="mt-1 text-sm text-muted-foreground">
           Connect Jira, Azure DevOps, Linear, Trello or GitHub Projects with your own token.
           Projects then pull their items as requirements, and items move to in progress and in
-          review as the features that build them run. Tokens are encrypted before they are stored
-          and never shown again; only the background worker can use one.
+          review as the features that build them run. Sign in with Figma so the agents can open the
+          Figma designs your projects name as their design references. Tokens are encrypted before
+          they are stored and never shown again; only the background worker can use one.
         </p>
       </div>
       {orgId ? <SignInReturn orgId={orgId} /> : null}
@@ -161,7 +163,8 @@ function SignInCard({ orgId }: { orgId: string }) {
     const url = (urls[option.provider] ?? "").trim();
     start.mutate(
       {
-        provider: option.provider as "jira" | "azure_devops" | "linear" | "github_projects",
+        provider: option.provider as
+          "jira" | "azure_devops" | "linear" | "github_projects" | "figma",
         base_url: url || null,
       },
       {
@@ -268,7 +271,11 @@ function ConnectionCard({
             {connection.error}
           </p>
         ) : null}
-        {connection.status === "connected" ? (
+        {connection.status === "connected" && DESIGN_PROVIDERS.includes(connection.provider) ? (
+          <p className="text-sm text-muted-foreground">
+            {`Opens the Figma designs your projects name as their design references${connection.checked_at ? `, checked ${formatDateTime(connection.checked_at)}` : ""}.`}
+          </p>
+        ) : connection.status === "connected" ? (
           <p className="text-sm text-muted-foreground">
             Reaches {connection.resources.length}{" "}
             {connection.resources.length === 1 ? "project or board" : "projects or boards"}

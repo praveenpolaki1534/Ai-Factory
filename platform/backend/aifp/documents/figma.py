@@ -1,7 +1,7 @@
 """The Figma REST API, read-only: what a project's Figma references look like (design.view).
 
-Three reads, each with the platform's token (``AIFP_FIGMA_TOKEN``) in the ``X-Figma-Token``
-header, never in a URL:
+Three reads, each with the organization's Figma sign-in (an OAuth access token, sent as a
+bearer token; a personal access token goes in ``X-Figma-Token``), never in a URL:
 
 - :meth:`Figma.frames`: the file's name, its pages and each page's top-level frames;
 - :meth:`Figma.node`: one node's layers (``/v1/files/:key/nodes``), for :func:`outline`;
@@ -97,10 +97,12 @@ class Figma:
         self,
         token: str,
         *,
+        bearer: bool = True,
         transport: httpx.AsyncBaseTransport | None = None,
         resolver: Resolver = system_resolver,
     ) -> None:
         self.token = token
+        self.bearer = bearer  # an OAuth token; False: a personal access token
         self.transport = transport
         self.resolver = resolver
 
@@ -114,7 +116,10 @@ class Figma:
             transport = pinned_transport(checked)
         headers = {"User-Agent": "aifp-design/1"}
         if token:
-            headers["X-Figma-Token"] = self.token
+            if self.bearer:
+                headers["Authorization"] = f"Bearer {self.token}"
+            else:
+                headers["X-Figma-Token"] = self.token
         try:
             async with (
                 httpx.AsyncClient(

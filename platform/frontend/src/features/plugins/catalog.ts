@@ -11,7 +11,6 @@
 import {
   siAtlassian,
   siCloudflare,
-  siFigma,
   siGithub,
   siHuggingface,
   siLinear,
@@ -198,16 +197,6 @@ export const CONNECTORS: Connector[] = [
     summary: "Search Cloudflare's documentation",
     color: "#f38020",
     logo: siCloudflare,
-  },
-  {
-    id: "figma",
-    name: "Figma",
-    category: "design",
-    url: "https://mcp.figma.com/mcp",
-    auth: ["oauth"],
-    summary: "Design files, frames and variables",
-    color: "#a259ff",
-    logo: siFigma,
   },
   {
     id: "slack",

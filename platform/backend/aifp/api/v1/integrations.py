@@ -46,7 +46,9 @@ from aifp.projects.service import load_access, require
 
 router = APIRouter(tags=["integrations"])
 
-Provider = Literal["jira", "jira_dc", "azure_devops", "linear", "trello", "github_projects"]
+Provider = Literal[
+    "jira", "jira_dc", "azure_devops", "linear", "trello", "github_projects", "figma"
+]
 PlatformState = Literal["planned", "in_progress", "in_review", "done"]
 
 
@@ -353,7 +355,7 @@ class SignInOptionListOut(BaseModel):
 
 
 class SignInIn(RequestModel):
-    provider: Literal["jira", "azure_devops", "linear", "github_projects"]
+    provider: Literal["jira", "azure_devops", "linear", "github_projects", "figma"]
     name: str | None = Field(default=None, max_length=100)
     base_url: str | None = Field(default=None, max_length=300)
 

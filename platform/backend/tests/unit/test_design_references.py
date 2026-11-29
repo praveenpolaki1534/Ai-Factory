@@ -106,9 +106,9 @@ def test_the_brief_puts_the_references_before_the_platform_look() -> None:
     assert "the platform's default theme and UI style do not apply" in readable
     assert "Figma file o6e1u3ZRyhIux9g2jrt0aK, frame 41:1977" in readable
     assert "design.view" in readable
-    assert "no Figma access token" not in readable
+    assert "not signed in with Figma" not in readable
     blind = references.brief(refs, figma_readable=False)
-    assert "no Figma access token" in blind
+    assert "not signed in with Figma" in blind
     assert "Look at them with design.view" not in blind
     # A role without the tool is not told to call it; a screenshot is viewable without Figma.
     shot = references.of(None, [(uuid4(), "home.png", "image/png")])
@@ -244,13 +244,14 @@ async def test_figma_lists_frames_reads_a_node_and_renders_it_small() -> None:
     assert png.startswith(b"\x89PNG")
     images = next(r for r in seen if r.url.path.startswith("/v1/images/"))
     assert images.url.params["scale"] == str(round(1600 / 1440, 3))  # long edge to 1600 px
-    # The token goes to Figma's API only, in its header; never to the rendered image's host.
+    # The sign-in's token goes to Figma's API only, as a bearer token; never to the rendered
+    # image's host.
     assert all(
-        r.headers.get("X-Figma-Token") == "figd_secret"
+        r.headers.get("Authorization") == "Bearer figd_secret"
         for r in seen
         if r.url.host == "api.figma.com"
     )
-    assert "X-Figma-Token" not in next(r for r in seen if r.url.host == "s3.example").headers
+    assert "Authorization" not in next(r for r in seen if r.url.host == "s3.example").headers
     assert all("figd_secret" not in str(r.url) for r in seen)
 
 
@@ -338,8 +339,8 @@ async def test_design_view_without_vision_or_token_says_why() -> None:
     with pytest.raises(design_tools.DesignError, match="has 3 design references"):
         await blind.view(4, None, vision=True)
     tokenless = _access(refs, None)
-    with pytest.raises(design_tools.DesignError, match="no Figma token"):
+    with pytest.raises(design_tools.DesignError, match="not signed in with Figma"):
         await tokenless.view(1, None, vision=True)
     listed = await tokenless.listing()
     assert [r["kind"] for r in listed["references"]] == ["figma", "link", "image"]
-    assert "no Figma token" in listed["references"][0]["note"]
+    assert "not signed in with Figma" in listed["references"][0]["note"]

@@ -47,6 +47,10 @@ class App:
     scopes: str
     form: bool  # the token endpoint takes a form, else JSON
     extra: tuple[tuple[str, str], ...] = ()
+    # The client id and secret go in an HTTP Basic header instead of the form (Figma).
+    basic: bool = False
+    # Refresh tokens go to this endpoint instead of the token endpoint (Figma).
+    refresh: str | None = None
 
 
 APPS: dict[str, App] = {
@@ -85,6 +89,18 @@ APPS: dict[str, App] = {
         # administrator's key registers them, or the manual URL is used.
         "project repo read:org admin:org_hook",
         form=True,
+    ),
+    # Figma: not a work-item tool. Its sign-in lets the agents that build screens open the
+    # Figma designs a project names as its references (design.view). PKCE S256 is supported;
+    # the client authenticates with Basic auth, and refreshing has its own endpoint.
+    "figma": App(
+        "figma",
+        "https://www.figma.com/oauth",
+        "https://api.figma.com/v1/oauth/token",
+        "file_content:read,current_user:read",
+        form=True,
+        basic=True,
+        refresh="https://api.figma.com/v1/oauth/refresh",
     ),
 }
 ACCESSIBLE_RESOURCES = "https://api.atlassian.com/oauth/token/accessible-resources"
@@ -193,8 +209,15 @@ async def _token_call(
     transport: httpx.AsyncBaseTransport | None,
     resolver: Resolver,
 ) -> Tokens:
-    origin, path = _origin(app.token)
-    http = Http(origin, {}, transport=transport, resolver=resolver)
+    url = app.refresh if fields.get("grant_type") == "refresh_token" and app.refresh else app.token
+    origin, path = _origin(url)
+    headers: dict[str, str] = {}
+    if app.basic:
+        pair = f"{fields.pop('client_id')}:{fields.pop('client_secret')}".encode()
+        headers["Authorization"] = "Basic " + base64.b64encode(pair).decode("ascii")
+        if app.refresh and url == app.refresh:
+            fields = {"refresh_token": fields["refresh_token"]}
+    http = Http(origin, headers, transport=transport, resolver=resolver)
     try:
         answer = await (
             http.call("POST", path, form_body=fields)

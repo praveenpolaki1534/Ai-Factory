@@ -39,6 +39,7 @@ import {
   useHistory,
   useItems,
   REGISTERS_WEBHOOKS,
+  DESIGN_PROVIDERS,
   type Registering,
   useRegistration,
   useWebhookActions,
@@ -97,7 +98,10 @@ function Unbound({ projectId, writer }: { projectId: string; writer: boolean }) 
   const { org } = useSession();
   const { query } = useConnections(org?.id ?? "");
   const { bind } = useBindingActions(projectId);
-  const connected = (query.data?.items ?? []).filter((c) => c.status === "connected");
+  // Figma is connected for design references, not work items: it is never bound.
+  const connected = (query.data?.items ?? []).filter(
+    (c) => c.status === "connected" && !DESIGN_PROVIDERS.includes(c.provider),
+  );
   const [connectionId, setConnectionId] = useState("");
   const [resourceId, setResourceId] = useState("");
   const chosen = connected.find((c) => c.id === connectionId) ?? connected[0];

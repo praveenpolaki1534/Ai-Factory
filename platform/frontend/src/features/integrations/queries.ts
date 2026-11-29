@@ -76,7 +76,11 @@ export const PROVIDERS: ProviderInfo[] = [
   },
 ];
 
+/** Connected for design references (a project's Figma designs), never bound to work items. */
+export const DESIGN_PROVIDERS: readonly string[] = ["figma"];
+
 export function providerLabel(id: string): string {
+  if (id === "figma") return "Figma";
   return PROVIDERS.find((p) => p.id === id)?.label ?? id;
 }
 

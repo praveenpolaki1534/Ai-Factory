@@ -139,6 +139,30 @@ async def _credential(ctx: JobContext, org: UUID, connection_id: UUID) -> Creden
     )
 
 
+async def figma_token(ctx: JobContext, org: UUID) -> str | None:
+    """The access token of the organization's Figma sign-in (refreshed when about to expire),
+    or None when it has none that works. The agents that build screens open a project's Figma
+    design references with it (design.view)."""
+    if ctx.system_sessions is None:
+        return None
+    async with ctx.system_sessions() as session:
+        connection_id = await session.scalar(
+            text(
+                "SELECT id FROM integration_connections WHERE organization_id = :o "
+                "AND provider = 'figma' AND status = 'connected' "
+                "ORDER BY updated_at DESC LIMIT 1"
+            ),
+            {"o": org},
+        )
+    if connection_id is None:
+        return None
+    credential = await _credential(ctx, org, connection_id)
+    if isinstance(credential, str):
+        log.warning("figma.token_unavailable", organization_id=str(org), reason=credential)
+        return None
+    return credential.token
+
+
 async def _refresh(ctx: JobContext, keyring: KeyRing, org: UUID, connection_id: UUID) -> Any:
     """Replace a signed-in connection's tokens with fresh ones; the row as it now is, or why
     not (a revoked sign-in fails the connection: the person signs in again)."""

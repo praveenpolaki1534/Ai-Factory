@@ -103,6 +103,7 @@ from aifp.events import service as events
 from aifp.gates import contract, review, review_check
 from aifp.gates.runner import GateRunner
 from aifp.indexing import jobs as indexing_jobs
+from aifp.integrations import jobs as integration_jobs
 from aifp.jobs.queue import Job
 from aifp.jobs.worker import Handler, JobContext, PermanentJobError
 from aifp.llm.gateway import LLMGateway
@@ -2080,6 +2081,8 @@ async def task_execute(job: Job, ctx: JobContext) -> None:
             "sandboxes": ctx.services.get("sandboxes"),
             "object_store": ctx.services.get("object_store"),
             "plugins": ctx.services.get("plugins"),  # organization plugin tools (FR-PLG-03)
+            # The organization's Figma sign-in, for design.view (a project's Figma references).
+            "figma_token": lambda org: integration_jobs.figma_token(ctx, org),
         }
         backend: SessionBackend | None = ctx.services.get("session_backend")
         if backend is not None:
