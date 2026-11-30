@@ -33,6 +33,7 @@ l = 4 (default m), so tasks that unlock long chains are dispatched first.
 
 from __future__ import annotations
 
+import re
 from collections import deque
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -877,6 +878,28 @@ def _coverage_problems(tasks: tuple[PlannedTask, ...], required: Sequence[str]) 
     ]
 
 
+def _screen_problems(
+    tasks: tuple[PlannedTask, ...], screens: Sequence[tuple[str, str]]
+) -> list[str]:
+    """V15: a project built from a Figma prototype builds every screen of it. Each screen's node
+    id (``39:439``) is named in the title or spec of a frontend implementation task (variants
+    of a screen may share one task)."""
+    text = " ".join(
+        f"{t.title} {t.spec}" for t in tasks if t.task_type == "implement_frontend"
+    ).replace("-", ":")
+    named = set(re.findall(r"(?<!\d)(\d+:\d+)(?!\d)", text))
+    missing = [f"{name} ({node})" for node, name in screens if node.replace("-", ":") not in named]
+    if not missing:
+        return []
+    shown = "; ".join(missing[:MAX_LISTED_MISSING])
+    if len(missing) > MAX_LISTED_MISSING:
+        shown += f" and {len(missing) - MAX_LISTED_MISSING} more"
+    return [
+        f"V15 {len(missing)} screens of the Figma prototype have no frontend task: {shown}. Name "
+        "each screen's node id in the spec of the implement_frontend task that builds it"
+    ]
+
+
 def validate(
     raw: object,
     *,
@@ -889,6 +912,7 @@ def validate(
     kit: KitPlan | None = None,
     design_review: bool = False,
     requirement_text: Mapping[str, str] | None = None,
+    screens: Sequence[tuple[str, str]] = (),
 ) -> ValidatedPlan:
     """Validate a planner's task graph. With ``stages``, add the delivery stages the plan lacks
     (V11), each analysis stage carrying ``request`` (what the run was asked to build); with
@@ -899,12 +923,15 @@ def validate(
     may not write (V12); with ``required`` requirement keys, reject a plan that leaves one of
     them without an implementation task (V3); with ``kit``, start from the starter kit (V14);
     with ``design_review`` (a feature of an existing application), review its screens against
-    the application's design (E6)."""
+    the application's design (E6); with ``screens`` (a Figma prototype's node ids and names),
+    reject a plan that leaves one of them without a frontend task (V15)."""
     graph = _schema(raw)
     problems: list[str] = []
     notes: list[str] = []
     if required:
         problems += _coverage_problems(graph.tasks, required)
+    if screens:
+        problems += _screen_problems(graph.tasks, screens)
     if stages:
         graph = _with_stages(graph, notes, request)
     if kit is not None:

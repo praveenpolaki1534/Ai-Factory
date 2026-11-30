@@ -173,3 +173,44 @@ def test_v15_notes_a_long_chain_of_dependent_tasks_without_rejecting_the_plan() 
     assert not [n for n in validate(chained(12)).notes if n.startswith("V15")]
     wide = graph(*(task(f"w{n:02d}", ["REQ-0001"]) for n in range(30)))
     assert not [n for n in validate(wide).notes if n.startswith("V15")]
+
+
+SCREENS = [("39:439", "V3 · Dashboard"), ("40:457", "V3 · Step 1 · Source")]
+
+
+def test_v15_rejects_a_plan_that_leaves_a_figma_screen_without_a_frontend_task() -> None:
+    dashboard = task("dashboard-ui", ["REQ-0001"], task_type="implement_frontend") | {
+        "owned_paths": ["frontend/src/features/dashboard/**"],
+        "spec": "Build the Dashboard as frame 39-439 shows it.",
+    }
+    # A backend task naming the node does not build the screen, and 139:4390 is not 39:439.
+    api = task("source-api", ["REQ-0001"]) | {"spec": "Data for screen 40:457 and 139:4390."}
+    with pytest.raises(PlanRejectedError) as rejected:
+        validate(graph(dashboard, api), screens=SCREENS)
+    [problem] = rejected.value.problems
+    assert problem.startswith("V15 1 screens of the Figma prototype have no frontend task")
+    assert "V3 · Step 1 · Source (40:457)" in problem
+    assert "Dashboard" not in problem
+    source = task("source-ui", ["REQ-0001"], task_type="implement_frontend") | {
+        "owned_paths": ["frontend/src/features/source/**"],
+        "title": "Step 1 Source (40:457)",
+    }
+    assert len(validate(graph(dashboard, api, source), screens=SCREENS).tasks) == 3
+
+
+def test_the_brief_plans_the_frontend_by_the_prototypes_screens() -> None:
+    project = {"name": "Flix", "mode": "new", "description": "", "tech_stack": {}}
+    screens = [
+        {
+            "node_id": "39:439",
+            "name": "V3 · Dashboard",
+            "links": ["Evaluate a product -> 40:457", "Reports -> 154:2538"],
+            "text": "Dashboard · How ready your products are",
+        }
+    ]
+    text = brief(project, {"prompt": "Build it"}, [], screens=screens)
+    assert "The project's Figma prototype IS the application" in text
+    assert "One `app-shell` task" in text
+    assert "- 39:439 V3 · Dashboard" in text
+    assert "links: Evaluate a product -> 40:457; Reports -> 154:2538" in text
+    assert "IS the application" not in brief(project, {"prompt": "Build it"}, [])

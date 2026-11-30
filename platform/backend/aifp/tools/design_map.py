@@ -28,6 +28,7 @@ import structlog
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from aifp.core.objectstore import ObjectStore, ObjectStoreError, project_key
+from aifp.documents import design_references
 from aifp.jobs.queue import Job, enqueue
 from aifp.jobs.worker import JobContext, PermanentJobError
 
@@ -63,6 +64,59 @@ async def queue(
         dedupe_key=f"design-map:{project_id}:{file_key}",
         max_attempts=2,
     )
+
+
+async def queue_for(
+    session: AsyncSession, *, org_id: UUID, project_id: UUID, description: str | None
+) -> int:
+    """Queue the map of every Figma link of a project description (a new project, a changed
+    description), so the screens are known before the plan is made. Returns how many were
+    queued."""
+    queued = 0
+    for url in design_references.links(description):
+        ref = design_references.figma_ref(url)
+        if ref is None:
+            continue
+        queued += await queue(
+            session,
+            org_id=org_id,
+            project_id=project_id,
+            file_key=ref.file_key,
+            node_id=ref.start_id or ref.node_id,
+        )
+    return queued
+
+
+def plan_screens(found: Any) -> list[dict[str, Any]]:
+    """A stored map's screens for the planner: node id (``39:439``), name, where its links
+    lead and a little of its own text: the words most screens share (the sidebar, the top bar)
+    are left out, so each screen's text is what sets it apart. Empty for a map that failed."""
+    if not isinstance(found, dict) or found.get("error"):
+        return []
+    frames = [f for f in found.get("frames") or [] if isinstance(f, dict) and f.get("node_id")]
+    words = [
+        [w.strip() for w in str(f.get("text") or "").split(" · ") if w.strip()] for f in frames
+    ]
+    seen: dict[str, int] = {}
+    for own in words:
+        for word in set(own):
+            seen[word] = seen.get(word, 0) + 1
+    shared = {w for w, n in seen.items() if len(frames) > 2 and n > len(frames) / 2}
+    return [
+        {
+            "node_id": str(frame["node_id"]).replace("-", ":"),
+            "name": str(frame.get("name") or ""),
+            "links": sorted(
+                {
+                    f"{link['label']} -> {str(link['to']).replace('-', ':')}"
+                    for link in frame.get("links") or []
+                    if link.get("label")
+                }
+            )[:30],
+            "text": " · ".join(w for w in own if w not in shared)[:300],
+        }
+        for frame, own in zip(frames, words, strict=True)
+    ]
 
 
 async def read(store: ObjectStore, org_id: UUID, project_id: UUID, file_key: str) -> Any:
@@ -120,16 +174,22 @@ async def design_map(job: Job, ctx: JobContext) -> None:
     if job.organization_id is None:
         raise PermanentJobError("design_map needs the job's organization")
     store: ObjectStore | None = ctx.services.get("object_store")
+    if store is None:
+        raise PermanentJobError("this worker has no object store")
     sandboxes = ctx.services.get("sandboxes")
-    if store is None or sandboxes is None:
-        raise PermanentJobError("this worker has no object store or sandbox runner")
-    answer = await sandboxes.client.design_view(
-        file_key=file_key,
-        mode="map",
-        node_id=str(node_id) if node_id else None,
-        max_frames=MAX_FRAMES,
-        timeout_s=MAP_TIMEOUT_S,
-    )
+    # The planner waits for a map (planner.py): it always gets one, an error at worst.
+    answer: dict[str, Any] | None = None
+    if sandboxes is not None:
+        try:
+            answer = await sandboxes.client.design_view(
+                file_key=file_key,
+                mode="map",
+                node_id=str(node_id) if node_id else None,
+                max_frames=MAX_FRAMES,
+                timeout_s=MAP_TIMEOUT_S,
+            )
+        except Exception as exc:  # kept as the map's error, never retried
+            answer = {"ok": False, "error": f"the design viewer failed: {type(exc).__name__}"}
     built_at = datetime.now(UTC).isoformat()
     if answer is None:
         found: dict[str, Any] = {
@@ -168,4 +228,14 @@ async def design_map(job: Job, ctx: JobContext) -> None:
 
 HANDLERS = {MAP_JOB: design_map}
 
-__all__ = ["HANDLERS", "MAP_JOB", "design_map", "key", "queue", "read", "write"]
+__all__ = [
+    "HANDLERS",
+    "MAP_JOB",
+    "design_map",
+    "key",
+    "plan_screens",
+    "queue",
+    "queue_for",
+    "read",
+    "write",
+]

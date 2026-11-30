@@ -538,3 +538,60 @@ async def test_the_map_job_keeps_the_runners_answer_in_the_project(tmp_path: Pat
     assert found["frames"][0]["links"] == [{"label": "Reports", "to": "154-2538"}]
     assert len(found["frames"][0]["text"]) == 700
     assert found["complete"] is True
+
+
+def test_the_planner_gets_each_screen_with_its_links_and_a_failed_map_gives_none() -> None:
+    found = {
+        "frames": [
+            {
+                "node_id": "39-439",
+                "name": "V3 · Dashboard",
+                "text": "Dashboard",
+                "links": [
+                    {"label": "Reports", "to": "154-2538"},
+                    {"label": "Reports", "to": "154-2538"},
+                    {"label": "", "to": "40-457"},
+                ],
+            }
+        ]
+    }
+    assert design_map.plan_screens(found) == [
+        {
+            "node_id": "39:439",
+            "name": "V3 · Dashboard",
+            "links": ["Reports -> 154:2538"],
+            "text": "Dashboard",
+        }
+    ]
+    assert design_map.plan_screens({"error": "not shared"}) == []
+
+
+async def test_a_map_the_runner_cannot_make_is_kept_as_an_error() -> None:
+    kept: dict[str, bytes] = {}
+
+    class _Written:
+        async def put_file(self, key: str, source: Path, *, content_type: str) -> None:
+            kept[key] = await asyncio.to_thread(source.read_bytes)
+
+    class _Broken:
+        async def design_view(self, **kwargs: object) -> dict[str, object]:
+            raise RuntimeError("runner down")
+
+    org, project = uuid4(), uuid4()
+    job = Job(
+        id=2,
+        organization_id=org,
+        queue="ingestion",
+        job_type=design_map.MAP_JOB,
+        payload={"project_id": str(project), "file_key": "o6e1u3ZRyhIux9g2jrt0aK"},
+        attempts=1,
+        max_attempts=2,
+        lost_count=0,
+    )
+    ctx = JobContext(
+        app_sessions=None,  # type: ignore[arg-type]
+        services={"object_store": _Written(), "sandboxes": SimpleNamespace(client=_Broken())},
+    )
+    await design_map.design_map(job, ctx)
+    found = json.loads(kept[design_map.key(org, project, "o6e1u3ZRyhIux9g2jrt0aK")])
+    assert found["error"] == "the design viewer failed: RuntimeError"

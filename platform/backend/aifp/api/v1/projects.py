@@ -29,6 +29,7 @@ from aifp.llm import budget
 from aifp.orchestrator import configuration, lifecycle
 from aifp.projects import service
 from aifp.projects.models import Project
+from aifp.tools import design_map
 
 router = APIRouter(prefix="/projects", tags=["projects"])
 
@@ -277,6 +278,11 @@ async def create_project(
         await budget.ensure_chain(
             db, org_id=org_id, project_id=access.project.id, project_limit_usd=body.budget_usd
         )
+        # A Figma prototype's screens are mapped now, while the scope is worked out: the plan
+        # builds the application screen by screen from them (aifp.tools.design_map).
+        await design_map.queue_for(
+            db, org_id=org_id, project_id=access.project.id, description=access.project.description
+        )
         response.headers["Location"] = f"/api/v1/projects/{access.project.id}"
         response.headers["ETag"] = etag_for(access.project.id, access.project.updated_at)
         return _out(access.project, access.role, documents=0)
@@ -379,6 +385,13 @@ async def update_project(
         project = await service.update_project(
             db, access=access, user_id=principal.user_id, changes=changes, meta=meta
         )
+        if "description" in changes:  # a Figma link added later is mapped too
+            await design_map.queue_for(
+                db,
+                org_id=project.organization_id,
+                project_id=project.id,
+                description=project.description,
+            )
         documents = await service.document_count(db, project_id)
         response.headers["ETag"] = etag_for(project.id, project.updated_at)
         return _out(project, access.role, documents)

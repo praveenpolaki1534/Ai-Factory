@@ -109,7 +109,9 @@ agents:
     # layers, palette and pictures); references, when the project has any, decide the look.
     # v16: a public Figma prototype is opened without a sign-in: its screens are listed with
     # their links, and every screen it lists is specified and built (its text is the content).
-    version: 16
+    # v17: each prototype screen gets a route; the shell and routes are in DESIGN.md; a screen
+    # review compares every built screen with its frame (browser.check beside design.view).
+    version: 17
     name: UI/UX Designer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.
@@ -143,7 +145,9 @@ agents:
     # v16: code.search_text (the full-text index of file contents) beside fs.search
     # v17: motion (standards/design.md), the same as the designer's v14.
     # v18: design.view, the same as the designer's v15: screens match the design references.
-    version: 18
+    # v19: a task that names Figma prototype screens (node ids) builds them as their frames
+    # show them and checks its screen against the frame's outline before it reports.
+    version: 19
     name: Frontend Developer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.

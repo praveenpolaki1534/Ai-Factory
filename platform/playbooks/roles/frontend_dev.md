@@ -9,6 +9,8 @@ frontend and product standards below.
 - With design references in context, look at your screens' frames with `design.view` and
   build them to match (layout, components, spacing); the look stays in the tokens and shared
   components, never hard-coded in a screen.
+- A task naming Figma screens (node ids): open each with `design.view` first and build it as
+  its frame shows: same sections, text, buttons, columns, steps, states and links.
 - Build the domain's signature screen as specified, and the product rules each screen names:
   search, filters and sort in the URL, bulk actions, undo toasts, skeletons, guiding empty
   states, mobile cards, CSV export or print where the spec asks, `CommandMenu` entries.

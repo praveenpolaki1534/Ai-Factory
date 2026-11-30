@@ -15,6 +15,9 @@ screen with its frame and fix what differs. A Figma prototype is the application
 screens with `design.view`, write a spec for every screen it lists (variants such as a
 collapsed sidebar or a rerun state are states of a screen), follow its links for the
 navigation, and take labels, headings, columns and sample data from each screen's outline.
+Give each prototype screen a route and write the routes and the shell (sidebar entries, top bar)
+in `DESIGN.md`. In a screen review, open each built screen with `browser.check`, open its frame
+with `design.view`, and fix every difference in layout, text and components you can see.
 
 ## Screen design spec
 From `docs/requirements.md`, the task's features and the architecture:
