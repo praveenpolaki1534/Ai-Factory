@@ -11,7 +11,10 @@ decide the look instead of the platform's theme and UI style: open each with `de
 before you design, and copy its layout, navigation, components, colours, fonts, spacing and
 radii. Set the colours, fonts and radii in `frontend/src/styles/theme.css` when your task owns
 it; name each screen's frame (reference and node id) in its spec; in a review, compare every
-screen with its frame and fix what differs.
+screen with its frame and fix what differs. A Figma prototype is the application: list its
+screens with `design.view`, write a spec for every screen it lists (variants such as a
+collapsed sidebar or a rerun state are states of a screen), follow its links for the
+navigation, and take labels, headings, columns and sample data from each screen's outline.
 
 ## Screen design spec
 From `docs/requirements.md`, the task's features and the architecture:

@@ -14,6 +14,7 @@
 | ``POST /v1/sandboxes/{id}/browse`` | Screenshots of its service, by a companion browser |
 | ``POST /v1/sandboxes/{id}/e2e`` | Its end-to-end tests against its service, recorded on request |
 | ``POST /v1/sandboxes/{id}/browser`` | A few steps in its application, and the screen it shows |
+| ``POST /v1/designs/view`` | A screen of a public Figma prototype, or the map of its screens |
 | ``POST /v1/sandboxes/{id}/audit`` | Accessibility (axe-core) and performance of its web app |
 | ``POST /v1/sandboxes/{id}/services`` | Start a long-running service |
 | ``GET /v1/sandboxes/{id}/services/{sid}`` | Status and log tail |
@@ -42,6 +43,8 @@ from sandbox_runner import __version__
 from sandbox_runner.audit import AuditRequest
 from sandbox_runner.auth import AuthError, Verifier
 from sandbox_runner.browser import BrowserRequest
+from sandbox_runner.design import DesignRequest
+from sandbox_runner.design import parse as design_answer
 from sandbox_runner.e2e import E2ERequest
 from sandbox_runner.engine import DockerCli, Engine, EngineError
 from sandbox_runner.manager import (
@@ -335,6 +338,19 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
             "exit_code": done.exit_code,
             "timed_out": done.exit_code is None,
             "output_tail": (done.stdout + done.stderr).decode("utf-8", "replace")[-4000:],
+        }
+
+    @app.post("/v1/designs/view")
+    async def design(body: DesignRequest, _: Signed) -> dict[str, Any]:
+        if settings.egress_network is None:
+            raise HTTPException(status_code=409, detail="the runner has no egress network")
+        done = await manager.design(body)
+        return {
+            "view_id": str(body.view_id),
+            "exit_code": done.exit_code,
+            "timed_out": done.exit_code is None,
+            "answer": design_answer(done.stdout),
+            "output_tail": done.stderr.decode("utf-8", "replace")[-2000:],
         }
 
     @app.post("/v1/sandboxes/{sandbox_id}/audit")

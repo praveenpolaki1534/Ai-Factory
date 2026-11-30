@@ -89,7 +89,7 @@ from aifp.orchestrator import followups
 from aifp.requirements import features
 from aifp.sandbox.service import SandboxService
 from aifp.scorecard import assess, selfcheck
-from aifp.tools.design_tools import DesignAccess
+from aifp.tools.design_tools import DesignAccess, Viewer
 from aifp.tools.exec_tools import ExecAccess
 from aifp.tools.gateway import LeaseHolder, ToolCall, ToolContext, ToolGateway, ToolResult
 from aifp.tools.plugin_tools import PluginCaller, PluginToolSpec
@@ -379,8 +379,16 @@ class AgentRuntime:
             project_id=ctx.project_id,
             store=self.object_store,
             figma=await self._figma(ctx.organization_id),
+            viewer=self._design_viewer(),
         )
         return access if await access.references() else None
+
+    def _design_viewer(self) -> Viewer | None:
+        """A public Figma prototype through the runner's design companion, when the sandbox
+        backend is the runner (the local backend has no browser)."""
+        if self.sandboxes is None or not self.sandboxes.client.isolated:
+            return None
+        return self.sandboxes.client.design_view
 
     async def _figma(self, org_id: UUID) -> Figma | None:
         """Figma with the organization's sign-in, or None when it has not signed in."""
@@ -473,7 +481,10 @@ class AgentRuntime:
                     design_references.brief(
                         refs,
                         figma_readable=bool(refs.figma)
-                        and await self._figma(ctx.organization_id) is not None,
+                        and (
+                            self._design_viewer() is not None
+                            or await self._figma(ctx.organization_id) is not None
+                        ),
                         viewer="design.view" in ctx.definition.tools,
                     ),
                     source_ref="projects.description",

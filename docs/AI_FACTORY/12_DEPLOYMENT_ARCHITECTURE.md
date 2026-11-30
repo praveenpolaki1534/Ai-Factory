@@ -340,8 +340,10 @@ Notes:
 # --- ports ---
 http_port 3128                       # package registries (install steps)
 http_port 3129                       # git hosts (git-import sandboxes only)
+http_port 3130                       # Figma (the runner's design companion only)
 acl port_registry localport 3128
 acl port_git      localport 3129
+acl port_design   localport 3130
 
 # --- destinations ---
 acl SSL_ports port 443
@@ -354,6 +356,7 @@ acl registries dstdomain registry.npmjs.org .npmjs.org .yarnpkg.com \
                          plugins.gradle.org services.gradle.org
 include /etc/squid/conf.d/registries-optional.conf     # e.g. codeload.github.com objects.githubusercontent.com (org opt-in)
 include /etc/squid/conf.d/git-hosts.conf               # acl git_hosts dstdomain github.com gitlab.com bitbucket.org <org hosts>
+acl design_hosts dstdomain .figma.com                  # a public Figma prototype: viewer, assets, fonts
 
 acl private_dst dst 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 \
                     172.16.0.0/12 192.0.0.0/24 192.168.0.0/16 198.18.0.0/15 224.0.0.0/4 240.0.0.0/4 \
@@ -366,6 +369,7 @@ http_access deny CONNECT !SSL_ports
 http_access allow port_registry CONNECT registries
 http_access allow port_registry CONNECT registries_optional
 http_access allow port_git CONNECT git_hosts
+http_access allow port_design CONNECT design_hosts
 http_access deny all
 
 # --- hygiene ---
@@ -379,6 +383,7 @@ access_log stdio:/dev/stdout aifp
 
 - `sandbox-runner` regenerates `conf.d/*.conf` from org settings and sends `squid -k reconfigure`. Org-specific additions apply only to that org's sandboxes via per-network source ACLs generated alongside (`acl org_<id> src <project subnets>`).
 - Sandboxes receive `HTTP_PROXY`/`HTTPS_PROXY=http://<proxy-ip-on-project-net>:3128` (or `:3129` for git) **only for the install/import exec**, and are attached to the proxy only during that exec (08).
+- The runner's design companion (`POST /v1/designs/view`, `sandbox_runner.design`) is the only user of `:3130`. It belongs to no sandbox: a Playwright container on the egress network alone (no workspace mount, no capabilities, read-only root, 2 GB, two at a time) whose Chromium is pointed at `http://egress-proxy:3130`, so it reaches `*.figma.com` and nothing else. It opens a person's Figma prototype that anyone with the link can view (Figma's REST API refuses every request without a token, its prototype viewer does not), turns on the viewer's screen-reader support and reads each screen as text: the frame's name, its outline and a link per hotspot. A `frame` view returns one screen with a JPEG picture (about 70 s); a `map` follows every link from the start and each flow (minutes; the worker's `design_map` job keeps it in the project's objects for `design.view`).
 - Proxy logs are shipped and correlated with `network → project` mappings (09 SC-32).
 
 ## 7. TLS and DNS
@@ -510,7 +515,7 @@ Settings are loaded with `pydantic-settings` (backend, sandbox-runner) and a zod
 | `AIFP_ALLOW_PRIVATE_INTEGRATION_URLS` | `false` | api, worker | Project-management tools on private addresses, such as a self-hosted Jira Data Center or Azure DevOps Server (17 §6, E11); plain http allowed there; audited per connection |
 | `AIFP_INTEGRATION_PULL_INTERVAL_MIN` | `30` | api, worker | How often a bound project's items are pulled without being asked (17 §6, E8); `0` turns it off |
 | `AIFP_RESEARCH_PROVIDER` / `AIFP_RESEARCH_API_KEY` | `none` / empty | api (whether it is on), worker (the key) | Web research for transformation dossiers (18 §2 decision 8): `brave` or `tavily` with its key, or `duckduckgo`, which needs no key and is free but best effort (the public results page, not an API). Only the search text is sent, never a client's name or code. Without it, a dossier marks every market claim an assumption |
-| `AIFP_OAUTH_FIGMA_CLIENT_ID` / `AIFP_OAUTH_FIGMA_CLIENT_SECRET` | empty | api (client id), worker (both) | A Figma OAuth app (figma.com/developers/apps, scopes `file_content:read` and `current_user:read`, redirect URL `<app_base_url>/api/v1/integrations/oauth/callback`; a private app serves everyone in the Figma team that created it). Settings, Integrations then offers "Sign in with Figma"; the designer and frontend agents open a project's Figma design references with that sign-in (`design.view`: frames, layers, palette, type styles and pictures). Figma's own MCP server accepts only apps Figma approved, so the Figma plugin cannot sign in. Without a sign-in, a Figma link is still a design reference the agents follow by its frame names |
+| `AIFP_OAUTH_FIGMA_CLIENT_ID` / `AIFP_OAUTH_FIGMA_CLIENT_SECRET` | empty | api (client id), worker (both) | A Figma OAuth app (figma.com/developers/apps, scopes `file_content:read` and `current_user:read`, redirect URL `<app_base_url>/api/v1/integrations/oauth/callback`; a private app serves everyone in the Figma team that created it). Settings, Integrations then offers "Sign in with Figma"; the designer and frontend agents open a project's Figma design references with that sign-in (`design.view`: frames, layers, palette, type styles and pictures). Figma's own MCP server accepts only apps Figma approved, so the Figma plugin cannot sign in. Without a sign-in, a Figma file that anyone with the link can view is opened through the runner's design companion (§6, port `3130`): its prototype's screens, text, links and pictures. A sign-in is needed only for a private file |
 | `AIFP_RATE_LIMIT_LOGIN_PER_MIN` / `AIFP_RATE_LIMIT_API_PER_MIN` / `AIFP_MAX_CONCURRENT_RUNS_PER_ORG` | `10` / `600` / `3` | api, worker | SC-21 |
 | `AIFP_KILL_SWITCH_RUNS` | `false` | worker | 09 §9 containment |
 | `AIFP_METRICS_ENABLED` | `true` | all | `/metrics` on the internal port |

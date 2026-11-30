@@ -107,7 +107,9 @@ agents:
     # to show a change, its level fitted to the product, reduced motion respected.
     # v15: design.view (the project's design references: Figma frames and screenshots, their
     # layers, palette and pictures); references, when the project has any, decide the look.
-    version: 15
+    # v16: a public Figma prototype is opened without a sign-in: its screens are listed with
+    # their links, and every screen it lists is specified and built (its text is the content).
+    version: 16
     name: UI/UX Designer
     kind: writer
     # A feature task writes many files: 40 turns cut seven attempts short in one run.

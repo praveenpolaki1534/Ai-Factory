@@ -50,9 +50,10 @@ export function IntegrationsPage() {
         <p className="mt-1 text-sm text-muted-foreground">
           Connect Jira, Azure DevOps, Linear, Trello or GitHub Projects with your own token.
           Projects then pull their items as requirements, and items move to in progress and in
-          review as the features that build them run. Sign in with Figma so the agents can open the
-          Figma designs your projects name as their design references. Tokens are encrypted before
-          they are stored and never shown again; only the background worker can use one.
+          review as the features that build them run. Figma designs that anyone with the link can
+          view open without a sign-in; sign in with Figma for the private ones your projects name as
+          their design references. Tokens are encrypted before they are stored and never shown
+          again; only the background worker can use one.
         </p>
       </div>
       {orgId ? <SignInReturn orgId={orgId} /> : null}

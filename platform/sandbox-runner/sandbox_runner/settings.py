@@ -115,6 +115,9 @@ class Settings(BaseSettings):
     egress_network: str | None = None
     egress_proxy_url: str = "http://egress-proxy:3128"
     egress_git_proxy_url: str = "http://egress-proxy:3129"
+    # The proxy's design port: *.figma.com only, for the companion that opens a person's public
+    # Figma prototype (sandbox_runner.design).
+    design_proxy_url: str = "http://egress-proxy:3130"
     # Database sidecars (08 §C5): engine -> image reference, and their fixed limits.
     database_images: dict[str, str] = Field(
         default_factory=lambda: {"postgres": "postgres:16-alpine"}
@@ -122,6 +125,8 @@ class Settings(BaseSettings):
     database_memory_mb: int = 512
     # A browser companion taking screenshots of a sandbox's service (P6 UI slice 2).
     browse_memory_mb: int = 1024
+    # Figma's prototype viewer, drawn with a software GPU, needs more than a page of the app.
+    design_memory_mb: int = 2048
     database_cpus: float = 0.5
     # How long a new database sidecar may take to answer. A loaded host (ten builds at once)
     # took more than a minute to start PostgreSQL containers.

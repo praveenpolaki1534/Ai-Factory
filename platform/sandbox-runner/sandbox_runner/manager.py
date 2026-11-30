@@ -61,6 +61,7 @@ from uuid import UUID
 from sandbox_runner import snapshot
 from sandbox_runner.audit import AXE_FILE, AuditRequest, audit_args, axe_source
 from sandbox_runner.browser import BrowserRequest, browser_args
+from sandbox_runner.design import DESIGN_VIEWS_AT_ONCE, DesignRequest, design_args
 from sandbox_runner.e2e import E2ERequest, e2e_args
 from sandbox_runner.engine import Completed, Engine, EngineError, container_gone
 from sandbox_runner.settings import Settings
@@ -286,6 +287,8 @@ class SandboxManager:
         self._freed = asyncio.Event()
         self._room_checked = -ROOM_CHECK_S
         self.boot = secrets.token_hex(8)  # this process: what an earlier one started is not it
+        # Figma views render with a software GPU: two at a time, the others wait their turn.
+        self._designs = asyncio.Semaphore(DESIGN_VIEWS_AT_ONCE)
 
     def _owned(self, args: list[str]) -> list[str]:
         """``docker run`` arguments with this runner's and this process's labels."""
@@ -925,6 +928,15 @@ class SandboxManager:
         )
         sandbox.used_at = time.time()
         return await self.engine.run_once(self._owned(args), timeout_s=request.timeout_s)
+
+    async def design(self, request: DesignRequest) -> Completed:
+        """A person's public Figma prototype (:class:`DesignRequest`): a design companion on the
+        egress network, run once and removed; its answer is the last line of its output
+        (:func:`sandbox_runner.design.parse`). It belongs to no sandbox."""
+        async with self._designs:
+            expires_at = int(time.time()) + request.timeout_s + 60
+            args = design_args(self.settings, request, expires_at=expires_at)
+            return await self.engine.run_once(self._owned(args), timeout_s=request.timeout_s)
 
     async def audit(self, sandbox_id: UUID, request: AuditRequest) -> Completed:
         """Accessibility and performance of the sandbox's own web app (:class:`AuditRequest`):

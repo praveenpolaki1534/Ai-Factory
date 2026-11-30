@@ -814,6 +814,43 @@ class RunnerSandbox:
             "POST", f"/v1/sandboxes/{sandbox_id}/audit", body, wait_s=timeout_s + 30
         )
 
+    async def design_view(
+        self,
+        *,
+        file_key: str,
+        mode: str = "frame",
+        node_id: str | None = None,
+        follow: str | None = None,
+        max_frames: int = 40,
+        timeout_s: int = 180,
+    ) -> dict[str, Any] | None:
+        # No sandbox: the companion is on the egress network alone. A runner without the route
+        # (404) or without an egress network (409) cannot open designs.
+        body: dict[str, Any] = {
+            "view_id": str(uuid7()),
+            "file_key": file_key,
+            "mode": mode,
+            "max_frames": max_frames,
+            "timeout_s": timeout_s,
+        }
+        if node_id:
+            body["node_id"] = node_id
+        if follow:
+            body["follow"] = follow
+        try:
+            done = await self._call("POST", "/v1/designs/view", body, wait_s=timeout_s + 60)
+        except (UnknownSandboxError, RuntimeError) as exc:
+            if isinstance(exc, SandboxUnavailableError) or not any(
+                f": {code} " in str(exc) for code in (404, 409)
+            ):
+                raise
+            return None
+        answer = done.get("answer")
+        if isinstance(answer, dict):
+            return answer
+        why = "it ran past its time" if done.get("timed_out") else "it wrote no answer"
+        return {"ok": False, "error": f"the design viewer failed: {why}"}
+
     async def release(self, workdir: Path) -> None:
         async with self._lock:
             mine = [key for key in self._sandboxes if key[0] == workdir]

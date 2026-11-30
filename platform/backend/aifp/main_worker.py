@@ -116,6 +116,7 @@ from aifp.sandbox.service import SandboxService, close_orphans
 from aifp.scorecard import service as scorecard_service
 from aifp.sources import push as source_push
 from aifp.sources import service as source_service
+from aifp.tools import design_map
 from aifp.transform import delivery as transformation_delivery
 from aifp.workspace import remote as workspace_remote
 from aifp.workspace.service import WorkspaceService
@@ -141,6 +142,7 @@ HANDLERS: dict[str, Handler] = {
     **source_service.HANDLERS,  # source_import (13 §2.8: an uploaded ZIP becomes the baseline)
     **source_push.HANDLERS,  # source_push: a delivered feature to a branch of its repository
     **integration_jobs.HANDLERS,  # integration_check, _pull, _status (17 §6)
+    **design_map.HANDLERS,  # design_map: a public Figma prototype's screens
     **workspace_remote.HANDLERS,  # workspace_read (13 §2.15: the api's file reads)
     **agent_migration.HANDLERS,  # migration_report: a completed migration's report (15 §12)
     **agent_modernize.HANDLERS,  # change_report: a modernize or feature run's (15 §20)

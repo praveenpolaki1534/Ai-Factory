@@ -498,7 +498,10 @@ class ToolGateway:
         if data.get("reference") is None:
             return await ctx.design.listing(), None
         content, picture = await ctx.design.view(
-            int(data["reference"]), data.get("node_id"), vision=ctx.vision
+            int(data["reference"]),
+            data.get("node_id"),
+            vision=ctx.vision,
+            follow=data.get("follow"),
         )
         if picture is None:
             return content, None

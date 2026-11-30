@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx
@@ -13,7 +16,9 @@ from aifp.adapters import kits
 from aifp.brand import look, styles, themes
 from aifp.documents import design_references as references
 from aifp.documents import figma
-from aifp.tools import design_tools
+from aifp.jobs.queue import Job
+from aifp.jobs.worker import JobContext
+from aifp.tools import design_map, design_tools
 from aifp.tools.specs import DesignViewIn
 
 FLIX = (
@@ -100,15 +105,23 @@ def test_references_list_links_then_screenshots() -> None:
     assert not references.of(None, [])
 
 
+def test_a_prototype_link_keeps_the_screen_its_flow_starts_on() -> None:
+    ref = references.figma_ref(FLIX)
+    assert ref is not None
+    assert ref.node_id == "41:1977"
+    assert ref.start_id == "39:439"
+
+
 def test_the_brief_puts_the_references_before_the_platform_look() -> None:
     refs = references.of("## Design references\n\n- " + FLIX, [])
     readable = references.brief(refs, figma_readable=True)
     assert "the platform's default theme and UI style do not apply" in readable
     assert "Figma file o6e1u3ZRyhIux9g2jrt0aK, frame 41:1977" in readable
     assert "design.view" in readable
-    assert "not signed in with Figma" not in readable
+    assert "Build all of its screens" in readable
+    assert "cannot be opened here" not in readable
     blind = references.brief(refs, figma_readable=False)
-    assert "not signed in with Figma" in blind
+    assert "cannot be opened here" in blind
     assert "Look at them with design.view" not in blind
     # A role without the tool is not told to call it; a screenshot is viewable without Figma.
     shot = references.of(None, [(uuid4(), "home.png", "image/png")])
@@ -146,6 +159,10 @@ def test_the_tool_input_takes_a_reference_and_a_frame() -> None:
         DesignViewIn.model_validate({"node_id": "41:1977"})  # a frame of which reference?
     with pytest.raises(ValidationError):
         DesignViewIn.model_validate({"reference": 1, "node_id": "../x"})
+    follow = DesignViewIn.model_validate({"reference": 1, "follow": "Continue"})
+    assert follow.follow == "Continue"
+    with pytest.raises(ValidationError):
+        DesignViewIn.model_validate({"follow": "Continue"})  # a link on which reference?
 
 
 NODE = {
@@ -339,8 +356,185 @@ async def test_design_view_without_vision_or_token_says_why() -> None:
     with pytest.raises(design_tools.DesignError, match="has 3 design references"):
         await blind.view(4, None, vision=True)
     tokenless = _access(refs, None)
-    with pytest.raises(design_tools.DesignError, match="not signed in with Figma"):
+    with pytest.raises(design_tools.DesignError, match="cannot be opened here"):
         await tokenless.view(1, None, vision=True)
     listed = await tokenless.listing()
     assert [r["kind"] for r in listed["references"]] == ["figma", "link", "image"]
-    assert "not signed in with Figma" in listed["references"][0]["note"]
+    assert "cannot be opened here" in listed["references"][0]["note"]
+
+
+SCREEN: dict[str, object] = {
+    "ok": True,
+    "error": None,
+    "node_id": "40-893",
+    "name": "V3 · Step 2 · Content",
+    "outline": "- V3 · Step 2 · Content\n  - text: Choose what the model may read\n"
+    '  - link "3 Insights"',
+    "links": ["3 Insights", "Approve 5 sections"],
+    "flows": ["V3 · 6-step evaluation"],
+    "followed": "Continue with this product",
+    "picture": {"type": "image/jpeg", "data": "/9j/c2NyZWVu"},
+}
+
+
+class _Viewer:
+    """The runner's design companion: what it was asked, and a fixed answer."""
+
+    def __init__(self, answer: dict[str, object] | None) -> None:
+        self.answer = answer
+        self.calls: list[dict[str, object]] = []
+
+    async def __call__(self, **kwargs: object) -> dict[str, object] | None:
+        self.calls.append(kwargs)
+        return self.answer
+
+
+class _Store:
+    """An object store holding one stored map."""
+
+    def __init__(self, found: dict[str, object] | None) -> None:
+        self.found = found
+
+    async def exists(self, key: str) -> bool:
+        return self.found is not None
+
+    async def read_head(self, key: str, max_bytes: int) -> bytes:
+        return json.dumps(self.found).encode()
+
+
+async def test_a_public_prototype_screen_opens_without_a_figma_sign_in() -> None:
+    design_tools._CACHE.items.clear()
+    viewer = _Viewer(SCREEN)
+    access = _access(references.of("## Design references\n\n- " + FLIX, []), None)
+    access.viewer = viewer
+    content, picture = await access.view(1, None, vision=True, follow="Continue with this product")
+    # The frame the link opens, then the link the agent named, in the runner's viewer.
+    assert viewer.calls == [
+        {
+            "file_key": "o6e1u3ZRyhIux9g2jrt0aK",
+            "mode": "frame",
+            "node_id": "41-1977",
+            "follow": "Continue with this product",
+            "timeout_s": design_tools.VIEW_TIMEOUT_S,
+        }
+    ]
+    assert content["node_id"] == "40:893"
+    assert content["name"] == "V3 · Step 2 · Content"
+    assert "Choose what the model may read" in content["outline"]
+    assert content["links"] == ["3 Insights", "Approve 5 sections"]
+    assert content["followed"] == "Continue with this product"
+    assert content["untrusted"] is True
+    assert picture == ("image/jpeg", b"\xff\xd8\xffscreen")
+    # The same screen again comes from the worker's cache, not the runner.
+    await access.view(1, None, vision=True, follow="Continue with this product")
+    assert len(viewer.calls) == 1
+    # A screen the viewer could not open says why.
+    access.viewer = _Viewer({"ok": False, "error": "no link on this screen is named like that"})
+    with pytest.raises(design_tools.DesignError, match="no link on this screen"):
+        await access.view(1, "40:457", vision=True, follow="Nowhere")
+
+
+async def test_the_prototype_screens_are_listed_from_its_map_or_mapped_first() -> None:
+    queued: list[str] = []
+
+    class _Mapping(_Access):
+        async def _queue_map(self, ref: references.FigmaRef) -> None:
+            queued.append(f"{ref.file_key}:{ref.start_id}")
+
+    refs = references.of("## Design references\n\n- " + FLIX, [])
+    access = _Mapping(sessions=None, org_id=uuid4(), project_id=uuid4(), figma=None)  # type: ignore[arg-type]
+    access.refs = refs
+    access.viewer = _Viewer(dict(SCREEN))
+    access.store = _Store(None)  # type: ignore[assignment]
+    listed = await access.listing()
+    assert "being mapped" in listed["references"][0]["note"]
+    assert queued == ["o6e1u3ZRyhIux9g2jrt0aK:39:439"]  # from the flow's start screen
+    access.store = _Store(  # type: ignore[assignment]
+        {
+            "file_key": "o6e1u3ZRyhIux9g2jrt0aK",
+            "start": "39-439",
+            "flows": [{"name": "V3 · 6-step evaluation", "node_id": "40-457"}],
+            "frames": [
+                {
+                    "node_id": "39-439",
+                    "name": "V3 · Dashboard",
+                    "text": "Dashboard",
+                    "links": [{"label": "Evaluate a product", "to": "40-457"}],
+                },
+                {"node_id": "40-457", "name": "V3 · Step 1 · Source", "text": "", "links": []},
+            ],
+            "complete": True,
+        }
+    )
+    prototype = (await access.listing())["references"][0]["prototype"]
+    assert prototype["screens"][0] == {
+        "node_id": "39:439",
+        "name": "V3 · Dashboard",
+        "links": ["Evaluate a product -> 40:457"],
+    }
+    assert prototype["flows"] == [{"name": "V3 · 6-step evaluation", "node_id": "40:457"}]
+    assert prototype["complete"] is True
+    access.store = _Store({"file_key": "x", "error": "the prototype is not shared"})  # type: ignore[assignment]
+    assert (await access.listing())["references"][0]["error"] == "the prototype is not shared"
+
+
+async def test_the_map_job_keeps_the_runners_answer_in_the_project(tmp_path: Path) -> None:
+    kept: dict[str, bytes] = {}
+
+    class _Written:
+        async def put_file(self, key: str, source: Path, *, content_type: str) -> None:
+            kept[key] = await asyncio.to_thread(source.read_bytes)
+
+    class _Client:
+        def __init__(self) -> None:
+            self.asked: dict[str, object] = {}
+
+        async def design_view(self, **kwargs: object) -> dict[str, object]:
+            self.asked = kwargs
+            return {
+                "ok": True,
+                "start": "39-439",
+                "flows": [{"name": "Main", "node_id": "39-439"}],
+                "frames": [
+                    {
+                        "node_id": "39-439",
+                        "name": "V3 · Dashboard",
+                        "text": "x" * 2000,
+                        "links": [
+                            {"label": "Reports", "to": "154-2538"},
+                            {"label": "", "to": None},
+                        ],
+                    },
+                    {"name": "no node id"},
+                ],
+                "complete": True,
+            }
+
+    client = _Client()
+    org, project = uuid4(), uuid4()
+    job = Job(
+        id=1,
+        organization_id=org,
+        queue="ingestion",
+        job_type=design_map.MAP_JOB,
+        payload={
+            "project_id": str(project),
+            "file_key": "o6e1u3ZRyhIux9g2jrt0aK",
+            "node_id": "39:439",
+        },
+        attempts=1,
+        max_attempts=2,
+        lost_count=0,
+    )
+    ctx = JobContext(
+        app_sessions=None,  # type: ignore[arg-type]
+        services={"object_store": _Written(), "sandboxes": SimpleNamespace(client=client)},
+    )
+    await design_map.design_map(job, ctx)
+    assert client.asked["mode"] == "map"
+    assert client.asked["node_id"] == "39:439"
+    found = json.loads(kept[design_map.key(org, project, "o6e1u3ZRyhIux9g2jrt0aK")])
+    assert [f["node_id"] for f in found["frames"]] == ["39-439"]  # one without a node is dropped
+    assert found["frames"][0]["links"] == [{"label": "Reports", "to": "154-2538"}]
+    assert len(found["frames"][0]["text"]) == 700
+    assert found["complete"] is True

@@ -124,6 +124,7 @@ from aifp.orchestrator.service import TASK_EXECUTE_JOB, AttemptOutcome
 from aifp.orchestrator.states import InvalidTransitionError
 from aifp.requirements import architecture, coverage
 from aifp.requirements import document as written_requirements
+from aifp.tools import design_map
 from aifp.tools.gateway import LeaseHolder
 from aifp.workspace.service import (
     MergeResult,
@@ -657,7 +658,20 @@ class TaskExecutor:
                 tagline=str(given.get("tagline") or ""),
             )
             # A project built from design references (Figma, screenshots) takes no UI style.
-            follows_references = bool(await design_references.get(session, ctx.project_id))
+            refs = await design_references.get(session, ctx.project_id)
+            follows_references = bool(refs)
+            # The screens of each Figma prototype are mapped now, while the first tasks run:
+            # the screen-design task lists them (design.view) without waiting minutes for them.
+            for item in refs.figma:
+                if item.figma is None:
+                    continue
+                await design_map.queue(
+                    session,
+                    org_id=ctx.organization_id,
+                    project_id=ctx.project_id,
+                    file_key=item.figma.file_key,
+                    node_id=item.figma.start_id or item.figma.node_id,
+                )
         values = kits.variables(
             look.app_name,
             look.tagline or "",

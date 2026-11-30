@@ -40,13 +40,15 @@ Kind = Literal["figma", "link", "image"]
 
 @dataclass(frozen=True, slots=True)
 class FigmaRef:
-    """A Figma link: the file and, when the link opens one, the node (``"41:1977"``)."""
+    """A Figma link: the file and, when the link opens one, the node (``"41:1977"``); for a
+    prototype link, also the screen its flow starts on (``start_id``)."""
 
     url: str
     file_key: str
     node_id: str | None
     page_id: str | None
     title: str
+    start_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,7 +105,10 @@ def figma_ref(url: str) -> FigmaRef | None:
     query = parse_qs(parts.query)
     node = _node(_first(query, "node-id")) or _node(_first(query, "starting-point-node-id"))
     page = _node(_first(query, "page-id"))
-    return FigmaRef(url=url, file_key=key, node_id=node, page_id=page, title=title[:120])
+    start = _node(_first(query, "starting-point-node-id"))
+    return FigmaRef(
+        url=url, file_key=key, node_id=node, page_id=page, title=title[:120], start_id=start
+    )
 
 
 def links(description: str | None) -> list[str]:
@@ -186,16 +191,25 @@ def brief(refs: References, *, figma_readable: bool, viewer: bool = True) -> str
     )
     if can_view:
         lines.append(
-            "Look at them with design.view: without arguments it lists each reference and the "
-            "frames of a Figma file; with a reference number (and a Figma frame's node_id) it "
-            "shows the picture with its layers, colours and fonts. Look before you design or "
-            "build a screen, and compare your screen with its frame before you report."
+            "Look at them with design.view: without arguments it lists each reference and, for "
+            "a Figma file, its screens with their node_id and where each screen's links lead. "
+            "With a reference number and a screen's node_id it shows that screen: its picture, "
+            "its text and structure as an outline, and its links; with follow (a link's name) "
+            "it opens the screen that link leads to. Look before you design or build a screen, "
+            "and compare your screen with its picture before you report."
         )
+        if refs.figma:
+            lines.append(
+                "A Figma prototype is the application to build: every screen it lists is a "
+                "page or a state of one, its links are the navigation, and its text gives the "
+                "labels, headings, table columns and sample data. Build all of its screens, not "
+                "only the first one."
+            )
     if refs.figma and not figma_readable and viewer:
         lines.append(
-            "The organization has not signed in with Figma, so the Figma designs cannot be "
-            "opened: "
-            "work from the frame names in the links and any screenshots, and say in "
+            "The Figma designs cannot be opened here (a file must be shared with anyone who "
+            "has the link, or the organization signs in with Figma for a private one): work "
+            "from the frame names in the links and any screenshots, and say in "
             "task.report.decisions which screens you could not compare with their design."
         )
     lines.append(

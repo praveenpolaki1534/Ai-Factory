@@ -564,7 +564,7 @@ Resource values come from 00 §3.5 (`2 vCPU, 4 GiB, 512 PIDs`) and may be lowere
 ### 7.10 Egress and DNS
 
 **SC-32 Egress proxy allowlist [P3 basic, P5 git port, P7 prod]**
-- Single egress point: `egress-proxy` (Squid). Exact config is in 12 §6. Port `3128` handles package registries. Port `3129` handles Git hosts and is used only by `git-import` sandboxes.
+- Single egress point: `egress-proxy` (Squid). Exact config is in 12 §6. Port `3128` handles package registries. Port `3129` handles Git hosts and is used only by `git-import` sandboxes. Port `3130` reaches `*.figma.com` only and is used only by the runner's design companion, which opens a person's public Figma prototype without a sign-in and belongs to no sandbox (12 §6).
 - Default registry allowlist: `registry.npmjs.org`, `.npmjs.org`, `.yarnpkg.com`, `pypi.org`, `files.pythonhosted.org`, `repo.packagist.org`, `.packagist.org`, `api.nuget.org`, `globalcdn.nuget.org`, `repo.maven.apache.org`, `repo1.maven.org`, `plugins.gradle.org`, `services.gradle.org`.
 - Optional (org opt-in, `network_egress` approval for additions): `api.github.com`, `codeload.github.com`, `objects.githubusercontent.com`, `github.com` release assets. Composer dist downloads from GitHub need this for many PHP projects: Packagist's dist URLs point at `api.github.com`, which redirects to `codeload.github.com` (checked in P7 slice 1).
 - Always denied: private/link-local/metadata destination IPs (same list as SC-29), non-443 CONNECT, plain HTTP.

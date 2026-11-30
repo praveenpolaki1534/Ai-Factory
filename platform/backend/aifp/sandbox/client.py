@@ -212,6 +212,23 @@ class SandboxClient(Protocol):
         ``{exit_code, timed_out, output_tail}``, or None when the backend cannot."""
         ...
 
+    async def design_view(
+        self,
+        *,
+        file_key: str,
+        mode: str = "frame",
+        node_id: str | None = None,
+        follow: str | None = None,
+        max_frames: int = 40,
+        timeout_s: int = 180,
+    ) -> dict[str, Any] | None:
+        """A person's public Figma prototype, opened in the runner's design companion (no
+        sign-in): ``mode="frame"`` one screen (``node_id``, after following the link named
+        ``follow``) with its outline, links and a JPEG picture; ``mode="map"`` the screens its
+        links reach. Returns the companion's answer (``{ok, error, ...}``), or None when the
+        backend cannot open designs."""
+        ...
+
     async def release(self, workdir: Path) -> None:
         """Free what the backend holds for this work directory (its container)."""
         ...
@@ -447,6 +464,18 @@ class LocalProcessSandbox:
         timeout_s: int = 600,
     ) -> dict[str, Any] | None:
         return None  # the audit needs the runner's browser image
+
+    async def design_view(
+        self,
+        *,
+        file_key: str,
+        mode: str = "frame",
+        node_id: str | None = None,
+        follow: str | None = None,
+        max_frames: int = 40,
+        timeout_s: int = 180,
+    ) -> dict[str, Any] | None:
+        return None  # designs open in the runner's browser image, through its egress proxy
 
     async def release(self, workdir: Path) -> None:
         return None

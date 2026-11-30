@@ -57,12 +57,13 @@ export function DesignReferencesNote({
       </ul>
       {references.some((ref) => ref.kind === "figma") ? (
         <p className="text-xs text-muted-foreground">
-          The agents open the Figma designs with your organization&apos;s Figma sign-in:{" "}
+          The agents open a Figma link that anyone with the link can view, and map every screen of
+          its prototype. For a private file,{" "}
           <Link
             to="/settings/integrations"
             className="text-accent underline-offset-2 hover:underline"
           >
-            Sign in with Figma in Integrations
+            sign in with Figma in Integrations
           </Link>
           .
         </p>
